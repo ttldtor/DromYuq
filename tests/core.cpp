@@ -2511,9 +2511,9 @@ void mediaUnionsAndDefaults() {
                   dispositions);
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool active = resource == Resource::SCRIPT ||
-                        resource == Resource::IMAGE ||
-                        resource == Resource::MEDIA;
+    const bool active =
+      resource == Resource::SCRIPT || resource == Resource::IMAGE ||
+      resource == Resource::MEDIA || resource == Resource::FONT;
     const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
 
     expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
@@ -2781,6 +2781,188 @@ void documentDefaultsAndGrammar() {
                 Resource::DOCUMENT);
 }
 
+void fontFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! font source\n||font.test^$font\n@@||allow.font.test^$font\n"
+    "/font-literal$font\n@@/font-literal?allowed$font\n"
+    "||fixed.test/font-resource^$font\n@@||fixed.test/"
+    "font-resource?allowed|$font\n"
+    "*/font-network*|$font\n@@*/font-network*allowed|$font\n"
+    "/scoped-single$font,1p,domain=owner.test|~blocked.owner.test\n"
+    "/scoped-general$font,3p,domain=general.test\n"
+    "/scoped-other$font,3p,domain=general.test\n"
+    "@@/scoped-general?allowed$font,3p,domain=general.test\n"
+    "/scoped-first$font,1p,domain=first.test\n"
+    "/first-other$font,1p,domain=first.test\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(
+                          {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+        "Font filters import across every matching index");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool font = resource == Resource::FONT;
+    const auto block = font ? Decision::BLOCK : Decision::NO_MATCH;
+    const auto exception = font ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+    expectContext(rules, block, font ? 2 : 0, {}, Party::UNKNOWN, "font.test",
+                  resource);
+    expectContext(rules, exception, font ? 3 : 0, {}, Party::UNKNOWN,
+                  "allow.font.test", resource);
+    expectContext(rules, block, font ? 4 : 0, "https://site.test/FONT-LITERAL",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, exception, font ? 5 : 0,
+                  "https://site.test/font-literal?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, block, font ? 6 : 0,
+                  "https://fixed.test/FONT-RESOURCE?x", Party::UNKNOWN,
+                  "fixed.test", resource);
+    expectContext(rules, exception, font ? 7 : 0,
+                  "https://fixed.test/font-resource?allowed", Party::UNKNOWN,
+                  "fixed.test", resource);
+    expectContext(rules, block, font ? 8 : 0, "https://site.test/FONT-NETWORK",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, exception, font ? 9 : 0,
+                  "https://site.test/font-network?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/SCOPED-SINGLE",
+             Party::FIRST, "owner.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::UNKNOWN, "owner.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, "blocked.owner.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::BLOCK, 11, "https://site.test/SCOPED-GENERAL",
+             Party::THIRD, "general.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::EXCEPTION, 13,
+             "https://site.test/scoped-general?allowed", Party::THIRD,
+             "general.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::BLOCK, 14, "https://site.test/SCOPED-FIRST",
+             Party::FIRST, "first.test", "site.test", Resource::FONT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-first",
+             Party::UNKNOWN, "first.test", "site.test", Resource::FONT);
+
+  const auto priority = importFilters(
+    "@@*/priority*allowed|$font\n||font.test/priority^$font\n"
+    "@@||font.test/priority?allowed|$font\n@@/priority?allowed$font\n",
+    dispositions);
+  expectContext(priority, Decision::EXCEPTION, 1,
+                "https://font.test/priority?allowed", Party::UNKNOWN,
+                "font.test", Resource::FONT);
+}
+
+void fontUnionsAndLegacy() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/negative-font$~font\n||negative.test^$~font\n"
+    "||negativefixed.test/path^$~font\n*/negative-stream-net*|$~font\n"
+    "/font-union-literal$font,image\n*/font-union-net*|$font,media,~script\n"
+    "||font-union-fixed.test/path^$font,xhr\n/keep-font$~script,~image\n"
+    "/font-navigation$font,popup,document\n@@/font-navigation$popup\n"
+    "@@/font-navigation$doc\n@@/font-navigation?allowed$font\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>(12, 1),
+        "Font unions retain the existing positive/negative resource grammar");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool http =
+      std::ranges::contains(dromyuq::ALL_HTTP_RESOURCES, resource);
+    const bool otherHttp = http && resource != Resource::FONT;
+    const bool fontOrImage =
+      resource == Resource::FONT || resource == Resource::IMAGE;
+    const bool fontOrMedia =
+      resource == Resource::FONT || resource == Resource::MEDIA;
+    const bool fontOrXhr =
+      resource == Resource::FONT || resource == Resource::XMLHTTPREQUEST;
+    const bool kept =
+      http && resource != Resource::SCRIPT && resource != Resource::IMAGE;
+
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 1 : 0, "https://site.test/negative-font",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 2 : 0, {}, Party::UNKNOWN, "negative.test",
+                  resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 3 : 0, "https://negativefixed.test/path",
+                  Party::UNKNOWN, "negativefixed.test", resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 4 : 0, "https://site.test/negative-stream-net",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, fontOrImage ? Decision::BLOCK : Decision::NO_MATCH,
+                  fontOrImage ? 5 : 0, "https://site.test/font-union-literal",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, fontOrMedia ? Decision::BLOCK : Decision::NO_MATCH,
+                  fontOrMedia ? 6 : 0, "https://site.test/font-union-net",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, fontOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  fontOrXhr ? 7 : 0, "https://font-union-fixed.test/path",
+                  Party::UNKNOWN, "font-union-fixed.test", resource);
+    expectContext(rules, kept ? Decision::BLOCK : Decision::NO_MATCH,
+                  kept ? 8 : 0, "https://site.test/keep-font", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectContext(rules, Decision::BLOCK, 9, "https://site.test/font-navigation",
+                Party::UNKNOWN, "site.test", Resource::FONT);
+  expectContext(rules, Decision::EXCEPTION, 10,
+                "https://site.test/font-navigation", Party::UNKNOWN,
+                "site.test", Resource::POPUP);
+  expectContext(rules, Decision::EXCEPTION, 11,
+                "https://site.test/font-navigation", Party::UNKNOWN,
+                "site.test", Resource::DOCUMENT);
+  expectContext(rules, Decision::EXCEPTION, 12,
+                "https://site.test/font-navigation?allowed", Party::UNKNOWN,
+                "site.test", Resource::FONT);
+
+  const auto defaults =
+    importFilters("||default-font.test^\n/"
+                  "default-font-literal\n||default-font-fixed.test/path^\n"
+                  "*/default-font-net*|\n",
+                  dispositions);
+  expectContext(defaults, Decision::BLOCK, 1, {}, Party::UNKNOWN,
+                "default-font.test", Resource::FONT);
+  expectContext(defaults, Decision::BLOCK, 2,
+                "https://site.test/default-font-literal", Party::UNKNOWN,
+                "site.test", Resource::FONT);
+  expectContext(defaults, Decision::BLOCK, 3,
+                "https://default-font-fixed.test/path", Party::UNKNOWN,
+                "default-font-fixed.test", Resource::FONT);
+  expectContext(defaults, Decision::BLOCK, 4,
+                "https://site.test/default-font-net", Party::UNKNOWN,
+                "site.test", Resource::FONT);
+  expect(defaults, Decision::NO_MATCH, 0, "default-font.test", "/",
+         Resource::FONT);
+
+  const auto legacy =
+    importHosts("||font.test^$font\n||default-font.test^", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 1}),
+        "Legacy importer retains its original type grammar");
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "default-font.test", Resource::FONT);
+  const auto manual = parse("||default-font.test^");
+  expectContext(manual, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "default-font.test", Resource::FONT);
+  check(!Ruleset::parse("/font-file$font"),
+        "Manual parser rejects font options");
+
+  const auto invalid = importFilters(
+    "/bad$font,font\n/bad$font,~font\n/bad$webfont\n/bad$popup,~font\n"
+    "/bad$doc,~font\n!#if disabled\n/bad$font\n!#endif\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 3, 3, 3}),
+        "Font support does not widen duplicates, aliases, navigation mixtures "
+        "or conditionals");
+  expectContext(invalid, Decision::NO_MATCH, 0, "https://site.test/bad",
+                Party::UNKNOWN, "site.test", Resource::FONT);
+}
+
 void samplePopupCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -2965,6 +3147,8 @@ int main() {
   documentFilters();
   documentNavigationSummaries();
   documentDefaultsAndGrammar();
+  fontFilters();
+  fontUnionsAndLegacy();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();

@@ -204,10 +204,10 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
   }
 
   static_assert(DROMYUQ_SCRIPT == 1 && DROMYUQ_POPUP == 6 &&
-                DROMYUQ_MEDIA == 7 &&
-                DROMYUQ_DOCUMENT == dromyuq::SUPPORTED_RESOURCES.size());
+                DROMYUQ_MEDIA == 7 && DROMYUQ_DOCUMENT == 8 &&
+                DROMYUQ_FONT == dromyuq::SUPPORTED_RESOURCES.size());
 
-  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_DOCUMENT) {
+  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_FONT) {
     return DROMYUQ_OK;
   }
 

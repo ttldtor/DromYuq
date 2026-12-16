@@ -59,19 +59,21 @@ enum class Resource {
   XMLHTTPREQUEST,
   POPUP,
   MEDIA,
-  DOCUMENT
+  DOCUMENT,
+  FONT
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
 inline constexpr std::array ALL_HTTP_RESOURCES{
   Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA};
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
+  Resource::FONT};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
   Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::POPUP,
-  Resource::MEDIA,      Resource::DOCUMENT};
+  Resource::MEDIA,      Resource::DOCUMENT,       Resource::FONT};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -146,15 +148,15 @@ public:
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
    * Resource modifiers accept script, image, subdocument, stylesheet, popup,
-   * document, media and xmlhttprequest, including frame, css, xhr and doc
+   * document, media, font and xmlhttprequest, including frame, css, xhr and doc
    * aliases. Positive options select types and a tilde excludes a type. With
    * only exclusions, the base set is ordinary HTTP types. Unqualified imports
-   * cover script, image and media. Popup/document matching requires an explicit
-   * positive navigation option. Other positive types may be combined with
-   * navigation. Negated navigation and positive navigation mixed with negated
-   * HTTP type options are unsupported. Party options
-   * accept first-party/1p and third-party/3p, including their tilde negations.
-   * Each of the two token families may occur only once, including aliases and
+   * cover script, image, media and font. Popup/document matching requires an
+   * explicit positive navigation option. Other positive types may be combined
+   * with navigation. Negated navigation and positive navigation mixed with
+   * negated HTTP type options are unsupported. Party options accept
+   * first-party/1p and third-party/3p, including their tilde negations. Each of
+   * the two token families may occur only once, including aliases and
    * negations. Distinct tokens union their effective sides: both sides
    * normalize to unqualified; the same side stays restricted. One domain=
    * option may contain up to 64 ASCII DNS or IPv4 names separated by pipes. A
@@ -217,13 +219,16 @@ public:
                              std::string_view sourceHost) const noexcept;
 
 private:
-  static constexpr std::uint8_t LEGACY_DEFAULT_RESOURCES =
+  using ResourceMask = std::uint16_t;
+
+  static constexpr ResourceMask LEGACY_DEFAULT_RESOURCES =
     (1u << static_cast<unsigned>(Resource::SCRIPT)) |
     (1u << static_cast<unsigned>(Resource::IMAGE));
-  static constexpr std::uint8_t IMPORT_DEFAULT_RESOURCES =
-    LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA));
-  static constexpr std::uint8_t ALL_HTTP_RESOURCE_MASK = [] {
-    std::uint8_t mask = 0;
+  static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
+    LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
+    (1u << static_cast<unsigned>(Resource::FONT));
+  static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
+    ResourceMask mask = 0;
 
     for (const auto resource : ALL_HTTP_RESOURCES) {
       mask |= 1u << static_cast<unsigned>(resource);
@@ -232,20 +237,21 @@ private:
     return mask;
   }();
 
-  static constexpr std::uint8_t resourceBit(Resource resource) noexcept {
+  static constexpr ResourceMask resourceBit(Resource resource) noexcept {
     const auto index = static_cast<unsigned>(resource);
 
     return index < SUPPORTED_RESOURCES.size()
-             ? static_cast<std::uint8_t>(1u << index)
+             ? static_cast<ResourceMask>(1u << index)
              : 0;
   }
 
   static_assert(SUPPORTED_RESOURCES.size() <=
-                std::numeric_limits<std::uint8_t>::digits);
+                std::numeric_limits<ResourceMask>::digits);
   static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES, Resource::POPUP));
   static_assert(std::ranges::contains(ALL_HTTP_RESOURCES, Resource::MEDIA));
   static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES, Resource::DOCUMENT));
-  static constexpr std::uint8_t NAVIGATION_RESOURCE_MASK =
+  static_assert(std::ranges::contains(ALL_HTTP_RESOURCES, Resource::FONT));
+  static constexpr ResourceMask NAVIGATION_RESOURCE_MASK =
     (1u << static_cast<unsigned>(Resource::POPUP)) |
     (1u << static_cast<unsigned>(Resource::DOCUMENT));
 
@@ -257,7 +263,7 @@ private:
     bool exception;
     bool host;
     bool exactHost;
-    std::uint8_t resources;
+    ResourceMask resources;
     PartyRestriction party = PartyRestriction::ANY;
     bool network = false;
     bool startAnchor = false;
@@ -311,7 +317,7 @@ private:
   static_assert(sizeof(FragmentIndex::NavigationSummary) == 32);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 29 MiB plus 108 bytes per possible root, including both party indexes in
+  // 33 MiB plus 124 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -319,7 +325,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 514 roots give
   // 4 * (262144 + 514) + 32 * floor(262144 / 3) = 3,846,824 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 108);
+  static_assert(sizeof(FragmentNode) <= 124);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -745,7 +751,8 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"popup", Resource::POPUP},
     Option{"media", Resource::MEDIA},
     Option{"document", Resource::DOCUMENT},
-    Option{"doc", Resource::DOCUMENT}};
+    Option{"doc", Resource::DOCUMENT},
+    Option{"font", Resource::FONT}};
 
   const auto found = std::ranges::find(OPTIONS, option, &Option::name);
 
@@ -862,8 +869,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
-    std::uint8_t included = 0;
-    std::uint8_t excluded = 0;
+    ResourceMask included = 0;
+    ResourceMask excluded = 0;
 
     while (true) {
       const auto comma = options.find(',');
@@ -914,7 +921,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     }
 
     if (included != 0 || excluded != 0) {
-      resources = static_cast<std::uint8_t>(
+      resources = static_cast<ResourceMask>(
         (included != 0 ? included : ALL_HTTP_RESOURCE_MASK) & ~excluded);
       if (resources == 0) {
         return std::unexpected(line);

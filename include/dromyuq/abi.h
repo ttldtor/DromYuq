@@ -53,7 +53,8 @@ enum DromYuqResource {
   DROMYUQ_POPUP = 6, /**< Verified initial popup navigation, contextual only. */
   DROMYUQ_MEDIA = 7, /**< HTTP media request in contextual matching only. */
   DROMYUQ_DOCUMENT =
-    8 /**< Explicit top-level HTTP(S) document, contextual only. */
+    8,             /**< Explicit top-level HTTP(S) document, contextual only. */
+  DROMYUQ_FONT = 9 /**< HTTP remote font request, contextual only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -151,15 +152,15 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * budget. Other extended patterns keep their separate wildcard budgets.
  * Options accept first-party and third-party conditions, the 1p and 3p aliases,
  * and combinations of script, image, subdocument,
- * stylesheet, xmlhttprequest, media and explicit popup/document, including
- * frame, css, xhr and doc aliases. A tilde excludes an ordinary resource type.
- * With only exclusions, the base set is all ordinary HTTP types, excluding
- * popup and document. Navigation requires a positive popup or document/doc
- * option, which may be mixed with other positive types. The two navigation
- * types are distinct. Negated navigation and positive navigation mixed with
- * negated HTTP type options are unsupported.
- * Rules without a resource option apply to scripts, images and media. Prefixing
- * a pattern with two at-signs creates an exception. A tilde reverses a party
+ * stylesheet, xmlhttprequest, media, font and explicit popup/document,
+ * including frame, css, xhr and doc aliases. A tilde excludes an ordinary
+ * resource type. With only exclusions, the base set is all ordinary HTTP types,
+ * excluding popup and document. Navigation requires a positive popup or
+ * document/doc option, which may be mixed with other positive types. The two
+ * navigation types are distinct. Negated navigation and positive navigation
+ * mixed with negated HTTP type options are unsupported. Rules without a
+ * resource option apply to scripts, images, media and fonts. Prefixing a
+ * pattern with two at-signs creates an exception. A tilde reverses a party
  * condition. A condition for one party requires known context. Both parties
  * together are equivalent to an unqualified rule. One domain= option restricts
  * the initiating document hostname. Its nonempty pipe-separated entries are
@@ -195,14 +196,14 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Literal and automaton budgets are global across unscoped and scoped rules.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
- * The bounded literal index uses at most approximately 29 MiB on the supported
+ * The bounded literal index uses at most approximately 33 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
  * Lists with explicit navigation literals add lazy sparse output metadata.
  * Its payload bound is 4*(262144+514) + 32*floor(262144/3) = 3846824 bytes
  * (approximately 3.67 MiB) at the shared literal-byte cap, excluding allocator
  * overhead. Lists without navigation literals allocate no navigation payload.
- * HTTP trie nodes remain at most 108 bytes; navigation/type mixes share trie
+ * HTTP trie nodes remain at most 124 bytes; navigation/type mixes share trie
  * states instead of duplicating their
  * pattern. The separate network automata add less than approximately 224 KiB of
  * owned storage on x64. Matching uses bounded bitsets without regex
@@ -232,7 +233,7 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR, popup, media and document types, pass
+ * contextual-only frame, CSS, XHR, popup, media, document and font types, pass
  * through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
