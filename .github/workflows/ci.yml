@@ -90,10 +90,16 @@ jobs:
           $browser = (Get-Item -LiteralPath (Join-Path $browserRoot 'palemoon/palemoon.exe')).FullName
           $packages = @(Get-ChildItem 'dist/DromYuq-*-windows-x64.xpi')
           if ($packages.Count -ne 1) { throw 'Expected one Windows Release XPI.' }
+          $previous = Join-Path $env:RUNNER_TEMP 'DromYuq-0.1.0-windows-x64.xpi'
+          curl.exe --fail --location --retry 3 'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0-test.1/DromYuq-0.1.0-windows-x64.xpi' --output $previous
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $previous).Hash -ne 'defd727ba5e213867c29f29445e530b1f941a2bc327e15ff28be4646b2c13c4a') {
+            throw 'Upgrade baseline SHA-256 mismatch.'
+          }
           $profiles = Join-Path $env:RUNNER_TEMP 'palemoon-profiles'
           $evidence = Join-Path $env:RUNNER_TEMP 'palemoon-evidence'
           try {
-            python -u tests/palemoon.py --browser $browser --xpi $packages[0].FullName --profiles $profiles --evidence $evidence --samples 1 --skip-ui
+            python -u tests/palemoon.py --browser $browser --xpi $packages[0].FullName --profiles $profiles --evidence $evidence --samples 1 --skip-ui --upgrade-from $previous
             if ($LASTEXITCODE) { throw "Pale Moon smoke test failed with exit code $LASTEXITCODE." }
           } finally {
             $remaining = @(Get-Process -Name palemoon -ErrorAction SilentlyContinue | Where-Object Path -EQ $browser)
@@ -158,6 +164,11 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
+          previous="$RUNNER_TEMP/DromYuq-0.1.0-linux-x64.xpi"
+          curl --fail --location --retry 3 \
+            'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0-test.1/DromYuq-0.1.0-linux-x64.xpi' \
+            --output "$previous"
+          echo "6bd7e9afc783ae5b249e90b513497cdc5ea8164d15d54b0fd7b511458e5d2657  $previous" | sha256sum --check
           # This current upstream list is an integration input, never a package asset.
           curl --fail --location --retry 3 --max-filesize 8388608 \
             'https://easylist.to/easylist/easylist.txt' --output "$RUNNER_TEMP/easylist.txt"
@@ -175,8 +186,8 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --filter-list "$RUNNER_TEMP/easylist.txt" --timeout 90
-          ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
+              --filter-list "$RUNNER_TEMP/easylist.txt" --upgrade-from "$3" --timeout 90
+          ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi "$previous"
       - name: Compare network patterns with uBlock Origin 1.77.4
         run: |
           archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
