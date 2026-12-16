@@ -2114,6 +2114,129 @@ def check_real_list(args, profile_root, probe, report):
               f"{row['skipped_reasons']}", flush=True)
 
 
+def check_dynamic_url_rules(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "dynamic-url-rules")
+    hosts = ("sub.page.one.test", "page.one.test", "allow.dromyuq.test",
+             "block.dromyuq.test", "free.dromyuq.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(hosts) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    static = "/url/noop-static$script\n"
+    (profile / "dromyuq-rules.txt").write_text(static, encoding="utf-8")
+    port = stand.server_port
+    allow = f"http://allow.dromyuq.test:{port}/url/"
+    block = f"http://block.dromyuq.test:{port}/url/"
+    host_rules = ("page.one.test allow.dromyuq.test * allow\n"
+                  "page.one.test block.dromyuq.test * block\n")
+    url_rules = (f"page.one.test {allow}block script block\n"
+                 f"page.one.test {block}allow script allow\n"
+                 f"page.one.test {block}noop script noop\n"
+                 f"page.one.test {allow}long script block\n"
+                 f"page.one.test {allow}long/allow script allow\n"
+                 f"page.one.test {block}type * block\n"
+                 f"page.one.test {block}type script allow\n"
+                 f"page.one.test {block}source script block\n"
+                 f"sub.page.one.test {block}source script allow\n")
+    rules = profile / "dromyuq-dynamic-rules.txt"
+    rules.write_text(host_rules, encoding="utf-8")
+    row = {"scenario": "dynamic-url-rules", "scenarios": [], "status": [], "errors": [],
+           "oracle": {"hostname": host_rules, "url": url_rules, "static": static}}
+    report["dynamic_url_rules"] = row
+    specs = [
+        ("url-block", allow + "block", False, False, True, True),
+        ("url-allow", block + "allow", False, True, False, False),
+        ("noop-static", block + "noop-static", False, True, True, True),
+        ("noop-control", block + "noop-control", False, True, False, False),
+        ("long-base", allow + "long/blocked", False, False, True, True),
+        ("long-allow", allow + "long/allow/asset", False, False, False, False),
+        ("type-script", block + "type", False, True, False, False),
+        ("type-image", block + "type", True, True, True, True),
+        ("source-specific", block + "source", False, True, False, True),
+        ("host-fallback", block + "unmatched", False, True, True, True),
+        ("free-control", f"http://free.dromyuq.test:{port}/url/control", False, False, False, False),
+    ]
+
+    def new_case(host):
+        run = stand.new_run("dynamic-url-rules")
+        requests = [{"name": name, "url": f"{url}?run={run}&pattern={name}", "image": image,
+                     "baselineBlocked": baseline, "childBlocked": child, "parentBlocked": parent}
+                    for name, url, image, baseline, child, parent in specs]
+        stand.runs[run]["pattern_cases"] = requests
+        return run, f"http://{host}:{port}/pattern-test?run={run}", requests
+
+    def check(browser, run, origin, requests, imported, child, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No dynamic URL rules page result")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        for item in requests:
+            blocked = item["childBlocked" if child else "parentBlocked"] if imported else item["baselineBlocked"]
+            parsed = urlsplit(item["url"])
+            observed = [event for event in gets if event["path"] == parsed.path and
+                        event["query"] == parsed.query and event["host"] == parsed.netloc]
+            marker = case["result"].get(item["name"], {})
+            if (len(observed) != int(not blocked) or marker.get("loaded") is not (not blocked) or
+                    marker.get("executed") is not (not blocked)):
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError("Unexpected dynamic URL rules HTTP response")
+        row["scenarios"].append({"scenario": "after-reload" if imported else "baseline",
+                                 "source": "child" if child else "parent", "origin": origin,
+                                 "pid": browser.process.pid, "requests": requests, "http": events,
+                                 "page": case["result"], "native_log": diagnostic_lines(profile)[offset:],
+                                 "errors": []})
+
+    current, origin, requests = new_case(hosts[0])
+    browser = Browser(args.browser, profile, origin)
+    row["pid"] = browser.process.pid
+    try:
+        result = read_status_probe(browser, args.timeout)
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        initial = result["snapshots"][0]
+        row["status"].append(initial)
+        if initial["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Unexpected initial dynamic URL status: {initial!r}")
+        check(browser, current, origin, requests, False, True, 0)
+        for imported, child in ((False, False), (True, True), (True, False)):
+            if imported and len(row["status"]) == 1:
+                rules.write_text(host_rules + url_rules, encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                status = read_status_probe(browser, args.timeout, "reload-1.json")
+                row["status"].append(status)
+                if status["dynamicRules"] != "Loaded" or status["dynamicDetail"]:
+                    raise RuntimeError(f"Unexpected dynamic URL reload status: {status!r}")
+            offset = len(diagnostic_lines(profile))
+            following, origin, requests = new_case(hosts[0] if child else hosts[1])
+            with stand.lock:
+                stand.runs[current]["next"] = origin
+            check(browser, following, origin, requests, imported, child, offset)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "reload-stop").touch()
+            done = read_status_probe(browser, 2, "reload-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_dynamic_rules(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "dynamic-rules")
     hosts = ("sub.page.one.test", "page.two.test", "block.dromyuq.test", "allow.dromyuq.test",
@@ -2566,6 +2689,7 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
+        check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
@@ -2607,6 +2731,8 @@ def main():
         checks.append(report["network_patterns"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
+    if "dynamic_url_rules" in report:
+        checks.append(report["dynamic_url_rules"])
     if "upgrade" in report:
         checks.append(report["upgrade"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0

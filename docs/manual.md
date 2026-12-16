@@ -302,6 +302,21 @@ rules. The browser must associate the request with an HTTP(S) top-level page.
 This mode applies to scripts, images, frames, stylesheets and XHR/Fetch.
 [uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
 
+An absolute HTTP(S) URL in the destination field is a case-sensitive prefix
+of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
+`stylesheet`, or `xmlhttprequest` as its type. Put a slash after the hostname
+when you intend to match one host and all its paths. The most-specific
+source takes priority, followed by the exact type over `*` and then the
+longest matching prefix. URL decisions take priority over hostname decisions.
+A URL `noop` passes directly to static filtering.
+
+~~~text
+news.example https://ads.example/banner/ image block
+news.example https://ads.example/banner/control.png image allow
+~~~
+
+[uBlock Origin dynamic URL filtering](https://github.com/gorhill/uBlock/wiki/Dynamic-URL-filtering)
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an

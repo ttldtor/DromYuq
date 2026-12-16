@@ -11,6 +11,7 @@ Cu.importGlobalProperties(["TextDecoder"]);
 const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
 const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
+const URL_TYPES = new Set(["*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest"]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 
 class DynamicRuleError extends Error {}
@@ -67,7 +68,8 @@ function hostname(text) {
 }
 
 function compile(text) {
-  const index = new Map();
+  const hosts = new Map();
+  const urls = new Map();
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
     const line = lines[indexInFile].replace(/^[ \t]+|[ \t]+$/g, "");
@@ -77,14 +79,38 @@ function compile(text) {
     const fields = line.split(/[ \t]+/);
     const [sourceText, targetText, type, action] = fields;
     const source = hostname(sourceText || "");
-    const target = hostname(targetText || "");
-    if (fields.length !== 4 || !source || !target || !TYPES.has(type) ||
-        !ACTIONS.has(action) || (target !== "*" && type !== "*")) {
-      throw new DynamicRuleError("Invalid dynamic rule at line " + (indexInFile + 1) + ".");
+    if (fields.length === 4 && source && ACTIONS.has(action)) {
+      if (URL_TYPES.has(type) && isURLPrefix(targetText)) {
+        const key = source + " " + type;
+        if (!urls.has(key)) {
+          urls.set(key, new Map());
+        }
+        urls.get(key).set(targetText, action);
+        continue;
+      }
+      const target = hostname(targetText);
+      if (target && TYPES.has(type) && (target === "*" || type === "*")) {
+        hosts.set(source + " " + target + " " + type, action);
+        continue;
+      }
     }
-    index.set(source + " " + target + " " + type, action);
+    throw new DynamicRuleError("Invalid dynamic rule at line " + (indexInFile + 1) + ".");
   }
-  return index;
+  for (const [key, prefixes] of urls) {
+    urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
+  }
+  return hosts.size || urls.size ? { hosts, urls } : null;
+}
+
+function isURLPrefix(text) {
+  if (!/^https?:\/\/[\x21-\x7e]+$/.test(text) || text.includes("#")) {
+    return false;
+  }
+  try {
+    return Boolean(Services.io.newURI(text, null, null).asciiHost);
+  } catch (error) {
+    return false;
+  }
 }
 
 function load() {
@@ -93,7 +119,7 @@ function load() {
     return { index: null, status: "No rules file" };
   }
   const index = compile(readText(file));
-  return { index: index.size ? index : null, status: index.size ? "Loaded" : "Empty file" };
+  return { index, status: index ? "Loaded" : "Empty file" };
 }
 
 function hostsFromMostSpecific(host) {
@@ -106,13 +132,27 @@ function hostsFromMostSpecific(host) {
   return hosts;
 }
 
-function match(index, sourceHost, targetHost, type, thirdParty) {
-  const source = hostname(sourceHost);
-  const target = hostname(targetHost);
-  if (!source || !target || source === "*" || target === "*") {
+function matchURL(index, sources, reqURL, type) {
+  if (!reqURL) {
     return null;
   }
-  const sources = [...hostsFromMostSpecific(source), "*"];
+  for (const source of sources) {
+    for (const ruleType of [type, "*"]) {
+      const prefixes = index.get(source + " " + ruleType);
+      if (!prefixes) {
+        continue;
+      }
+      for (const [prefix, action] of prefixes) {
+        if (reqURL.startsWith(prefix)) {
+          return action;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function matchHostname(index, sources, target, type, thirdParty) {
   function fromSources(destination, ruleType) {
     for (const candidate of sources) {
       const action = index.get(candidate + " " + destination + " " + ruleType);
@@ -133,7 +173,7 @@ function match(index, sourceHost, targetHost, type, thirdParty) {
   const ruleTypes = [];
   if (type === "script" && thirdParty !== null) {
     ruleTypes.push(thirdParty ? "3p-script" : "1p-script");
-  } else if (type === "frame" && thirdParty) {
+  } else if (type === "sub_frame" && thirdParty) {
     ruleTypes.push("3p-frame");
   }
   if (thirdParty) {
@@ -149,6 +189,17 @@ function match(index, sourceHost, targetHost, type, thirdParty) {
     }
   }
   return fromSources("*", "*");
+}
+
+function match(index, sourceHost, targetHost, type, thirdParty, reqURL) {
+  const source = hostname(sourceHost);
+  const target = hostname(targetHost);
+  if (!source || !target || source === "*" || target === "*") {
+    return null;
+  }
+  const sources = [...hostsFromMostSpecific(source), "*"];
+  return matchURL(index.urls, sources, reqURL, type) ||
+    matchHostname(index.hosts, sources, target, type, thirdParty);
 }
 
 var DynamicRules = Object.freeze({ DynamicRuleError, load, match, rulesFile });
