@@ -149,6 +149,13 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Rules without a resource
  * option apply to scripts and images only. Prefixing a pattern with two
  * at-signs creates an exception.
+ * One domain= option restricts the initiating document hostname. Its nonempty
+ * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
+ * optional tilde exclusions. Names match DNS label suffixes; any matching
+ * exclusion vetoes the scope. Entries are case-insensitive. Empty entries,
+ * schemes, ports, Unicode, regex and entity domains, and repeated domain=
+ * options are unsupported. Scoped rules require dromyuqMatchWithSite and a
+ * valid source host; existing matching functions apply only unscoped rules.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
  * @param size Input bytes excluding a terminator, at most 8388608.
  * @param dispositions Writable byte array with capacity for each physical
@@ -169,6 +176,10 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
+ * At most 64 entries per domain= option and 256 normalized source-domain sets
+ * are accepted; further supported rows receive DROMYUQ_IMPORT_LIMIT. Reordered
+ * or repeated entries in an accepted option share the same normalized scope.
+ * Literal and automaton budgets are global across unscoped and scoped rules.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
  * The bounded literal index uses at most approximately 25 MiB on the supported
@@ -178,6 +189,11 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * storage on x64. Matching uses bounded bitsets without regex backtracking,
  * per-request allocation or mutable caches. Its worst-case scan is linear in
  * URL length times the bounded number of automaton words and patterns.
+ * The source-domain index adds approximately 6 MiB at its maximum declared
+ * scope and name lengths, with approximately 5 MiB of temporary scope metadata
+ * during import. Each selected scope reuses the bounded host/literal/automaton
+ * indexes. At most 256 scoped URL scans are possible; positive scopes usually
+ * select only the sets indexed for the actual source hostname.
  */
 DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
                                          uint8_t *dispositions,
@@ -245,6 +261,45 @@ DROMYUQ_API int32_t dromyuqMatchWithContext(
   const char *host, uint32_t hostSize, const char *path, uint32_t pathSize,
   uint32_t resource, const char *url, uint32_t urlSize, uint32_t party,
   int32_t *decision, uint32_t *line) DROMYUQ_NOEXCEPT;
+
+/**
+ * Evaluate a request with an authoritative initiating document hostname.
+ * Parameters through party have the dromyuqMatchWithContext meaning and
+ * lifetime. The same ownership, concurrency and no-alias contracts apply.
+ * @param rules Live borrowed ruleset handle.
+ * @param scheme Canonical lowercase HTTP or HTTPS scheme; borrowed.
+ * @param schemeSize Scheme length in bytes, 1 to 5.
+ * @param host Canonical ASCII request host without port; borrowed.
+ * @param hostSize Request host length in bytes, 1 to 254.
+ * @param path UTF-8 request path and query, excluding fragments; borrowed.
+ * @param pathSize Path length in bytes, 1 to 16384.
+ * @param resource A DromYuqResource value; other values pass through.
+ * @param url Borrowed escaped full HTTP(S) URL, consistent with components.
+ * Null is allowed with urlSize 0.
+ * @param urlSize URL byte length; empty or overlong URLs disable URL patterns.
+ * Lengths above 17000 are not read, while host rules remain applicable.
+ * @param party A DromYuqParty value; unknown excludes third-party rules.
+ * @param sourceHost Borrowed authoritative ASCII source hostname, without
+ * scheme, path or port. Null is allowed only with sourceHostSize 0.
+ * @param sourceHostSize Source hostname length in bytes. Empty, malformed or
+ * lengths above 254 mean unknown source: only domain-scoped rules are
+ * suppressed. Lengths above 254 are not read. A trailing DNS root dot is
+ * normalized. This value never changes the explicitly supplied party.
+ * @param decision Required writable effective decision; cleared on error.
+ * @param line Required writable earliest effective physical line; cleared on
+ * error. Exceptions have priority over blocking rules across all scopes.
+ * @return DROMYUQ_OK on success or DROMYUQ_INVALID for invalid required
+ * pointers, URI sizes, party values or a null sourceHost with nonzero size.
+ * All nonnull output fields are cleared even when another argument is invalid.
+ * No buffers are retained and no storage is allocated during matching.
+ * Existing matching entry points do not apply domain-scoped rules.
+ */
+DROMYUQ_API int32_t dromyuqMatchWithSite(
+  const DromYuqRules *rules, const char *scheme, uint32_t schemeSize,
+  const char *host, uint32_t hostSize, const char *path, uint32_t pathSize,
+  uint32_t resource, const char *url, uint32_t urlSize, uint32_t party,
+  const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,
+  uint32_t *line) DROMYUQ_NOEXCEPT;
 
 /**
  * Release one owned handle after its final use, before unloading the library.
