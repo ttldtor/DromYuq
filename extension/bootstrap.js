@@ -299,13 +299,7 @@ function cosmeticsDisabled(document) {
   if (!index || !index.cosmeticSwitches.size) {
     return false;
   }
-  try {
-    const uri = document.defaultView.top.document.nodePrincipal.URI;
-    return dynamicTools.disablesCosmetics(index, pageHost(uri));
-  } catch (error) {
-    // An inaccessible top document has no known site policy.
-    return false;
-  }
+  return dynamicTools.disablesCosmetics(index, topPageHost(document.defaultView));
 }
 
 function replaceCosmetics(rules) {
@@ -474,6 +468,15 @@ function pageHost(uri) {
   return uri && (uri.scheme === "http" || uri.scheme === "https") ? uri.asciiHost : "";
 }
 
+function topPageHost(window) {
+  try {
+    return pageHost(window.top.document.nodePrincipal.URI);
+  } catch (error) {
+    // An inaccessible top document has no known site policy.
+    return "";
+  }
+}
+
 function topDocumentHost(channel) {
   for (const top of topWindows(channel)) {
     try {
@@ -566,8 +569,10 @@ const observer = {
   observe(subject) {
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
-    const dynamic = state && state.dynamic && (state.dynamic.hosts.size || state.dynamic.urls.size);
-    if (!state || (!state.handle && !imported && !dynamic)) {
+    const policy = state && state.dynamic;
+    const dynamic = policy && (policy.hosts.size || policy.urls.size);
+    const popupSwitch = policy && policy.popupSwitches.size;
+    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch)) {
       return;
     }
     try {
@@ -584,10 +589,19 @@ const observer = {
       }
       const type = info.externalContentPolicyType;
       const contextual = imported || dynamic;
-      const popup = imported && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
+      const popup = (imported || popupSwitch) && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
         ? initialPopup(channel, info) : null;
       let resource;
       if (popup) {
+        if (popupSwitch && dynamicTools.blocksPopups(policy, topPageHost(popup.opener))) {
+          if (blockRequest(state, channel)) {
+            closeBlockedPopup(popup);
+          }
+          return;
+        }
+        if (!imported) {
+          return;
+        }
         resource = RESOURCE_POPUP;
       } else if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
         resource = RESOURCE_SCRIPT;
@@ -611,7 +625,7 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
-      const requestURL = !popup && dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
+      const requestURL = !popup && dynamic && policy.urls.size ? filterURL(uri) : undefined;
       if (dynamic && !popup) {
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
