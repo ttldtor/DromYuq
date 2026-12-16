@@ -288,6 +288,9 @@ contains no file paths or rule contents.
   synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
+  The skip totals distinguish unsupported syntax, conditional directives,
+  invalid encodings, and network or cosmetic limits. Rule excerpts stay in
+  the disposable profile.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. Both CI jobs pin the
   SHA-256 of their [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)

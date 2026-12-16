@@ -1893,15 +1893,33 @@ def check_real_list(args, profile_root, probe, report):
                 results[name]["classifications"][number] = "supported"
         positions = {number: entry["classifications"] for entry in results.values()
                      for number in entry["positions"]}
-        if positions:
-            with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
-                for entry in skipped:
-                    match = re.match(r"Line (\d+): ([^|]+) \|", entry)
-                    if match and int(match.group(1)) in positions:
-                        reason = match.group(2).strip()
-                        if reason != "Conditional block or preprocessing directive":
-                            raise RuntimeError("A known filter was skipped unexpectedly")
-                        positions[int(match.group(1))][int(match.group(1))] = "conditional"
+        reasons = {
+            "Unsupported rule syntax or options": "syntax",
+            "Conditional block or preprocessing directive": "conditional",
+            "Invalid UTF-8, NUL or line ending": "encoding",
+            "URL pattern or index size limit exceeded": "network_limit",
+            "Cosmetic selector or index size limit exceeded": "cosmetic_limit",
+        }
+        counts = dict.fromkeys(reasons.values(), 0)
+        previous_line = 0
+        with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
+            for entry in skipped:
+                match = re.match(r"Line (\d+): ([^|]+) \|", entry)
+                if not match:
+                    continue
+                number = int(match.group(1))
+                category = reasons.get(match.group(2).strip())
+                if number <= previous_line or category is None:
+                    raise RuntimeError("External skipped-rule report has an invalid entry")
+                previous_line = number
+                counts[category] += 1
+                if number in positions:
+                    if category != "conditional":
+                        raise RuntimeError("A known filter was skipped unexpectedly")
+                    positions[number][number] = category
+        if sum(counts.values()) != row["skipped"]:
+            raise RuntimeError("External skipped-rule report disagrees with the status dialog")
+        row["skipped_reasons"] = counts
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError) as error:
         row["errors"].append(str(error))
@@ -1921,7 +1939,8 @@ def check_real_list(args, profile_root, probe, report):
     if row["errors"]:
         print("External filter list: " + "; ".join(row["errors"]), flush=True)
     else:
-        print(f"External filter list: {row['compatible']} compatible, {row['skipped']} skipped", flush=True)
+        print(f"External filter list: {row['compatible']} compatible, {row['skipped']} skipped "
+              f"{row['skipped_reasons']}", flush=True)
 
 
 def check_reload(args, stand, profile_root, probe, report):
