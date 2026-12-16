@@ -162,6 +162,11 @@ or empty rules file leaves it active with no filtering rules. The dialog reports
 a successful load, a file or rule error, or a startup problem. An invalid rule
 reports its line number.
 
+**Blocked requests this session** counts HTTP and HTTPS script and image
+requests canceled by DromYuq. The counter updates while the dialog is open.
+Closing the dialog, reloading rules or importing a list preserves the count.
+Restarting Pale Moon or disabling and re-enabling DromYuq resets it to zero.
+
 The dialog displays the most recent load attempt. Choose **Reload rules** to
 read the saved file while the browser is running. An invalid or unreadable
 file leaves the previous ruleset in use. A valid empty file or a missing file

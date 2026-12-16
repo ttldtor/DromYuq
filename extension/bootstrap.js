@@ -42,11 +42,15 @@ const statusProvider = {
         saveImportReport(subject.QueryInterface(Ci.nsIFile));
         break;
       case STATUS_REQUEST:
-        subject.QueryInterface(Ci.nsISupportsString).data = JSON.stringify(status);
+        subject.QueryInterface(Ci.nsISupportsString).data = serializeStatus();
         break;
     }
   }
 };
+
+function serializeStatus() {
+  return JSON.stringify({ ...status, blockedRequests: engine ? engine.blockedRequests : 0 });
+}
 
 function publishStatus(rules, detail = "") {
   const report = engine && engine.importReport;
@@ -60,7 +64,7 @@ function publishStatus(rules, detail = "") {
     importDetail: engine ? engine.importDetail : "",
     importPreview: report ? report.preview : ""
   };
-  Services.obs.notifyObservers(null, STATUS_CHANGED, JSON.stringify(status));
+  Services.obs.notifyObservers(null, STATUS_CHANGED, serializeStatus());
 }
 
 function writeTestLog(message) {
@@ -170,7 +174,7 @@ function openNative(data) {
                                         ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importHosts,
              handle: null, imported: null, importedCount: 0, importReport: null,
-             importDetail: "", dll: diagnostics ? dll.path : "" };
+             importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
     throw error;
@@ -387,8 +391,9 @@ const observer = {
           line.value = manualLine;
         }
       }
-      if (result === 0 && decision.value === BLOCK) {
+      if (result === 0 && decision.value === BLOCK && channel.status === Cr.NS_OK) {
         channel.cancel(Cr.NS_ERROR_ABORT);
+        ++state.blockedRequests;
       }
 
       if (diagnostics && host === "127.0.0.1") {
