@@ -11,14 +11,15 @@ and the one-based line of the effective rule. The observer calls
 nsIHttpChannel.cancel only for a block. Unsupported types, schemes, URI
 components and bridge failures leave the request alone.
 
-The DLL is loaded by absolute path from native/dromyuq.dll inside the
-browser's installed, unpacked add-on directory. Startup checks the ABI before
+The native library is loaded by absolute path from the browser's installed,
+unpacked add-on directory. The XPI contains native/dromyuq.dll on Windows or
+native/libdromyuq.so on Linux. Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
-the DLL. Native code uses no callbacks, timers, workers or browser APIs.
+the library. Native code uses no callbacks, timers, workers or browser APIs.
 
 The C header include/dromyuq/abi.h documents ownership, errors and byte lengths.
-The extension owns its handle and calls the same DLL to destroy it before
+The extension owns its handle and calls the same library to destroy it before
 unloading. The internal C++ module dromyuq.rules owns parsed values independently
 of the source buffer. The parser constructs a candidate before publishing any
 handle. A failed parse leaves separately held handles valid. There is no live
@@ -56,6 +57,8 @@ filter syntax. No external lists, update service or telemetry are included.
 
 ## Build and verification
 
+### Windows
+
 Use an x64 Visual Studio developer shell with the Windows SDK, Clang for Windows
 including clang-scan-deps, CMake 4.4 or later, and Ninja. Doxygen provides the docs
 target. The project requires C++26 and C++ module scanning. For a CLion profile,
@@ -74,16 +77,34 @@ ctest --test-dir $build -C Release --output-on-failure --no-tests=error
 cmake --build $build --config Release --target package_xpi docs
 ~~~
 
-The XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
+### Linux
+
+Use a native x64 toolchain with CMake 4.4 or newer, Clang and clang-scan-deps,
+Ninja and a C++ standard library with std::expected. On Ubuntu 24.04 the CI
+build uses clang-20, clang-tools-20 and g++-14. The released Linux library
+uses GNU libc and libstdc++ from the host.
+
+~~~sh
+cmake -S . -B ../dromyuq-build -G 'Ninja Multi-Config' \
+  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
+cmake --build ../dromyuq-build --config Debug
+ctest --test-dir ../dromyuq-build -C Debug --output-on-failure --no-tests=error
+cmake --build ../dromyuq-build --config Release
+ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=error
+cmake --build ../dromyuq-build --config Release --target package_xpi
+~~~
+
+On either platform the XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
 documentation starts at docs/html/index.html in the same directory.
 
 ## Developer tools
 
-- **Pale Moon loopback test** runs with Python 3.10+ and Windows PowerShell.
+- **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
+  EWMH-compatible window manager on Linux.
   It creates separate browser profiles, stages the XPI for the browser to unpack,
   verifies HTTP requests and page execution, and closes its own browser
   processes. Use --help for inputs, options, output and exit codes.
-- **CTest** checks the rules module and links a C consumer to the actual DLL.
+- **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
   sample. The timing sample covers preparation and repeated native matches.
 
@@ -96,6 +117,11 @@ $browser = Join-Path (Split-Path $src) 'palemoon\palemoon.exe'
 $xpi = Join-Path $build 'DromYuq-0.1.0-Release.xpi'
 python .\tests\palemoon.py --browser $browser --xpi $xpi --profiles (Join-Path $build 'profiles') --evidence (Join-Path $build 'evidence')
 ~~~
+
+For Linux, pass the unpacked palemoon executable to --browser, and use the Linux
+XPI. The Linux CI smoke test uses Xvfb with Openbox and skips the live UI
+checkpoints. Run the same command without --skip-ui in your desktop session to
+exercise those transitions.
 
 At the live checkpoints in the indicated browser process, open Add-ons Manager
 in another tab and disable, then re-enable DromYuq when prompted. Keep the

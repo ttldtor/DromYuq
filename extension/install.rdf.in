@@ -4,11 +4,11 @@
   <Description about="urn:mozilla:install-manifest">
     <em:id>dromyuq@ttldtor</em:id>
     <em:name>DromYuq</em:name>
-    <em:version>0.1.0</em:version>
+    <em:version>@PROJECT_VERSION@</em:version>
     <em:type>2</em:type>
     <em:bootstrap>true</em:bootstrap>
     <em:unpack>true</em:unpack>
-    <em:targetPlatform>WINNT_x86_64-msvc</em:targetPlatform>
+    <em:targetPlatform>@DROMYUQ_TARGET_PLATFORM@</em:targetPlatform>
     <em:targetApplication>
       <Description>
         <em:id>{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}</em:id>

@@ -25,6 +25,8 @@ import zlib
 
 
 ADDON = "dromyuq@ttldtor"
+WINDOWS = platform.system() == "Windows"
+NATIVE_ENTRY = "native/dromyuq.dll" if WINDOWS else "native/libdromyuq.so"
 BLOCK_RULE = "/promo/$script\n"
 BOTH_RULES = BLOCK_RULE + "@@/promo/ok.js$script\n"
 RESOURCES = {
@@ -204,25 +206,13 @@ class Browser:
 
     def close(self):
         process = self.process
-        self.graceful = True
         if process.poll() is not None:
             self.graceful = process.returncode == 0
             return
 
-        # Close only this Popen process's main window. The HTML result can
-        # arrive before Windows exposes the browser's main window handle.
-        command = (
-            f"$browser = Get-Process -Id {process.pid} -ErrorAction SilentlyContinue; "
-            "for ($i = 0; $browser -and !$browser.HasExited -and $i -lt 25; $i++) { "
-            "$browser.Refresh(); if ($browser.CloseMainWindow()) { Write-Output $browser.MainWindowTitle; exit 0 }; "
-            "Start-Sleep -Milliseconds 200 }"
-        )
         try:
-            close = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
-                                    "-Command", command],
-                                   capture_output=True, text=True, timeout=8, check=False)
-            self.close_message = (close.stdout + close.stderr).strip()
-        except (OSError, subprocess.TimeoutExpired) as error:
+            self.close_message = self.request_close()
+        except (OSError, subprocess.SubprocessError) as error:
             self.close_message = str(error)
         finally:
             try:
@@ -231,6 +221,34 @@ class Browser:
                 self.graceful = False
                 process.kill()
                 process.wait()
+
+    def request_close(self):
+        if WINDOWS:
+            # The HTML may arrive before Windows exposes the main window.
+            command = (
+                f"$browser = Get-Process -Id {self.process.pid} -ErrorAction SilentlyContinue; "
+                "for ($i = 0; $browser -and !$browser.HasExited -and $i -lt 25; $i++) { "
+                "$browser.Refresh(); if ($browser.CloseMainWindow()) { exit 0 }; "
+                "Start-Sleep -Milliseconds 200 }"
+            )
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                            "-Command", command], check=True, timeout=8)
+            return "Windows close request sent"
+
+        # Send an EWMH close request only to a window owned by this process.
+        for _ in range(25):
+            if self.process.poll() is not None:
+                return ""
+            scan = subprocess.run(["wmctrl", "-lp"], capture_output=True,
+                                  text=True, check=True, timeout=2)
+            for entry in scan.stdout.splitlines():
+                window, _, pid, *_ = entry.split(maxsplit=4)
+                if pid == str(self.process.pid):
+                    subprocess.run(["wmctrl", "-ic", window], check=True, timeout=2)
+                    return window
+            time.sleep(0.2)
+        return "Window not found"
+
 
 def create_profile(base, name):
     profile = base / name
@@ -335,21 +353,26 @@ def sha(path):
 
 def browser_info(path):
     with path.open("rb") as binary:
-        binary.seek(0x3C)
-        offset, = struct.unpack("<I", binary.read(4))
-        binary.seek(offset)
-        signature, machine = struct.unpack("<4sH", binary.read(6))
-    if signature != b"PE\0\0" or machine != 0x8664:
-        raise RuntimeError("The browser executable must be Windows x64.")
+        if WINDOWS:
+            binary.seek(0x3C)
+            offset, = struct.unpack("<I", binary.read(4))
+            binary.seek(offset)
+            signature, machine = struct.unpack("<4sH", binary.read(6))
+            valid = signature == b"PE\0\0" and machine == 0x8664
+        else:
+            header = binary.read(20)
+            valid = header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
+    if not valid:
+        raise RuntimeError("The browser must be a native x64 executable for this platform.")
     ini = (path.parent / "application.ini").read_text(encoding="utf-8")
     fields = dict(re.findall(r"^(Version|BuildID|ID)=(.+)$", ini, re.MULTILINE))
     return {**fields, "machine": "AMD64", "sha256": sha(path), "executable": str(path)}
 
 
-def without_dll(source, destination):
+def without_library(source, destination):
     with zipfile.ZipFile(source) as package, zipfile.ZipFile(destination, "x") as broken:
         for entry in package.infolist():
-            if entry.filename != "native/dromyuq.dll":
+            if entry.filename != NATIVE_ENTRY:
                 broken.writestr(entry, package.read(entry))
 
 
@@ -403,9 +426,9 @@ def exercise(args, stand, profile_root, report):
     closed(browser, row)
     installed = active / "extensions" / ADDON
     with zipfile.ZipFile(xpi) as package:
-        dll = installed / "native/dromyuq.dll"
-        if not dll.is_file() or dll.read_bytes() != package.read("native/dromyuq.dll"):
-            raise RuntimeError("The DLL was not unpacked from the tested package.")
+        library = installed / NATIVE_ENTRY
+        if not library.is_file() or library.read_bytes() != package.read(NATIVE_ENTRY):
+            raise RuntimeError("The native library was not unpacked from the tested package.")
 
     rules.write_text(BOTH_RULES, encoding="utf-8")
     browser, _, row = launch("with-exception", active, both, "startup abi=1")
@@ -429,12 +452,12 @@ def exercise(args, stand, profile_root, report):
     browser, _, row = launch("invalid-rules", invalid, None, "inactive Invalid rule at line 2.")
     closed(browser, row)
 
-    broken_xpi = args.evidence / "negative-missing-dll.xpi"
-    without_dll(xpi, broken_xpi)
+    broken_xpi = args.evidence / "negative-missing-library.xpi"
+    without_library(xpi, broken_xpi)
     negative = create_profile(profile_root, "negative")
     stage(negative, broken_xpi)
     (negative / rules.name).write_text(BOTH_RULES, encoding="utf-8")
-    browser, _, row = launch("missing-dll", negative, None, "inactive Installed native library")
+    browser, _, row = launch("missing-native-library", negative, None, "inactive Installed native library")
     closed(browser, row)
 
     browser, current, row = launch("restart-with-exception", active, both, "startup abi=1")
@@ -444,12 +467,12 @@ def exercise(args, stand, profile_root, report):
                   flush=True)
             offset = wait_diagnostic(browser, len(diagnostic_lines(active)),
                                      "shutdown", args.ui_timeout)
-            moved = dll.with_suffix(".test")
-            dll.rename(moved)
+            moved = library.with_suffix(".test")
+            library.rename(moved)
             try:
-                report["disabled_dll_can_be_renamed"] = True
+                report["disabled_library_can_be_renamed"] = True
             finally:
-                moved.rename(dll)
+                moved.rename(library)
             next_run = stand.new_run("disabled-in-same-process")
             stand.advance(current, next_run)
             check_run(stand, next_run, browser, offset, None, report, args.timeout)
@@ -471,7 +494,7 @@ def main():
         epilog=("Creates new evidence and browser profile directories, uses only a local HTTP "
                 "test server, and closes its own browser instances. Exit 0 means every "
                 "selected check passed; exit 1 is a test/runtime failure; exit 2 is invalid input."))
-    parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon palemoon.exe")
+    parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon x64 executable for Windows or Linux")
     parser.add_argument("--xpi", type=Path, required=True, help="Release DromYuq XPI")
     parser.add_argument("--profiles", type=Path, required=True, help="base for a new run directory")
     parser.add_argument("--evidence", type=Path, required=True, help="new directory for JSON and logs")
@@ -481,6 +504,10 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--skip-ui", action="store_true", help="omit both live toggle checks")
     args = parser.parse_args()
+    if platform.system() not in ("Windows", "Linux"):
+        parser.error("this harness supports Windows and Linux")
+    if not WINDOWS and not shutil.which("wmctrl"):
+        parser.error("Linux requires wmctrl and an EWMH-compatible window manager")
     if min(args.timeout, args.ui_timeout, args.samples) <= 0:
         parser.error("timeouts and samples must be positive")
     args.browser, args.xpi = args.browser.resolve(), args.xpi.resolve()

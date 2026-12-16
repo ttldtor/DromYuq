@@ -1,12 +1,12 @@
 # DromYuq
 
-DromYuq filters script and image requests in Pale Moon on Windows x64. A privileged
+DromYuq filters script and image requests in Pale Moon on Windows x64 and Linux x64. A privileged
 bootstrap extension passes the request context to a native C++ ruleset and
 cancels the HTTP channel when that ruleset returns a block.
 
 ## Install and configure
 
-Download the Windows x64 XPI and its SHA-256 checksum from
+Download the XPI for your operating system and its SHA-256 checksum from
 [GitHub Releases](https://github.com/ttldtor/DromYuq/releases). The extension
 starts with an empty ruleset. Add your own rules to enable blocking.
 
@@ -37,8 +37,9 @@ alone. It ships without a blocking list and makes no requests of its own.
 
 ## Build and test
 
-GitHub Actions builds and tests Debug and Release on Windows x64 and generates
-the XPI and API documentation. The test release workflow publishes the packages
+GitHub Actions builds and tests Debug and Release on Windows and Ubuntu 24.04
+x64, builds both packages, generates API documentation and runs the Linux
+XPI in Pale Moon. The test release workflow publishes the packages
 and checksums for a validated test tag. See the [build commands](docs/manual.md#build-and-verification) and
 [loopback test](docs/manual.md#developer-tools) for local reproduction.
 
