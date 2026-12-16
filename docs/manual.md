@@ -163,6 +163,7 @@ resource type. See the [Adblock Plus filter reference](https://adblockplus.org/f
 
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
+The browser must confirm the target has never loaded a non-blank page.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
 can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.

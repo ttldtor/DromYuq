@@ -164,6 +164,18 @@ setTimeout(function () {
   var blank = window.open("about:blank", "dryq27-blank");
   if (blank) blank.location.href = target("blank");
   var except = window.open(target("exception"), "dryq27-exception");
+  var reused = window.open("/popup27-reuse?run=" + run, "dryq27-reused");
+  function navigateReused(event) {
+    if (event.origin !== location.origin || event.source !== reused || event.data !== run) return;
+    window.removeEventListener("message", navigateReused);
+    reused.location.href = "about:blank";
+    var wait = setInterval(function () {
+      if (reused.location.href !== "about:blank" || reused.document.readyState !== "complete") return;
+      clearInterval(wait);
+      reused.location.href = target("reused");
+    }, 30);
+  }
+  window.addEventListener("message", navigateReused);
   var link = document.createElement("a");
   link.href = target("noopener"); link.target = "_blank"; link.rel = "noopener";
   document.body.appendChild(link); link.click(); link.remove();
@@ -171,9 +183,15 @@ setTimeout(function () {
     var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
     request.onload = function () { location.href = target("same-tab"); };
     request.send(JSON.stringify({directClosed: !direct || direct.closed,
-      blankClosed: !blank || blank.closed, exceptionClosed: !except || except.closed}));
+      blankClosed: !blank || blank.closed, exceptionClosed: !except || except.closed,
+      reusedClosed: !reused || reused.closed}));
   }, 3000);
 }, 500);
+</script>"""
+
+POPUP_FILTER_REUSE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+window.opener.postMessage(new URLSearchParams(location.search).get("run"), location.origin);
 </script>"""
 
 POPUP_FILTER_TARGET = """<!doctype html><meta charset="UTF-8">
@@ -610,6 +628,8 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-test":
             body, mime = POPUP_FILTER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup27-reuse":
+            body, mime = POPUP_FILTER_REUSE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-target":
             body, mime = POPUP_FILTER_TARGET.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-test":
@@ -2413,8 +2433,8 @@ def check_popup_filter(args, stand, profile_root, probe, report):
             with stand.lock:
                 stand.runs[current]["next"] = f"http://127.0.0.1:{port}/popup27-test?run={run}"
             deadline = time.monotonic() + args.timeout
-            names = ("exception", "noopener", "same-tab") if imported else (
-                "direct", "blank", "exception", "noopener", "same-tab")
+            names = ("exception", "reused", "noopener", "same-tab") if imported else (
+                "direct", "blank", "exception", "reused", "noopener", "same-tab")
             expected = Counter(names)
             while time.monotonic() < deadline and browser.process.poll() is None:
                 with stand.lock:
@@ -2435,7 +2455,8 @@ def check_popup_filter(args, stand, profile_root, probe, report):
                 raise RuntimeError(f"Unexpected popup HTTP or execution: {dict(gets)!r}, {markers!r}")
             if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
                 raise RuntimeError("A popup fixture HTTP response failed")
-            if any(case["result"].get(name) is not True for name in ("directClosed", "blankClosed", "exceptionClosed")):
+            closed = ("directClosed", "blankClosed", "exceptionClosed", "reusedClosed")
+            if any(case["result"].get(name) is not True for name in closed):
                 raise RuntimeError(f"A fixture popup did not close: {case['result']!r}")
             row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                      "http": events, "page": case["result"], "target_markers": markers,

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <expected>
 #include <iostream>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -316,27 +317,48 @@ Ruleset importFilters(std::string_view text,
   return std::move(*imported);
 }
 
-void expectContext(const Ruleset &rules, Decision decision, uint32_t line,
-                   std::string_view url, dromyuq::Party party,
-                   std::string_view host = "site.test",
-                   Resource resource = Resource::SCRIPT) {
+void checkContextMatch(dromyuq::Match match, Decision decision, uint32_t line,
+                       std::string_view url, dromyuq::Party party,
+                       std::string_view host, Resource resource,
+                       std::string_view sourceHost,
+                       const std::source_location &location) {
+  if (match.decision == decision && match.line == line) {
+    return;
+  }
+
+  std::cerr << location.function_name() << ':' << location.line() << " url=\""
+            << url << "\" host=\"" << host << "\" source=\"" << sourceHost
+            << "\" resource=" << static_cast<int>(resource)
+            << " party=" << static_cast<int>(party)
+            << " expected={decision=" << static_cast<int>(decision)
+            << ",line=" << line
+            << "} got={decision=" << static_cast<int>(match.decision)
+            << ",line=" << match.line << "}\n";
+  check(false, "Unexpected contextual match decision or line");
+}
+
+void expectContext(
+  const Ruleset &rules, Decision decision, uint32_t line, std::string_view url,
+  dromyuq::Party party, std::string_view host = "site.test",
+  Resource resource = Resource::SCRIPT,
+  const std::source_location &location = std::source_location::current()) {
   const auto match = rules.matchRequestWithContext(
     {"https", host, "/asset.js", resource}, url, party);
 
-  check(match.decision == decision && match.line == line,
-        "Unexpected contextual match decision or line");
+  checkContextMatch(match, decision, line, url, party, host, resource, {},
+                    location);
 }
 
-void expectSite(const Ruleset &rules, Decision decision, uint32_t line,
-                std::string_view url, dromyuq::Party party,
-                std::string_view sourceHost,
-                std::string_view host = "site.test",
-                Resource resource = Resource::SCRIPT) {
+void expectSite(
+  const Ruleset &rules, Decision decision, uint32_t line, std::string_view url,
+  dromyuq::Party party, std::string_view sourceHost,
+  std::string_view host = "site.test", Resource resource = Resource::SCRIPT,
+  const std::source_location &location = std::source_location::current()) {
   const auto match = rules.matchRequestWithSite(
     {"https", host, "/asset.js", resource}, url, party, sourceHost);
 
-  check(match.decision == decision && match.line == line,
-        "Unexpected source-scoped match decision or line");
+  checkContextMatch(match, decision, line, url, party, host, resource,
+                    sourceHost, location);
 }
 
 void contextualFilters() {
@@ -2153,7 +2175,7 @@ void popupFilters() {
   expect(rules, Decision::NO_MATCH, 0, "popup.test");
 
   const auto mixed = importFilters(
-    "||union.test^$popup,script\n/union$popup,css,image\n"
+    "||union.test^$popup,script\n/union-literal$popup,css,image\n"
     "||union-fixed.test/path^$xhr,popup\n*/union-net*|$popup,frame\n",
     dispositions);
 
@@ -2171,8 +2193,8 @@ void popupFilters() {
     expectContext(mixed, host ? Decision::BLOCK : Decision::NO_MATCH,
                   host ? 1 : 0, {}, Party::UNKNOWN, "union.test", resource);
     expectContext(mixed, literal ? Decision::BLOCK : Decision::NO_MATCH,
-                  literal ? 2 : 0, "https://site.test/UNION", Party::UNKNOWN,
-                  "site.test", resource);
+                  literal ? 2 : 0, "https://site.test/UNION-LITERAL",
+                  Party::UNKNOWN, "site.test", resource);
     expectContext(mixed, fixed ? Decision::BLOCK : Decision::NO_MATCH,
                   fixed ? 3 : 0, "https://union-fixed.test/path?x",
                   Party::UNKNOWN, "union-fixed.test", resource);
@@ -2180,6 +2202,21 @@ void popupFilters() {
                   network ? 4 : 0, "https://site.test/union-net",
                   Party::UNKNOWN, "site.test", resource);
   }
+}
+
+void popupLiteralHostnameOverlap() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/union$popup,css,image\n||union-fixed.test/path^$popup\n", dispositions);
+
+  // URL literals include the hostname: the second scheme slash begins this
+  // match. Preserve that behavior while keeping other fixtures independent.
+  expectContext(rules, Decision::BLOCK, 1, "https://union-fixed.test/path",
+                Party::UNKNOWN, "union-fixed.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 1, "https://union-fixed.test/path",
+                Party::UNKNOWN, "union-fixed.test", Resource::POPUP);
 }
 
 void popupExclusionsAndSummaries() {
@@ -2502,6 +2539,7 @@ int main() {
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
+  popupLiteralHostnameOverlap();
   popupExclusionsAndSummaries();
   popupGrammarAndBudget();
   sampleCost();

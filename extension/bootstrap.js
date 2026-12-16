@@ -479,10 +479,16 @@ function initialPopup(channel, info) {
       if (!opener || opener === top || top.closed || opener.closed || top.location.href !== "about:blank") {
         continue;
       }
+      const docShell = top.QueryInterface(Ci.nsIInterfaceRequestor)
+        .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocShell);
+      if (docShell.hasLoadedNonBlankURI !== false) {
+        continue;
+      }
+      const document = top.document;
       const principal = opener.document.nodePrincipal;
       const sourceHost = pageHost(principal.URI);
       if (sourceHost && trigger.equals(principal)) {
-        return { top, opener, sourceHost };
+        return { top, opener, document, sourceHost };
       }
     } catch (error) {
       // A detached window cannot establish the opening context.
@@ -495,7 +501,8 @@ function closeBlockedPopup(popup) {
   Services.tm.mainThread.dispatch({
     run() {
       try {
-        if (!popup.top.closed && popup.top.opener === popup.opener && popup.top.location.href === "about:blank") {
+        if (!popup.top.closed && popup.top.opener === popup.opener &&
+            popup.top.document === popup.document && popup.top.location.href === "about:blank") {
           popup.top.close();
         }
       } catch (error) {
