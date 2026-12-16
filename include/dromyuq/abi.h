@@ -57,14 +57,14 @@ enum DromYuqParty {
   DROMYUQ_PARTY_THIRD = 2    /**< The request belongs to another site. */
 };
 
-/** Values written for physical lines by dromyuqImportHosts. */
+/** Values written for physical lines by the filter import functions. */
 enum DromYuqImportDisposition {
   DROMYUQ_IMPORT_IGNORED = 0,     /**< Blank, comment, or known list header. */
-  DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported host rule was compiled. */
+  DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported network rule was compiled. */
   DROMYUQ_IMPORT_UNSUPPORTED = 2, /**< Unsupported pattern or option. */
   DROMYUQ_IMPORT_DIRECTIVE = 3,   /**< Directive or conditional section. */
   DROMYUQ_IMPORT_INVALID = 4,     /**< Invalid UTF-8, NUL, or bare CR. */
-  DROMYUQ_IMPORT_LIMIT = 5        /**< Literal pattern exceeds index limits. */
+  DROMYUQ_IMPORT_LIMIT = 5 /**< Pattern exceeds index/automaton limits. */
 };
 
 /**
@@ -119,15 +119,27 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
                                        uint32_t *lines) DROMYUQ_NOEXCEPT;
 
 /**
- * Import host filters and conservative case-insensitive ASCII URL literals.
- * Host anchors accept the existing host grammar. Literal patterns begin with
+ * Import host filters and conservative case-insensitive ASCII URL patterns.
+ * Existing host filters and literal patterns retain their optimized indexes.
+ * Literal patterns begin with
  * a slash, question mark, ampersand, http:// or https://. Path fragments
  * containing a slash may also begin with an ASCII letter, digit, hyphen,
  * underscore or period. Patterns have at least three characters including a
  * letter or digit. Letters, digits and URL
  * punctuation . _ - ~ : / ? & = % + , ; and at-sign are accepted.
- * Slash-delimited regex forms, metacharacters, bare words and extended filters
- * are skipped. Options accept third-party and at most one script, image,
+ * A leading or trailing single pipe anchors a URL pattern to that end of the
+ * complete URL. A leading double pipe requires a complete literal hostname
+ * at the authority's hostname or a DNS label suffix, followed by slash, caret,
+ * or an explicit colon/port. Hostname wildcards and bare double-pipe hostname
+ * patterns without a following boundary are skipped. Userinfo, path and query
+ * text cannot act as the hostname. A literal slash after the hostname does not
+ * skip an explicit port. A caret consumes one character other than an ASCII
+ * letter, digit, underscore, period, hyphen or percent, or matches URL end.
+ * An asterisk matches any run of bytes, including an empty run. After removing
+ * anchors and leading asterisks, ordinary URL patterns require the same safe
+ * initial forms as literals. Slash-delimited regex forms, other metacharacters,
+ * bare words and extended filters are skipped.
+ * Options accept third-party and at most one script, image,
  * subdocument or ~stylesheet resource restriction, in either order. The
  * ~stylesheet option matches all three supported types and does not add
  * stylesheet or main-document filtering. Rules without a resource
@@ -149,11 +161,19 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * limits, or DROMYUQ_INTERNAL on allocation failure. Ignore dispositions on
  * error. No buffers may alias. Literal patterns over 4096 bytes, or exceeding
  * the 262144 combined literal-byte index budget, receive DROMYUQ_IMPORT_LIMIT.
+ * The separate anchor/wildcard automata accept at most 128 patterns, with at
+ * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
+ * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
+ * physical source positions. These budgets do not consume the literal budget.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
  * The bounded literal index uses at most approximately 17 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
+ * The separate network automata add less than approximately 224 KiB of owned
+ * storage on x64. Matching uses bounded bitsets without regex backtracking,
+ * per-request allocation or mutable caches. Its worst-case scan is linear in
+ * URL length times the bounded number of automaton words and patterns.
  */
 DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
                                          uint8_t *dispositions,
@@ -203,8 +223,8 @@ DROMYUQ_API int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
  * @param url Full canonical escaped ASCII HTTP(S) URL consistent with the URI
  * components. Null is allowed with urlSize 0. No fragment is permitted.
  * @param urlSize URL length in bytes, excluding a terminator. An empty,
- * invalid or overlong URL disables literal matching while host rules remain
- * applicable. Lengths above 17000 are not read.
+ * invalid or overlong URL disables literal and network-pattern matching while
+ * host rules remain applicable. Lengths above 17000 are not read.
  * @param party A DromYuqParty value. Unknown context excludes only rules that
  * require third-party requests.
  * @param decision Required writable output. Effective nonnegative decision,

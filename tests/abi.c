@@ -30,6 +30,91 @@ static int32_t matchContext(const DromYuqRules *rules, uint32_t resource,
     url ? (uint32_t)strlen(url) : 0, party, decision, line);
 }
 
+static int networkContract(void) {
+  const char source[] = "! network source\n"
+                        "|http://127.0.0.1/banner.js|$script\n"
+                        "||127.0.0.1:8080/frame^$subdocument,third-party\n"
+                        "@@*/frame*allowed|$third-party,subdocument\n"
+                        "*/promo/*pixel.gif|$image\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[5] = {99, 99, 99, 99, 99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 5,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 5 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+  CHECK(dispositions[1] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[3] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[4] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/BANNER.JS",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/banner.js?x",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1:8080/frame?x", DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1:8080/frame?x", DROMYUQ_PARTY_FIRST,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1:8080/frame?x", DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, "http://127.0.0.1:8080/frameX",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1:8080/frame%20", DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1:8080/frame?allowed", DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 4);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, "http://127.0.0.1/promo/pixel.gif",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, "http://127.0.0.1/promo/pixel.gif?x",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(match(rules, DROMYUQ_SCRIPT, "/banner.js", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions, 5, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 5 && dispositions[1] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[3] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[4] == DROMYUQ_IMPORT_UNSUPPORTED);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  char oversized[258];
+
+  memset(oversized, 'a', sizeof(oversized));
+  oversized[0] = '/';
+  oversized[sizeof(oversized) - 1] = '^';
+  CHECK(dromyuqImportFilters(oversized, sizeof(oversized), dispositions, 1,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 1 && dispositions[0] == DROMYUQ_IMPORT_LIMIT);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
 static int contextualContract(void) {
   char source[] = "&rb=&uuid=$third-party\n"
                   "||127.0.0.1^$image,third-party\n"
@@ -331,6 +416,7 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(subdocumentContract() == EXIT_SUCCESS);
   CHECK(stylesheetExclusionContract() == EXIT_SUCCESS);

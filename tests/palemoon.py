@@ -121,6 +121,30 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+PATTERN_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
+var cases = CASES;
+function send(name, loaded, image) {
+  results[name] = {loaded: loaded, executed: image ? loaded : marks[name] === run};
+  if (Object.keys(results).length !== cases.length) return;
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.onload = function () { setInterval(function () {
+    var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+    next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+    next.send();
+  }, 300); };
+  request.send(JSON.stringify(results));
+}
+cases.forEach(function (item) {
+  var node = document.createElement(item.image ? "img" : "script");
+  node.onload = function () { send(item.name, true, item.image); };
+  node.onerror = function () { send(item.name, false, item.image); };
+  node.src = item.url; document.head.appendChild(node);
+});
+</script>"""
+
 # Keep the frame window open until the report is acknowledged. A bounded
 # delay gives allowed child documents time to deliver their postMessage even
 # when a cancelled frame has no dependable load/error event.
@@ -357,6 +381,9 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         url = urlsplit(self.path)
         run = parse_qs(url.query).get("run", [""])[0]
+        if not run:
+            match = re.match(r"^/pattern/([0-9a-f]{32})/", url.path)
+            run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
     def send(self, code, body=b"", mime="text/plain"):
@@ -398,6 +425,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/pattern-test":
+            body = PATTERN_PAGE.replace("CASES", json.dumps(case["pattern_cases"])).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/pattern/") or parse_qs(urlsplit(self.path).query).get("pattern"):
+            item = next((item for item in case["pattern_cases"]
+                         if urlsplit(item["url"]).netloc == self.headers.get("Host", "")
+                         and urlsplit(item["url"]).path == path
+                         and urlsplit(item["url"]).query == urlsplit(self.path).query), None)
+            if item is None:
+                self.send(404)
+                return
+            name = item["name"]
+            body = pixel() if item["image"] else f"marks[{json.dumps(name)}] = {json.dumps(run)};".encode("ascii")
+            mime = "image/png" if item["image"] else "application/javascript"
         elif path == "/party-test":
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
@@ -1233,6 +1274,111 @@ def check_party_filter(args, stand, profile_root, probe, report):
         print("Third-party filter: " + "; ".join(row["errors"]), flush=True)
 
 
+def check_network_patterns(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "network-patterns")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"script.dromyuq.test,sub.script.dromyuq.test,otherscript.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    row = {"scenario": "network-patterns", "scenarios": [], "errors": []}
+    report["network_patterns"] = row
+    before = stand.new_run("patterns-before")
+    after = stand.new_run("patterns-after")
+    port = stand.server_port
+
+    def cases(run):
+        base = f"http://script.dromyuq.test:{port}"
+        query = lambda name: f"?run={run}&pattern={name}"
+        paths = [
+            ("exact", base + "/exact.js" + query("exact"), False, True),
+            ("exact-query", base + "/exact.js" + query("exact") + "&extra=1", False, False),
+            ("domain", base + "/banner" + query("domain"), False, True),
+            ("subdomain", f"http://sub.script.dromyuq.test:{port}/banner" + query("subdomain"), False, True),
+            ("separator-slash", base + "/banner/child" + query("separator-slash"), False, True),
+            ("separator-equals", base + "/banner=value" + query("separator-equals"), False, True),
+            ("near-host", f"http://otherscript.dromyuq.test:{port}/banner" + query("near-host"), False, False),
+            ("near-path", base + "/bannerX" + query("near-path"), False, False),
+            ("percent", base + "/banner%20" + query("percent"), False, False),
+            ("query-only", base + "/control" + query("query-only") + "&text=script.dromyuq.test/banner", False, False),
+            ("wild-empty", base + f"/pattern/{run}/wild-empty/promo/pixel.gif", False, True),
+            ("wild-text", base + f"/pattern/{run}/wild-text/promo/ad-pixel.gif", False, True),
+            ("wild-suffix", base + f"/pattern/{run}/wild-suffix/promo/pixel.gifx", False, False),
+            ("wild-query", base + f"/pattern/{run}/wild-query/promo/pixel.gif?extra=1", False, False),
+            ("except-script", base + "/except" + query("except-script"), False, False),
+            ("except-image", base + "/except" + query("except-image"), True, True),
+        ]
+        return [{"name": name, "url": url, "image": image, "blocked": blocked}
+                for name, url, image, blocked in paths]
+
+    for run in (before, after):
+        stand.runs[run]["pattern_cases"] = cases(run)
+    exact = cases(after)[0]["url"]
+    rules = (f"|{exact}|\n||script.dromyuq.test:{port}/banner^$script\n"
+             f"*/promo/*pixel.gif|\n||script.dromyuq.test:{port}/except^\n"
+             f"@@||script.dromyuq.test:{port}/except^$script\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+
+    def page(run):
+        return f"http://127.0.0.1:{port}/pattern-test?run={run}"
+
+    row["oracle"] = {"rules": rules, "origin": page(after), "requests": cases(after)}
+
+    def check(browser, run, imported):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No network-pattern page result")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        for item in case["pattern_cases"]:
+            expected = not (imported and item["blocked"])
+            parsed = urlsplit(item["url"])
+            matching = [event for event in gets if event["path"] == parsed.path and
+                        event["query"] == parsed.query and event["host"] == parsed.netloc]
+            marker = case["result"].get(item["name"], {})
+            if len(matching) != int(expected) or marker.get("loaded") is not expected or marker.get("executed") is not expected:
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution: {marker!r}, GETs={len(matching)}")
+        if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError("A network-pattern response failed")
+        row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
+                                 "pid": browser.process.pid, "page": case["result"],
+                                 "http": events, "errors": []})
+
+    browser = Browser(args.browser, profile, page(before))
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        check(browser, before, False)
+        (profile / "import-1.go").touch()
+        row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
+        if row["status"]["imported"] != "5 active rules" or row["status"]["skipped"] != "0":
+            raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
+        with stand.lock:
+            stand.runs[before]["next"] = page(after)
+        check(browser, after, True)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
@@ -1695,6 +1841,7 @@ def main():
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
+        check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
     except Exception as error:
@@ -1715,6 +1862,8 @@ def main():
         checks.append(report["stylesheet_exclusion_filter"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
+    if "network_patterns" in report:
+        checks.append(report["network_patterns"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

@@ -18,7 +18,7 @@ version and SHA-256 for each import check.
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Domain-anchored and literal URL rules, `@@` exceptions, `$third-party`, and the resource options `script`, `image`, `subdocument`, and `~stylesheet`. The add-on filters HTTP(S) scripts, images, and embedded documents. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, `$third-party`, and the resource options `script`, `image`, `subdocument`, and `~stylesheet`. The add-on filters HTTP(S) scripts, images, and embedded documents. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Hostname and URL rules, site-level controls, and their precedence are planned. |
@@ -29,8 +29,10 @@ pattern limits, and reporting of skipped lines.
 ## Install and configure
 
 Download the XPI for your operating system and its SHA-256 checksum from
-[GitHub Releases](https://github.com/ttldtor/DromYuq/releases). The extension
-starts with an empty ruleset. Add your own rules to enable blocking.
+[GitHub Releases](https://github.com/ttldtor/DromYuq/releases). Current
+development packages are also available from successful
+[CI runs on main](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml?query=branch%3Amain).
+The extension starts with an empty ruleset. Add your own rules to enable blocking.
 
 1. Open a Pale Moon 35.1.x x64 profile. In Add-ons Manager, choose **Install
    Add-on From File** and select the Release XPI. For a test use an isolated

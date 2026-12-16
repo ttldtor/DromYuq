@@ -133,11 +133,24 @@ types DromYuq filters, scripts, images and embedded documents. CSS and
 top-level navigation continue to load. The tilde excludes the indicated
 resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
+### URL anchors and wildcards
+
+A single vertical bar pins the start or end of the escaped URL.
+`||example.test/promo^` starts at a hostname label boundary and then
+matches the path. Use the actual port in the URL pattern when the port must
+match literally. A caret matches a separator or the end of the URL.
+Letters, digits, dot, underscore, hyphen and percent are part of tokens.
+An asterisk matches zero or more URL characters.
+
+The matcher accepts up to 128 rules with extended URL patterns per list,
+with 256 pattern bytes per rule and 4,096 matching states overall. The
+report identifies rules outside these limits.
+
 Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unsupported options, wildcards, regexes, procedural cosmetics, scriptlets, includes
+Unsupported options, regexes, procedural cosmetics, scriptlets, includes
 and rules inside conditional blocks are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
 count and a preview. **Save skipped rules** writes all skipped line numbers
@@ -249,6 +262,9 @@ contains no file paths or rule contents.
   embedded document requests in first-party and third-party page contexts.
   A stylesheet-exclusion case verifies that CSS loads and affects the page
   while other matching subresources are blocked.
+  Linux CI compares the network pattern fixture with uBO Core built from the
+  uBlock Origin 1.77.4 source tag. The comparison uses the same
+  synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   Use --help for inputs, options, output and exit codes.
