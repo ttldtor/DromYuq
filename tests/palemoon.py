@@ -125,7 +125,7 @@ POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run");
 function target(name) { return "/popup-target?run=" + run + "&kind=" + name; }
-setTimeout(function () {
+function runPopupCases() {
   var direct = window.open(target("direct"), "fixture-direct");
   var blank = window.open("about:blank", "fixture-blank");
   if (blank) blank.location.href = target("blank");
@@ -137,7 +137,17 @@ setTimeout(function () {
     request.onload = function () { location.href = target("same-tab"); };
     request.send(JSON.stringify({directHandle: !!direct, blankHandle: !!blank}));
   }, 2500);
-}, 500);
+}
+function waitForObserver() {
+  var request = new XMLHttpRequest();
+  request.open("GET", "/next?run=" + run);
+  request.onload = function () {
+    if (request.status === 200 && request.responseText === "popup-ready") runPopupCases();
+    else setTimeout(waitForObserver, 100);
+  };
+  request.send();
+}
+waitForObserver();
 </script>"""
 
 POPUP_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
@@ -2107,14 +2117,15 @@ def check_popup_attribution(args, stand, profile_root, probe, report):
     origin = f"http://127.0.0.1:{stand.server_port}/popup-fixture?run={run}"
     row = {"scenario": "popup-attribution", "origin": origin, "errors": []}
     report["popup_attribution"] = row
-    browser = Browser(args.browser, profile, "about:blank")
+    browser = Browser(args.browser, profile, origin)
     row["pid"] = browser.process.pid
     try:
         ready = read_status_probe(browser, args.timeout, "popup-ready.json")
         if ready.get("ready") is not True:
             raise RuntimeError(f"Popup observer did not start: {ready!r}")
-        (profile / "popup-start").write_text(origin, encoding="ascii")
         case = stand.runs[run]
+        with stand.lock:
+            case["next"] = "popup-ready"
         deadline = time.monotonic() + args.timeout
         expected = {"direct", "blank", "noopener", "same-tab"}
         kinds = []

@@ -284,18 +284,7 @@ function observePopupFixture(parent) {
   };
   Services.obs.addObserver(observer, "http-on-modify-request", false);
   writeResult({ready: true}, "popup-ready.json");
-  let started = false;
   function poll() {
-    if (!started && profileFile("popup-start").exists()) {
-      started = true;
-      const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
-      input.init(profileFile("popup-start"), 1, 0, 0);
-      const text = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
-      text.init(input);
-      const url = text.read(text.available());
-      text.close();
-      originalBrowser.loadURI(url);
-    }
     if (!profileFile("popup-stop").exists()) {
       parent.setTimeout(poll, 50);
       return;
