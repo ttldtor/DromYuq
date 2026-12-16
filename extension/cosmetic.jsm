@@ -1,0 +1,406 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+"use strict";
+
+var EXPORTED_SYMBOLS = ["CosmeticFilters"];
+
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+
+const MAX_RULES = 32768;
+const MAX_SELECTOR_BYTES = 4096;
+const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
+const MAX_DOMAINS = 64;
+const MAX_SHEET_URI_BYTES = 96 * 1024;
+const MAX_CACHE_ENTRIES = 32;
+const MAX_CACHE_BYTES = 8 * 1024 * 1024;
+const SHEET_PREFIX = "data:text/css;charset=utf-8,";
+const HIDE_DECLARATION = "{display:none!important;}\n";
+const DOCUMENT_TOPIC = "document-element-inserted";
+
+let active = null;
+let observing = false;
+let documents = new WeakMap();
+const live = new Set();
+const cache = new Map();
+let cacheBytes = 0;
+
+function parseDomains(text) {
+  if (!text) {
+    return { positive: [], negative: [] };
+  }
+  const entries = text.split(",");
+  if (entries.length > MAX_DOMAINS) {
+    return { limit: true };
+  }
+  const positive = [];
+  const negative = [];
+  for (const entry of entries) {
+    const excluded = entry.charAt(0) === "~";
+    const domain = (excluded ? entry.slice(1) : entry).toLowerCase();
+    if (!domain || domain.length > 253 || domain.split(".").some(label =>
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+      return null;
+    }
+    (excluded ? negative : positive).push(domain);
+  }
+  return { positive, negative };
+}
+
+function selectorBytes(selector) {
+  // The importer only supplies UTF-8 already validated by the native parser.
+  return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
+}
+
+function parseCosmetic(text, fragment) {
+  const exceptionAt = text.indexOf("#@#");
+  const hideAt = text.indexOf("##");
+  const exception = exceptionAt >= 0 && (hideAt < 0 || exceptionAt < hideAt);
+  const separator = exception ? exceptionAt : hideAt;
+  if (separator < 0) {
+    return null;
+  }
+  const domains = parseDomains(text.slice(0, separator));
+  if (!domains) {
+    return null;
+  }
+  const selector = text.slice(separator + (exception ? 3 : 2)).trim();
+  // Keep the generated sheet a selector followed by our declaration. Native
+  // qSA rejects procedural filters and pseudo selectors unsupported by UXP.
+  if (!selector || /[\x00-\x1F\x7F{};@]/.test(selector) ||
+      selector.includes("/*") || selector.endsWith("\\")) {
+    return null;
+  }
+  const bytes = selectorBytes(selector);
+  if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
+    return { limit: true };
+  }
+  try {
+    fragment.querySelector(selector);
+  } catch (error) {
+    return null;
+  }
+  return { domains, selector, bytes, exception };
+}
+
+function compile(lines) {
+  // The import is restored before Pale Moon has a hidden or visible window.
+  const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
+  const fragment = parser.parseFromString("<!doctype html>", "text/html").createDocumentFragment();
+  const selectors = [];
+  const selectorIds = new Map();
+  const rules = [];
+  const generic = [];
+  const domains = new Map();
+  const excludedDomains = new Set();
+  const acceptedLines = [];
+  const limitedLines = [];
+  let totalBytes = 0;
+  let hasHidingRules = false;
+  for (const source of lines) {
+    const parsed = parseCosmetic(source.text, fragment);
+    if (!parsed) {
+      continue;
+    }
+    if (parsed.limit || rules.length >= MAX_RULES ||
+        totalBytes + parsed.bytes > MAX_TOTAL_SELECTOR_BYTES) {
+      limitedLines.push(source.line);
+      continue;
+    }
+    totalBytes += parsed.bytes;
+    let selector = selectorIds.get(parsed.selector);
+    if (selector === undefined) {
+      selector = selectors.length;
+      selectorIds.set(parsed.selector, selector);
+      selectors.push(parsed.selector);
+    }
+    const id = rules.length;
+    rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative });
+    hasHidingRules = hasHidingRules || !parsed.exception;
+    acceptedLines.push(source.line);
+    if (!parsed.domains.positive.length) {
+      generic.push(id);
+    }
+    for (const domain of parsed.domains.positive) {
+      if (!domains.has(domain)) {
+        domains.set(domain, []);
+      }
+      domains.get(domain).push(id);
+    }
+    for (const domain of parsed.domains.negative) {
+      excludedDomains.add(domain);
+    }
+  }
+  const cosmetics = rules.length ?
+    { selectors, rules, generic, domains, excludedDomains, hasHidingRules } : null;
+  return { cosmetics, acceptedLines, limitedLines };
+}
+
+function suffixes(host) {
+  const result = [];
+  for (let offset = 0; offset < host.length;) {
+    result.push(host.slice(offset));
+    const dot = host.indexOf(".", offset);
+    if (dot < 0) {
+      break;
+    }
+    offset = dot + 1;
+  }
+  return result;
+}
+
+function sheetChunks(selectors) {
+  const sheets = [];
+  let chunk = SHEET_PREFIX;
+  for (const selector of selectors) {
+    const rule = encodeURIComponent(selector + HIDE_DECLARATION);
+    if (chunk.length + rule.length > MAX_SHEET_URI_BYTES) {
+      sheets.push(chunk);
+      chunk = SHEET_PREFIX;
+    }
+    chunk += rule;
+  }
+  if (chunk.length > SHEET_PREFIX.length) {
+    sheets.push(chunk);
+  }
+  return sheets;
+}
+
+function sheetsForHost(host) {
+  const labels = suffixes(host);
+  // Include negative domains in the key: they can change generic rules too.
+  const key = labels.filter(domain => active.domains.has(domain) ||
+    active.excludedDomains.has(domain)).join(",");
+  if (cache.has(key)) {
+    const entry = cache.get(key);
+    cache.delete(key);
+    cache.set(key, entry);
+    return entry.sheets;
+  }
+  const applicable = new Set(active.generic);
+  for (const domain of labels) {
+    for (const id of active.domains.get(domain) || []) {
+      applicable.add(id);
+    }
+  }
+  const hidden = new Set();
+  const exceptions = new Set();
+  for (const id of applicable) {
+    const rule = active.rules[id];
+    if (!rule.excluded.some(domain => labels.includes(domain))) {
+      (rule.exception ? exceptions : hidden).add(rule.selector);
+    }
+  }
+  for (const selector of exceptions) {
+    hidden.delete(selector);
+  }
+  const sheets = sheetChunks(Array.from(hidden, id => active.selectors[id]));
+  const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0);
+  if (bytes <= MAX_CACHE_BYTES) {
+    while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||
+                         cacheBytes + bytes > MAX_CACHE_BYTES)) {
+      const oldest = cache.keys().next().value;
+      cacheBytes -= cache.get(oldest).bytes;
+      cache.delete(oldest);
+    }
+    cache.set(key, { sheets, bytes });
+    cacheBytes += bytes;
+  }
+  return sheets;
+}
+
+function eligibleHost(document) {
+  try {
+    const uri = document.documentURIObject || Services.io.newURI(document.documentURI, null, null);
+    if (!uri.schemeIs("http") && !uri.schemeIs("https")) {
+      return null;
+    }
+    return uri.asciiHost.toLowerCase().replace(/\.$/, "");
+  } catch (error) {
+    return null;
+  }
+}
+
+function windowUtils(document) {
+  return document.defaultView.QueryInterface(Ci.nsIInterfaceRequestor)
+    .getInterface(Ci.nsIDOMWindowUtils);
+}
+
+function removeSheets(state) {
+  const document = state.document.deref();
+  if (document && state.sheets.length) {
+    try {
+      const utils = windowUtils(document);
+      for (const sheet of state.sheets) {
+        try {
+          utils.removeSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
+        } catch (error) {
+          // A destroyed presentation can have removed its own sheets already.
+        }
+      }
+    } catch (error) {
+      // The window can disappear between notification and cleanup.
+    }
+  }
+  state.sheets = [];
+}
+
+function apply(state) {
+  removeSheets(state);
+  const document = state.document.deref();
+  if (!document) {
+    live.delete(state);
+    return;
+  }
+  if (!active || !active.hasHidingRules || state.hidden) {
+    return;
+  }
+  const host = eligibleHost(document);
+  if (host === null) {
+    return;
+  }
+  try {
+    const utils = windowUtils(document);
+    for (const sheet of sheetsForHost(host)) {
+      utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
+      state.sheets.push(sheet);
+    }
+  } catch (error) {
+    removeSheets(state);
+  }
+}
+
+function forget(state) {
+  removeSheets(state);
+  const document = state.document.deref();
+  if (document) {
+    documents.delete(document);
+    try {
+      const window = document.defaultView;
+      if (window) {
+        window.removeEventListener("pagehide", state.pagehide, true);
+        window.removeEventListener("pageshow", state.pageshow, true);
+      }
+    } catch (error) {
+      // The window can have been destroyed by an earlier teardown callback.
+    }
+  }
+  live.delete(state);
+}
+
+function lifecycle(state) {
+  // These callbacks retain only a WeakRef-backed state, never a document/window.
+  state.pagehide = event => {
+    if (event.target !== state.document.deref()) {
+      return;
+    }
+    state.hidden = true;
+    removeSheets(state);
+    if (!event.persisted) {
+      forget(state);
+    }
+  };
+  state.pageshow = event => {
+    if (event.target === state.document.deref()) {
+      state.hidden = false;
+      apply(state);
+    }
+  };
+}
+
+function track(document) {
+  try {
+    if (eligibleHost(document) === null || !document.defaultView) {
+      return;
+    }
+    let state = documents.get(document);
+    if (!state) {
+      state = { document: new WeakRef(document), sheets: [], hidden: false };
+      lifecycle(state);
+      documents.set(document, state);
+      live.add(state);
+      const window = document.defaultView;
+      window.addEventListener("pagehide", state.pagehide, true);
+      window.addEventListener("pageshow", state.pageshow, true);
+    }
+    apply(state);
+  } catch (error) {
+    // One closed or inaccessible content window must not interrupt replacement.
+  }
+}
+
+function visit(document) {
+  track(document);
+  try {
+    const frames = document.defaultView.frames;
+    for (let index = 0; index < frames.length; ++index) {
+      try {
+        visit(frames[index].document);
+      } catch (error) {
+        // A frame can navigate while existing documents are enumerated.
+      }
+    }
+  } catch (error) {
+    // A closing document has no usable frame tree.
+  }
+}
+
+function visitExisting() {
+  const windows = Services.wm.getEnumerator("navigator:browser");
+  while (windows.hasMoreElements()) {
+    const window = windows.getNext();
+    try {
+      for (const browser of window.gBrowser.browsers) {
+        try {
+          visit(browser.contentDocument);
+        } catch (error) {
+          // Other tabs and frames still need their styles.
+        }
+      }
+    } catch (error) {
+      // A browser window can close during enumeration.
+    }
+  }
+}
+
+const observer = {
+  observe(subject, topic) {
+    if (topic === DOCUMENT_TOPIC && active) {
+      track(subject);
+    }
+  }
+};
+
+function stop() {
+  if (observing) {
+    Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+    observing = false;
+  }
+  active = null;
+  for (const state of live) {
+    forget(state);
+  }
+  documents = new WeakMap();
+  cache.clear();
+  cacheBytes = 0;
+}
+
+function replace(cosmetics) {
+  if (!cosmetics || !cosmetics.hasHidingRules) {
+    stop();
+    return;
+  }
+  active = cosmetics;
+  cache.clear();
+  cacheBytes = 0;
+  if (!observing) {
+    Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
+    observing = true;
+  }
+  for (const state of live) {
+    apply(state);
+  }
+  visitExisting();
+}
+
+var CosmeticFilters = Object.freeze({ compile, replace, stop });

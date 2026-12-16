@@ -13,6 +13,7 @@ const REMOVE_IMPORT = "dromyuq-remove-imported-list";
 const SAVE_REPORT = "dromyuq-save-import-report";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
+const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_FILTER_URL_BYTES = 17000;
 const ABI_VERSION = 1;
@@ -27,6 +28,7 @@ const PARTY_THIRD = 2;
 const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
+let cosmeticTools = null;
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -256,6 +258,16 @@ function replaceRules(initial) {
   }
 }
 
+function replaceCosmetics(rules) {
+  try {
+    cosmeticTools.replace(rules);
+    return true;
+  } catch (error) {
+    Cu.reportError(error);
+    return false;
+  }
+}
+
 function loadImport(state, file, persist) {
   state.importReport = null;
   let candidate;
@@ -287,6 +299,9 @@ function loadImport(state, file, persist) {
       state.release(previous);
     }
     state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
+    if (!replaceCosmetics(candidate.cosmetics)) {
+      state.importDetail += " Could not update element hiding.";
+    }
   } catch (error) {
     const message = error instanceof listTools.ImportError ? error.message
                                                           : "Could not read the selected filter list.";
@@ -322,6 +337,9 @@ function removeImport() {
     state.importReport = null;
     state.release(previous);
     state.importDetail = "Imported list removed.";
+    if (!replaceCosmetics(null)) {
+      state.importDetail += " Could not clear element hiding.";
+    }
   } catch (error) {
     state.importDetail = "Could not remove the imported list.";
   }
@@ -486,6 +504,7 @@ function startup(data) {
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
   let state;
   try {
+    cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     state = openNative(data);
     Services.obs.addObserver(observer, REQUEST, false);
@@ -564,7 +583,18 @@ function shutdown() {
       listTools = null;
       Cu.unload(IMPORT_MODULE);
     }
-    publishStatus("Not loaded", "DromYuq is disabled.");
+    try {
+      if (cosmeticTools) {
+        try {
+          cosmeticTools.stop();
+        } finally {
+          cosmeticTools = null;
+          Cu.unload(COSMETIC_MODULE);
+        }
+      }
+    } finally {
+      publishStatus("Not loaded", "DromYuq is disabled.");
+    }
   }
 }
 
