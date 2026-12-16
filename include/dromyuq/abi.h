@@ -51,7 +51,9 @@ enum DromYuqResource {
   DROMYUQ_STYLESHEET = 4,  /**< CSS stylesheet in contextual matching only. */
   DROMYUQ_XMLHTTPREQUEST = 5, /**< XHR or Fetch in contextual matching only. */
   DROMYUQ_POPUP = 6, /**< Verified initial popup navigation, contextual only. */
-  DROMYUQ_MEDIA = 7  /**< HTTP media request in contextual matching only. */
+  DROMYUQ_MEDIA = 7, /**< HTTP media request in contextual matching only. */
+  DROMYUQ_DOCUMENT =
+    8 /**< Explicit top-level HTTP(S) document, contextual only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -149,12 +151,13 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * budget. Other extended patterns keep their separate wildcard budgets.
  * Options accept first-party and third-party conditions, the 1p and 3p aliases,
  * and combinations of script, image, subdocument,
- * stylesheet, xmlhttprequest, media and explicit popup, including the frame,
- * css and xhr aliases for ordinary types. A tilde excludes a resource type.
+ * stylesheet, xmlhttprequest, media and explicit popup/document, including
+ * frame, css, xhr and doc aliases. A tilde excludes an ordinary resource type.
  * With only exclusions, the base set is all ordinary HTTP types, excluding
- * popup. Popup requires a positive popup option, which may be mixed with other
- * positive types. Negated popup and positive popup mixed with negated HTTP type
- * options are unsupported. Ordinary top-level documents are outside that set.
+ * popup and document. Navigation requires a positive popup or document/doc
+ * option, which may be mixed with other positive types. The two navigation
+ * types are distinct. Negated navigation and positive navigation mixed with
+ * negated HTTP type options are unsupported.
  * Rules without a resource option apply to scripts, images and media. Prefixing
  * a pattern with two at-signs creates an exception. A tilde reverses a party
  * condition. A condition for one party requires known context. Both parties
@@ -195,10 +198,12 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * The bounded literal index uses at most approximately 29 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
- * Lists with explicit popup literals add lazy sparse output metadata, bounded
- * by approximately 2.34 MiB at the same shared literal-byte cap. Lists without
- * popup literals allocate no popup metadata. HTTP trie nodes are at most 108
- * bytes; popup/type mixes share trie states instead of duplicating their
+ * Lists with explicit navigation literals add lazy sparse output metadata.
+ * Its payload bound is 4*(262144+514) + 32*floor(262144/3) = 3846824 bytes
+ * (approximately 3.67 MiB) at the shared literal-byte cap, excluding allocator
+ * overhead. Lists without navigation literals allocate no navigation payload.
+ * HTTP trie nodes remain at most 108 bytes; navigation/type mixes share trie
+ * states instead of duplicating their
  * pattern. The separate network automata add less than approximately 224 KiB of
  * owned storage on x64. Matching uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
@@ -227,8 +232,8 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR, popup and media types, pass through in this
- * legacy entry point.
+ * contextual-only frame, CSS, XHR, popup, media and document types, pass
+ * through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
  * @param line Required writable output. One-based effective rule line or 0.

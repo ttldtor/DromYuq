@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 ttldtor. SPDX-License-Identifier: BSL-1.0 -->
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<page xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+      title="Navigation blocked">
+  <script type="application/javascript" src="chrome://dromyuq/content/blocked-document.js"/>
+  <vbox flex="1" align="center" pack="center"
+        style="background: -moz-Field; color: -moz-FieldText; padding: 2em;">
+    <vbox style="max-width: 42em;">
+      <label value="Navigation blocked" style="font-size: 1.65em; font-weight: bold;"/>
+      <description>DromYuq blocked this page using an imported filter.</description>
+      <description id="blocked-target" style="overflow-wrap: anywhere;" crop="end"/>
+      <description id="blocked-rule"/>
+      <hbox style="margin-top: 1em;">
+        <button id="blocked-back" label="Go back" disabled="true"/>
+        <button id="blocked-proceed" label="Proceed once" disabled="true"/>
+      </hbox>
+    </vbox>
+  </vbox>
+</page>

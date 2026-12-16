@@ -172,6 +172,24 @@ Opener-less targets and popunders need separate browser attribution and are
 outside this support.
 [Adblock Plus popup rule syntax](https://help.adblockplus.org/adblock-plus-help-center/how-to-write-filters)
 
+### Explicit document filters
+
+Use `$document` or `$doc` to match a top-level HTTP(S) navigation.
+An `@@` exception with the same option allows the matching page.
+Source-domain conditions use the hostname of the destination document,
+which is treated as first-party for this check.
+DromYuq opens a block page in the affected tab with the destination and
+the imported rule's line number. **Go back** leaves the block page.
+**Proceed once** allows one GET for the exact destination in that tab.
+A form submission is blocked without a replay option.
+
+~~~text
+||example.test/promo^$document
+@@||example.test/promo/help^$document
+~~~
+
+[Document rules in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#document)
+
 ### URL anchors and wildcards
 
 A single vertical bar pins the start or end of the escaped URL.
