@@ -33,6 +33,16 @@ try {
   });
   fixture.reference = { version: "uBlock Origin 1.77.4 source tag", decisions };
 
+  const resources = matrix.resource_type_filter;
+  const resourcePage = resources.scenarios.find(scenario => scenario.scenario === "after-import").page;
+  await engine.useLists([{ name: "DromYuq resource-type fixture", raw: resources.oracle.rules }]);
+  const resourceDecisions = resources.oracle.requests.map(request => {
+    const decision = engine.matchRequest({ originURL: resources.oracle.origin, url: request.url, type: request.type });
+    const blocked = decision === 1;
+    return { name: request.name, decision, blocked, agrees: blocked === !resourcePage[request.name] };
+  });
+  resources.reference = { version: fixture.reference.version, decisions: resourceDecisions };
+
   const sourceFixture = matrix.source_domain_filter;
   await engine.useLists([{ name: "DromYuq source-domain fixture", raw: sourceFixture.oracle.rules }]);
   const sourceDecisions = sourceFixture.scenarios
@@ -48,9 +58,10 @@ try {
     });
   sourceFixture.reference = { version: fixture.reference.version, decisions: sourceDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
-  const mismatches = [...decisions, ...sourceDecisions].filter(item => !item.agrees).map(item => item.name);
+  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions]
+    .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
-  console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns and ${sourceDecisions.length} source domains.`);
+  console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
 } finally {
   await StaticNetFilteringEngine.release();
 }

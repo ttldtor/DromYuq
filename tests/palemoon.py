@@ -153,7 +153,7 @@ RESOURCE_TYPE_PAGE = """<!doctype html><meta charset="UTF-8">
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
 function send(name, value) {
   results[name] = value;
-  if (Object.keys(results).length !== 7) return;
+  if (Object.keys(results).length !== 9) return;
   results.blockedWeight = getComputedStyle(document.getElementById("blocked-css")).fontWeight;
   results.controlWeight = getComputedStyle(document.getElementById("control-css")).fontWeight;
   var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
@@ -183,10 +183,15 @@ function fetchTest(name, path) {
 css("cssBlocked", "blocked-css"); css("cssControl", "control-css");
 xhr("xhrBlocked", "blocked-data"); xhr("xhrControl", "control-data");
 fetchTest("fetchBlocked", "blocked-data"); fetchTest("fetchControl", "control-data");
-var script = document.createElement("script");
-script.onload = function () { send("scriptControl", marks.script === run); };
-script.onerror = function () { send("scriptControl", false); };
-script.src = url("blocked-data", "scriptControl"); document.head.appendChild(script);
+xhr("xhrNegativeBlocked", "negative-data");
+function script(name, path) {
+  var node = document.createElement("script");
+  node.onload = function () { send(name, marks[name] === run); };
+  node.onerror = function () { send(name, false); };
+  node.src = url(path, name); document.head.appendChild(node);
+}
+script("scriptControl", "blocked-data");
+script("scriptNegativeControl", "negative-data");
 </script>"""
 
 PATTERN_PAGE = """<!doctype html><meta charset="UTF-8">
@@ -510,10 +515,12 @@ class Handler(BaseHTTPRequestHandler):
             name = "blocked-css" if path.endswith("blocked-css") else "control-css"
             body = f"#{name} {{ font-weight: bold !important; }}".encode("ascii")
             mime = "text/css"
-        elif path in ("/resource-type/blocked-data", "/resource-type/control-data"):
+        elif path in ("/resource-type/blocked-data", "/resource-type/control-data",
+                      "/resource-type/negative-data"):
             kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
-            if kind == "scriptControl":
-                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+            if kind in ("scriptControl", "scriptNegativeControl"):
+                body = f"marks[{json.dumps(kind)}] = {json.dumps(run)};".encode("ascii")
+                mime = "application/javascript"
             else:
                 body, mime = run.encode("ascii"), "text/plain"
         elif path == "/pattern-test":
@@ -1134,12 +1141,19 @@ def check_resource_types(args, stand, profile_root, probe, report):
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     port = stand.server_port
-    (profile / "import-1.txt").write_text(
-        f"||127.0.0.1:{port}/resource-type/blocked-css^$stylesheet\n"
-        f"||127.0.0.1:{port}/resource-type/blocked-data^$xmlhttprequest\n",
-        encoding="utf-8")
+    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$css,xhr,~script\n"
+             f"||127.0.0.1:{port}/resource-type/negative-data^$~script,~css\n"
+             f"||127.0.0.1:{port}/resource-type/control-data^$script,css,xhr,~script\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "resource-type-filter", "scenarios": [], "errors": []}
     report["resource_type_filter"] = row
+    cases = (
+        ("cssBlocked", "blocked-css", "stylesheet"), ("cssControl", "control-css", "stylesheet"),
+        ("xhrBlocked", "blocked-data", "xmlhttprequest"), ("xhrControl", "control-data", "xmlhttprequest"),
+        ("fetchBlocked", "blocked-data", "xmlhttprequest"), ("fetchControl", "control-data", "xmlhttprequest"),
+        ("scriptControl", "blocked-data", "script"), ("scriptNegativeControl", "negative-data", "script"),
+        ("xhrNegativeBlocked", "negative-data", "xmlhttprequest"),
+    )
 
     def page_url(run):
         return f"http://127.0.0.1:{port}/resource-type-test?run={run}"
@@ -1158,11 +1172,13 @@ def check_resource_types(args, stand, profile_root, probe, report):
                           ("/resource-type/control-css", "cssControl"): 1,
                           ("/resource-type/control-data", "xhrControl"): 1,
                           ("/resource-type/control-data", "fetchControl"): 1,
-                          ("/resource-type/blocked-data", "scriptControl"): 1})
+                          ("/resource-type/blocked-data", "scriptControl"): 1,
+                          ("/resource-type/negative-data", "scriptNegativeControl"): 1})
         if not imported:
             wanted.update({("/resource-type/blocked-css", "cssBlocked"): 1,
                            ("/resource-type/blocked-data", "xhrBlocked"): 1,
-                           ("/resource-type/blocked-data", "fetchBlocked"): 1})
+                           ("/resource-type/blocked-data", "fetchBlocked"): 1,
+                           ("/resource-type/negative-data", "xhrNegativeBlocked"): 1})
         if gets != wanted:
             raise RuntimeError(f"Unexpected resource-type GETs: {dict(gets)!r}")
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
@@ -1172,7 +1188,8 @@ def check_resource_types(args, stand, profile_root, probe, report):
         expected = {"cssBlocked": not imported, "cssControl": True,
                     "xhrBlocked": not imported, "xhrControl": True,
                     "fetchBlocked": not imported, "fetchControl": True,
-                    "scriptControl": True, "blockedWeight": "400" if imported else "700",
+                    "scriptControl": True, "scriptNegativeControl": True,
+                    "xhrNegativeBlocked": not imported, "blockedWeight": "400" if imported else "700",
                     "controlWeight": "700"}
         if markers != expected:
             raise RuntimeError(f"Unexpected resource-type effects: {markers!r}")
@@ -1186,11 +1203,12 @@ def check_resource_types(args, stand, profile_root, probe, report):
             if (resource_type, status, decision, line) == (3, 0, 0, 0):
                 continue
             normalized[(11 if resource_type == 20 else resource_type, status, decision, line)] += count
-        wanted_native = Counter({(2, 0, 0, 0): 1})
+        wanted_native = Counter({(2, 0, 0, 0): 2})
         if imported:
             wanted_native.update({(4, 0, 0, 0): 1, (4, 0, 1, 1): 1,
-                                  (11, 0, 0, 0): 2, (11, 0, 1, 2): 2})
-        xhr_missing = imported and (decisions[(11, 0, 0, 0)] < 1 or decisions[(11, 0, 1, 2)] < 1)
+                                  (11, 0, 0, 0): 2, (11, 0, 1, 1): 2, (11, 0, 1, 2): 1})
+        xhr_missing = imported and any(decisions[(11, 0, decision, line)] < 1
+                                       for decision, line in ((0, 0), (1, 1), (1, 2)))
         if normalized != wanted_native or xhr_missing or "channel error" in native:
             raise RuntimeError(f"Unexpected resource-type native decisions: {dict(decisions)!r}")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
@@ -1209,13 +1227,17 @@ def check_resource_types(args, stand, profile_root, probe, report):
         check(browser, initial, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "1":
             raise RuntimeError(f"Unexpected resource-type import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         following = stand.new_run("resource-types-after")
         with stand.lock:
             stand.runs[initial]["next"] = page_url(following)
         check(browser, following, True, offset)
+        row["oracle"] = {"rules": rules, "origin": page_url(following), "requests": [
+            {"name": name, "url": f"http://127.0.0.1:{port}/resource-type/{path}?run={following}&kind={name}",
+             "type": resource} for name, path, resource in cases
+        ]}
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:

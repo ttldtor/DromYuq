@@ -114,10 +114,16 @@ when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, the option `$third-party`
-and at most one resource option from `script`, `image`, `subdocument`,
-`stylesheet`, `xmlhttprequest`, and `~stylesheet`. A filter without a
-resource option applies to scripts and images. Both `xmlhttprequest` and its
-alias `xhr` cover XMLHttpRequest and Fetch.
+and the resource options `script`, `image`, `subdocument`, `stylesheet`
+and `xmlhttprequest`. The aliases `frame`, `css` and `xhr` are also accepted.
+Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
+
+Combine positive options to match any of those types. Prefix a type with
+`~` to exclude it. A rule with only negative types applies to the remaining
+types DromYuq filters. For example, `$script,image` matches either type,
+and `$~script,~image` matches embedded documents, stylesheets and XHR/Fetch.
+A filter without type options keeps the script and image defaults. Use each
+type once per rule. Aliases and negated forms count as the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.

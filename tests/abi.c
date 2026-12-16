@@ -328,7 +328,7 @@ static int subdocumentContract(void) {
   const char source[] = "&subaffid=%$subdocument,third-party\n"
                         "||127.0.0.1^$third-party,subdocument\n"
                         "@@&subaffid=%25allowed$third-party,subdocument\n"
-                        "||127.0.0.1^$subdocument,image";
+                        "||127.0.0.1^$subdocument,unknown-type";
   const char *url = "http://127.0.0.1/frame?x&subaffid=%25";
   DromYuqRules *rules = NULL;
   uint8_t dispositions[4] = {255, 255, 255, 255};

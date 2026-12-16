@@ -141,14 +141,12 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * anchors and leading asterisks, ordinary URL patterns require the same safe
  * initial forms as literals. Slash-delimited regex forms, other metacharacters,
  * bare words and extended filters are skipped.
- * Options accept third-party and at most one script, image, subdocument,
- * stylesheet, xmlhttprequest (or xhr), or ~stylesheet resource restriction,
- * in either order. The ~stylesheet option matches script, image, subdocument
- * and XHR while excluding CSS. Stylesheet and XHR filtering requires an
- * explicit resource modifier; main-document filtering is not added.
- * Rules without a resource
- * option apply to scripts and images only. Prefixing a pattern with two
- * at-signs creates an exception.
+ * Options accept third-party and combinations of script, image, subdocument,
+ * stylesheet and xmlhttprequest, including the frame, css and xhr aliases.
+ * A tilde excludes a resource type. With only exclusions, the base set is all
+ * supported types. Top-level documents are outside that set. Rules without
+ * a resource option apply to scripts and images only. Prefixing a pattern
+ * with two at-signs creates an exception.
  * One domain= option restricts the initiating document hostname. Its nonempty
  * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
  * optional tilde exclusions. Names match DNS label suffixes; any matching

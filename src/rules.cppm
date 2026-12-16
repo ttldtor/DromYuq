@@ -122,10 +122,10 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument, stylesheet,
-   * xmlhttprequest (or its xhr alias), or ~stylesheet, with at most one such
-   * modifier per rule. The ~stylesheet form covers all supported types except
-   * stylesheet, including XHR. Unqualified rules cover script and image only.
+   * Resource modifiers accept script, image, subdocument, stylesheet and
+   * xmlhttprequest, including the frame, css and xhr aliases. Positive options
+   * select types and a tilde excludes a type. With only exclusions, the base
+   * set is all supported types. Unqualified rules cover script and image only.
    * One domain= option may contain up to 64 ASCII DNS or IPv4 names separated
    * by pipes. A tilde excludes a domain; exclusions veto positive matches.
    * Up to 256 normalized source-domain sets are indexed. Empty entries,
@@ -651,7 +651,9 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"script", Resource::SCRIPT},
     Option{"image", Resource::IMAGE},
     Option{"subdocument", Resource::SUBDOCUMENT},
+    Option{"frame", Resource::SUBDOCUMENT},
     Option{"stylesheet", Resource::STYLESHEET},
+    Option{"css", Resource::STYLESHEET},
     Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
     Option{"xhr", Resource::XMLHTTPREQUEST}};
 
@@ -739,12 +741,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
-    bool resourceSpecified = false;
+    std::uint8_t included = 0;
+    std::uint8_t excluded = 0;
 
     while (true) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
-      const auto resource = resourceOption(option);
+      const bool negated = option.starts_with('~');
+      const auto resource = resourceOption(negated ? option.substr(1) : option);
 
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
@@ -754,12 +758,13 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
         if (!scope) {
           return std::unexpected(line);
         }
-      } else if ((resource || option == "~stylesheet") && !resourceSpecified) {
-        resourceSpecified = true;
-        resources = resource
-                      ? resourceBit(*resource)
-                      : static_cast<std::uint8_t>(
-                          ALL_RESOURCES & ~resourceBit(Resource::STYLESHEET));
+      } else if (resource) {
+        auto &types = negated ? excluded : included;
+        const auto bit = resourceBit(*resource);
+        if (((included | excluded) & bit) != 0) {
+          return std::unexpected(line);
+        }
+        types |= bit;
       } else {
         return std::unexpected(line);
       }
@@ -769,6 +774,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       }
 
       options.remove_prefix(comma + 1);
+    }
+
+    if (included != 0 || excluded != 0) {
+      resources = static_cast<std::uint8_t>(
+        (included != 0 ? included : ALL_RESOURCES) & ~excluded);
+      if (resources == 0) {
+        return std::unexpected(line);
+      }
     }
   }
 
