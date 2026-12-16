@@ -14,11 +14,17 @@ const SAVE_REPORT = "dromyuq-save-import-report";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
+const MAX_FILTER_URL_BYTES = 17000;
 const ABI_VERSION = 1;
 const BLOCK = 1;
 const EXCEPTION = 2;
+const PARTY_UNKNOWN = 0;
+const PARTY_FIRST = 1;
+const PARTY_THIRD = 2;
+const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
+let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
 let status = { active: false, canReload: false, rules: "Not loaded", detail: "" };
@@ -170,9 +176,12 @@ function openNative(data) {
                                    pointer.ptr, u32.ptr);
     const match = library.declare("dromyuqMatch", abi, i32, pointer, chars, u32,
                                   chars, u32, chars, u32, u32, i32.ptr, u32.ptr);
-    const importHosts = library.declare("dromyuqImportHosts", abi, i32, ctypes.uint8_t.ptr, u32,
-                                        ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
-    return { ctypes, library, pointer, create, match, release, version, importHosts,
+    const importFilters = library.declare("dromyuqImportFilters", abi, i32, ctypes.uint8_t.ptr, u32,
+                                          ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
+    const matchWithContext = library.declare("dromyuqMatchWithContext", abi, i32, pointer, chars, u32,
+                                              chars, u32, chars, u32, u32, chars, u32, u32, i32.ptr,
+                                              u32.ptr);
+    return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithContext,
              handle: null, imported: null, importedCount: 0, importReport: null,
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -333,6 +342,49 @@ function saveImportReport(file) {
   publishStatus(status.rules, status.detail);
 }
 
+function siteForHost(host) {
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  try {
+    return effectiveTLD.getBaseDomainFromHost(normalized);
+  } catch (error) {
+    if (error.result === Cr.NS_ERROR_HOST_IS_IP_ADDRESS ||
+        error.result === Cr.NS_ERROR_INSUFFICIENT_DOMAIN_LEVELS) {
+      return normalized;
+    }
+    throw error;
+  }
+}
+
+function requestParty(host, info) {
+  try {
+    const principal = info.loadingPrincipal;
+    const context = principal && principal.URI;
+    if (!context || (context.scheme !== "http" && context.scheme !== "https") || !context.asciiHost) {
+      return PARTY_UNKNOWN;
+    }
+    if (!effectiveTLD) {
+      effectiveTLD = Cc["@mozilla.org/network/effective-tld-service;1"]
+        .getService(Ci.nsIEffectiveTLDService);
+    }
+    return siteForHost(host) === siteForHost(context.asciiHost) ? PARTY_FIRST : PARTY_THIRD;
+  } catch (error) {
+    return PARTY_UNKNOWN;
+  }
+}
+
+function filterURL(ctypes, uri) {
+  try {
+    const spec = uri.asciiSpec;
+    const fragment = spec.indexOf("#");
+    const length = fragment < 0 ? spec.length : fragment;
+    return length > 0 && length <= MAX_FILTER_URL_BYTES
+      ? ctypes.char.array()(spec.slice(0, length))
+      : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 const observer = {
   observe(subject) {
     const state = engine;
@@ -374,18 +426,18 @@ const observer = {
       const pathBytes = ctypes.char.array()(path);
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
-      function evaluate(handle) {
-        return state.match(handle, schemeBytes, schemeBytes.length - 1,
-                           hostBytes, hostBytes.length - 1,
-                           pathBytes, pathBytes.length - 1,
-                           resource, decision.address(), line.address());
-      }
+      const request = [schemeBytes, schemeBytes.length - 1, hostBytes, hostBytes.length - 1,
+                       pathBytes, pathBytes.length - 1, resource];
+      const outputs = [decision.address(), line.address()];
 
-      let result = state.handle ? evaluate(state.handle) : 0;
+      let result = state.handle ? state.match(state.handle, ...request, ...outputs) : 0;
       if (result === 0 && decision.value !== EXCEPTION && state.imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
-        result = evaluate(state.imported);
+        const url = filterURL(ctypes, uri);
+        const party = requestParty(host, info);
+        result = state.matchWithContext(state.imported, ...request, url, url ? url.length - 1 : 0,
+                                        party, ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
@@ -396,7 +448,7 @@ const observer = {
         ++state.blockedRequests;
       }
 
-      if (diagnostics && host === "127.0.0.1") {
+      if (diagnostics && DIAGNOSTIC_HOSTS.has(host)) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }
@@ -468,7 +520,8 @@ function closeNative(state) {
     state.handle = null;
     state.imported = null;
     state.create = null;
-    state.importHosts = null;
+    state.importFilters = null;
+    state.matchWithContext = null;
     state.match = null;
     state.release = null;
     state.library.close();
@@ -499,6 +552,7 @@ function shutdown() {
       writeTestLog("shutdown");
     }
   } finally {
+    effectiveTLD = null;
     if (listTools) {
       listTools = null;
       Cu.unload(IMPORT_MODULE);

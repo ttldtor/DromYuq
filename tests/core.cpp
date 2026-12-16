@@ -1,6 +1,7 @@
 // Copyright 2026 ttldtor
 // SPDX-License-Identifier: BSL-1.0
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -301,6 +302,170 @@ void importedIndex() {
          Resource::IMAGE);
 }
 
+Ruleset importFilters(std::string_view text,
+                      std::vector<std::uint8_t> &dispositions) {
+  dispositions.assign(text.size(), 255);
+
+  std::uint32_t lines = 99;
+  auto imported = Ruleset::importFilters(text, dispositions, lines);
+
+  check(imported.has_value(), "Expected successful contextual filter import");
+  dispositions.resize(lines);
+
+  return std::move(*imported);
+}
+
+void expectContext(const Ruleset &rules, Decision decision, uint32_t line,
+                   std::string_view url, dromyuq::Party party,
+                   std::string_view host = "site.test",
+                   Resource resource = Resource::SCRIPT) {
+  const auto match = rules.matchRequestWithContext(
+    {"https", host, "/asset.js", resource}, url, party);
+
+  check(match.decision == decision && match.line == line,
+        "Unexpected contextual match decision or line");
+}
+
+void contextualFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! source\n&rb=&uuid=$third-party\n"
+    "||images.test^$image,third-party\n/other.js$third-party,script\n"
+    "@@&rb=&uuid=allowed$script,third-party\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 1, 1}),
+        "Contextual modifiers in either order must import");
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://site.test/asset.js?x&rb=&uuid=", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://site.test/asset.js?x&RB=&UUID=", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/asset.js?x&rb=&uuid=", Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/asset.js?x&rb=&uuid=", Party::UNKNOWN);
+  expectContext(rules, Decision::EXCEPTION, 5,
+                "https://site.test/asset.js?x&rb=&uuid=allowed", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, {}, Party::THIRD, "images.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::FIRST, "images.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/OTHER.JS",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/OTHER.JS",
+                Party::THIRD, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/other.js#x",
+                Party::THIRD);
+
+  const auto legacy = importHosts(
+    "&rb=&uuid=$third-party\n||images.test^$third-party\n", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy host import must not accept contextual syntax");
+  expect(legacy, Decision::NO_MATCH, 0, "images.test");
+  expect(rules, Decision::NO_MATCH, 0, "images.test", "/", Resource::IMAGE);
+}
+
+void contextualPriority() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("/asset.js$third-party\n/dir/asset.js$script\n"
+                  "@@/asset.js?allow$third-party\n||site.test^$image\n",
+                  dispositions);
+
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/dir/asset.js",
+                Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/dir/asset.js",
+                Party::FIRST);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/dir/asset.js",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::EXCEPTION, 3,
+                "https://site.test/dir/asset.js?allow", Party::THIRD);
+
+  const auto hostFirst =
+    importFilters("||site.test^\n/asset.js\n@@/asset.js?allow\n", dispositions);
+
+  expectContext(hostFirst, Decision::BLOCK, 1, "https://site.test/asset.js",
+                Party::UNKNOWN);
+  expectContext(hostFirst, Decision::EXCEPTION, 3,
+                "https://site.test/asset.js?allow", Party::UNKNOWN);
+  expectContext(hostFirst, Decision::BLOCK, 1,
+                std::string(dromyuq::MAX_URL_BYTES + 1, 'x'), Party::THIRD);
+
+  const auto fragmentFirst = importFilters(
+    "/asset.js\n||site.test^\n@@||site.test^$image\n", dispositions);
+
+  expectContext(fragmentFirst, Decision::BLOCK, 1, "https://site.test/asset.js",
+                Party::UNKNOWN);
+  expectContext(fragmentFirst, Decision::EXCEPTION, 3,
+                "https://site.test/asset.js", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expect(fragmentFirst, Decision::BLOCK, 2, "site.test");
+}
+
+void contextualGrammarAndLimits() {
+  std::vector<std::uint8_t> dispositions;
+  const auto unsupported = importFilters(
+    "token\n/promo/\n/ad[0-9]/\n||bad.test^$third-party,third-party\n"
+    "/x.js$script,image\n&x=$~third-party\n&&?\n"
+    "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
+    dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 3, 3, 3}),
+        "Ambiguous, unsupported and conditional patterns must be skipped");
+  expectContext(
+    unsupported, Decision::NO_MATCH, 0,
+    "https://site.test/asset.js?x&rb=&uuid=", dromyuq::Party::THIRD);
+
+  const auto longPattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES, 'a');
+  const auto tooLong = importFilters(longPattern, dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({5}),
+        "Per-pattern index budget has a distinct disposition");
+  expectContext(tooLong, Decision::NO_MATCH, 0, "https://site.test/asset.js",
+                dromyuq::Party::THIRD);
+
+  const auto pattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  std::string source;
+
+  for (std::size_t bytes = 0; bytes <= dromyuq::MAX_FRAGMENT_INDEX_BYTES;
+       bytes += pattern.size()) {
+    source += pattern + '\n';
+  }
+
+  const auto indexed = importFilters(source, dispositions);
+
+  check(dispositions.size() == 65 && dispositions[63] == 1 &&
+          dispositions[64] == 5,
+        "Combined fragment budget must be bounded and reported");
+  expectContext(indexed, Decision::BLOCK, 1, "https://site.test" + pattern,
+                dromyuq::Party::UNKNOWN);
+
+  source.clear();
+
+  constexpr std::uint32_t FRAGMENT_COUNT = 4000;
+
+  for (std::uint32_t index = 0; index < FRAGMENT_COUNT; ++index) {
+    source += "/campaign-" + std::to_string(index) + ".js$third-party\n";
+  }
+
+  const auto many = importFilters(source, dispositions);
+
+  check(
+    dispositions.size() == FRAGMENT_COUNT &&
+      std::ranges::all_of(dispositions, [](auto value) { return value == 1; }),
+    "A large literal set must import into the bounded index");
+  expectContext(many, Decision::BLOCK, FRAGMENT_COUNT,
+                "https://site.test/campaign-3999.js", dromyuq::Party::THIRD);
+  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/absent.js",
+                dromyuq::Party::THIRD);
+}
+
 void sampleCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -346,5 +511,8 @@ int main() {
   importedLines();
   importBoundaries();
   importedIndex();
+  contextualFilters();
+  contextualPriority();
+  contextualGrammarAndLimits();
   sampleCost();
 }

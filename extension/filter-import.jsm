@@ -15,7 +15,8 @@ const IMPORTED = 1;
 const REASONS = [
   "", "", "Unsupported rule syntax or options",
   "Conditional block or preprocessing directive",
-  "Invalid UTF-8, NUL or line ending"
+  "Invalid UTF-8, NUL or line ending",
+  "URL pattern or index size limit exceeded"
 ];
 const PREVIEW_COUNT = 4;
 const MAX_EXCERPT_BYTES = 96;
@@ -90,8 +91,8 @@ function compile(engine, bytes) {
   const dispositions = lines ? ctypes.uint8_t.array(lines)() : null;
   const handle = engine.pointer();
   const actualLines = ctypes.uint32_t();
-  const result = engine.importHosts(buffer, bytes.length, dispositions, lines,
-                                    handle.address(), actualLines.address());
+  const result = engine.importFilters(buffer, bytes.length, dispositions, lines,
+                                      handle.address(), actualLines.address());
   if (result !== 0 || handle.isNull()) {
     throw new ImportError("Could not compile the filter list.");
   }

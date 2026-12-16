@@ -85,6 +85,43 @@ int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
   }
 }
 
+int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
+                             uint8_t *dispositions, uint32_t capacity,
+                             DromYuqRules **rules, uint32_t *lines) noexcept {
+  if (rules) {
+    *rules = nullptr;
+  }
+
+  if (lines) {
+    *lines = 0;
+  }
+
+  if (!rules || !lines || (!bytes && size != 0) ||
+      (!dispositions && (size != 0 || capacity != 0)) ||
+      size > dromyuq::MAX_IMPORT_BYTES) {
+    return DROMYUQ_INVALID;
+  }
+
+  try {
+    std::uint32_t count = 0;
+    auto parsed = dromyuq::Ruleset::importFilters(
+      {bytes ? bytes : "", size}, {dispositions, capacity}, count);
+
+    if (!parsed) {
+      return DROMYUQ_INVALID;
+    }
+
+    auto *created = new DromYuqRules{std::move(*parsed)};
+
+    *rules = created;
+    *lines = count;
+
+    return DROMYUQ_OK;
+  } catch (...) {
+    return DROMYUQ_INTERNAL;
+  }
+}
+
 int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
                      uint32_t schemeSize, const char *host, uint32_t hostSize,
                      const char *path, uint32_t pathSize, uint32_t resource,
@@ -130,3 +167,57 @@ int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
 }
 
 void dromyuqRelease(DromYuqRules *rules) noexcept { delete rules; }
+
+int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
+                                uint32_t schemeSize, const char *host,
+                                uint32_t hostSize, const char *path,
+                                uint32_t pathSize, uint32_t resource,
+                                const char *url, uint32_t urlSize,
+                                uint32_t party, int32_t *decision,
+                                uint32_t *line) noexcept {
+  if (decision) {
+    *decision = DROMYUQ_NO_MATCH;
+  }
+
+  if (line) {
+    *line = 0;
+  }
+
+  if (!decision || !line || !rules || !scheme || !host || !path ||
+      (!url && urlSize != 0) || schemeSize == 0 || schemeSize > 5 ||
+      hostSize == 0 || hostSize > dromyuq::MAX_HOST_BYTES || pathSize == 0 ||
+      pathSize > dromyuq::MAX_PATH_BYTES || party > DROMYUQ_PARTY_THIRD) {
+    return DROMYUQ_INVALID;
+  }
+
+  if (resource != DROMYUQ_SCRIPT && resource != DROMYUQ_IMAGE) {
+    return DROMYUQ_OK;
+  }
+
+  const auto type = resource == DROMYUQ_SCRIPT ? dromyuq::Resource::SCRIPT
+                                               : dromyuq::Resource::IMAGE;
+  const auto context = static_cast<dromyuq::Party>(party);
+  const auto fullUrl = url && urlSize <= dromyuq::MAX_URL_BYTES
+                         ? std::string_view(url, urlSize)
+                         : std::string_view{};
+  const auto result = rules->value.matchRequestWithContext(
+    {{scheme, schemeSize}, {host, hostSize}, {path, pathSize}, type}, fullUrl,
+    context);
+
+  *line = result.line;
+
+  switch (result.decision) {
+  case dromyuq::Decision::NO_MATCH:
+    break;
+  case dromyuq::Decision::BLOCK:
+    *decision = DROMYUQ_BLOCK;
+
+    break;
+  case dromyuq::Decision::EXCEPTION:
+    *decision = DROMYUQ_EXCEPTION;
+
+    break;
+  }
+
+  return DROMYUQ_OK;
+}

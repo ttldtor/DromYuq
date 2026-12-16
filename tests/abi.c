@@ -22,6 +22,87 @@ static int32_t match(const DromYuqRules *rules, uint32_t type, const char *path,
                       (uint32_t)strlen(path), type, decision, line);
 }
 
+static int32_t matchContext(const DromYuqRules *rules, uint32_t resource,
+                            const char *url, uint32_t party, int32_t *decision,
+                            uint32_t *line) {
+  return dromyuqMatchWithContext(
+    rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, resource, url,
+    url ? (uint32_t)strlen(url) : 0, party, decision, line);
+}
+
+static int contextualContract(void) {
+  char source[] = "&rb=&uuid=$third-party\n"
+                  "||127.0.0.1^$image,third-party\n"
+                  "@@&rb=&uuid=allowed$third-party,script";
+  const char *url = "http://127.0.0.1/asset.js?x&RB=&UUID=";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[4] = {255, 255, 255, 255};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 2,
+                             &rules, &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0 && dispositions[0] == 255);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 4,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 3 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_IMPORTED && dispositions[3] == 255);
+  memset(source, 0, sizeof(source));
+
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_FIRST, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT,
+                     "http://127.0.0.1/asset.js?x&rb=&uuid=allowed",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 3);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, NULL, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(dromyuqMatchWithContext(
+          rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_IMAGE, "!",
+          17001, DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(match(rules, DROMYUQ_IMAGE, "/asset.js", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, 99, &decision, &line) ==
+        DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  line = 99;
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, NULL,
+                     &line) == DROMYUQ_INVALID);
+  CHECK(line == 0);
+  CHECK(dromyuqMatchWithContext(rules, "http", 4, "127.0.0.1", 9, "/asset.js",
+                                9, DROMYUQ_SCRIPT, NULL, 1, DROMYUQ_PARTY_THIRD,
+                                &decision, &line) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportFilters(NULL, 0, NULL, 0, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 0);
+  dromyuqRelease(rules);
+  rules = (DromYuqRules *)(uintptr_t)1;
+  CHECK(dromyuqImportFilters(NULL, 0, NULL, 0, &rules, NULL) ==
+        DROMYUQ_INVALID);
+  CHECK(!rules);
+  lines = 99;
+  CHECK(dromyuqImportFilters(NULL, 0, NULL, 0, NULL, &lines) ==
+        DROMYUQ_INVALID);
+  CHECK(lines == 0);
+
+  return EXIT_SUCCESS;
+}
+
 static int importContract(void) {
   char source[] = "[Adblock Plus 2.0]\n"
                   "||127.0.0.1^$script\n"
@@ -100,6 +181,7 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(importContract() == EXIT_SUCCESS);
   CHECK(dromyuqCreate(NULL, 1, &first, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, NULL, &line) == DROMYUQ_INVALID);

@@ -32,9 +32,9 @@ an exception to /promo/ok.js.
 ~~~
 
 To import an EasyList file or another local filter list, choose **Import list**
-in the status dialog. DromYuq loads compatible host rules and reports skipped
-lines. See the [import guide](docs/manual.md#importing-a-filter-list) for limits
-and examples.
+in the status dialog. DromYuq loads compatible host and literal URL rules,
+including filters limited to third-party requests, and reports skipped lines.
+See the [import guide](docs/manual.md#importing-a-filter-list) for examples.
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
 and the native library contract. The prototype covers HTTP and HTTPS script and

@@ -49,13 +49,21 @@ enum DromYuqResource {
   DROMYUQ_IMAGE = 2   /**< Image subresource. */
 };
 
+/** Values used in the uint32_t party field of contextual matching. */
+enum DromYuqParty {
+  DROMYUQ_PARTY_UNKNOWN = 0, /**< The initiator relationship is unavailable. */
+  DROMYUQ_PARTY_FIRST = 1,   /**< The request belongs to the initiating site. */
+  DROMYUQ_PARTY_THIRD = 2    /**< The request belongs to another site. */
+};
+
 /** Values written for physical lines by dromyuqImportHosts. */
 enum DromYuqImportDisposition {
   DROMYUQ_IMPORT_IGNORED = 0,     /**< Blank, comment, or known list header. */
   DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported host rule was compiled. */
   DROMYUQ_IMPORT_UNSUPPORTED = 2, /**< Unsupported pattern or option. */
   DROMYUQ_IMPORT_DIRECTIVE = 3,   /**< Directive or conditional section. */
-  DROMYUQ_IMPORT_INVALID = 4      /**< Invalid UTF-8, NUL, or bare CR. */
+  DROMYUQ_IMPORT_INVALID = 4,     /**< Invalid UTF-8, NUL, or bare CR. */
+  DROMYUQ_IMPORT_LIMIT = 5        /**< Literal pattern exceeds index limits. */
 };
 
 /**
@@ -110,6 +118,41 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
                                        uint32_t *lines) DROMYUQ_NOEXCEPT;
 
 /**
+ * Import host filters and conservative case-insensitive ASCII URL literals.
+ * Host anchors accept the existing host grammar. Literal patterns begin with
+ * a slash, question mark, ampersand, http:// or https:// and have at least
+ * three characters including a letter or digit. Letters, digits and URL
+ * punctuation . _ - ~ : / ? & = % + , ; and at-sign are accepted.
+ * Slash-delimited regex forms, metacharacters, bare words and extended filters
+ * are skipped. Options accept third-party and at most one script or image
+ * resource restriction, in either order. Prefixing a pattern with two at-signs
+ * creates an exception.
+ * @param bytes Input borrowed for this call. Null is valid only with size 0.
+ * @param size Input bytes excluding a terminator, at most 8388608.
+ * @param dispositions Writable byte array with capacity for each physical
+ * input line. Receives DromYuqImportDisposition values. Null is allowed only
+ * when size and capacity are both zero. Other entries are untouched.
+ * @param capacity Length of dispositions in bytes. Must hold the physical line
+ * count, which is at most 250000. A BOM-only file has one ignored line.
+ * @param rules Required writable output. Receives a newly owned ruleset on
+ * success, or null on error. Release it with dromyuqRelease before unloading
+ * the library. Existing handles remain valid.
+ * @param lines Required writable output. Receives the number of classified
+ * physical lines, or zero on error. A final LF adds no additional line.
+ * @return DROMYUQ_OK on success, DROMYUQ_INVALID for invalid inputs or total
+ * limits, or DROMYUQ_INTERNAL on allocation failure. Ignore dispositions on
+ * error. No buffers may alias. Literal patterns over 4096 bytes, or exceeding
+ * the 262144 combined literal-byte index budget, receive DROMYUQ_IMPORT_LIMIT.
+ * Conditional sections and include directives are skipped without evaluation.
+ * All borrowed buffers are consumed synchronously and never retained.
+ */
+DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
+                                         uint8_t *dispositions,
+                                         uint32_t capacity,
+                                         DromYuqRules **rules,
+                                         uint32_t *lines) DROMYUQ_NOEXCEPT;
+
+/**
  * Evaluate one request without retaining any buffers. Multiple matches may
  * read the same live handle concurrently. Release must not overlap any match.
  * @param rules Live borrowed ruleset handle.
@@ -134,6 +177,39 @@ DROMYUQ_API int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
                                  uint32_t pathSize, uint32_t resource,
                                  int32_t *decision,
                                  uint32_t *line) DROMYUQ_NOEXCEPT;
+
+/**
+ * Evaluate a request using optional full URL and initiating-site context.
+ * The ownership, buffer readability and concurrency contracts of dromyuqMatch
+ * also apply. No buffers are retained and no storage is allocated.
+ * @param rules Live borrowed ruleset handle.
+ * @param scheme Canonical lowercase HTTP or HTTPS scheme; borrowed UTF-8.
+ * @param schemeSize Scheme length in bytes, 1 to 5.
+ * @param host Canonical ASCII host without port; borrowed.
+ * @param hostSize Host length in bytes, 1 to 254.
+ * @param path UTF-8 path and query, excluding fragments; borrowed.
+ * @param pathSize Path length in bytes, 1 to 16384.
+ * @param resource A DromYuqResource value. Other values pass through.
+ * @param url Full canonical escaped ASCII HTTP(S) URL consistent with the URI
+ * components. Null is allowed with urlSize 0. No fragment is permitted.
+ * @param urlSize URL length in bytes, excluding a terminator. An empty,
+ * invalid or overlong URL disables literal matching while host rules remain
+ * applicable. Lengths above 17000 are not read.
+ * @param party A DromYuqParty value. Unknown context excludes only rules that
+ * require third-party requests.
+ * @param decision Required writable output. Effective nonnegative decision,
+ * or DROMYUQ_NO_MATCH on error.
+ * @param line Required writable output. Earliest physical source line of the
+ * effective category, or zero. Exceptions have priority over blocking rules.
+ * @return DROMYUQ_OK on success, or DROMYUQ_INVALID for invalid argument
+ * pointers, URI sizes or party values. Nonnull output fields are cleared even
+ * when another required pointer is null. Callers must allow on error.
+ */
+DROMYUQ_API int32_t dromyuqMatchWithContext(
+  const DromYuqRules *rules, const char *scheme, uint32_t schemeSize,
+  const char *host, uint32_t hostSize, const char *path, uint32_t pathSize,
+  uint32_t resource, const char *url, uint32_t urlSize, uint32_t party,
+  int32_t *decision, uint32_t *line) DROMYUQ_NOEXCEPT;
 
 /**
  * Release one owned handle after its final use, before unloading the library.
