@@ -36,6 +36,17 @@ function snapshot(dialog) {
   };
 }
 
+async function waitForStatus(dialog) {
+  for (let attempt = 0; attempt < 20; ++attempt) {
+    const current = snapshot(dialog);
+    if (current.filtering) {
+      return current;
+    }
+    await new Promise(resolve => dialog.setTimeout(resolve, 50));
+  }
+  throw new Error("The Preferences dialog did not render a filtering status.");
+}
+
 function toggle(addon, disabled) {
   return new Promise((resolve, reject) => {
     const event = disabled ? "onDisabled" : "onEnabled";
@@ -60,6 +71,16 @@ function toggle(addon, disabled) {
 async function probe(parent) {
   let dialog;
   let result;
+  const scriptErrors = [];
+  const listener = {
+    observe(message) {
+      if (message instanceof Ci.nsIScriptError &&
+          message.sourceName.startsWith("chrome://dromyuq/content/")) {
+        scriptErrors.push(message.errorMessage);
+      }
+    }
+  };
+  Services.console.registerListener(listener);
   try {
     const addon = await new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
     if (!addon || !addon.isActive || Number(addon.optionsType) !== AddonManager.OPTIONS_TYPE_DIALOG ||
@@ -73,7 +94,7 @@ async function probe(parent) {
       throw new Error("The Preferences dialog did not load from the installed add-on.");
     }
 
-    const initial = snapshot(dialog);
+    const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial] };
     if (initial.rules === "Loaded") {
       await toggle(addon, true);
@@ -82,11 +103,12 @@ async function probe(parent) {
       result.snapshots.push(snapshot(dialog));
     }
   } catch (error) {
-    result = { error: String(error) };
+    result = { error: String(error), scriptErrors };
   } finally {
     if (dialog && !dialog.closed) {
       dialog.close();
     }
+    Services.console.unregisterListener(listener);
   }
   writeResult(result);
 }

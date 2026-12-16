@@ -425,6 +425,7 @@ def check_status_dialogs(args, profile_root, report):
             row["dialog"] = result
             if "error" in result:
                 errors.append(result["error"])
+                errors.extend(result.get("scriptErrors", []))
             else:
                 actual = [(entry["filtering"], entry["rules"], entry["detail"])
                           for entry in result["snapshots"]]
