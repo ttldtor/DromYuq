@@ -7,6 +7,8 @@ observer. The observer reads the channel URI and external content policy type.
 For HTTP(S) script and image requests, it passes the scheme, ASCII host,
 and escaped path with query to the manual matcher. The imported matcher also
 receives the full escaped URL without the URL fragment and a party classification.
+The imported matcher alone handles embedded document requests
+(`TYPE_SUBDOCUMENT`). The observer skips top-level document navigation.
 The host excludes the port. C++ evaluates the immutable rulesets and returns
 a decision and the one-based line of the effective rule. The observer calls
 nsIHttpChannel.cancel only for a block. Unsupported types, schemes, URI
@@ -107,13 +109,19 @@ Supported lines include domain-anchored rules and literal URL substrings
 beginning with `/`, `?`, `&`, `http://` or `https://`. The match is
 ASCII case-insensitive and uses the escaped URL, including its query string.
 Both forms can use the exception prefix `@@`, the option `$third-party`
-and at most one of `script` and `image`. A filter without a resource option
-applies to both scripts and images.
+and at most one of `script`, `image` and `subdocument`. A filter without a
+resource option applies to scripts and images. An embedded document requires
+an explicit `subdocument` resource option.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
 The same URL loaded within the same site passes this filter. See
 [uBlock Origin's third-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#3p).
+
+The filter `&subaffid=%$subdocument,third-party` matches a frame URL
+containing `&subaffid=%` when the parent document belongs to a different
+registrable domain. For example, an escaped query value like
+`&subaffid=%25fixture` matches. The rule only applies to embedded documents.
 
 Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
@@ -184,8 +192,9 @@ or empty rules file leaves it active with no filtering rules. The dialog reports
 a successful load, a file or rule error, or a startup problem. An invalid rule
 reports its line number.
 
-**Blocked requests this session** counts HTTP and HTTPS script and image
-requests canceled by DromYuq. The counter updates while the dialog is open.
+**Blocked requests this session** counts HTTP and HTTPS script, image and
+embedded document requests canceled by DromYuq. The counter updates while the
+dialog is open.
 Closing the dialog, reloading rules or importing a list preserves the count.
 Restarting Pale Moon or disabling and re-enabling DromYuq resets it to zero.
 
@@ -213,8 +222,8 @@ contains no file paths or rule contents.
   scenarios cover valid replacement, failure with retained rules, an empty
   file, and recovery after an invalid startup file. Import scenarios cover
   line classification, the report, request decisions, restart and removal.
-  The loopback server also checks a literal URL rule in first-party and
-  third-party page contexts against actual script requests.
+  The loopback server also checks literal URL rules against actual script and
+  embedded document requests in first-party and third-party page contexts.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   Use --help for inputs, options, output and exit codes.

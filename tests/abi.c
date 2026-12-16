@@ -103,6 +103,87 @@ static int contextualContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int subdocumentContract(void) {
+  const char source[] = "&subaffid=%$subdocument,third-party\n"
+                        "||127.0.0.1^$third-party,subdocument\n"
+                        "@@&subaffid=%25allowed$third-party,subdocument\n"
+                        "||127.0.0.1^$subdocument,image";
+  const char *url = "http://127.0.0.1/frame?x&subaffid=%25";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[4] = {255, 255, 255, 255};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_SUBDOCUMENT == 3 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 4,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 4 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[3] == DROMYUQ_IMPORT_UNSUPPORTED);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_FIRST,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT,
+                     "http://127.0.0.1/frame?x&SUBAFFID=%25allowed",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 3);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, NULL, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(match(rules, DROMYUQ_SUBDOCUMENT, "/frame", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions, 4, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 4 && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_UNSUPPORTED);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqCreate("||127.0.0.1^", 12, &rules, &line) == DROMYUQ_OK);
+  CHECK(match(rules, DROMYUQ_SUBDOCUMENT, "/frame", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportFilters("||127.0.0.1^", 12, dispositions, 1, &rules,
+                             &lines) == DROMYUQ_OK);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, url, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
 static int importContract(void) {
   char source[] = "[Adblock Plus 2.0]\n"
                   "||127.0.0.1^$script\n"
@@ -182,6 +263,7 @@ int main(void) {
 
   CHECK(dromyuqAbiVersion() == 1);
   CHECK(contextualContract() == EXIT_SUCCESS);
+  CHECK(subdocumentContract() == EXIT_SUCCESS);
   CHECK(importContract() == EXIT_SUCCESS);
   CHECK(dromyuqCreate(NULL, 1, &first, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, NULL, &line) == DROMYUQ_INVALID);

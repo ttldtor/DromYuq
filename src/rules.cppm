@@ -35,7 +35,7 @@ inline constexpr std::size_t MAX_FRAGMENT_BYTES = 4096;
 inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 
 /// Resources recognized by the matcher.
-enum class Resource { SCRIPT, IMAGE };
+enum class Resource { SCRIPT, IMAGE, SUBDOCUMENT };
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
@@ -105,6 +105,8 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
+   * Resource modifiers accept script, image or subdocument, with at most one
+   * such modifier per rule. Unqualified rules apply to script and image only.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
    * grammar and accepted resource and third-party modifiers are deliberately
@@ -144,10 +146,27 @@ private:
     bool script;
     bool image;
     bool thirdParty = false;
+    bool subdocument = false;
+
+    bool appliesTo(Resource resource) const noexcept {
+      switch (resource) {
+      case Resource::SCRIPT:
+        return script;
+      case Resource::IMAGE:
+        return image;
+      case Resource::SUBDOCUMENT:
+        return subdocument;
+      }
+
+      return false;
+    }
   };
 
+  // Block/exception, three resource types, and unrestricted/third-party.
+  static constexpr std::size_t FRAGMENT_SUMMARY_SLOTS = 12;
+
   struct FragmentNode {
-    std::array<std::uint32_t, 8> lines{};
+    std::array<std::uint32_t, FRAGMENT_SUMMARY_SLOTS> lines{};
     std::uint32_t firstEdge = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t edgeCount = 0;
     std::uint32_t failure = 0;
@@ -157,6 +176,12 @@ private:
     std::uint32_t target;
     char symbol;
   };
+
+  // At the 256 KiB literal-byte budget, retained nodes and edges use at most
+  // 17 MiB + 60 bytes. Build adjacency and its queue add at most 4 MiB + 4
+  // bytes, excluding input text and the separately owned parsed rules.
+  static_assert(sizeof(FragmentNode) <= 60);
+  static_assert(sizeof(FragmentEdge) <= 8);
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
@@ -335,7 +360,8 @@ bool control(char character) noexcept {
 bool validRequest(Request request) noexcept {
   return (request.scheme == "http" || request.scheme == "https") &&
          (request.resource == Resource::SCRIPT ||
-          request.resource == Resource::IMAGE) &&
+          request.resource == Resource::IMAGE ||
+          request.resource == Resource::SUBDOCUMENT) &&
          validHost(withoutRootDot(request.host)) &&
          request.path.size() <= MAX_PATH_BYTES &&
          request.path.starts_with('/') && !request.path.contains('#') &&
@@ -392,7 +418,11 @@ bool validFragment(std::string_view pattern) noexcept {
 
 std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
-  return (exception ? 4 : 0) + (resource == Resource::IMAGE ? 2 : 0) +
+  constexpr std::size_t RESOURCE_TYPES = 3;
+  constexpr std::size_t PARTY_RESTRICTIONS = 2;
+
+  return (exception ? RESOURCE_TYPES * PARTY_RESTRICTIONS : 0) +
+         static_cast<std::size_t>(resource) * PARTY_RESTRICTIONS +
          (thirdParty ? 1 : 0);
 }
 
@@ -460,6 +490,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
   bool thirdParty = false;
   bool script = true;
   bool image = true;
+  bool subdocument = false;
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
@@ -471,11 +502,13 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
 
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
-      } else if ((option == "script" || option == "image") &&
+      } else if ((option == "script" || option == "image" ||
+                  option == "subdocument") &&
                  !resourceSpecified) {
         resourceSpecified = true;
         script = option == "script";
         image = option == "image";
+        subdocument = option == "subdocument";
       } else {
         return std::unexpected(line);
       }
@@ -499,6 +532,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
     rule->script = script;
     rule->image = image;
     rule->thirdParty = thirdParty;
+    rule->subdocument = subdocument;
 
     return rule;
   }
@@ -507,14 +541,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
     return std::unexpected(line);
   }
 
-  Rule rule{std::string(pattern),
-            line,
-            exception,
-            false,
-            false,
-            script,
-            image,
-            thirdParty};
+  Rule rule{
+    std::string(pattern), line,       exception, false, false, script, image,
+    thirdParty,           subdocument};
 
   std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
 
@@ -713,6 +742,8 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
     char symbol;
   };
 
+  static_assert(sizeof(BuildEdge) <= 12);
+
   std::vector<BuildEdge> edges;
   std::size_t maximumNodes = 1;
 
@@ -747,8 +778,9 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
       }
     }
 
-    for (const auto resource : {Resource::SCRIPT, Resource::IMAGE}) {
-      if (resource == Resource::SCRIPT ? !rule.script : !rule.image) {
+    for (const auto resource :
+         {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+      if (!rule.appliesTo(resource)) {
         continue;
       }
 
@@ -890,7 +922,7 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
          ++rule) {
       if ((rule->exactHost && suffix.size() != normalized.size()) ||
           (rule->thirdParty && party != Party::THIRD) ||
-          (resource == Resource::SCRIPT ? !rule->script : !rule->image)) {
+          !rule->appliesTo(resource)) {
         continue;
       }
 
@@ -915,6 +947,12 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
 }
 
 Match Ruleset::matchRequest(Request request) const noexcept {
+  // The legacy entry point recognizes only the original two resources.
+  if (request.resource != Resource::SCRIPT &&
+      request.resource != Resource::IMAGE) {
+    return {};
+  }
+
   return matchRequestImpl(request, Party::UNKNOWN);
 }
 
@@ -955,7 +993,7 @@ Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
   }
 
   for (const auto &rule : rules) {
-    if (request.resource == Resource::SCRIPT ? !rule.script : !rule.image) {
+    if (!rule.appliesTo(request.resource)) {
       continue;
     }
 

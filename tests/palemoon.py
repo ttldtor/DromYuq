@@ -121,6 +121,65 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+# Keep the frame window open until the report is acknowledged. A bounded
+# delay gives allowed child documents time to deliver their postMessage even
+# when a cancelled frame has no dependable load/error event.
+FRAME_PAGE = """<!doctype html>
+<meta charset="UTF-8"><title>DromYuq subdocument test</title>
+<link rel="icon" href="data:,">
+<p id="status">Testing subdocument requests</p>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+var marks = {};
+var results = {document: true, frames: {match: false, control: false},
+               script: {loaded: false, executed: false},
+               image: {loaded: false, width: 0, height: 0}};
+window.addEventListener("message", function (event) {
+  if (event.origin === "http://script.dromyuq.test:" + location.port &&
+      event.data && event.data.run === run &&
+      (event.data.name === "match" || event.data.name === "control")) {
+    results.frames[event.data.name] = true;
+  }
+});
+function send() {
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.onload = function () {
+    document.getElementById("status").textContent = "Results recorded";
+    setInterval(function () {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function () {
+        if (next.status === 200) location.replace(next.responseText);
+      };
+      next.send();
+    }, 300);
+  };
+  request.send(JSON.stringify(results));
+}
+var base = "http://script.dromyuq.test:" + location.port;
+function frame(name, suffix) {
+  var node = document.createElement("iframe");
+  node.src = base + "/frame-" + name + "?run=" + run + suffix;
+  document.body.appendChild(node);
+}
+frame("match", "&subaffid=%25fixture");
+frame("control", "&subother=%25fixture");
+var script = document.createElement("script");
+script.onload = function () {
+  results.script = {loaded: true, executed: marks.script === run};
+};
+script.src = base + "/frame-script.js?run=" + run + "&subaffid=%25fixture";
+document.head.appendChild(script);
+var image = document.createElement("img");
+image.onload = function () {
+  results.image = {loaded: true, width: image.naturalWidth, height: image.naturalHeight};
+};
+image.src = base + "/frame-pixel.png?run=" + run + "&subaffid=%25fixture";
+document.body.appendChild(image);
+setTimeout(send, 2500);
+</script>"""
+
 
 def pixel():
     def chunk(name, content):
@@ -187,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
+                 "query": urlsplit(self.path).query,
                  "at": datetime.now(timezone.utc).isoformat()}
         case["requests"].append(event)
         self.server.log.write(json.dumps(event) + "\n")
@@ -207,6 +267,19 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/party-test":
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/frame-test":
+            body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/frame-match", "/frame-control"):
+            name = json.dumps(path.removeprefix("/frame-"))
+            body = ("<!doctype html><meta charset=utf-8><script>"
+                    f"parent.postMessage({{name:{name},run:{json.dumps(run)}}},'*');"
+                    "</script>").encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/frame-script.js":
+            body = f"marks.script = {json.dumps(run)};".encode("ascii")
+            mime = "application/javascript"
+        elif path == "/frame-pixel.png":
+            body, mime = pixel(), "image/png"
         elif path.startswith("/party-") and path.endswith(".js") and path[7:-3] in PARTY_NAMES:
             name = json.dumps(path[7:-3])
             body = f"marks[{name}] = {json.dumps(run)};".encode("ascii")
@@ -222,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with self.server.lock:
-            if path in ("/test", "/party-test") and case["html_at"] is None:
+            if path in ("/test", "/party-test", "/frame-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime)
@@ -506,6 +579,128 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_subdocument_filter(args, stand, profile_root, probe, report):
+    # Test aliases resolve to 127.0.0.1 only inside the disposable profile.
+    profile = create_profile(profile_root, "subdocument")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"page.dromyuq.test,script.dromyuq.test,page.other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "import-1.txt").write_text(
+        "! Original test fixture\n[Adblock Plus 2.0]\n"
+        "&subaffid=%$subdocument,third-party\n||ads.test^$domain=example.test\n"
+        "&outeronly=%$subdocument\n",
+        encoding="utf-8")
+    row = {"scenario": "third-party-subdocument-filter", "scenarios": [], "errors": []}
+    report["subdocument_filter"] = row
+
+    def page_url(run, host):
+        # A matching URL on the document itself must remain navigable.
+        return (f"http://{host}:{stand.server_port}/frame-test?run={run}"
+                "&subaffid=%25fixture&outeronly=%25fixture")
+
+    def check(browser, run, label, page_host, blocked, offset, imported):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No subdocument page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        wanted = Counter({"/frame-test": 1, "/frame-control": 1,
+                          "/frame-script.js": 1, "/frame-pixel.png": 1})
+        if not blocked:
+            wanted["/frame-match"] = 1
+        if gets != wanted:
+            raise RuntimeError(f"{label}: expected HTTP {dict(wanted)}, got {dict(gets)}")
+        if sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1:
+            raise RuntimeError(f"{label}: expected one page report")
+        for event in events:
+            if event["status"] != 200 or event["bytes"] == 0:
+                raise RuntimeError(f"{label}: an observed response failed")
+            host = page_host if event["path"] in ("/frame-test", "/result") else "script.dromyuq.test"
+            if event["host"] != f"{host}:{stand.server_port}":
+                raise RuntimeError(f"{label}: unexpected origin in the HTTP log")
+            if event["path"] in ("/frame-test", "/frame-script.js", "/frame-pixel.png", "/frame-match"):
+                if "&subaffid=%25fixture" not in event["query"]:
+                    raise RuntimeError(f"{label}: missing matching URL parameter")
+            if event["path"] == "/frame-test" and "&outeronly=%25fixture" not in event["query"]:
+                raise RuntimeError(f"{label}: missing top-level sentinel parameter")
+
+        markers = case["result"]
+        if (markers.get("document") is not True or
+                markers.get("frames") != {"match": not blocked, "control": True} or
+                markers.get("script") != {"loaded": True, "executed": True} or
+                markers.get("image") != {"loaded": True, "width": 1, "height": 1}):
+            raise RuntimeError(f"{label}: unexpected page, child frame or resource markers: {markers!r}")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        wanted_native = Counter({(2, 0, 0, 0): 1, (3, 0, 0, 0): 1})
+        if imported:
+            wanted_native[(7, 0, 0, 0)] = 1 if blocked else 2
+            if blocked:
+                wanted_native[(7, 0, 1, 3)] = 1
+        if decisions != wanted_native or "channel error" in native:
+            raise RuntimeError(f"{label}: unexpected native decisions {dict(decisions)}")
+        row["scenarios"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_host": page_host, "subdocument_host": "script.dromyuq.test",
+                                 "get_counts": dict(gets), "page": markers,
+                                 "native_log": native, "errors": []})
+        print(f"Subdocument filter {label}: passed", flush=True)
+
+    def advance(browser, current, label, host, blocked):
+        offset = len(diagnostic_lines(profile))
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = page_url(following, host)
+        check(browser, following, label, host, blocked, offset, True)
+        return following
+
+    initial = stand.new_run("subdocument-before-import")
+    browser = Browser(args.browser, profile, page_url(initial, "page.other.test"))
+    row["pid"] = browser.process.pid
+    try:
+        dialog = read_status_probe(browser, args.timeout)
+        if "error" in dialog:
+            raise RuntimeError(dialog["error"])
+        check(browser, initial, "subdocument-before-import", "page.other.test", False, 0, False)
+        (profile / "import-1.go").touch()
+        imported = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status"] = imported
+        if imported["imported"] != "2 active rules" or imported["skipped"] != "1":
+            raise RuntimeError(f"Unexpected subdocument import status: {imported!r}")
+        exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+        if "Compatible: 2" not in exported or "Line 4: Unsupported rule syntax or options" not in exported:
+            raise RuntimeError("The unsupported subdocument fixture rule was not reported")
+        row["report"] = exported
+        cross = advance(browser, initial, "different-base-domain-frame", "page.other.test", True)
+        advance(browser, cross, "same-base-domain-frame", "page.dromyuq.test", False)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+    if row["errors"]:
+        print("Subdocument filter: " + "; ".join(row["errors"]), flush=True)
 
 
 def check_party_filter(args, stand, profile_root, probe, report):
@@ -793,20 +988,27 @@ def check_real_list(args, profile_root, probe, report):
         row["skipped"] = int(status["skipped"])
         # Find the rule in the current upstream input instead of hard-coding
         # its mutable line number. Inspect only its disposition in the report.
-        target = b"&rb=&uuid=$third-party"
-        positions = [number for number, line in enumerate(source.splitlines(), 1)
-                     if line.strip() == target]
-        classifications = {number: "supported" for number in positions}
+        targets = {b"&rb=&uuid=$third-party": "known_filter",
+                   b"&subaffid=%$subdocument,third-party": "subdocument_filter"}
+        results = {name: {"positions": [], "classifications": {}}
+                   for name in targets.values()}
+        for number, line in enumerate(source.splitlines(), 1):
+            name = targets.get(line.strip())
+            if name is not None:
+                results[name]["positions"].append(number)
+                results[name]["classifications"][number] = "supported"
+        positions = {number: entry["classifications"] for entry in results.values()
+                     for number in entry["positions"]}
         if positions:
             with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
                 for entry in skipped:
                     match = re.match(r"Line (\d+): ([^|]+) \|", entry)
-                    if match and int(match.group(1)) in classifications:
+                    if match and int(match.group(1)) in positions:
                         reason = match.group(2).strip()
                         if reason != "Conditional block or preprocessing directive":
-                            raise RuntimeError("The known network filter was skipped unexpectedly")
-                        classifications[int(match.group(1))] = "conditional"
-        row["known_filter"] = {"positions": positions, "classifications": classifications}
+                            raise RuntimeError("A known filter was skipped unexpectedly")
+                        positions[int(match.group(1))][int(match.group(1))] = "conditional"
+        row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError) as error:
         row["errors"].append(str(error))
     finally:
@@ -1068,6 +1270,7 @@ def main():
         check_reload(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
+        check_subdocument_filter(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
     except Exception as error:
@@ -1082,6 +1285,8 @@ def main():
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
     if "party_filter" in report:
         checks.append(report["party_filter"])
+    if "subdocument_filter" in report:
+        checks.append(report["subdocument_filter"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

@@ -45,8 +45,9 @@ enum DromYuqResult {
 
 /** Values used in the uint32_t resource field. */
 enum DromYuqResource {
-  DROMYUQ_SCRIPT = 1, /**< Script subresource. */
-  DROMYUQ_IMAGE = 2   /**< Image subresource. */
+  DROMYUQ_SCRIPT = 1,     /**< Script subresource. */
+  DROMYUQ_IMAGE = 2,      /**< Image subresource. */
+  DROMYUQ_SUBDOCUMENT = 3 /**< Frame document in contextual matching only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -124,9 +125,10 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * three characters including a letter or digit. Letters, digits and URL
  * punctuation . _ - ~ : / ? & = % + , ; and at-sign are accepted.
  * Slash-delimited regex forms, metacharacters, bare words and extended filters
- * are skipped. Options accept third-party and at most one script or image
- * resource restriction, in either order. Prefixing a pattern with two at-signs
- * creates an exception.
+ * are skipped. Options accept third-party and at most one script, image or
+ * subdocument resource restriction, in either order. Rules without a resource
+ * option apply to scripts and images only. Prefixing a pattern with two
+ * at-signs creates an exception.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
  * @param size Input bytes excluding a terminator, at most 8388608.
  * @param dispositions Writable byte array with capacity for each physical
@@ -145,6 +147,9 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * the 262144 combined literal-byte index budget, receive DROMYUQ_IMPORT_LIMIT.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
+ * The bounded literal index uses at most approximately 17 MiB on the supported
+ * x64 targets, with approximately 4 MiB of temporary index-building storage,
+ * in addition to the input text and parsed rules.
  */
 DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
                                          uint8_t *dispositions,
@@ -162,7 +167,8 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param hostSize Host length in bytes, 1 to 254.
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
- * @param resource A DromYuqResource value. Other values pass through.
+ * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
+ * DROMYUQ_SUBDOCUMENT, pass through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
  * @param line Required writable output. One-based effective rule line or 0.

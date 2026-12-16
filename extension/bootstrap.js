@@ -18,6 +18,9 @@ const MAX_FILTER_URL_BYTES = 17000;
 const ABI_VERSION = 1;
 const BLOCK = 1;
 const EXCEPTION = 2;
+const RESOURCE_SCRIPT = 1;
+const RESOURCE_IMAGE = 2;
+const RESOURCE_SUBDOCUMENT = 3;
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
 const PARTY_THIRD = 2;
@@ -406,9 +409,11 @@ const observer = {
       const type = info.externalContentPolicyType;
       let resource;
       if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
-        resource = 1;
+        resource = RESOURCE_SCRIPT;
       } else if (type === Ci.nsIContentPolicy.TYPE_IMAGE) {
-        resource = 2;
+        resource = RESOURCE_IMAGE;
+      } else if (type === Ci.nsIContentPolicy.TYPE_SUBDOCUMENT && state.imported) {
+        resource = RESOURCE_SUBDOCUMENT;
       } else {
         return;
       }
@@ -430,7 +435,9 @@ const observer = {
                        pathBytes, pathBytes.length - 1, resource];
       const outputs = [decision.address(), line.address()];
 
-      let result = state.handle ? state.match(state.handle, ...request, ...outputs) : 0;
+      let result = state.handle && resource !== RESOURCE_SUBDOCUMENT
+        ? state.match(state.handle, ...request, ...outputs)
+        : 0;
       if (result === 0 && decision.value !== EXCEPTION && state.imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
