@@ -7,8 +7,10 @@ observer. The observer reads the channel URI and external content policy type.
 For HTTP(S) script and image requests, it passes the scheme, ASCII host,
 and escaped path with query to the manual matcher. The imported matcher also
 receives the full escaped URL without the URL fragment and a party classification.
-The imported matcher alone handles embedded document requests
-(`TYPE_SUBDOCUMENT`). The observer skips top-level document navigation.
+The imported matcher alone handles embedded documents (`TYPE_SUBDOCUMENT`),
+stylesheets (`TYPE_STYLESHEET`) and XHR and Fetch requests
+(`TYPE_XMLHTTPREQUEST` and `TYPE_FETCH`). The observer skips top-level
+document navigation.
 The host excludes the port. C++ evaluates the immutable rulesets and returns
 a decision and the one-based line of the effective rule. The observer calls
 nsIHttpChannel.cancel only for a block. Unsupported types, schemes, URI
@@ -112,10 +114,10 @@ when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, the option `$third-party`
-and at most one resource option from `script`, `image`, `subdocument`
-and `~stylesheet`. A filter without a resource option applies to scripts
-and images. Both `subdocument` and `~stylesheet` can match an embedded
-document.
+and at most one resource option from `script`, `image`, `subdocument`,
+`stylesheet`, `xmlhttprequest`, and `~stylesheet`. A filter without a
+resource option applies to scripts and images. Both `xmlhttprequest` and its
+alias `xhr` cover XMLHttpRequest and Fetch.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
@@ -129,8 +131,9 @@ registrable domain. For example, an escaped query value like
 
 The filter `-ad-manager/$~stylesheet` matches a URL such as
 `https://example.test/test-ad-manager/banner.js`. It applies to the request
-types DromYuq filters, scripts, images and embedded documents. CSS and
-top-level navigation continue to load. The tilde excludes the indicated
+types DromYuq filters apart from CSS, including scripts, images, embedded
+documents, and XHR and Fetch. Top-level navigation remains outside request
+filtering. The tilde excludes the indicated
 resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
 ### URL anchors and wildcards
@@ -228,9 +231,8 @@ or empty rules file leaves it active with no filtering rules. The dialog reports
 a successful load, a file or rule error, or a startup problem. An invalid rule
 reports its line number.
 
-**Blocked requests this session** counts HTTP and HTTPS script, image and
-embedded document requests canceled by DromYuq. The counter updates while the
-dialog is open.
+**Blocked requests this session** counts HTTP and HTTPS requests canceled by
+DromYuq. The counter updates while the dialog is open.
 Closing the dialog, reloading rules or importing a list preserves the count.
 Restarting Pale Moon or disabling and re-enabling DromYuq resets it to zero.
 

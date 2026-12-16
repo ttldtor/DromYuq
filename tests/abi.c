@@ -296,9 +296,12 @@ static int stylesheetExclusionContract(void) {
     CHECK(decision == DROMYUQ_EXCEPTION && line == 3);
   }
 
-  CHECK(matchContext(rules, 4, url, DROMYUQ_PARTY_THIRD, &decision, &line) ==
-        DROMYUQ_OK);
+  CHECK(matchContext(rules, DROMYUQ_STYLESHEET, url, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_XMLHTTPREQUEST, url, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
   CHECK(matchContext(rules, 99, url, DROMYUQ_PARTY_THIRD, &decision, &line) ==
         DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
@@ -333,6 +336,131 @@ static int stylesheetExclusionContract(void) {
   CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, NULL, DROMYUQ_PARTY_FIRST,
                      &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
+static int stylesheetAndXhrContract(void) {
+  const char source[] =
+    "! typed resources\n/typed.css$stylesheet\n"
+    "@@/allowed/typed.css$stylesheet\n"
+    "|http://127.0.0.1/api/*|$third-party,xmlhttprequest\n"
+    "@@*/api/*allowed|$xhr,third-party\n"
+    "/negative$~stylesheet\n@@/negative-allowed$~stylesheet\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[7] = {99, 99, 99, 99, 99, 99, 99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_STYLESHEET == 4 && DROMYUQ_XMLHTTPREQUEST == 5 &&
+        dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 7,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 7 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_XMLHTTPREQUEST;
+       ++resource) {
+    const int css = resource == DROMYUQ_STYLESHEET;
+    const int xhr = resource == DROMYUQ_XMLHTTPREQUEST;
+
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/TYPED.CSS",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (css ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (css ? 2 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/allowed/typed.css",
+                       DROMYUQ_PARTY_FIRST, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (css ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (css ? 3 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/API/data",
+                       DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (xhr ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (xhr ? 4 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/api/allowed",
+                       DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (xhr ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (xhr ? 5 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/negative",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (css ? DROMYUQ_NO_MATCH : DROMYUQ_BLOCK) &&
+          line == (css ? 0 : 6));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/negative-allowed",
+                       DROMYUQ_PARTY_FIRST, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (css ? DROMYUQ_NO_MATCH : DROMYUQ_EXCEPTION) &&
+          line == (css ? 0 : 7));
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_XMLHTTPREQUEST, "http://127.0.0.1/api/data",
+                     DROMYUQ_PARTY_FIRST, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_XMLHTTPREQUEST, "http://127.0.0.1/api/data",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+
+  for (uint32_t resource = DROMYUQ_STYLESHEET;
+       resource <= DROMYUQ_XMLHTTPREQUEST; ++resource) {
+    CHECK(match(rules, resource, "/typed.css/api/data/negative", &decision,
+                &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  }
+
+  CHECK(matchContext(rules, 6, "http://127.0.0.1/negative", DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions, 7, &rules,
+                           &lines) == DROMYUQ_OK);
+
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_UNSUPPORTED);
+  }
+
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char unqualified[] = "||127.0.0.1^\n/api/data\n*/negative*|";
+
+  CHECK(dromyuqImportFilters(unqualified, sizeof(unqualified) - 1, dispositions,
+                             3, &rules, &lines) == DROMYUQ_OK);
+
+  for (uint32_t resource = DROMYUQ_STYLESHEET;
+       resource <= DROMYUQ_XMLHTTPREQUEST; ++resource) {
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/api/data/negative",
+                       DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  }
+
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char manual[] = "/typed.css$stylesheet";
+
+  CHECK(dromyuqCreate(manual, sizeof(manual) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  const char oldManual[] = "||127.0.0.1^";
+
+  CHECK(dromyuqCreate(oldManual, sizeof(oldManual) - 1, &rules, &line) ==
+        DROMYUQ_OK);
+
+  for (uint32_t resource = DROMYUQ_STYLESHEET;
+       resource <= DROMYUQ_XMLHTTPREQUEST; ++resource) {
+    CHECK(matchContext(rules, resource, NULL, DROMYUQ_PARTY_THIRD, &decision,
+                       &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  }
+
+  CHECK(match(rules, DROMYUQ_SCRIPT, "/asset.js", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
   dromyuqRelease(rules);
 
   return EXIT_SUCCESS;
@@ -420,6 +548,7 @@ int main(void) {
   CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(subdocumentContract() == EXIT_SUCCESS);
   CHECK(stylesheetExclusionContract() == EXIT_SUCCESS);
+  CHECK(stylesheetAndXhrContract() == EXIT_SUCCESS);
   CHECK(importContract() == EXIT_SUCCESS);
   CHECK(dromyuqCreate(NULL, 1, &first, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, NULL, &line) == DROMYUQ_INVALID);

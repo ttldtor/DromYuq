@@ -45,9 +45,11 @@ enum DromYuqResult {
 
 /** Values used in the uint32_t resource field. */
 enum DromYuqResource {
-  DROMYUQ_SCRIPT = 1,     /**< Script subresource. */
-  DROMYUQ_IMAGE = 2,      /**< Image subresource. */
-  DROMYUQ_SUBDOCUMENT = 3 /**< Frame document in contextual matching only. */
+  DROMYUQ_SCRIPT = 1,        /**< Script subresource. */
+  DROMYUQ_IMAGE = 2,         /**< Image subresource. */
+  DROMYUQ_SUBDOCUMENT = 3,   /**< Frame document in contextual matching only. */
+  DROMYUQ_STYLESHEET = 4,    /**< CSS stylesheet in contextual matching only. */
+  DROMYUQ_XMLHTTPREQUEST = 5 /**< XHR or Fetch in contextual matching only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -139,10 +141,12 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * anchors and leading asterisks, ordinary URL patterns require the same safe
  * initial forms as literals. Slash-delimited regex forms, other metacharacters,
  * bare words and extended filters are skipped.
- * Options accept third-party and at most one script, image,
- * subdocument or ~stylesheet resource restriction, in either order. The
- * ~stylesheet option matches all three supported types and does not add
- * stylesheet or main-document filtering. Rules without a resource
+ * Options accept third-party and at most one script, image, subdocument,
+ * stylesheet, xmlhttprequest (or xhr), or ~stylesheet resource restriction,
+ * in either order. The ~stylesheet option matches script, image, subdocument
+ * and XHR while excluding CSS. Stylesheet and XHR filtering requires an
+ * explicit resource modifier; main-document filtering is not added.
+ * Rules without a resource
  * option apply to scripts and images only. Prefixing a pattern with two
  * at-signs creates an exception.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
@@ -167,7 +171,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * physical source positions. These budgets do not consume the literal budget.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
- * The bounded literal index uses at most approximately 17 MiB on the supported
+ * The bounded literal index uses at most approximately 25 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
  * The separate network automata add less than approximately 224 KiB of owned
@@ -192,7 +196,8 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * DROMYUQ_SUBDOCUMENT, pass through in this legacy entry point.
+ * contextual-only frame, CSS and XHR types, pass through in this legacy entry
+ * point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
  * @param line Required writable output. One-based effective rule line or 0.
