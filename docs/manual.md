@@ -343,6 +343,14 @@ no-cosmetic-filtering: news.example.test off
 **Reload rules** reapplies the switch to already open pages. See the
 [uBlock Origin site switch syntax](https://github.com/gorhill/uBlock/wiki/Manually-editing-per-site-switches).
 
+### Popups by site
+
+Add `no-popups: example.test on` to block initial popup navigations
+opened by a tab on that site. The same hostname precedence and switch
+values apply. While on, the switch takes priority over imported popup
+exceptions. Setting it to off lets the imported popup rules decide.
+The browser must identify a verified opener as described under popup filtering.
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
