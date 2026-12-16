@@ -754,6 +754,11 @@ class Handler(BaseHTTPRequestHandler):
                 body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
             else:
                 body, mime = audio_wave(), "audio/wav"
+        elif path == "/owner-target":
+            kind = parse_qs(urlsplit(self.path).query).get("case", [""])[0]
+            frame = f'<iframe src="/owner-target?run={run}&amp;case=frame"></iframe>' if kind == "top" else ""
+            body = ("<!doctype html><meta charset=utf-8><link rel=icon href=data:,>" + frame).encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/switch-test":
             body, mime = COSMETIC_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/switch-frame":
@@ -2554,6 +2559,70 @@ def check_real_list(args, profile_root, probe, report):
               f"{row['skipped_reasons']}", flush=True)
 
 
+def check_navigation_owner(args, stand, profile_root, report):
+    fixture = Path(__file__).with_name("navigation-probe")
+    package_path = args.evidence / "navigation-probe.xpi"
+    with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "navigation-owner")
+    stage(profile, package_path, "navigation-probe")
+    run = stand.new_run("navigation-owner")
+    prefix = f"http://127.0.0.1:{stand.server_port}/owner-target?run={run}"
+    (profile / "owner-origin.txt").write_text(prefix, encoding="ascii")
+    row = {"scenario": "navigation-owner", "errors": []}
+    report["navigation_owner"] = row
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    try:
+        deadline = time.monotonic() + args.timeout
+        expected = {"top", "background", "frame"}
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            try:
+                result = json.loads((profile / "owner-observations.json").read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError):
+                time.sleep(0.1)
+                continue
+            with stand.lock:
+                events = list(stand.runs[run]["requests"])
+            kinds = [parse_qs(event["query"]).get("case", [""])[0] for event in events
+                     if event["method"] == "GET" and event["path"] == "/owner-target"]
+            if (Counter(entry["case"] for entry in result["observations"]) == Counter(expected) and
+                    Counter(kinds) == Counter(expected)):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Navigation owner fixture did not observe all three HTTP targets")
+        if not result["before"]["selectedIsMain"]:
+            raise RuntimeError("The background tab was selected before navigation")
+        for entry in result["observations"]:
+            if (not entry["contextPresent"] or not entry["topPresent"] or
+                    not entry["navigationPresent"] or not entry["docshellPresent"] or
+                    not entry["handlerPresent"] or not entry["ownerIsTabBrowser"] or
+                    not entry["ownerIsExpected"] or not entry["selectedIsMain"] or
+                    entry["ownerIsSelected"] != (entry["case"] != "background")):
+                raise RuntimeError(f"Unexpected navigation owner: {entry!r}")
+        if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError("Navigation owner fixture response failed")
+        row["before"] = result["before"]
+        row["observations"] = result["observations"]
+        row["http"] = events
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "owner-stop").touch()
+            row["cleanup"] = read_status_probe(browser, 2, "owner-done.json")
+            if not row["cleanup"].get("closedBackground") or not row["cleanup"].get("selectedIsMain"):
+                row["errors"].append("The fixture background tab did not close cleanly")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-attribution")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3389,6 +3458,7 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_popup_attribution(args, stand, profiles, probe, report)
+        check_navigation_owner(args, stand, profiles, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
         check_popup_filter(args, stand, profiles, probe, report)
         check_popup_site_switch(args, stand, profiles, probe, report)
@@ -3440,6 +3510,8 @@ def main():
         checks.append(report["network_patterns"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
+    if "navigation_owner" in report:
+        checks.append(report["navigation_owner"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
     if "popup_filter" in report:
