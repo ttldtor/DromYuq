@@ -106,12 +106,16 @@ dialog. For example, use the [official EasyList text file](https://easylist.to/e
 The importer accepts lists up to 8 MiB and 250,000 physical lines.
 
 Supported lines include domain-anchored rules and literal URL substrings
-beginning with `/`, `?`, `&`, `http://` or `https://`. The match is
-ASCII case-insensitive and uses the escaped URL, including its query string.
+beginning with `/`, `?`, `&`, `http://` or `https://`. Path-like
+substrings can also start with an ASCII letter, digit, `-`, `_` or `.`
+when they contain a slash. Matching uses the escaped URL, including its query
+string, and is ASCII case-insensitive. Patterns enclosed in slashes are
+reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, the option `$third-party`
-and at most one of `script`, `image` and `subdocument`. A filter without a
-resource option applies to scripts and images. An embedded document requires
-an explicit `subdocument` resource option.
+and at most one resource option from `script`, `image`, `subdocument`
+and `~stylesheet`. A filter without a resource option applies to scripts
+and images. Both `subdocument` and `~stylesheet` can match an embedded
+document.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
@@ -122,6 +126,12 @@ The filter `&subaffid=%$subdocument,third-party` matches a frame URL
 containing `&subaffid=%` when the parent document belongs to a different
 registrable domain. For example, an escaped query value like
 `&subaffid=%25fixture` matches. The rule only applies to embedded documents.
+
+The filter `-ad-manager/$~stylesheet` matches a URL such as
+`https://example.test/test-ad-manager/banner.js`. It applies to the request
+types DromYuq filters, scripts, images and embedded documents. CSS and
+top-level navigation continue to load. The tilde excludes the indicated
+resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
 Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
@@ -224,6 +234,8 @@ contains no file paths or rule contents.
   line classification, the report, request decisions, restart and removal.
   The loopback server also checks literal URL rules against actual script and
   embedded document requests in first-party and third-party page contexts.
+  A stylesheet-exclusion case verifies that CSS loads and affects the page
+  while other matching subresources are blocked.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   Use --help for inputs, options, output and exit codes.

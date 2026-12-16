@@ -105,8 +105,9 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image or subdocument, with at most one
-   * such modifier per rule. Unqualified rules apply to script and image only.
+   * Resource modifiers accept script, image, subdocument or ~stylesheet, with
+   * at most one such modifier per rule. The ~stylesheet form covers the three
+   * supported resource types. Unqualified rules cover script and image only.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
    * grammar and accepted resource and third-party modifiers are deliberately
@@ -389,13 +390,20 @@ Match combineMatch(Match first, Match second) noexcept {
 }
 
 bool validFragment(std::string_view pattern) noexcept {
+  if (pattern.size() < 3 ||
+      (pattern.starts_with('/') && pattern.ends_with('/'))) {
+    return false;
+  }
+
+  const auto initial = asciiLower(pattern.front());
+  const bool pathInitial = digit(initial) ||
+                           (initial >= 'a' && initial <= 'z') ||
+                           initial == '-' || initial == '_' || initial == '.';
   const bool prefix = pattern.starts_with('/') || pattern.starts_with('?') ||
                       pattern.starts_with('&') ||
-                      pattern.starts_with("http://") ||
-                      pattern.starts_with("https://");
+                      (pathInitial && pattern.contains('/'));
 
-  if (!prefix || pattern.size() < 3 ||
-      (pattern.starts_with('/') && pattern.ends_with('/'))) {
+  if (!prefix) {
     return false;
   }
 
@@ -503,12 +511,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
       } else if ((option == "script" || option == "image" ||
-                  option == "subdocument") &&
+                  option == "subdocument" || option == "~stylesheet") &&
                  !resourceSpecified) {
+        const bool excludeStylesheets = option == "~stylesheet";
+
         resourceSpecified = true;
-        script = option == "script";
-        image = option == "image";
-        subdocument = option == "subdocument";
+        script = option == "script" || excludeStylesheets;
+        image = option == "image" || excludeStylesheets;
+        subdocument = option == "subdocument" || excludeStylesheets;
       } else {
         return std::unexpected(line);
       }
