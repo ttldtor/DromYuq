@@ -121,10 +121,12 @@ $xpi = Join-Path $build 'DromYuq-0.1.0-Release.xpi'
 python .\tests\palemoon.py --browser $browser --xpi $xpi --profiles (Join-Path $build 'profiles') --evidence (Join-Path $build 'evidence')
 ~~~
 
-For Linux, pass the unpacked palemoon executable to --browser, and use the Linux
-XPI. The Linux CI smoke test uses Xvfb with Openbox and skips the live UI
-checkpoints. Run the same command without --skip-ui in your desktop session to
-exercise those transitions.
+For Linux, pass the unpacked palemoon executable to --browser and use the Linux
+XPI. CI runs both packaged XPIs against checksum-verified Pale Moon builds, with
+Xvfb and Openbox on Linux. Both jobs run the automated scenarios with --skip-ui
+and retain the browser matrix and HTTP log under palemoon-windows-evidence and
+palemoon-linux-evidence. Run without --skip-ui in your desktop session to
+exercise the live transitions.
 
 At the live checkpoints in the indicated browser process, open Add-ons Manager
 in another tab and disable, then re-enable DromYuq when prompted. Keep the

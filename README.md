@@ -39,9 +39,9 @@ alone. It ships without a blocking list and makes no requests of its own.
 ## Build and test
 
 GitHub Actions builds and tests Debug and Release on Windows and Ubuntu 24.04
-x64, builds both packages, generates API documentation and runs the Linux
-XPI in Pale Moon. The test release workflow publishes the packages
-and checksums for a validated test tag. See the [build commands](docs/manual.md#build-and-verification) and
+x64, generates API documentation, and tests both packaged XPIs in Pale Moon.
+The test release workflow publishes the packages and checksums for a validated
+test tag. See the [build commands](docs/manual.md#build-and-verification) and
 [loopback test](docs/manual.md#developer-tools) for local reproduction.
 
 Copyright 2026 ttldtor. [Boost Software License 1.0](LICENSE).
