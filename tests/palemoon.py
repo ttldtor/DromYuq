@@ -266,9 +266,9 @@ user_pref("browser.pagethumbnails.capturing_disabled", true);
     return profile
 
 
-def stage(profile, package):
+def stage(profile, package, slot="dromyuq-test"):
     # UXP's XPI staging migrator reads this archive and honors em:unpack.
-    incoming = profile / "extensions" / "staged-xpis" / "dromyuq-test"
+    incoming = profile / "extensions" / "staged-xpis" / slot
     incoming.mkdir(parents=True)
     shutil.copyfile(package, incoming / package.name)
 
@@ -374,6 +374,73 @@ def without_library(source, destination):
         for entry in package.infolist():
             if entry.filename != NATIVE_ENTRY:
                 broken.writestr(entry, package.read(entry))
+
+
+def read_status_probe(browser, timeout):
+    path = browser.profile / "status-probe.json"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and browser.process.poll() is None:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            time.sleep(0.1)
+    raise RuntimeError(f"No status dialog result in {browser.profile}")
+
+
+def check_status_dialogs(args, profile_root, report):
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+
+    loaded = ("Active", "Loaded", "")
+    disabled = ("Inactive", "Not loaded", "DromYuq is disabled.")
+    cases = (
+        ("missing-rules", None, [("Active", "No rules file", "")]),
+        ("empty-rules", "", [("Active", "Empty file", "")]),
+        ("loaded-rules", BOTH_RULES, [loaded, disabled, loaded]),
+        ("invalid-rules", BLOCK_RULE + "/bad/$unknown",
+         [("Inactive", "Load failed", "Invalid rule at line 2.")]),
+        ("oversized-rules", "!" * (64 * 1024 + 1),
+         [("Inactive", "Load failed", "Rules file exceeds 64 KiB.")]),
+        ("missing-native-library", BOTH_RULES,
+         [("Inactive", "Not loaded", "Installed native library is missing.")]),
+    )
+    for name, rules, expected in cases:
+        profile = create_profile(profile_root, "status-" + name)
+        xpi = (args.evidence / "negative-missing-library.xpi"
+               if name == "missing-native-library" else args.xpi)
+        stage(profile, xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        if rules is not None:
+            (profile / "dromyuq-rules.txt").write_text(rules, encoding="utf-8")
+
+        browser = Browser(args.browser, profile, "about:blank")
+        errors = []
+        row = {"scenario": name, "pid": browser.process.pid, "errors": errors}
+        report["status_dialogs"].append(row)
+        try:
+            result = read_status_probe(browser, args.timeout)
+            row["dialog"] = result
+            if "error" in result:
+                errors.append(result["error"])
+                errors.extend(result.get("scriptErrors", []))
+            else:
+                actual = [(entry["filtering"], entry["rules"], entry["detail"])
+                          for entry in result["snapshots"]]
+                if actual != expected:
+                    errors.append(f"Expected {expected!r}, got {actual!r}")
+        except (OSError, RuntimeError) as error:
+            errors.append(str(error))
+        finally:
+            browser.close()
+            row["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                errors.append("Browser did not exit normally: " + browser.close_message)
+
+        detail = "; ".join(errors) if errors else "passed"
+        print(f"Status dialog {name}: {detail}", flush=True)
 
 
 def measure(rows):
@@ -503,7 +570,7 @@ def main():
     parser.add_argument("--ui-timeout", type=int, default=240,
                         help="seconds for each live toggle (default: 240)")
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
-    parser.add_argument("--skip-ui", action="store_true", help="omit both live toggle checks")
+    parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux"):
         parser.error("this harness supports Windows and Linux")
@@ -518,7 +585,7 @@ def main():
     timestamp = datetime.now(timezone.utc)
     report = {"os": platform.platform(), "started_utc": timestamp.isoformat(),
               "xpi_sha256": sha(args.xpi), "browser": browser_info(args.browser),
-              "scenarios": []}
+              "scenarios": [], "status_dialogs": []}
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
@@ -527,6 +594,7 @@ def main():
     worker.start()
     try:
         exercise(args, stand, profiles, report)
+        check_status_dialogs(args, profiles, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -536,7 +604,8 @@ def main():
         report["finished_utc"] = datetime.now(timezone.utc).isoformat()
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    return 1 if "error" in report or any(row["errors"] for row in report["scenarios"]) else 0
+    checks = report["scenarios"] + report["status_dialogs"]
+    return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 
 if __name__ == "__main__":

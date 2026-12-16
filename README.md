@@ -17,10 +17,11 @@ starts with an empty ruleset. Add your own rules to enable blocking.
    Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root. A UTF-8 byte order mark
    is optional.
 3. Restart the browser or disable and re-enable DromYuq in Add-ons Manager to
-   read the file. A missing file acts as an empty ruleset. An invalid file
-   leaves filtering inactive and reports the first affected line in Browser
-   Console.
-4. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
+   read the file.
+4. In **Add-ons Manager → Extensions**, open DromYuq's **Options** or
+   **Preferences** to see whether filtering is active and how the rules file
+   loaded. If a rule is invalid, the dialog gives its line number.
+5. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
    rules file belongs to the profile and can be removed separately.
 
 A sample rules file blocks scripts beneath paths containing /promo/ and grants

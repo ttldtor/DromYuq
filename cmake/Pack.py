@@ -18,6 +18,9 @@ def package(source, manifest, library, destination):
     members = {
         "install.rdf": manifest,
         "bootstrap.js": source / "extension/bootstrap.js",
+        "chrome.manifest": source / "extension/chrome.manifest",
+        "status.xul": source / "extension/status.xul",
+        "status.js": source / "extension/status.js",
         "LICENSE": source / "LICENSE",
         library.name: library,
     }

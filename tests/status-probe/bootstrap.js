@@ -1,0 +1,136 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+"use strict";
+
+// Test support installed only by the loopback harness in disposable profiles.
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {});
+const BROWSER_READY = "browser-delayed-startup-finished";
+const ADDON = "dromyuq@ttldtor";
+let waiting = false;
+
+function writeResult(result) {
+  const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
+  file.append("status-probe.json");
+  const output = Cc["@mozilla.org/network/file-output-stream;1"]
+    .createInstance(Ci.nsIFileOutputStream);
+  output.init(file, 0x02 | 0x08 | 0x20, 0o600, 0);
+  const converter = Cc["@mozilla.org/intl/converter-output-stream;1"]
+    .createInstance(Ci.nsIConverterOutputStream);
+  converter.init(output, "UTF-8", 0, 0);
+  try {
+    converter.writeString(JSON.stringify(result));
+  } finally {
+    converter.close();
+  }
+}
+
+function snapshot(dialog) {
+  const doc = dialog.document;
+  const detail = doc.getElementById("status-detail");
+  return {
+    filtering: doc.getElementById("filtering-status").value,
+    rules: doc.getElementById("rules-status").value,
+    detail: detail.hidden ? "" : detail.textContent
+  };
+}
+
+async function waitForStatus(dialog) {
+  for (let attempt = 0; attempt < 20; ++attempt) {
+    const current = snapshot(dialog);
+    if (current.filtering) {
+      return current;
+    }
+    await new Promise(resolve => dialog.setTimeout(resolve, 50));
+  }
+  throw new Error("The Preferences dialog did not render a filtering status.");
+}
+
+function toggle(addon, disabled) {
+  return new Promise((resolve, reject) => {
+    const event = disabled ? "onDisabled" : "onEnabled";
+    const listener = {
+      [event](changed) {
+        if (changed.id === ADDON) {
+          AddonManager.removeAddonListener(listener);
+          resolve();
+        }
+      }
+    };
+    AddonManager.addAddonListener(listener);
+    try {
+      addon.userDisabled = disabled;
+    } catch (error) {
+      AddonManager.removeAddonListener(listener);
+      reject(error);
+    }
+  });
+}
+
+async function probe(parent) {
+  let dialog;
+  let result;
+  const scriptErrors = [];
+  const listener = {
+    observe(message) {
+      if (message instanceof Ci.nsIScriptError &&
+          message.sourceName.startsWith("chrome://dromyuq/content/")) {
+        scriptErrors.push(message.errorMessage);
+      }
+    }
+  };
+  Services.console.registerListener(listener);
+  try {
+    const addon = await new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
+    if (!addon || !addon.isActive || Number(addon.optionsType) !== AddonManager.OPTIONS_TYPE_DIALOG ||
+        !addon.optionsURL) {
+      throw new Error("The installed add-on has no enabled preferences dialog.");
+    }
+
+    dialog = Services.ww.openWindow(parent, addon.optionsURL, "", "chrome,centerscreen", null);
+    await new Promise(resolve => dialog.addEventListener("load", resolve, { once: true }));
+    if (dialog.document.documentURI !== addon.optionsURL) {
+      throw new Error("The Preferences dialog did not load from the installed add-on.");
+    }
+
+    const initial = await waitForStatus(dialog);
+    result = { url: addon.optionsURL, snapshots: [initial] };
+    if (initial.rules === "Loaded") {
+      await toggle(addon, true);
+      result.snapshots.push(snapshot(dialog));
+      await toggle(addon, false);
+      result.snapshots.push(snapshot(dialog));
+    }
+  } catch (error) {
+    result = { error: String(error), scriptErrors };
+  } finally {
+    if (dialog && !dialog.closed) {
+      dialog.close();
+    }
+    Services.console.unregisterListener(listener);
+  }
+  writeResult(result);
+}
+
+const ready = {
+  observe(subject) {
+    shutdown();
+    probe(subject);
+  }
+};
+
+function startup() {
+  Services.obs.addObserver(ready, BROWSER_READY, false);
+  waiting = true;
+}
+
+function shutdown() {
+  if (waiting) {
+    waiting = false;
+    Services.obs.removeObserver(ready, BROWSER_READY);
+  }
+}
+
+function install() {}
+function uninstall() {}

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 ttldtor. SPDX-License-Identifier: BSL-1.0 -->
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<dialog id="dromyuq-status" xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        title="DromYuq Status" buttons="accept" buttonlabelaccept="Close"
+        style="min-width: 25em;">
+  <script type="application/javascript" src="chrome://dromyuq/content/status.js"/>
+  <grid>
+    <columns>
+      <column/>
+      <column flex="1"/>
+    </columns>
+    <rows>
+      <row align="center">
+        <label value="Filtering"/>
+        <label id="filtering-status"/>
+      </row>
+      <row align="center">
+        <label value="Rules"/>
+        <label id="rules-status"/>
+      </row>
+    </rows>
+  </grid>
+  <description id="status-detail" hidden="true"/>
+</dialog>

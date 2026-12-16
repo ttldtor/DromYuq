@@ -5,11 +5,39 @@
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
+const STATUS_REQUEST = "dromyuq-status-request";
+const STATUS_CHANGED = "dromyuq-status-changed";
 const MAX_RULE_BYTES = 64 * 1024;
 const ABI_VERSION = 1;
 const BLOCK = 1;
 let active = null;
 let diagnostics = false;
+let statusRegistered = false;
+let status = { active: false, rules: "Not loaded", detail: "" };
+
+class StartupError extends Error {
+  constructor(message, rules = "Not loaded") {
+    super(message);
+    this.rules = rules;
+  }
+}
+
+class RuleLoadError extends StartupError {
+  constructor(message) {
+    super(message, "Load failed");
+  }
+}
+
+const statusProvider = {
+  observe(subject) {
+    subject.QueryInterface(Ci.nsISupportsString).data = JSON.stringify(status);
+  }
+};
+
+function publishStatus(active, rules, detail = "") {
+  status = { active, rules, detail };
+  Services.obs.notifyObservers(null, STATUS_CHANGED, JSON.stringify(status));
+}
 
 function writeTestLog(message) {
   if (!diagnostics) {
@@ -38,13 +66,24 @@ function reportInactive(message) {
 }
 
 function readRules(ctypes) {
+  try {
+    return readRuleSource(ctypes);
+  } catch (error) {
+    if (error instanceof RuleLoadError) {
+      throw error;
+    }
+    throw new RuleLoadError("Could not read the rules file.");
+  }
+}
+
+function readRuleSource(ctypes) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
   file.append("dromyuq-rules.txt");
   if (!file.exists()) {
-    return { buffer: null, length: 0 };
+    return { buffer: null, length: 0, rules: "No rules file" };
   }
   if (!file.isFile()) {
-    throw new Error("Rules path must be a regular file.");
+    throw new RuleLoadError("Rules path must be a regular file.");
   }
   const input = Cc["@mozilla.org/network/file-input-stream;1"]
     .createInstance(Ci.nsIFileInputStream);
@@ -56,17 +95,17 @@ function readRules(ctypes) {
     binary.setInputStream(input);
     const length = binary.available();
     if (length > MAX_RULE_BYTES) {
-      throw new Error("Rules file exceeds 64 KiB.");
+      throw new RuleLoadError("Rules file exceeds 64 KiB.");
     }
 
     if (length === 0) {
-      return { buffer: null, length: 0 };
+      return { buffer: null, length: 0, rules: "Empty file" };
     }
     const buffer = ctypes.uint8_t.array(length)(binary.readByteArray(length));
     if (binary.available() !== 0) {
-      throw new Error("Rules file changed while being read.");
+      throw new RuleLoadError("Rules file changed while being read.");
     }
-    return { buffer, length };
+    return { buffer, length, rules: "Loaded" };
   } finally {
     input.close();
   }
@@ -77,7 +116,7 @@ function openNative(data) {
   const dll = data.installPath.clone();
   dll.append(Services.appinfo.OS === "WINNT" ? "dromyuq.dll" : "libdromyuq.so");
   if (!dll.exists() || !dll.isFile()) {
-    throw new Error("Installed native library is missing.");
+    throw new StartupError("Installed native library is missing.");
   }
 
   const library = ctypes.open(dll.path);
@@ -92,7 +131,7 @@ function openNative(data) {
     const pointer = ctypes.voidptr_t;
     const version = library.declare("dromyuqAbiVersion", abi, u32)();
     if (version !== ABI_VERSION) {
-      throw new Error("Incompatible native ABI version.");
+      throw new StartupError("Incompatible native ABI version.");
     }
 
     release = library.declare("dromyuqRelease", abi, ctypes.void_t, pointer);
@@ -108,12 +147,12 @@ function openNative(data) {
                           line.address());
     const prepareMs = Date.now() - start;
     if (status !== 0 || handle.isNull()) {
-      throw new Error(line.value ? "Invalid rule at line " + line.value + "."
+      throw new RuleLoadError(line.value ? "Invalid rule at line " + line.value + "."
                                  : "Could not create native ruleset.");
     }
 
     return { ctypes, library, release, handle, match, version, prepareMs,
-             dll: diagnostics ? dll.path : "" };
+             rules: source.rules, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     try {
       if (handle && !handle.isNull()) {
@@ -186,9 +225,12 @@ const observer = {
 };
 
 function startup(data) {
-  if (active) {
+  if (statusRegistered) {
     return;
   }
+
+  Services.obs.addObserver(statusProvider, STATUS_REQUEST, false);
+  statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
   let state;
   try {
@@ -198,11 +240,15 @@ function startup(data) {
     if (state) {
       closeNative(state);
     }
-    reportInactive(error.message);
+    const knownError = error instanceof StartupError;
+    const message = knownError ? error.message : "Could not start the native engine.";
+    publishStatus(false, knownError ? error.rules : "Not loaded", message);
+    reportInactive(message);
     return;
   }
 
   active = state;
+  publishStatus(true, state.rules);
   writeTestLog("startup abi=" + state.version + " app=" + Services.appinfo.ID +
                " version=" + Services.appinfo.version + " build=" +
                Services.appinfo.appBuildID + " platform=" + Services.appinfo.XPCOMABI +
@@ -221,20 +267,29 @@ function closeNative(state) {
 }
 
 function shutdown() {
-  const state = active;
-  if (!state) {
+  if (!statusRegistered) {
     return;
   }
 
-  // The synchronous main-thread observer cannot overlap shutdown or reenter
-  // native code while closing. Detach first, then release the native objects.
+  Services.obs.removeObserver(statusProvider, STATUS_REQUEST);
+  statusRegistered = false;
+
+  // Clear the active reference before detaching the request observer and
+  // releasing the native objects. Status listeners never see that handle.
+  const state = active;
   active = null;
   try {
-    Services.obs.removeObserver(observer, REQUEST);
+    if (state) {
+      try {
+        Services.obs.removeObserver(observer, REQUEST);
+      } finally {
+        closeNative(state);
+      }
+      writeTestLog("shutdown");
+    }
   } finally {
-    closeNative(state);
+    publishStatus(false, "Not loaded", "DromYuq is disabled.");
   }
-  writeTestLog("shutdown");
 }
 
 function install() {}

@@ -100,13 +100,27 @@ Packaging uses Python 3.10+ and creates an XPI with file entries only.
 On either platform the XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
 documentation starts at docs/html/index.html in the same directory.
 
+## Filtering status
+
+Open DromYuq's Options or Preferences in Add-ons Manager to see the current
+status. **Active** means the native engine initialized successfully. A missing
+or empty rules file leaves it active with no filtering rules. The dialog reports
+a successful load, a file or rule error, or a startup problem. An invalid rule
+reports its line number.
+
+The dialog displays the most recent load attempt. It reads a snapshot from
+the bootstrap script and receives updates while open when the add-on is
+disabled or re-enabled. The status contains no file paths or rule contents.
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
   EWMH-compatible window manager on Linux.
   It creates separate browser profiles, stages the XPI for the browser to unpack,
-  verifies HTTP requests and page execution, and closes its own browser
-  processes. Use --help for inputs, options, output and exit codes.
+  verifies HTTP requests, page execution and the status dialog, and closes
+  its own browser processes. A test-only add-on opens the installed status
+  dialog and records its displayed labels in the browser matrix.
+  Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
   sample. The timing sample covers preparation and repeated native matches.
