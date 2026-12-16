@@ -57,18 +57,20 @@ enum class Resource {
   SUBDOCUMENT,
   STYLESHEET,
   XMLHTTPREQUEST,
-  POPUP
+  POPUP,
+  MEDIA
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
 inline constexpr std::array ALL_HTTP_RESOURCES{
-  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST};
+  Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::POPUP};
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::POPUP,
+  Resource::MEDIA};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
@@ -138,36 +140,36 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument, stylesheet, popup and
-   * xmlhttprequest, including the frame, css and xhr aliases. Positive options
-   * select types and a tilde excludes a type. With only exclusions, the base
-   * set is ordinary HTTP types. Unqualified rules cover script and image only.
-   * Popup matching requires an explicit positive popup option. Other positive
-   * types may be combined with popup. Negated popup and popup mixed with
-   * negated HTTP type options are unsupported.
-   * Party options accept first-party/1p and third-party/3p, including their
-   * tilde negations. Each of the two token families may occur only once,
-   * including aliases and negations. Distinct tokens union their effective
-   * sides: both sides normalize to unqualified; the same side stays restricted.
-   * One domain= option may contain up to 64 ASCII DNS or IPv4 names separated
-   * by pipes. A tilde excludes a domain; exclusions veto positive matches.
-   * Up to 256 normalized source-domain sets are indexed. Empty entries,
-   * entity/regex scopes and repeated domain= options are unsupported. Excess
-   * supported scope sets or entries receive ImportDisposition::LIMIT.
-   * The ruleset owns all imported values. Literal URL patterns are ASCII and
-   * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
-   * grammar and accepted resource and party modifiers are deliberately
-   * narrower than general filter-list syntax. Conditional content is skipped.
-   * Anchored/wildcard patterns have a separate 128-pattern, 256-body-byte and
-   * 4096-total-state budget. A state is one body byte or an accepting position.
-   * Pipes anchor the URL ends; double pipes require a complete hostname and
-   * boundary within the real authority. A caret consumes a separator or EOF;
-   * a star consumes any byte sequence. Unsupported grammar is never widened.
-   * Automata add less than approximately 224 KiB on x64 and use bounded,
-   * allocation-free bitset matching without regex backtracking.
-   * Compatible fixed hostname-anchored patterns without stars or internal
-   * carets use a separate host index. Its 4096-rule/256-KiB body budget is
-   * global across scopes; each body keeps the existing 256-byte limit.
+   * Resource modifiers accept script, image, subdocument, stylesheet, popup,
+   * media and xmlhttprequest, including the frame, css and xhr aliases.
+   * Positive options select types and a tilde excludes a type. With only
+   * exclusions, the base set is ordinary HTTP types. Unqualified imports cover
+   * script, image and media. Popup matching requires an explicit positive popup
+   * option. Other positive types may be combined with popup. Negated popup and
+   * popup mixed with negated HTTP type options are unsupported. Party options
+   * accept first-party/1p and third-party/3p, including their tilde negations.
+   * Each of the two token families may occur only once, including aliases and
+   * negations. Distinct tokens union their effective sides: both sides
+   * normalize to unqualified; the same side stays restricted. One domain=
+   * option may contain up to 64 ASCII DNS or IPv4 names separated by pipes. A
+   * tilde excludes a domain; exclusions veto positive matches. Up to 256
+   * normalized source-domain sets are indexed. Empty entries, entity/regex
+   * scopes and repeated domain= options are unsupported. Excess supported scope
+   * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
+   * imported values. Literal URL patterns are ASCII and case-insensitive,
+   * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
+   * resource and party modifiers are deliberately narrower than general
+   * filter-list syntax. Conditional content is skipped. Anchored/wildcard
+   * patterns have a separate 128-pattern, 256-body-byte and 4096-total-state
+   * budget. A state is one body byte or an accepting position. Pipes anchor the
+   * URL ends; double pipes require a complete hostname and boundary within the
+   * real authority. A caret consumes a separator or EOF; a star consumes any
+   * byte sequence. Unsupported grammar is never widened. Automata add less than
+   * approximately 224 KiB on x64 and use bounded, allocation-free bitset
+   * matching without regex backtracking. Compatible fixed hostname-anchored
+   * patterns without stars or internal carets use a separate host index. Its
+   * 4096-rule/256-KiB body budget is global across scopes; each body keeps the
+   * existing 256-byte limit.
    */
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
@@ -209,11 +211,20 @@ public:
                              std::string_view sourceHost) const noexcept;
 
 private:
-  static constexpr std::uint8_t DEFAULT_RESOURCES =
+  static constexpr std::uint8_t LEGACY_DEFAULT_RESOURCES =
     (1u << static_cast<unsigned>(Resource::SCRIPT)) |
     (1u << static_cast<unsigned>(Resource::IMAGE));
-  static constexpr std::uint8_t ALL_HTTP_RESOURCE_MASK =
-    (1u << ALL_HTTP_RESOURCES.size()) - 1;
+  static constexpr std::uint8_t IMPORT_DEFAULT_RESOURCES =
+    LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA));
+  static constexpr std::uint8_t ALL_HTTP_RESOURCE_MASK = [] {
+    std::uint8_t mask = 0;
+
+    for (const auto resource : ALL_HTTP_RESOURCES) {
+      mask |= 1u << static_cast<unsigned>(resource);
+    }
+
+    return mask;
+  }();
 
   static constexpr std::uint8_t resourceBit(Resource resource) noexcept {
     const auto index = static_cast<unsigned>(resource);
@@ -225,8 +236,8 @@ private:
 
   static_assert(SUPPORTED_RESOURCES.size() <=
                 std::numeric_limits<std::uint8_t>::digits);
-  static_assert(static_cast<std::size_t>(Resource::POPUP) ==
-                ALL_HTTP_RESOURCES.size());
+  static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES, Resource::POPUP));
+  static_assert(std::ranges::contains(ALL_HTTP_RESOURCES, Resource::MEDIA));
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
 
@@ -289,13 +300,13 @@ private:
   static_assert(sizeof(FragmentIndex::PopupSummary) == 16);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 25 MiB plus 92 bytes per possible root, including both party indexes in
+  // 29 MiB plus 108 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
   // Popup payload is lazy: at most four bytes per state and sixteen per popup
   // terminal (at least three literal bytes), below 2.34 MiB at the shared cap.
-  static_assert(sizeof(FragmentNode) <= 92);
+  static_assert(sizeof(FragmentNode) <= 108);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -718,7 +729,8 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"css", Resource::STYLESHEET},
     Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
     Option{"xhr", Resource::XMLHTTPREQUEST},
-    Option{"popup", Resource::POPUP}};
+    Option{"popup", Resource::POPUP},
+    Option{"media", Resource::MEDIA}};
 
   const auto found = std::ranges::find(OPTIONS, option, &Option::name);
 
@@ -757,10 +769,12 @@ std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
   constexpr auto RESOURCE_TYPES = ALL_HTTP_RESOURCES.size();
   constexpr std::size_t PARTY_RESTRICTIONS = 2;
+  const auto httpIndex =
+    static_cast<std::size_t>(std::ranges::find(ALL_HTTP_RESOURCES, resource) -
+                             ALL_HTTP_RESOURCES.begin());
 
   return (exception ? RESOURCE_TYPES * PARTY_RESTRICTIONS : 0) +
-         static_cast<std::size_t>(resource) * PARTY_RESTRICTIONS +
-         (thirdParty ? 1 : 0);
+         httpIndex * PARTY_RESTRICTIONS + (thirdParty ? 1 : 0);
 }
 
 } // namespace
@@ -805,7 +819,7 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 
   const auto resources = type == "$script"  ? resourceBit(Resource::SCRIPT)
                          : type == "$image" ? resourceBit(Resource::IMAGE)
-                                            : DEFAULT_RESOURCES;
+                                            : LEGACY_DEFAULT_RESOURCES;
 
   Rule rule{std::string(pattern), line, exception, host, exactHost, resources};
 
@@ -829,7 +843,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   const auto pattern = text.substr(0, separator);
   std::uint8_t partyTokens = 0;
   std::uint8_t partySides = 0;
-  auto resources = DEFAULT_RESOURCES;
+  auto resources = IMPORT_DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);

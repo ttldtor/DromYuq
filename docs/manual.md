@@ -114,16 +114,17 @@ when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, a party condition,
-and the resource options `script`, `image`, `subdocument`, `stylesheet`
-and `xmlhttprequest`. The aliases `frame`, `css` and `xhr` are also accepted.
-Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
+and the resource options `script`, `image`, `subdocument`, `stylesheet`,
+`xmlhttprequest`, and `media`. The aliases `frame`, `css` and `xhr` are
+also accepted. Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
 
 Combine positive options to match any of those types. Prefix a type with
 `~` to exclude it. A rule with only negative types applies to the remaining
 types DromYuq filters. For example, `$script,image` matches either type,
-and `$~script,~image` matches embedded documents, stylesheets and XHR/Fetch.
-A filter without type options keeps the script and image defaults. Use each
-type once per rule. Aliases and negated forms count as the same type.
+and `$~script,~image` matches embedded documents, stylesheets, XHR/Fetch,
+and media. An imported filter without type options matches scripts, images,
+and media. Use each type once per rule. Aliases and negated forms count as
+the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
@@ -158,8 +159,8 @@ registrable domain. For example, an escaped query value like
 The filter `-ad-manager/$~stylesheet` matches a URL such as
 `https://example.test/test-ad-manager/banner.js`. It applies to the request
 subresource types DromYuq filters apart from CSS, including scripts, images,
-embedded documents, and XHR and Fetch. The tilde excludes the indicated
-resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
+embedded documents, XHR and Fetch, and audio or video (`$media`). The tilde
+excludes the indicated resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
@@ -308,12 +309,12 @@ news.example * 3p-script block
 A hostname rule takes precedence over a type rule. `block` cancels the request
 and `allow` permits it. `noop` passes the request to manual and imported static
 rules. The browser must associate the request with an HTTP(S) top-level page.
-This mode applies to scripts, images, frames, stylesheets and XHR/Fetch.
+This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, and HTTP media.
 [uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
 
 An absolute HTTP(S) URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, or `xmlhttprequest` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, or `media` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.

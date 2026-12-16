@@ -27,12 +27,14 @@ const RESOURCE_SUBDOCUMENT = 3;
 const RESOURCE_STYLESHEET = 4;
 const RESOURCE_XMLHTTPREQUEST = 5;
 const RESOURCE_POPUP = 6;
+const RESOURCE_MEDIA = 7;
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
   [RESOURCE_IMAGE]: "image",
   [RESOURCE_SUBDOCUMENT]: "sub_frame",
   [RESOURCE_STYLESHEET]: "stylesheet",
-  [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest"
+  [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest",
+  [RESOURCE_MEDIA]: "media"
 };
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
@@ -614,6 +616,8 @@ const observer = {
       } else if ((type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST ||
                   type === Ci.nsIContentPolicy.TYPE_FETCH) && contextual) {
         resource = RESOURCE_XMLHTTPREQUEST;
+      } else if (type === Ci.nsIContentPolicy.TYPE_MEDIA && contextual) {
+        resource = RESOURCE_MEDIA;
       } else {
         return;
       }

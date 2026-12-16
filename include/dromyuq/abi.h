@@ -50,7 +50,8 @@ enum DromYuqResource {
   DROMYUQ_SUBDOCUMENT = 3, /**< Frame document in contextual matching only. */
   DROMYUQ_STYLESHEET = 4,  /**< CSS stylesheet in contextual matching only. */
   DROMYUQ_XMLHTTPREQUEST = 5, /**< XHR or Fetch in contextual matching only. */
-  DROMYUQ_POPUP = 6 /**< Verified initial popup navigation, contextual only. */
+  DROMYUQ_POPUP = 6, /**< Verified initial popup navigation, contextual only. */
+  DROMYUQ_MEDIA = 7  /**< HTTP media request in contextual matching only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -148,24 +149,23 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * budget. Other extended patterns keep their separate wildcard budgets.
  * Options accept first-party and third-party conditions, the 1p and 3p aliases,
  * and combinations of script, image, subdocument,
- * stylesheet, xmlhttprequest and explicit popup, including the frame, css and
- * xhr aliases for ordinary types.
- * A tilde excludes a resource type. With only exclusions, the base set is all
- * ordinary HTTP types, excluding popup. Popup requires a positive popup
- * option, which may be mixed with other positive types. Negated popup and
- * positive popup mixed with negated HTTP type options are unsupported.
- * Ordinary top-level documents are outside that set. Rules without
- * a resource option apply to scripts and images only. Prefixing a pattern
- * with two at-signs creates an exception.
- * A tilde reverses a party condition. A condition for one party requires
- * known context. Both parties together are equivalent to an unqualified rule.
- * One domain= option restricts the initiating document hostname. Its nonempty
- * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
- * optional tilde exclusions. Names match DNS label suffixes; any matching
- * exclusion vetoes the scope. Entries are case-insensitive. Empty entries,
- * schemes, ports, Unicode, regex and entity domains, and repeated domain=
- * options are unsupported. Scoped rules require dromyuqMatchWithSite and a
- * valid source host; existing matching functions apply only unscoped rules.
+ * stylesheet, xmlhttprequest, media and explicit popup, including the frame,
+ * css and xhr aliases for ordinary types. A tilde excludes a resource type.
+ * With only exclusions, the base set is all ordinary HTTP types, excluding
+ * popup. Popup requires a positive popup option, which may be mixed with other
+ * positive types. Negated popup and positive popup mixed with negated HTTP type
+ * options are unsupported. Ordinary top-level documents are outside that set.
+ * Rules without a resource option apply to scripts, images and media. Prefixing
+ * a pattern with two at-signs creates an exception. A tilde reverses a party
+ * condition. A condition for one party requires known context. Both parties
+ * together are equivalent to an unqualified rule. One domain= option restricts
+ * the initiating document hostname. Its nonempty pipe-separated entries are
+ * ASCII DNS names or exact IPv4 addresses, with optional tilde exclusions.
+ * Names match DNS label suffixes; any matching exclusion vetoes the scope.
+ * Entries are case-insensitive. Empty entries, schemes, ports, Unicode, regex
+ * and entity domains, and repeated domain= options are unsupported. Scoped
+ * rules require dromyuqMatchWithSite and a valid source host; existing matching
+ * functions apply only unscoped rules.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
  * @param size Input bytes excluding a terminator, at most 8388608.
  * @param dispositions Writable byte array with capacity for each physical
@@ -192,22 +192,23 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Literal and automaton budgets are global across unscoped and scoped rules.
  * Conditional sections and include directives are skipped without evaluation.
  * All borrowed buffers are consumed synchronously and never retained.
- * The bounded literal index uses at most approximately 25 MiB on the supported
+ * The bounded literal index uses at most approximately 29 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
  * Lists with explicit popup literals add lazy sparse output metadata, bounded
  * by approximately 2.34 MiB at the same shared literal-byte cap. Lists without
- * popup literals allocate no popup metadata. HTTP trie nodes remain 92 bytes;
- * popup/type mixes share trie states instead of duplicating their pattern.
- * The separate network automata add less than approximately 224 KiB of owned
- * storage on x64. Matching uses bounded bitsets without regex backtracking,
- * per-request allocation or mutable caches. Its worst-case scan is linear in
- * URL length times the bounded number of automaton words and patterns.
- * The source-domain index adds approximately 6 MiB at its maximum declared
- * scope and name lengths, with approximately 5 MiB of temporary scope metadata
- * during import. Each selected scope reuses the bounded host/literal/automaton
- * indexes. At most 256 scoped URL scans are possible; positive scopes usually
- * select only the sets indexed for the actual source hostname.
+ * popup literals allocate no popup metadata. HTTP trie nodes are at most 108
+ * bytes; popup/type mixes share trie states instead of duplicating their
+ * pattern. The separate network automata add less than approximately 224 KiB of
+ * owned storage on x64. Matching uses bounded bitsets without regex
+ * backtracking, per-request allocation or mutable caches. Its worst-case scan
+ * is linear in URL length times the bounded number of automaton words and
+ * patterns. The source-domain index adds approximately 6 MiB at its maximum
+ * declared scope and name lengths, with approximately 5 MiB of temporary scope
+ * metadata during import. Each selected scope reuses the bounded
+ * host/literal/automaton indexes. At most 256 scoped URL scans are possible;
+ * positive scopes usually select only the sets indexed for the actual source
+ * hostname.
  */
 DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
                                          uint8_t *dispositions,
@@ -226,8 +227,8 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR and popup types, pass through in this legacy
- * entry point.
+ * contextual-only frame, CSS, XHR, popup and media types, pass through in this
+ * legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
  * @param line Required writable output. One-based effective rule line or 0.
