@@ -407,6 +407,98 @@ void contextualPriority() {
   expect(fragmentFirst, Decision::BLOCK, 2, "site.test");
 }
 
+void subdocumentFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! frames\n&subaffid=%$subdocument,third-party\n"
+                  "||frame.test^$third-party,subdocument\n"
+                  "@@&subaffid=%25allowed$third-party,subdocument\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 1}),
+        "Explicit subdocument modifiers in either order must import");
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://site.test/frame?x&SUBAFFID=%2F", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::FIRST,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::UNKNOWN,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::EXCEPTION, 4,
+                "https://site.test/frame?x&subaffid=%25allowed", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::BLOCK, 3, {}, Party::THIRD, "frame.test",
+                Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "frame.test",
+                Resource::SUBDOCUMENT);
+  expect(rules, Decision::NO_MATCH, 0, "frame.test", "/",
+         Resource::SUBDOCUMENT);
+
+  const auto unqualified = importFilters(
+    "||site.test^\n&subaffid=%\n||other.test^$third-party\n", dispositions);
+
+  expectContext(unqualified, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(unqualified, Decision::BLOCK, 1,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD);
+  expectContext(unqualified, Decision::BLOCK, 1,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(unqualified, Decision::NO_MATCH, 0, {}, Party::THIRD,
+                "other.test", Resource::SUBDOCUMENT);
+
+  const auto qualified =
+    importFilters("||site.test^$subdocument\n&subaffid=%$subdocument\n"
+                  "@@||site.test^$subdocument,third-party\n",
+                  dispositions);
+
+  expectContext(qualified, Decision::BLOCK, 1,
+                "https://site.test/frame?x&subaffid=%25", Party::FIRST,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(qualified, Decision::BLOCK, 1,
+                "https://site.test/frame?x&subaffid=%25", Party::UNKNOWN,
+                "site.test", Resource::SUBDOCUMENT);
+  expectContext(qualified, Decision::EXCEPTION, 3,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+
+  const auto invalid = importFilters("&subaffid=%$script,subdocument\n"
+                                     "||site.test^$subdocument,image\n"
+                                     "&subaffid=%$subdocument,subdocument\n",
+                                     dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2}),
+        "A frame restriction must not be dropped from incompatible options");
+  expectContext(invalid, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+
+  const auto legacy = importHosts(
+    "||site.test^$subdocument\n&subaffid=%$subdocument,third-party\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy host import continues to skip frame syntax");
+  check(!Ruleset::parse("||site.test^$subdocument"),
+        "Manual rule syntax remains unchanged");
+  expectContext(legacy, Decision::NO_MATCH, 0,
+                "https://site.test/frame?x&subaffid=%25", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+}
+
 void contextualGrammarAndLimits() {
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
@@ -513,6 +605,7 @@ int main() {
   importedIndex();
   contextualFilters();
   contextualPriority();
+  subdocumentFilters();
   contextualGrammarAndLimits();
   sampleCost();
 }

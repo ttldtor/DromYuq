@@ -1,6 +1,7 @@
 # DromYuq
 
-DromYuq filters script and image requests in Pale Moon on Windows x64 and Linux x64. A privileged
+DromYuq filters script, image and embedded frame requests in Pale Moon on
+Windows x64 and Linux x64. A privileged
 bootstrap extension passes the request context to a native C++ ruleset and
 cancels the HTTP channel when that ruleset returns a block.
 
@@ -33,13 +34,14 @@ an exception to /promo/ok.js.
 
 To import an EasyList file or another local filter list, choose **Import list**
 in the status dialog. DromYuq loads compatible host and literal URL rules,
-including filters limited to third-party requests, and reports skipped lines.
+including filters limited to third-party requests or embedded documents, and
+reports skipped lines.
 See the [import guide](docs/manual.md#importing-a-filter-list) for examples.
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
-and the native library contract. The prototype covers HTTP and HTTPS script and
-image subresources. It leaves document navigation and other resource types
-alone. It ships without a blocking list and makes no requests of its own.
+and the native library contract. The add-on watches HTTP and HTTPS requests
+for scripts, images and embedded documents. It ships without a blocking list
+and makes no requests of its own.
 
 ## Build and test
 

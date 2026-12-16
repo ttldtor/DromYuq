@@ -190,12 +190,12 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
     return DROMYUQ_INVALID;
   }
 
-  if (resource != DROMYUQ_SCRIPT && resource != DROMYUQ_IMAGE) {
+  if (resource != DROMYUQ_SCRIPT && resource != DROMYUQ_IMAGE &&
+      resource != DROMYUQ_SUBDOCUMENT) {
     return DROMYUQ_OK;
   }
 
-  const auto type = resource == DROMYUQ_SCRIPT ? dromyuq::Resource::SCRIPT
-                                               : dromyuq::Resource::IMAGE;
+  const auto type = static_cast<dromyuq::Resource>(resource - 1);
   const auto context = static_cast<dromyuq::Party>(party);
   const auto fullUrl = url && urlSize <= dromyuq::MAX_URL_BYTES
                          ? std::string_view(url, urlSize)
