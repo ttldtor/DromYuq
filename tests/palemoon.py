@@ -376,15 +376,15 @@ def without_library(source, destination):
                 broken.writestr(entry, package.read(entry))
 
 
-def read_status_probe(browser, timeout):
-    path = browser.profile / "status-probe.json"
+def read_status_probe(browser, timeout, filename="status-probe.json"):
+    path = browser.profile / filename
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and browser.process.poll() is None:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             time.sleep(0.1)
-    raise RuntimeError(f"No status dialog result in {browser.profile}")
+    raise RuntimeError(f"No {filename} from the status dialog in {browser.profile}")
 
 
 def check_status_dialogs(args, profile_root, report):
@@ -394,18 +394,18 @@ def check_status_dialogs(args, profile_root, report):
         for name in ("install.rdf", "bootstrap.js"):
             package.write(fixture / name, name)
 
-    loaded = ("Active", "Loaded", "")
-    disabled = ("Inactive", "Not loaded", "DromYuq is disabled.")
+    loaded = ("Active", "Loaded", "", True)
+    disabled = ("Inactive", "Not loaded", "DromYuq is disabled.", False)
     cases = (
-        ("missing-rules", None, [("Active", "No rules file", "")]),
-        ("empty-rules", "", [("Active", "Empty file", "")]),
+        ("missing-rules", None, [("Active", "No rules file", "", True)]),
+        ("empty-rules", "", [("Active", "Empty file", "", True)]),
         ("loaded-rules", BOTH_RULES, [loaded, disabled, loaded]),
         ("invalid-rules", BLOCK_RULE + "/bad/$unknown",
-         [("Inactive", "Load failed", "Invalid rule at line 2.")]),
+         [("Inactive", "Load failed", "Invalid rule at line 2.", True)]),
         ("oversized-rules", "!" * (64 * 1024 + 1),
-         [("Inactive", "Load failed", "Rules file exceeds 64 KiB.")]),
+         [("Inactive", "Load failed", "Rules file exceeds 64 KiB.", True)]),
         ("missing-native-library", BOTH_RULES,
-         [("Inactive", "Not loaded", "Installed native library is missing.")]),
+         [("Inactive", "Not loaded", "Installed native library is missing.", False)]),
     )
     for name, rules, expected in cases:
         profile = create_profile(profile_root, "status-" + name)
@@ -427,8 +427,7 @@ def check_status_dialogs(args, profile_root, report):
                 errors.append(result["error"])
                 errors.extend(result.get("scriptErrors", []))
             else:
-                actual = [(entry["filtering"], entry["rules"], entry["detail"])
-                          for entry in result["snapshots"]]
+                actual = [status_values(entry) for entry in result["snapshots"]]
                 if actual != expected:
                     errors.append(f"Expected {expected!r}, got {actual!r}")
         except (OSError, RuntimeError) as error:
@@ -441,6 +440,101 @@ def check_status_dialogs(args, profile_root, report):
 
         detail = "; ".join(errors) if errors else "passed"
         print(f"Status dialog {name}: {detail}", flush=True)
+
+
+    return probe
+
+
+def status_values(entry):
+    return entry["filtering"], entry["rules"], entry["detail"], entry["reloadEnabled"]
+
+
+def require_status(result, expected):
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    if status_values(result) != expected:
+        raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_reload(args, stand, profile_root, probe, report):
+    both = ({"ad"}, True)
+    invalid = BLOCK_RULE + "/bad/$unknown"
+    reloaded = "Rules reloaded."
+    loaded = ("Active", "Loaded", "", True)
+    failed = ("Inactive", "Load failed", "Invalid rule at line 2.", True)
+    cases = (
+        ("replace-rules", BOTH_RULES, loaded, both, (
+            ("invalid", invalid, ("Active", "Previous rules kept", "Invalid rule at line 2.", True), both),
+            ("unreadable", None,
+             ("Active", "Previous rules kept", "Rules path must be a regular file.", True), both),
+            ("different", "||127.0.0.1^$script", ("Active", "Loaded", reloaded, True),
+             ({"ad", "ok", "control"}, False)),
+            ("empty", "", ("Active", "Empty file", reloaded, True), (set(), False)),
+            ("restored", BOTH_RULES, ("Active", "Loaded", reloaded, True), both),
+        )),
+        ("recover-rules", invalid, failed, None, (
+            ("repair", BOTH_RULES, ("Active", "Loaded", reloaded, True), both),
+        )),
+    )
+    for name, initial, initial_status, expected, steps in cases:
+        profile = create_profile(profile_root, name)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        rules = profile / "dromyuq-rules.txt"
+        rules.write_text(initial, encoding="utf-8")
+        (profile / "reload-probe").touch()
+
+        current = stand.new_run(name)
+        browser = Browser(args.browser, profile, stand.url(current))
+        row = {"scenario": name, "pid": browser.process.pid, "scenarios": [],
+               "status": [], "errors": []}
+        report["reloads"].append(row)
+        try:
+            dialog = read_status_probe(browser, args.timeout)
+            if "error" in dialog:
+                raise RuntimeError(dialog["error"])
+            initial_snapshot, = dialog["snapshots"]
+            require_status(initial_snapshot, initial_status)
+            row["status"].append(initial_snapshot)
+            check_run(stand, current, browser, 0, expected, row, args.timeout)
+
+            for index, (stage_name, source, status, expected) in enumerate(steps, 1):
+                if source is None:
+                    # In this disposable profile a directory makes the rules path unreadable as a file.
+                    rules.unlink()
+                    rules.mkdir()
+                else:
+                    if rules.is_dir():
+                        rules.rmdir()
+                    candidate = rules.with_suffix(".tmp")
+                    candidate.write_text(source, encoding="utf-8")
+                    candidate.replace(rules)
+                (profile / f"reload-{index}.go").touch()
+                snapshot = read_status_probe(browser, args.timeout, f"reload-{index}.json")
+                require_status(snapshot, status)
+                row["status"].append(snapshot)
+                offset = len(diagnostic_lines(profile))
+                upcoming = stand.new_run(f"{name}-{stage_name}")
+                stand.advance(current, upcoming)
+                check_run(stand, upcoming, browser, offset, expected, row, args.timeout)
+                current = upcoming
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            try:
+                (profile / "reload-stop").touch()
+                result = read_status_probe(browser, 2, "reload-done.json")
+                if "error" in result:
+                    row["errors"].append(result["error"])
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(str(error))
+            finally:
+                browser.close()
+            row["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally: " + browser.close_message)
+        if row["errors"]:
+            print(f"{name}: {'; '.join(row['errors'])}", flush=True)
 
 
 def measure(rows):
@@ -585,7 +679,7 @@ def main():
     timestamp = datetime.now(timezone.utc)
     report = {"os": platform.platform(), "started_utc": timestamp.isoformat(),
               "xpi_sha256": sha(args.xpi), "browser": browser_info(args.browser),
-              "scenarios": [], "status_dialogs": []}
+              "scenarios": [], "status_dialogs": [], "reloads": []}
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
@@ -594,7 +688,8 @@ def main():
     worker.start()
     try:
         exercise(args, stand, profiles, report)
-        check_status_dialogs(args, profiles, report)
+        probe = check_status_dialogs(args, profiles, report)
+        check_reload(args, stand, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -604,7 +699,7 @@ def main():
         report["finished_utc"] = datetime.now(timezone.utc).isoformat()
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    checks = report["scenarios"] + report["status_dialogs"]
+    checks = report["scenarios"] + report["status_dialogs"] + report["reloads"]
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 
