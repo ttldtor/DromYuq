@@ -3,7 +3,7 @@
  */
 
 /** @file abi.h
- *  @brief Versioned Windows x64 C interface to the native ruleset.
+ *  @brief Versioned x64 C interface to the native ruleset.
  */
 
 #ifndef DROMYUQ_ABI_H
@@ -12,10 +12,12 @@
 #include <stdint.h>
 
 /** @cond INTERNAL_MACROS */
-#ifdef DROMYUQ_BUILD_DLL
+#if defined(_WIN32) && defined(DROMYUQ_BUILD_DLL)
 #define DROMYUQ_API __declspec(dllexport)
-#else
+#elif defined(_WIN32)
 #define DROMYUQ_API __declspec(dllimport)
+#else
+#define DROMYUQ_API __attribute__((visibility("default")))
 #endif
 
 #ifdef __cplusplus
@@ -27,7 +29,7 @@ extern "C" {
 
 /** @endcond */
 
-/** Opaque ruleset, allocated and released by the same DLL. */
+/** Opaque ruleset, allocated and released by the same library. */
 typedef struct DromYuqRules DromYuqRules;
 
 /** Values used in int32_t status and decision fields. */
@@ -94,7 +96,7 @@ DROMYUQ_API int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
                                  uint32_t *line) DROMYUQ_NOEXCEPT;
 
 /**
- * Release one owned handle after its final use, before unloading the DLL.
+ * Release one owned handle after its final use, before unloading the library.
  * @param rules Handle from dromyuqCreate, or null. A released handle is
  * invalid.
  */

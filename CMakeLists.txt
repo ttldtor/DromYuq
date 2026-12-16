@@ -4,8 +4,8 @@
 cmake_minimum_required(VERSION 4.4)
 project(DromYuq VERSION 0.1.0 LANGUAGES C CXX)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "The Pale Moon prototype targets Windows x64.")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "DromYuq supports Windows and Linux x64.")
 endif()
 
 include(CheckCXXSourceCompiles)
@@ -16,7 +16,7 @@ check_cxx_source_compiles([=[
   int main() {}
 ]=] DROMYUQ_TARGET_X64)
 if(NOT DROMYUQ_TARGET_X64)
-  message(FATAL_ERROR "The Pale Moon DLL requires the x64 compiler target.")
+  message(FATAL_ERROR "The Pale Moon native library requires the x64 compiler target.")
 endif()
 
 set(CMAKE_CXX_STANDARD 26)
@@ -25,23 +25,36 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(dromyuq_rules STATIC)
+set_target_properties(dromyuq_rules PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN YES)
 target_sources(dromyuq_rules PUBLIC FILE_SET CXX_MODULES FILES src/rules.cppm)
 add_library(dromyuq SHARED src/bridge.cpp)
+set_target_properties(dromyuq PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN YES)
 target_link_libraries(dromyuq PRIVATE dromyuq_rules)
 target_include_directories(dromyuq PUBLIC include)
 target_compile_definitions(dromyuq PRIVATE DROMYUQ_BUILD_DLL)
-set(stage "${CMAKE_CURRENT_BINARY_DIR}/xpi/$<CONFIG>")
-set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
-add_custom_target(package_xpi
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/native"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${PROJECT_SOURCE_DIR}/extension/install.rdf"
-    "${PROJECT_SOURCE_DIR}/extension/bootstrap.js"
-    "${PROJECT_SOURCE_DIR}/LICENSE" "${stage}"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:dromyuq>" "${stage}/native/dromyuq.dll"
-  COMMAND ${CMAKE_COMMAND} -Dstage=${stage} -Dxpi=${xpi} -P "${PROJECT_SOURCE_DIR}/cmake/Pack.cmake"
-  DEPENDS dromyuq VERBATIM)
+if(WIN32)
+  set(DROMYUQ_TARGET_PLATFORM WINNT_x86_64-msvc)
+else()
+  set(DROMYUQ_TARGET_PLATFORM Linux_x86_64-gcc3)
+endif()
 
+configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
+set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
+find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_custom_target(package_xpi
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/Pack.py"
+      "${PROJECT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
+      "$<TARGET_FILE:dromyuq>"
+      "${xpi}"
+    DEPENDS dromyuq VERBATIM)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -53,7 +66,6 @@ if(BUILD_TESTING)
   target_link_libraries(abi_test PRIVATE dromyuq)
   add_test(NAME abi COMMAND abi_test)
 
-  find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME palemoon_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/palemoon.py" --help)

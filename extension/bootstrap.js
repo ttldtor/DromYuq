@@ -75,8 +75,7 @@ function readRules(ctypes) {
 function openNative(data) {
   const { ctypes } = Cu.import("resource://gre/modules/ctypes.jsm", {});
   const dll = data.installPath.clone();
-  dll.append("native");
-  dll.append("dromyuq.dll");
+  dll.append(Services.appinfo.OS === "WINNT" ? "dromyuq.dll" : "libdromyuq.so");
   if (!dll.exists() || !dll.isFile()) {
     throw new Error("Installed native library is missing.");
   }

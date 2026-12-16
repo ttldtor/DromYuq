@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: palemoon-*
+          pattern: palemoon-*-x64
           merge-multiple: true
           path: dist
       - name: Publish validated packages
@@ -36,9 +36,7 @@ jobs:
           [[ $status == identical || $status == ahead ]]
           version=${GITHUB_REF_NAME#v}
           version=${version%-test.*}
-          shopt -s nullglob
-          packages=("DromYuq-$version"-*.xpi)
-          (("${#packages[@]}" > 0))
+          packages=("DromYuq-$version-windows-x64.xpi" "DromYuq-$version-linux-x64.xpi")
           sha256sum "${packages[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" "${packages[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
