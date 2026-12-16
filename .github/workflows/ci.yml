@@ -8,6 +8,10 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -220,4 +224,39 @@ jobs:
         with:
           name: palemoon-linux-x64
           path: dist/*.xpi
+          if-no-files-found: error
+
+  release_assets:
+    name: Verify release assets
+    runs-on: ubuntu-24.04
+    needs: [windows, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: palemoon-*
+          path: checked-inputs
+      - name: Match XPI packages against the browser evidence
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 cmake/Release.py --help | grep -q '^usage: Release.py'
+          tag=$RELEASE_TAG
+          if [[ -z "$tag" ]]; then
+            version=$(sed -nE 's/^project\(DromYuq VERSION ([0-9.]+) .*$/\1/p' CMakeLists.txt)
+            tag="v$version"
+          fi
+          python3 cmake/Release.py --artifacts checked-inputs --output checked-release --tag "$tag"
+          (cd checked-release && sha256sum --check SHA256SUMS)
+          if python3 cmake/Release.py --artifacts checked-inputs --output invalid-release --tag invalid; then
+            exit 1
+          fi
+          [[ ! -e invalid-release ]]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: checked-release/
           if-no-files-found: error
