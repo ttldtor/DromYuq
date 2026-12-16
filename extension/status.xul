@@ -2,6 +2,7 @@
 <!-- Copyright 2026 ttldtor. SPDX-License-Identifier: BSL-1.0 -->
 <?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
 <dialog id="dromyuq-status" xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
         title="DromYuq Status" buttons="accept" buttonlabelaccept="Close"
         style="min-width: 32em;">
   <script type="application/javascript" src="chrome://dromyuq/content/status.js"/>
@@ -33,13 +34,13 @@
   <hbox>
     <button id="reload-rules" label="Reload rules" disabled="true"/>
   </hbox>
-  <description id="import-detail" hidden="true"/>
-  <description id="import-note" hidden="true">Skipped exceptions can affect blocking.</description>
-  <description id="import-preview" hidden="true"
-               style="width: 32em; white-space: pre-wrap; word-wrap: break-word;"/>
   <hbox>
     <button id="import-list" label="Import list…" disabled="true"/>
     <button id="remove-import" label="Remove imported list" disabled="true"/>
     <button id="save-import-report" label="Save skipped rules…" disabled="true"/>
   </hbox>
+  <description id="import-detail" hidden="true"/>
+  <description id="import-note" hidden="true">Skipped exceptions can affect blocking.</description>
+  <html:textarea id="import-preview" aria-label="Skipped rules preview" hidden="hidden"
+                 readonly="readonly" rows="4" style="font: inherit; resize: none;"/>
 </dialog>

@@ -461,7 +461,7 @@ def require_status(result, expected):
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##.ad\n||ads.test^$third-party\n!#if ext_ublock\n"
+             "example.test##." + "ad" * 50 + "\n||ads.test^$third-party\n!#if ext_ublock\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -528,12 +528,14 @@ def check_import(args, stand, profile_root, probe, report):
     try:
         browser, current, initial = open_browser("import-before", decisions_before)
         row["status"].append(initial)
-        if initial["imported"] != "None" or not initial["importEnabled"]:
+        if (initial["imported"] != "None" or not initial["importEnabled"] or
+                not initial["actionsVisible"] or initial["previewVisible"]):
             raise RuntimeError(f"Unexpected initial imported rules: {initial!r}")
         imported = command(browser, 1, mixed.encode("utf-8"))
         if (imported["imported"] != "1 active rule" or imported["skipped"] != "5" or
                 not imported["removeEnabled"] or not imported["reportEnabled"] or
-                "Line 4:" not in imported["preview"]):
+                not imported["actionsVisible"] or not imported["previewVisible"] or
+                not imported["previewScrollable"] or "Line 4:" not in imported["preview"]):
             raise RuntimeError(f"Unexpected imported status: {imported!r}")
         exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
         for expected in ("Compatible: 1", "Skipped: 5", "Line 4:", "Line 5:",
@@ -567,10 +569,12 @@ def check_import(args, stand, profile_root, probe, report):
 
         browser, current, restored = open_browser("import-restored", decisions_imported)
         row["status"].append(restored)
-        if restored["imported"] != "1 active rule":
+        if (restored["imported"] != "1 active rule" or not restored["actionsVisible"] or
+                not restored["previewVisible"] or not restored["previewScrollable"]):
             raise RuntimeError(f"Import did not survive browser restart: {restored!r}")
         removed = command(browser, 1, remove=True)
-        if removed["imported"] != "None" or removed["detail"] != "Imported list removed.":
+        if (removed["imported"] != "None" or removed["detail"] != "Imported list removed." or
+                not removed["actionsVisible"] or removed["previewVisible"]):
             raise RuntimeError(f"Unexpected removal status: {removed!r}")
         next_page(browser, current, "import-removed", decisions_before)
         if (profile / "dromyuq-rules.txt").read_text(encoding="utf-8") != manual:

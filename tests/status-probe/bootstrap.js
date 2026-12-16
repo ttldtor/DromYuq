@@ -100,11 +100,27 @@ async function runReloads(dialog) {
 
 function importSnapshot(dialog) {
   const doc = dialog.document;
+  const preview = doc.getElementById("import-preview");
+  const actions = ["import-list", "remove-import", "save-import-report"]
+    .map(id => doc.getElementById(id));
+  actions.push(doc.documentElement.getButton("accept"));
+  const insideDialog = node => {
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
+      rect.right <= dialog.innerWidth && rect.bottom <= dialog.innerHeight;
+  };
+  const scrollBefore = preview.scrollTop;
+  preview.scrollTop = preview.scrollHeight;
+  const previewScrollable = preview.scrollTop > 0;
+  preview.scrollTop = scrollBefore;
   return {
+    actionsVisible: actions.every(insideDialog),
+    previewVisible: insideDialog(preview),
+    previewScrollable,
     imported: doc.getElementById("imported-rules").value,
     skipped: doc.getElementById("import-skipped").value,
     detail: doc.getElementById("import-detail").textContent,
-    preview: doc.getElementById("import-preview").textContent,
+    preview: preview.value,
     importEnabled: !doc.getElementById("import-list").disabled,
     removeEnabled: !doc.getElementById("remove-import").disabled,
     reportEnabled: !doc.getElementById("save-import-report").disabled
