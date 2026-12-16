@@ -267,6 +267,7 @@ jobs:
             [[ $artifact_id =~ ^[0-9]+$ ]]
             archive="$RUNNER_TEMP/dromyuq-$artifact_id.zip"
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
+            mkdir -p "checked-inputs/$destination"
             unzip -q "$archive" -d "checked-inputs/$destination"
           }
           download "$WINDOWS_EVIDENCE" palemoon-windows-evidence

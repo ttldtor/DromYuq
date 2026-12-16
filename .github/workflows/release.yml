@@ -40,6 +40,7 @@ jobs:
           [[ $RELEASE_ARTIFACT =~ ^[0-9]+$ ]]
           archive="$RUNNER_TEMP/dromyuq-release.zip"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$RELEASE_ARTIFACT/zip" > "$archive"
+          mkdir -p dist
           unzip -q "$archive" -d dist
       - name: Publish validated packages
         env:
