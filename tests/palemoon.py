@@ -243,6 +243,70 @@ document.body.appendChild(frame);
 setTimeout(send, 2500);
 </script>"""
 
+# The test-owned page reports computed styles from its current DOM, and can
+# take further snapshots without navigating after an import or removal.
+COSMETIC_PAGE = """<!doctype html>
+<meta charset="UTF-8"><title>DromYuq cosmetic test</title>
+<link rel="icon" href="data:,">
+<p id="generic-ad" class="generic-ad">Generic rule</p>
+<p id="generic-except" class="generic-except">Generic exception</p>
+<p id="domain-ad" class="domain-ad">Domain rule</p>
+<p id="domain-excluded" class="domain-excluded">Excluded subdomain</p>
+<p id="domain-except" class="domain-except">Domain exception</p>
+<p id="unrelated" class="unrelated">Unrelated content</p>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+var seen = 0;
+function snapshot() {
+  var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
+             "domain-except", "unrelated", "dynamic-ad"];
+  var result = {document: true};
+  ids.forEach(function (id) {
+    var node = document.getElementById(id);
+    if (!node) { result[id] = null; return; }
+    var style = getComputedStyle(node);
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+function post(path, value, done) {
+  var request = new XMLHttpRequest();
+  request.open("POST", path + "?run=" + run);
+  request.onload = done;
+  request.send(JSON.stringify(value));
+}
+function poll() {
+  var command = new XMLHttpRequest();
+  command.open("GET", "/cosmetic-command?run=" + run);
+  command.onload = function () {
+    if (command.status === 200) {
+      var job = JSON.parse(command.responseText);
+      if (job.index > seen) {
+        seen = job.index;
+        if (job.addDynamic && !document.getElementById("dynamic-ad")) {
+          var node = document.createElement("p");
+          node.id = "dynamic-ad";
+          node.className = "dynamic-ad";
+          node.textContent = "Added after import";
+          document.body.appendChild(node);
+        }
+        setTimeout(function () {
+          post("/cosmetic-observation", {index: job.index, page: snapshot()}, function () {});
+        }, 250);
+      }
+    }
+  };
+  command.send();
+  var next = new XMLHttpRequest();
+  next.open("GET", "/next?run=" + run);
+  next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+  next.send();
+}
+setTimeout(function () {
+  post("/result", snapshot(), function () { setInterval(poll, 300); });
+}, 500);
+</script>"""
+
 
 def pixel():
     def chunk(name, content):
@@ -277,6 +341,7 @@ class Stand(ThreadingHTTPServer):
             self.runs[run] = {
                 "label": label, "requests": [], "ready": threading.Event(),
                 "result": None, "html_at": None, "result_at": None, "next": None,
+                "cosmetic_command": None, "cosmetic_observations": {},
             }
         return run
 
@@ -325,6 +390,11 @@ class Handler(BaseHTTPRequestHandler):
                 target = case["next"]
             self.send(200, target.encode("ascii")) if target else self.send(204)
             return
+        if path == "/cosmetic-command":
+            with self.server.lock:
+                command = case["cosmetic_command"]
+            self.send(200, json.dumps(command).encode("ascii")) if command else self.send(204)
+            return
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
@@ -332,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/cosmetic-test":
+            body, mime = COSMETIC_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/page-ad-manager/view":
             body, mime = STYLESHEET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/asset-ad-manager/style.css":
@@ -373,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with self.server.lock:
-            if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view") and case["html_at"] is None:
+            if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view", "/cosmetic-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime)
@@ -381,12 +453,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
-        if case is None or path != "/result" or not 0 < length <= 4096:
+        if case is None or path not in ("/result", "/cosmetic-observation") or not 0 < length <= 4096:
             self.send(404)
             return
         result = json.loads(self.rfile.read(length))
         with self.server.lock:
             self.record("POST", path, run, case, 200, length)
+            if path == "/cosmetic-observation":
+                case["cosmetic_observations"][result["index"]] = result["page"]
+                self.send(200)
+                return
             if case["result"] is not None:
                 self.send(409)
                 return
@@ -657,6 +733,158 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_cosmetic_filter(args, stand, profile_root, probe, report):
+    # These test-only aliases map to loopback in this disposable profile.
+    profile = create_profile(profile_root, "cosmetics")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"site.dromyuq.test,blocked.dromyuq.test,page.other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "import-1.txt").write_text(
+        "##.generic-ad\n##.generic-except\n#@#.generic-except\n"
+        "dromyuq.test##.domain-ad\n"
+        "dromyuq.test,~blocked.dromyuq.test##.domain-excluded\n"
+        "dromyuq.test##.domain-except\nsite.dromyuq.test#@#.domain-except\n"
+        "##.dynamic-ad\n"
+        "##.unrelated { display:none !important }\n"
+        "!#if ext_ublock\n##.unrelated\n!#endif\n"
+        "##.unrelated\\\n", encoding="utf-8")
+    row = {"scenario": "cosmetic-rules", "sessions": [], "snapshots": [], "errors": []}
+    report["cosmetic_filter"] = row
+
+    def page_url(run, host):
+        return f"http://{host}:{stand.server_port}/cosmetic-test?run={run}"
+
+    def expected(generic=False, domain=False, excluded=False, exception=False, dynamic=None):
+        return {"document": True, "generic-ad": generic, "generic-except": False,
+                "domain-ad": domain, "domain-excluded": excluded,
+                "domain-except": exception, "unrelated": False, "dynamic-ad": dynamic}
+
+    def validate_page(browser, run, label, host, want):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No cosmetic page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        if gets != {"/cosmetic-test": 1}:
+            raise RuntimeError(f"{label}: unexpected document requests: {dict(gets)}")
+        if sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1:
+            raise RuntimeError(f"{label}: expected one page report")
+        for event in events:
+            if event["host"] != f"{host}:{stand.server_port}" or event["status"] != 200 or event["bytes"] == 0:
+                raise RuntimeError(f"{label}: unexpected response or origin")
+        if case["result"] != want:
+            raise RuntimeError(f"{label}: expected DOM {want!r}, got {case['result']!r}")
+        row["snapshots"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_host": host, "page": case["result"], "errors": []})
+        print(f"Cosmetic filter {label}: passed", flush=True)
+
+    def observe(browser, run, label, host, want, index, add_dynamic=False):
+        case = stand.runs[run]
+        with stand.lock:
+            case["cosmetic_command"] = {"index": index, "addDynamic": add_dynamic}
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                value = case["cosmetic_observations"].get(index)
+            if value is not None:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"No live DOM snapshot for {label}")
+        if value != want:
+            raise RuntimeError(f"{label}: expected DOM {want!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_host": host, "page": value, "errors": []})
+        print(f"Cosmetic filter {label}: passed", flush=True)
+
+    def open_browser(label, host, want):
+        run = stand.new_run(label)
+        browser = Browser(args.browser, profile, page_url(run, host))
+        row["sessions"].append({"pid": browser.process.pid})
+        try:
+            dialog = read_status_probe(browser, args.timeout)
+            if "error" in dialog:
+                raise RuntimeError(dialog["error"])
+            validate_page(browser, run, label, host, want)
+            return browser, run, dialog["import"]
+        except BaseException:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            raise
+
+    def advance(browser, current, label, host, want):
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = page_url(following, host)
+        validate_page(browser, following, label, host, want)
+        return following
+
+    def close_browser(browser):
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    browser = None
+    try:
+        browser, current, before = open_browser("baseline", "site.dromyuq.test", expected())
+        row["status_before"] = before
+        (profile / "import-1.go").touch()
+        imported = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status_imported"] = imported
+        if imported["imported"] != "8 active rules" or imported["skipped"] != "5":
+            raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
+        observe(browser, current, "same-document-after-import", "site.dromyuq.test",
+                expected(True, True, True, False, True), 1, add_dynamic=True)
+        current = advance(browser, current, "new-same-site", "site.dromyuq.test",
+                          expected(True, True, True, False))
+        current = advance(browser, current, "excluded-subdomain", "blocked.dromyuq.test",
+                          expected(True, True, False, True))
+        advance(browser, current, "other-domain", "page.other.test", expected(True))
+        close_browser(browser)
+        browser = None
+        for pattern in ("import-*.go", "import-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+
+        browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
+                                                  expected(True, True, True, False))
+        row["status_restored"] = restored
+        if restored["imported"] != "8 active rules":
+            raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
+        (profile / "import-1.remove").touch()
+        (profile / "import-1.go").touch()
+        removed = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status_removed"] = removed
+        if removed["imported"] != "None":
+            raise RuntimeError(f"Cosmetic rules were not removed: {removed!r}")
+        observe(browser, current, "same-document-after-remove", "site.dromyuq.test",
+                expected(dynamic=False), 1, add_dynamic=True)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close_browser(browser)
+    if row["errors"]:
+        print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
 
 
 def check_stylesheet_exclusion(args, stand, profile_root, probe, report):
@@ -1008,7 +1236,7 @@ def check_party_filter(args, stand, profile_root, probe, report):
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##." + "ad" * 50 + "\n||ads.test^$domain=example.test\n!#if ext_ublock\n"
+             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$domain=example.test\n!#if ext_ublock\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -1109,7 +1337,7 @@ def check_import(args, stand, profile_root, probe, report):
         row["report"] = exported
         current = next_page(browser, current, "import-applied", decisions_imported)
         check_counter(browser, 2, 3)
-        rejected = command(browser, 2, b"example.test##.ad\n")
+        rejected = command(browser, 2, b"example.test##+js(noop)\n")
         if (rejected["imported"] != "1 active rule" or rejected["skipped"] != "1" or
                 rejected["detail"] != "No compatible rules. Previous import kept."):
             raise RuntimeError(f"Unexpected rejected import status: {rejected!r}")
@@ -1160,6 +1388,9 @@ def check_real_list(args, profile_root, probe, report):
     browser = Browser(args.browser, profile, "about:blank")
     row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
            "source_bytes": len(source), "errors": []}
+    versions = [match.group(1).decode("ascii") for line in source.splitlines()[:128]
+                if (match := re.fullmatch(rb"! Version: ([0-9]{12})", line.strip()))]
+    row["source_version"] = versions[0] if versions else None
     report["imports"].append(row)
     try:
         ready = read_status_probe(browser, args.timeout)
@@ -1463,6 +1694,7 @@ def main():
         check_party_filter(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
+        check_cosmetic_filter(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
     except Exception as error:
@@ -1481,6 +1713,8 @@ def main():
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:
         checks.append(report["stylesheet_exclusion_filter"])
+    if "cosmetic_filter" in report:
+        checks.append(report["cosmetic_filter"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

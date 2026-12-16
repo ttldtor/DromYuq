@@ -137,7 +137,7 @@ Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unsupported options, wildcards, regexes, cosmetic rules, scriptlets, includes
+Unsupported options, wildcards, regexes, procedural cosmetics, scriptlets, includes
 and rules inside conditional blocks are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
 count and a preview. **Save skipped rules** writes all skipped line numbers
@@ -146,10 +146,23 @@ are blocked compared with uBlock Origin.
 
 An accepted import replaces the previous imported list and leaves the manual
 file intact. DromYuq stores a copy in its profile and restores it at startup.
-Manual and imported rules both apply. An exception in either set overrides a
-block. An unreadable or oversized list, a list with no compatible rules or a
-failed save leaves the previous import active. **Remove imported list**
-removes the stored copy and leaves manual rules in effect.
+Manual and imported network rules both apply. An exception in either ruleset
+overrides a network block. An unreadable or oversized list, a list with no
+compatible rules or a failed save leaves the previous import active. **Remove
+imported list** removes the stored copy and leaves manual rules in effect.
+
+### CSS element hiding
+
+`##.sponsored` hides matching elements on eligible web documents.
+`example.test##.sponsored` scopes the rule to a domain and its subdomains.
+`example.test,~shop.example.test##.sponsored` excludes one branch of that
+domain. A matching `#@#` rule cancels hiding for the same selector in its
+scope. The browser continues to evaluate CSS selectors as the page changes.
+The imported count includes hiding rules and their exceptions.
+
+The add-on applies cosmetic rules to HTTP(S) documents using Pale Moon's
+user stylesheet API. Replacing or removing the imported list updates open
+documents too. The blocked-request counter measures network cancellation.
 
 ## Build and verification
 

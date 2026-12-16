@@ -1,9 +1,30 @@
 # DromYuq
 
-DromYuq filters script, image and embedded frame requests in Pale Moon on
-Windows x64 and Linux x64. A privileged
-bootstrap extension passes the request context to a native C++ ruleset and
-cancels the HTTP channel when that ruleset returns a block.
+DromYuq blocks requests and hides page elements in Pale Moon. A privileged
+bootstrap extension supplies request context to a native C++ matcher and
+applies imported cosmetic selectors in web documents.
+
+## Compatibility
+
+The XPI declares **Pale Moon 35.1.x x64**, starting at **35.1.0**. GitHub CI
+tests both packages using **Pale Moon 35.1.0**, with Windows x64 and Linux x64
+runners. [Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+
+[uBlock Origin 1.77.4](https://github.com/gorhill/uBlock/releases/tag/1.77.4)
+is the reference for expanding filter compatibility. The table describes
+the behavior implemented in this DromYuq checkout. EasyList changes over
+time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
+version and SHA-256 for each import check.
+
+| Rule family | Implemented behavior |
+| --- | --- |
+| Static network blocking and exceptions | Domain-anchored and literal URL rules, `@@` exceptions, `$third-party`, and the resource options `script`, `image`, `subdocument`, and `~stylesheet`. The add-on filters HTTP(S) scripts, images, and embedded documents. |
+| CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
+| Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
+| Dynamic filtering | Hostname and URL rules, site-level controls, and their precedence are planned. |
+
+The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
+pattern limits, and reporting of skipped lines.
 
 ## Install and configure
 
@@ -33,9 +54,8 @@ an exception to /promo/ok.js.
 ~~~
 
 To import an EasyList file or another local filter list, choose **Import list**
-in the status dialog. DromYuq loads compatible host and literal URL rules,
-including filters limited to third-party requests or embedded documents, and
-reports skipped lines.
+in the status dialog. DromYuq loads compatible network and cosmetic rules
+and reports skipped lines.
 See the [import guide](docs/manual.md#importing-a-filter-list) for examples.
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,

@@ -6,17 +6,21 @@ var EXPORTED_SYMBOLS = ["FilterImport"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { CosmeticFilters } = Cu.import("chrome://dromyuq/content/cosmetic.jsm", {});
 
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
 const MAX_LIST_LINES = 250000;
 const IMPORT_FILE = "dromyuq-imported-filters.txt";
 const LF = 10;
 const IMPORTED = 1;
+const UNSUPPORTED = 2;
+const COSMETIC_LIMIT = 6;
 const REASONS = [
   "", "", "Unsupported rule syntax or options",
   "Conditional block or preprocessing directive",
   "Invalid UTF-8, NUL or line ending",
-  "URL pattern or index size limit exceeded"
+  "URL pattern or index size limit exceeded",
+  "Cosmetic selector or index size limit exceeded"
 ];
 const PREVIEW_COUNT = 4;
 const MAX_EXCERPT_BYTES = 96;
@@ -84,6 +88,26 @@ function makeReport(bytes, dispositions, lines) {
   return { bytes: Uint8Array.from(bytes), outcomes, accepted, skipped };
 }
 
+function* cosmeticCandidates(bytes, dispositions, lines) {
+  const decoder = Cc["@mozilla.org/intl/scriptableunicodeconverter"]
+    .createInstance(Ci.nsIScriptableUnicodeConverter);
+  decoder.charset = "UTF-8";
+  let start = 0;
+  for (let index = 0; index < lines; ++index) {
+    const newline = bytes.indexOf(LF, start);
+    const end = newline < 0 ? bytes.length : newline;
+    if (dispositions[index] === UNSUPPORTED) {
+      const source = bytes.slice(start, end);
+      let text = decoder.convertFromByteArray(source, source.length).replace(/\r$/, "");
+      if (index === 0) {
+        text = text.replace(/^\uFEFF/, "");
+      }
+      yield { line: index + 1, text: text.trim() };
+    }
+    start = end + 1;
+  }
+}
+
 function compile(engine, bytes) {
   const lines = countLines(bytes);
   const { ctypes } = engine;
@@ -101,9 +125,18 @@ function compile(engine, bytes) {
     if (actualLines.value !== lines) {
       throw new ImportError("Could not read the filter list report.");
     }
+    const compiled = CosmeticFilters.compile(cosmeticCandidates(bytes, dispositions, lines));
+    for (const line of compiled.acceptedLines) {
+      dispositions[line - 1] = IMPORTED;
+    }
+    for (const line of compiled.limitedLines) {
+      dispositions[line - 1] = COSMETIC_LIMIT;
+    }
     const report = makeReport(bytes, dispositions, lines);
+    report.cosmeticCount = compiled.acceptedLines.length;
+    report.networkCount = report.accepted - report.cosmeticCount;
     report.preview = preview(report);
-    return { handle, report };
+    return { handle, report, cosmetics: compiled.cosmetics };
   } catch (error) {
     engine.release(handle);
     throw error;
