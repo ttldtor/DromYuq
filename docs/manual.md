@@ -12,8 +12,9 @@ nsIHttpChannel.cancel only for a block. Unsupported types, schemes, URI
 components and bridge failures leave the request alone.
 
 The native library is loaded by absolute path from the browser's installed,
-unpacked add-on directory. The XPI contains native/dromyuq.dll on Windows or
-native/libdromyuq.so on Linux. Startup checks the ABI before
+unpacked add-on directory. The XPI contains dromyuq.dll on Windows or
+libdromyuq.so on Linux at its root. A flat archive is compatible with the
+Pale Moon 35.1.0 package extractor on both platforms. Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
 the library. Native code uses no callbacks, timers, workers or browser APIs.

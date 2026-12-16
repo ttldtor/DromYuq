@@ -26,7 +26,7 @@ import zlib
 
 ADDON = "dromyuq@ttldtor"
 WINDOWS = platform.system() == "Windows"
-NATIVE_ENTRY = "native/dromyuq.dll" if WINDOWS else "native/libdromyuq.so"
+NATIVE_ENTRY = "dromyuq.dll" if WINDOWS else "libdromyuq.so"
 BLOCK_RULE = "/promo/$script\n"
 BOTH_RULES = BLOCK_RULE + "@@/promo/ok.js$script\n"
 RESOURCES = {

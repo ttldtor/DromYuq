@@ -44,19 +44,15 @@ else()
 endif()
 
 configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
-set(stage "${CMAKE_CURRENT_BINARY_DIR}/xpi/$<CONFIG>")
 set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_custom_target(package_xpi
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/native"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
-      "${PROJECT_SOURCE_DIR}/extension/bootstrap.js"
-      "${PROJECT_SOURCE_DIR}/LICENSE" "${stage}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:dromyuq>" "${stage}/native/$<TARGET_FILE_NAME:dromyuq>"
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/Pack.py"
-      "${stage}" "${xpi}" "$<TARGET_FILE_NAME:dromyuq>"
+      "${PROJECT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
+      "$<TARGET_FILE:dromyuq>"
+      "${xpi}"
     DEPENDS dromyuq VERBATIM)
 endif()
 

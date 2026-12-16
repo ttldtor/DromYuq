@@ -3,9 +3,8 @@
 
 """Build the XPI for the CMake package_xpi target.
 
-CMake supplies the staging directory, destination XPI, and native library
-filename. Only file entries are emitted. Errors leave the previous XPI intact
-and propagate to the build.
+CMake supplies the source root, generated manifest, native library and
+destination XPI. Errors leave the previous XPI intact and fail the build.
 """
 
 from pathlib import Path
@@ -13,18 +12,24 @@ import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def package(stage, destination, library):
-    members = ("install.rdf", "bootstrap.js", "LICENSE", f"native/{library}")
+def package(source, manifest, library, destination):
+    # Pale Moon's ZIP reader synthesizes directory entries for nested paths.
+    # Its staged add-on extractor rejects those entries on some builds.
+    members = {
+        "install.rdf": manifest,
+        "bootstrap.js": source / "extension/bootstrap.js",
+        "LICENSE": source / "LICENSE",
+        library.name: library,
+    }
     temporary = destination.with_suffix(".xpi.tmp")
     try:
         with ZipFile(temporary, "w", compression=ZIP_DEFLATED) as archive:
-            for name in members:
-                archive.write(stage / name, name)
+            for name, path in members.items():
+                archive.write(path, name)
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    stage, destination, library = sys.argv[1:]
-    package(Path(stage), Path(destination), library)
+    package(*map(Path, sys.argv[1:]))
