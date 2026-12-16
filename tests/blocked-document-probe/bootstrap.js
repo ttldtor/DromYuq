@@ -33,6 +33,17 @@ function run(parent) {
   }
   const url = browser => browser.currentURI.spec;
   const complete = browser => browser.contentDocument && browser.contentDocument.readyState === "complete";
+  function state() {
+    const safe = readValue => { try { return readValue(); } catch (_) { return null; } };
+    const doc = safe(() => main.contentDocument);
+    function button(id) {
+      const node = doc && safe(() => doc.getElementById(id));
+      return {present: !!node, disabled: node ? safe(() => node.disabled) : null};
+    }
+    return {currentURI: safe(() => url(main)), documentURI: doc && safe(() => doc.documentURI),
+      readyState: doc && safe(() => doc.readyState), title: doc && safe(() => doc.title),
+      proceed: button("blocked-proceed"), back: button("blocked-back")};
+  }
   const blockedPrefix = "chrome://dromyuq/content/blocked-document.xul#";
   async function execute(command) {
     if (command.action === "import") {
@@ -57,7 +68,9 @@ function run(parent) {
     if (command.action === "copy") {
       copiedTab = tabs.addTab("about:blank");
       const copy = tabs.getBrowserForTab(copiedTab);
-      copy.loadURI(url(main));
+      copy.loadURIWithFlags(url(main), {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
+      });
       await waitFor(() => url(copy).startsWith(blockedPrefix) && complete(copy));
       const doc = copy.contentDocument, button = doc.getElementById("blocked-proceed");
       const disabled = !button || button.disabled;
@@ -98,7 +111,7 @@ function run(parent) {
     if (file(name).exists()) {
       const current = index++;
       try { write("document-result-" + current + ".json", await execute(JSON.parse(read(name)))); }
-      catch (error) { write("document-result-" + current + ".json", {error: String(error)}); }
+      catch (error) { write("document-result-" + current + ".json", {error: String(error), state: state()}); }
     }
     parent.setTimeout(poll, 50);
   }

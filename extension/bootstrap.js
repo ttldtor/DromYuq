@@ -685,16 +685,18 @@ const observer = {
           line.value = manualLine;
         }
       }
+      const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
+        path === "/document34-target";
       if (result === 0 && decision.value === BLOCK && blockRequest(state, channel)) {
         if (popup) {
           closeBlockedPopup(popup);
         } else if (navigation) {
-          documentTools.show(navigation, line.value);
+          documentTools.show(navigation, line.value, documentDiagnostics ? writeTestLog : null);
         }
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-          (resource <= RESOURCE_SUBDOCUMENT || popup || navigation || path.startsWith("/resource-type/"))) {
+          (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }

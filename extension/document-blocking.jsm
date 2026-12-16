@@ -51,24 +51,33 @@ function begin(windows, requestKey, url, method) {
   return null;
 }
 
-function show(record, line) {
+function show(record, line, trace) {
   const { browser } = record;
   record.page = PAGE + Services.uuid.generateUUID().toString().slice(1, -1);
   record.line = line;
+  record.trace = trace;
   records.set(browser, record);
   Services.tm.mainThread.dispatch({
     run() {
       if (records.get(browser) !== record) {
+        if (trace) trace("document block view superseded");
         return;
       }
       try {
         const document = record.previousDocument.deref();
-        if (document && browser.contentDocument === document &&
-            browser.currentURI.spec === record.previousURI && owningBrowser(document.defaultView) === browser) {
-          browser.loadURI(record.page);
+        const sameDocument = document && browser.contentDocument === document;
+        const sameLocation = browser.currentURI.spec === record.previousURI;
+        const sameOwner = document && owningBrowser(document.defaultView) === browser;
+        if (trace) trace("document block view owner=" + Boolean(sameOwner) +
+          " document=" + Boolean(sameDocument) + " location=" + sameLocation);
+        if (sameDocument && sameLocation && sameOwner) {
+          browser.loadURIWithFlags(record.page, {
+            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
+          });
           return;
         }
       } catch (error) {
+        if (trace) trace("document block view load error " + error);
         // The tab may have closed before the cancelled navigation was handled.
       }
       if (records.get(browser) === record) {
@@ -85,7 +94,11 @@ const observer = {
     }
     const browser = owningBrowser(document.defaultView);
     const record = browser && records.get(browser);
-    if (!record || record.permit || !sameView(record, document)) {
+    const recognized = record && sameView(record, document);
+    if (record && record.trace) {
+      record.trace("document block view action=" + action + " recognized=" + Boolean(recognized));
+    }
+    if (!recognized || record.permit) {
       return;
     }
     if (action === "show") {

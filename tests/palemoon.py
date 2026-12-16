@@ -2665,9 +2665,9 @@ def check_document_filter(args, stand, profile_root, report):
             data["url"] = url
         (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
-        if "error" in result:
-            raise RuntimeError(f"{action}: {result['error']}")
         row["steps"].append({"action": action, "result": result})
+        if "error" in result:
+            raise RuntimeError(f"{action}: {result['error']}; state={result.get('state')!r}")
         return result
 
     def counts():
@@ -2714,7 +2714,11 @@ def check_document_filter(args, stand, profile_root, report):
         if not proceed.get("pressed"):
             raise RuntimeError("Original proceed button was not activated")
         expect({**expected_before, "blocked": 1})
-        command("stale")
+        stale = command("stale")
+        if stale.get("url") != blocked:
+            raise RuntimeError(f"Stale action changed the approved document: {stale!r}")
+        expect({**expected_before, "blocked": 1})
+        command("block", blocked)
         expect({**expected_before, "blocked": 1})
         command("navigate", allowed)
         expect({"baseline": 1, "exception": 2, "iframe": 1, "blocked": 1})
@@ -2733,6 +2737,9 @@ def check_document_filter(args, stand, profile_root, report):
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
+        row["native_log"] = diagnostic_lines(profile)
+        with stand.lock:
+            row["http"] = list(stand.runs[run]["requests"])
         try:
             (profile / "document-stop").touch()
             row["cleanup"] = read_status_probe(browser, 2, "document-done.json")
