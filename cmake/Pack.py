@@ -23,6 +23,7 @@ def package(source, manifest, library, destination):
         "status.js": source / "extension/status.js",
         "filter-import.jsm": source / "extension/filter-import.jsm",
         "cosmetic.jsm": source / "extension/cosmetic.jsm",
+        "dynamic.jsm": source / "extension/dynamic.jsm",
         "LICENSE": source / "LICENSE",
         library.name: library,
     }

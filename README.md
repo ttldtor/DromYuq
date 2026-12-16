@@ -21,7 +21,7 @@ version and SHA-256 for each import check.
 | Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets and XHR/Fetch. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
-| Dynamic filtering | Hostname and URL rules, site-level controls, and their precedence are planned. |
+| Dynamic filtering | Optional local hostname and resource-type rules with `block`, `allow`, and `noop` for supported network requests. Dynamic URL rules, inline-script rules, and site controls are planned. |
 
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.

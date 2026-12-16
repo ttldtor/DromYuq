@@ -277,6 +277,31 @@ The dialog reads a snapshot from the bootstrap script and receives updates
 after a reload or when the add-on is disabled or re-enabled. The status
 contains no file paths or rule contents.
 
+## Dynamic network rules
+
+Save `dromyuq-dynamic-rules.txt` as UTF-8 alongside the manual rules file in
+the Pale Moon profile. Choose **Reload rules** to apply edits without restarting.
+The **Dynamic rules** row reports the latest attempt. When an edit is invalid,
+the previous working dynamic rules remain active. A missing or empty file
+turns dynamic filtering off. The file limit is 64 KiB.
+
+Each line has four fields, `source destination type action`. The source is
+the top-level page's hostname. Hostnames also match their subdomains. A
+destination hostname rule takes a `*` type. With `*` as the destination, you
+can select `*`, `image`, `1p-script`, `3p-script`, `3p`, or `3p-frame`.
+
+~~~text
+* ads.example * block
+news.example ads.example * noop
+news.example * 3p-script block
+~~~
+
+A hostname rule takes precedence over a type rule. `block` cancels the request
+and `allow` permits it. `noop` passes the request to manual and imported static
+rules. The browser must associate the request with an HTTP(S) top-level page.
+This mode applies to scripts, images, frames, stylesheets and XHR/Fetch.
+[uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an

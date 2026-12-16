@@ -69,12 +69,33 @@ try {
         agrees: blocked === !scenario.page[request.name].loaded };
     }));
   partyFixture.reference = { version: fixture.reference.version, decisions: partyDecisions };
+
+  const dynamicFixture = matrix.dynamic_rules;
+  const { default: HostRules } = await import(new URL(
+    "./js/dynamic-net-filtering.js", pathToFileURL(resolve(packagePath))).href);
+  const hostRules = new HostRules();
+  hostRules.fromString(dynamicFixture.oracle.dynamic);
+  await engine.useLists([{ name: "DromYuq dynamic fixture static rules", raw: dynamicFixture.oracle.static }]);
+  const dynamicDecisions = dynamicFixture.scenarios.flatMap(scenario =>
+    scenario.requests.map(request => {
+      const source = new URL(scenario.origin).hostname;
+      const destination = new URL(request.url).hostname;
+      const type = request.image ? "image" : "script";
+      const dynamicDecision = hostRules.evaluateCellZY(source, destination, type);
+      const decision = dynamicDecision === 0 || dynamicDecision === 3
+        ? engine.matchRequest({ originURL: scenario.origin, url: request.url, type })
+        : dynamicDecision;
+      const blocked = decision === 1;
+      const page = request.name === "frame" ? scenario.page : scenario.page[request.name];
+      return { name: `${scenario.scenario}/${request.name}`, decision, blocked, agrees: blocked === !page.loaded };
+    }));
+  dynamicFixture.reference = { version: fixture.reference.version, decisions: dynamicDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
-  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions]
+  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions, ...dynamicDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
-  console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party-alias cases.`);
+  console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party cases and ${dynamicDecisions.length} dynamic requests.`);
 } finally {
   await StaticNetFilteringEngine.release();
 }
