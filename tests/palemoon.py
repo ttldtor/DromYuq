@@ -121,6 +121,50 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+RESOURCE_TYPE_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<p id="blocked-css" style="font-weight: normal">Blocked stylesheet target</p>
+<p id="control-css" style="font-weight: normal">Control stylesheet target</p>
+<script>
+var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
+function send(name, value) {
+  results[name] = value;
+  if (Object.keys(results).length !== 7) return;
+  results.blockedWeight = getComputedStyle(document.getElementById("blocked-css")).fontWeight;
+  results.controlWeight = getComputedStyle(document.getElementById("control-css")).fontWeight;
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.onload = function () { setInterval(function () {
+    var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+    next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+    next.send();
+  }, 300); };
+  request.send(JSON.stringify(results));
+}
+function url(path, name) { return "/resource-type/" + path + "?run=" + run + "&kind=" + name; }
+function css(name, path) {
+  var link = document.createElement("link"); link.rel = "stylesheet";
+  link.onload = function () { send(name, true); };
+  link.onerror = function () { send(name, false); };
+  link.href = url(path, name); document.head.appendChild(link);
+}
+function xhr(name, path) {
+  var request = new XMLHttpRequest(); request.open("GET", url(path, name));
+  request.onload = function () { send(name, request.status === 200 && request.responseText === run); };
+  request.onerror = function () { send(name, false); }; request.send();
+}
+function fetchTest(name, path) {
+  fetch(url(path, name)).then(function (response) { return response.text(); })
+    .then(function (value) { send(name, value === run); }, function () { send(name, false); });
+}
+css("cssBlocked", "blocked-css"); css("cssControl", "control-css");
+xhr("xhrBlocked", "blocked-data"); xhr("xhrControl", "control-data");
+fetchTest("fetchBlocked", "blocked-data"); fetchTest("fetchControl", "control-data");
+var script = document.createElement("script");
+script.onload = function () { send("scriptControl", marks.script === run); };
+script.onerror = function () { send("scriptControl", false); };
+script.src = url("blocked-data", "scriptControl"); document.head.appendChild(script);
+</script>"""
+
 PATTERN_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
@@ -425,6 +469,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/resource-type-test":
+            body, mime = RESOURCE_TYPE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/resource-type/blocked-css", "/resource-type/control-css"):
+            name = "blocked-css" if path.endswith("blocked-css") else "control-css"
+            body = f"#{name} {{ font-weight: bold !important; }}".encode("ascii")
+            mime = "text/css"
+        elif path in ("/resource-type/blocked-data", "/resource-type/control-data"):
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            if kind == "scriptControl":
+                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+            else:
+                body, mime = run.encode("ascii"), "text/plain"
         elif path == "/pattern-test":
             body = PATTERN_PAGE.replace("CASES", json.dumps(case["pattern_cases"])).encode("utf-8")
             mime = "text/html; charset=utf-8"
@@ -926,6 +982,107 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
             close_browser(browser)
     if row["errors"]:
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
+
+
+def check_resource_types(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "resource-types")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    (profile / "import-1.txt").write_text(
+        f"||127.0.0.1:{port}/resource-type/blocked-css^$stylesheet\n"
+        f"||127.0.0.1:{port}/resource-type/blocked-data^$xmlhttprequest\n",
+        encoding="utf-8")
+    row = {"scenario": "resource-type-filter", "scenarios": [], "errors": []}
+    report["resource_type_filter"] = row
+
+    def page_url(run):
+        return f"http://127.0.0.1:{port}/resource-type-test?run={run}"
+
+    def check(browser, run, imported, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No resource-type page result")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter((event["path"], parse_qs(event["query"]).get("kind", [""])[0])
+                       for event in events if event["method"] == "GET")
+        wanted = Counter({("/resource-type-test", ""): 1,
+                          ("/resource-type/control-css", "cssControl"): 1,
+                          ("/resource-type/control-data", "xhrControl"): 1,
+                          ("/resource-type/control-data", "fetchControl"): 1,
+                          ("/resource-type/blocked-data", "scriptControl"): 1})
+        if not imported:
+            wanted.update({("/resource-type/blocked-css", "cssBlocked"): 1,
+                           ("/resource-type/blocked-data", "xhrBlocked"): 1,
+                           ("/resource-type/blocked-data", "fetchBlocked"): 1})
+        if gets != wanted:
+            raise RuntimeError(f"Unexpected resource-type GETs: {dict(gets)!r}")
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError("Unexpected resource-type response")
+        markers = case["result"]
+        expected = {"cssBlocked": not imported, "cssControl": True,
+                    "xhrBlocked": not imported, "xhrControl": True,
+                    "fetchBlocked": not imported, "fetchControl": True,
+                    "scriptControl": True, "blockedWeight": "400" if imported else "700",
+                    "controlWeight": "700"}
+        if markers != expected:
+            raise RuntimeError(f"Unexpected resource-type effects: {markers!r}")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        normalized = Counter()
+        for (resource_type, status, decision, line), count in decisions.items():
+            normalized[(11 if resource_type == 20 else resource_type, status, decision, line)] += count
+        wanted_native = Counter({(2, 0, 0, 0): 1})
+        if imported:
+            wanted_native.update({(4, 0, 0, 0): 1, (4, 0, 1, 1): 1,
+                                  (11, 0, 0, 0): 2, (11, 0, 1, 2): 2})
+        xhr_missing = imported and (decisions[(11, 0, 0, 0)] < 1 or decisions[(11, 0, 1, 2)] < 1)
+        if normalized != wanted_native or xhr_missing or "channel error" in native:
+            raise RuntimeError(f"Unexpected resource-type native decisions: {dict(decisions)!r}")
+        row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
+                                 "run": run, "pid": browser.process.pid,
+                                 "get_counts": [{"path": path, "kind": kind, "count": count}
+                                                for (path, kind), count in sorted(gets.items())],
+                                 "page": markers, "native_log": native, "errors": []})
+
+    initial = stand.new_run("resource-types-before")
+    browser = Browser(args.browser, profile, page_url(initial))
+    row["pid"] = browser.process.pid
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        check(browser, initial, False, 0)
+        (profile / "import-1.go").touch()
+        row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
+        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+            raise RuntimeError(f"Unexpected resource-type import status: {row['status']!r}")
+        offset = len(diagnostic_lines(profile))
+        following = stand.new_run("resource-types-after")
+        with stand.lock:
+            stand.runs[initial]["next"] = page_url(following)
+        check(browser, following, True, offset)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
 
 
 def check_stylesheet_exclusion(args, stand, profile_root, probe, report):
@@ -1841,6 +1998,7 @@ def main():
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
+        check_resource_types(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
@@ -1862,6 +2020,8 @@ def main():
         checks.append(report["stylesheet_exclusion_filter"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
+    if "resource_type_filter" in report:
+        checks.append(report["resource_type_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0

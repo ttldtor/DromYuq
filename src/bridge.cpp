@@ -190,8 +190,10 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
     return DROMYUQ_INVALID;
   }
 
-  if (resource != DROMYUQ_SCRIPT && resource != DROMYUQ_IMAGE &&
-      resource != DROMYUQ_SUBDOCUMENT) {
+  static_assert(DROMYUQ_SCRIPT == 1 &&
+                DROMYUQ_XMLHTTPREQUEST == dromyuq::SUPPORTED_RESOURCES.size());
+
+  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_XMLHTTPREQUEST) {
     return DROMYUQ_OK;
   }
 

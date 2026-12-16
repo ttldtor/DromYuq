@@ -22,6 +22,8 @@ const EXCEPTION = 2;
 const RESOURCE_SCRIPT = 1;
 const RESOURCE_IMAGE = 2;
 const RESOURCE_SUBDOCUMENT = 3;
+const RESOURCE_STYLESHEET = 4;
+const RESOURCE_XMLHTTPREQUEST = 5;
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
 const PARTY_THIRD = 2;
@@ -188,6 +190,7 @@ function openNative(data) {
                                               u32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithContext,
              handle: null, imported: null, importedCount: 0, importReport: null,
+             hasImportedNetworkRules: false,
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
@@ -294,6 +297,7 @@ function loadImport(state, file, persist) {
     const previous = state.imported;
     state.imported = candidate.handle;
     state.importedCount = candidate.report.accepted;
+    state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     adopted = true;
     if (previous) {
       state.release(previous);
@@ -334,6 +338,7 @@ function removeImport() {
     const previous = state.imported;
     state.imported = null;
     state.importedCount = 0;
+    state.hasImportedNetworkRules = false;
     state.importReport = null;
     state.release(previous);
     state.importDetail = "Imported list removed.";
@@ -409,7 +414,8 @@ function filterURL(ctypes, uri) {
 const observer = {
   observe(subject) {
     const state = engine;
-    if (!state || (!state.handle && !state.imported)) {
+    const imported = state && state.hasImportedNetworkRules ? state.imported : null;
+    if (!state || (!state.handle && !imported)) {
       return;
     }
     try {
@@ -430,8 +436,13 @@ const observer = {
         resource = RESOURCE_SCRIPT;
       } else if (type === Ci.nsIContentPolicy.TYPE_IMAGE) {
         resource = RESOURCE_IMAGE;
-      } else if (type === Ci.nsIContentPolicy.TYPE_SUBDOCUMENT && state.imported) {
+      } else if (type === Ci.nsIContentPolicy.TYPE_SUBDOCUMENT && imported) {
         resource = RESOURCE_SUBDOCUMENT;
+      } else if (type === Ci.nsIContentPolicy.TYPE_STYLESHEET && imported) {
+        resource = RESOURCE_STYLESHEET;
+      } else if ((type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST ||
+                  type === Ci.nsIContentPolicy.TYPE_FETCH) && imported) {
+        resource = RESOURCE_XMLHTTPREQUEST;
       } else {
         return;
       }
@@ -453,15 +464,16 @@ const observer = {
                        pathBytes, pathBytes.length - 1, resource];
       const outputs = [decision.address(), line.address()];
 
-      let result = state.handle && resource !== RESOURCE_SUBDOCUMENT
+      const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
+      let result = state.handle && manualResource
         ? state.match(state.handle, ...request, ...outputs)
         : 0;
-      if (result === 0 && decision.value !== EXCEPTION && state.imported) {
+      if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
         const url = filterURL(ctypes, uri);
         const party = requestParty(host, info);
-        result = state.matchWithContext(state.imported, ...request, url, url ? url.length - 1 : 0,
+        result = state.matchWithContext(imported, ...request, url, url ? url.length - 1 : 0,
                                         party, ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
@@ -473,7 +485,8 @@ const observer = {
         ++state.blockedRequests;
       }
 
-      if (diagnostics && DIAGNOSTIC_HOSTS.has(host)) {
+      if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
+          (resource <= RESOURCE_SUBDOCUMENT || path.startsWith("/resource-type/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }

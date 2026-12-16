@@ -18,7 +18,7 @@ version and SHA-256 for each import check.
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, `$third-party`, and the resource options `script`, `image`, `subdocument`, and `~stylesheet`. The add-on filters HTTP(S) scripts, images, and embedded documents. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, and `$third-party`. Resource options cover scripts, images, embedded documents, stylesheets, and XHR/Fetch, including `~stylesheet`. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Hostname and URL rules, site-level controls, and their precedence are planned. |

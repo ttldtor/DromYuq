@@ -571,7 +571,8 @@ void stylesheetExclusionFilters() {
         "The exact stylesheet-excluding literal and its exception must import");
 
   for (const auto resource :
-       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
+        Resource::XMLHTTPREQUEST}) {
     expectContext(rules, Decision::BLOCK, 2,
                   "https://site.test/vendor-ad-manager/asset", Party::FIRST,
                   "site.test", resource);
@@ -589,10 +590,10 @@ void stylesheetExclusionFilters() {
                 "https://site.test/vendor-ad-manager%2Fasset", Party::THIRD);
   expectContext(rules, Decision::NO_MATCH, 0,
                 "https://site.test/vendor-ad-manager/asset.css", Party::THIRD,
-                "site.test", static_cast<Resource>(3));
+                "site.test", Resource::STYLESHEET);
   expectContext(rules, Decision::NO_MATCH, 0,
                 "https://site.test/vendor-ad-manager/document", Party::THIRD,
-                "site.test", static_cast<Resource>(4));
+                "site.test", static_cast<Resource>(5));
 
   const auto gated = importFilters("-ad-manager/$third-party,~stylesheet\n"
                                    "||frame.test^$~stylesheet,third-party\n",
@@ -602,7 +603,8 @@ void stylesheetExclusionFilters() {
         "Third-party and stylesheet exclusion may appear in either order");
 
   for (const auto resource :
-       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
+        Resource::XMLHTTPREQUEST}) {
     expectContext(gated, Decision::BLOCK, 1,
                   "https://site.test/vendor-ad-manager/asset", Party::THIRD,
                   "site.test", resource);
@@ -628,12 +630,12 @@ void stylesheetExclusionFilters() {
     "-ad-manager/$~stylesheet,script\n-ad-manager/$image,~stylesheet\n"
     "-ad-manager/$~stylesheet,subdocument\n"
     "-ad-manager/$~stylesheet,~stylesheet\n"
-    "-ad-manager/$stylesheet\n-ad-manager/$~image\n"
+    "-ad-manager/$~image\n"
     "admanager\nexample.test\n/ad-manager/\n"
     "-ad-manager/##.advert\n-ad-manager\\/\n",
     dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>(11, 2),
+  check(dispositions == std::vector<std::uint8_t>(10, 2),
         "Incompatible options and ambiguous pattern syntax must stay skipped");
   expectContext(unsupported, Decision::NO_MATCH, 0,
                 "https://site.test/vendor-ad-manager/asset", Party::THIRD);
@@ -658,6 +660,158 @@ void stylesheetExclusionFilters() {
         "Conservative ASCII path prefixes must import");
   expectContext(pathPrefixes, Decision::BLOCK, 1,
                 "https://site.test/manager/path", Party::UNKNOWN);
+}
+
+void stylesheetAndXhrFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! explicit types\n/asset.css$stylesheet\n"
+                  "@@/allowed/asset.css$stylesheet\n"
+                  "||css.test^$third-party,stylesheet\n"
+                  "@@||allow.css.test^$stylesheet,third-party\n"
+                  "|https://site.test/fetch*|$xmlhttprequest,third-party\n"
+                  "@@*/fetch*allowed|$third-party,xhr\n"
+                  "/api/data$xhr\n@@/api/data?allowed$xmlhttprequest\n"
+                  "||api.test^$xmlhttprequest\n@@||allow.api.test^$xhr\n",
+                  dispositions);
+
+  check(
+    dispositions ==
+      std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+    "Stylesheet, XHR and its alias import across all optimized pattern forms");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool css = resource == Resource::STYLESHEET;
+    const bool xhr = resource == Resource::XMLHTTPREQUEST;
+
+    expectContext(rules, css ? Decision::BLOCK : Decision::NO_MATCH,
+                  css ? 2 : 0, "https://site.test/ASSET.CSS", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, css ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  css ? 3 : 0, "https://site.test/allowed/asset.css",
+                  Party::FIRST, "site.test", resource);
+    expectContext(rules, css ? Decision::BLOCK : Decision::NO_MATCH,
+                  css ? 4 : 0, {}, Party::THIRD, "sub.css.test", resource);
+    expectContext(rules, css ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  css ? 5 : 0, {}, Party::THIRD, "allow.css.test", resource);
+    expectContext(rules, xhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  xhr ? 6 : 0, "https://site.test/FETCH?data", Party::THIRD,
+                  "site.test", resource);
+    expectContext(rules, xhr ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  xhr ? 7 : 0, "https://site.test/fetch?allowed", Party::THIRD,
+                  "site.test", resource);
+    expectContext(rules, xhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  xhr ? 8 : 0, "https://site.test/API/DATA", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, xhr ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  xhr ? 9 : 0, "https://site.test/api/data?allowed",
+                  Party::FIRST, "site.test", resource);
+    expectContext(rules, xhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  xhr ? 10 : 0, {}, Party::UNKNOWN, "sub.api.test", resource);
+    expectContext(rules, xhr ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  xhr ? 11 : 0, {}, Party::FIRST, "allow.api.test", resource);
+  }
+
+  for (const auto party : {Party::FIRST, Party::UNKNOWN}) {
+    expectContext(rules, Decision::NO_MATCH, 0, {}, party, "css.test",
+                  Resource::STYLESHEET);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fetch?data",
+                  party, "site.test", Resource::XMLHTTPREQUEST);
+  }
+
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/asset-cssa",
+                Party::THIRD, "site.test", Resource::STYLESHEET);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/fetch?data#fragment", Party::THIRD,
+                "site.test", Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expect(rules, Decision::NO_MATCH, 0, "css.test", "/asset.css",
+         Resource::STYLESHEET);
+  expect(rules, Decision::NO_MATCH, 0, "api.test", "/api/data",
+         Resource::XMLHTTPREQUEST);
+
+  const auto excluded = importFilters(
+    "/negative.css$~stylesheet\n@@/allowed/negative.css$~stylesheet\n"
+    "||negative.test^$~stylesheet\n@@||allow.negative.test^$~stylesheet\n"
+    "*/neg-fetch*|$third-party,~stylesheet\n"
+    "@@*/neg-fetch*allowed|$~stylesheet,third-party\n",
+    dispositions);
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool nonCss = resource != Resource::STYLESHEET;
+
+    expectContext(excluded, nonCss ? Decision::BLOCK : Decision::NO_MATCH,
+                  nonCss ? 1 : 0, "https://site.test/negative.css",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(excluded, nonCss ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  nonCss ? 2 : 0, "https://site.test/allowed/negative.css",
+                  Party::FIRST, "site.test", resource);
+    expectContext(excluded, nonCss ? Decision::BLOCK : Decision::NO_MATCH,
+                  nonCss ? 3 : 0, {}, Party::UNKNOWN, "negative.test",
+                  resource);
+    expectContext(excluded, nonCss ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  nonCss ? 4 : 0, {}, Party::FIRST, "allow.negative.test",
+                  resource);
+    expectContext(excluded, nonCss ? Decision::BLOCK : Decision::NO_MATCH,
+                  nonCss ? 5 : 0, "https://site.test/neg-fetch?data",
+                  Party::THIRD, "site.test", resource);
+    expectContext(excluded, nonCss ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  nonCss ? 6 : 0, "https://site.test/neg-fetch?allowed",
+                  Party::THIRD, "site.test", resource);
+  }
+
+  const auto unqualified =
+    importFilters("||site.test^\n/api/data\n*/fetch*|", dispositions);
+
+  for (const auto resource : {Resource::SUBDOCUMENT, Resource::STYLESHEET,
+                              Resource::XMLHTTPREQUEST}) {
+    expectContext(unqualified, Decision::NO_MATCH, 0,
+                  "https://site.test/api/data", Party::THIRD, "site.test",
+                  resource);
+    expectContext(unqualified, Decision::NO_MATCH, 0,
+                  "https://site.test/fetch?data", Party::THIRD, "site.test",
+                  resource);
+  }
+
+  for (const auto resource : {Resource::SCRIPT, Resource::IMAGE}) {
+    expectContext(unqualified, Decision::BLOCK, 1, "https://site.test/api/data",
+                  Party::THIRD, "site.test", resource);
+  }
+
+  const auto unsupported = importFilters(
+    "/asset.css$stylesheet,stylesheet\n/asset.css$stylesheet,script\n"
+    "/api/data$xmlhttprequest,xhr\n/api/data$xhr,xhr\n"
+    "/api/data$xmlhttprequest,image\n/api/data$subdocument,xhr\n"
+    "/api/data$~stylesheet,xhr\n/asset.css$stylesheet,~stylesheet\n"
+    "/api/data$~xhr\n/api/data$fetch\n"
+    "!#if disabled\n/asset.css$stylesheet\n/api/data$xhr\n!#endif\n",
+    dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3}),
+        "Duplicate, mixed, negated or conditional new resource options stay "
+        "skipped");
+  expectContext(unsupported, Decision::NO_MATCH, 0,
+                "https://site.test/api/data", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+
+  const auto legacy = importHosts(
+    "||site.test^$stylesheet\n||site.test^$xmlhttprequest\n||site.test^$xhr",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2}),
+        "Legacy host import continues to skip new contextual-only options");
+  check(!Ruleset::parse("||site.test^$stylesheet") &&
+          !Ruleset::parse("/api/data$xmlhttprequest") &&
+          !Ruleset::parse("/api/data$xhr"),
+        "Manual parser keeps its original two resource options");
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::THIRD, "site.test",
+                Resource::STYLESHEET);
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
 }
 
 void networkAnchors() {
@@ -1044,6 +1198,7 @@ int main() {
   subdocumentFilters();
   contextualGrammarAndLimits();
   stylesheetExclusionFilters();
+  stylesheetAndXhrFilters();
   networkAnchors();
   networkSeparatorsAndGlobs();
   networkAuthority();

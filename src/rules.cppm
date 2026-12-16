@@ -42,7 +42,12 @@ inline constexpr std::size_t MAX_NETWORK_PATTERNS = 128;
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
 
 /// Resources recognized by the matcher.
-enum class Resource { SCRIPT, IMAGE, SUBDOCUMENT };
+enum class Resource { SCRIPT, IMAGE, SUBDOCUMENT, STYLESHEET, XMLHTTPREQUEST };
+
+/// Contextual resource types, in stable zero-based ABI order.
+inline constexpr std::array SUPPORTED_RESOURCES{
+  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
@@ -112,9 +117,10 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument or ~stylesheet, with
-   * at most one such modifier per rule. The ~stylesheet form covers the three
-   * supported resource types. Unqualified rules cover script and image only.
+   * Resource modifiers accept script, image, subdocument, stylesheet,
+   * xmlhttprequest (or its xhr alias), or ~stylesheet, with at most one such
+   * modifier per rule. The ~stylesheet form covers all supported types except
+   * stylesheet, including XHR. Unqualified rules cover script and image only.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
    * grammar and accepted resource and third-party modifiers are deliberately
@@ -152,37 +158,44 @@ public:
                                 Party party) const noexcept;
 
 private:
+  static constexpr std::uint8_t DEFAULT_RESOURCES =
+    (1u << static_cast<unsigned>(Resource::SCRIPT)) |
+    (1u << static_cast<unsigned>(Resource::IMAGE));
+  static constexpr std::uint8_t ALL_RESOURCES =
+    (1u << SUPPORTED_RESOURCES.size()) - 1;
+
+  static constexpr std::uint8_t resourceBit(Resource resource) noexcept {
+    const auto index = static_cast<unsigned>(resource);
+
+    return index < SUPPORTED_RESOURCES.size()
+             ? static_cast<std::uint8_t>(1u << index)
+             : 0;
+  }
+
+  static_assert(SUPPORTED_RESOURCES.size() <=
+                std::numeric_limits<std::uint8_t>::digits);
+
   struct Rule {
     std::string pattern;
     std::uint32_t line;
     bool exception;
     bool host;
     bool exactHost;
-    bool script;
-    bool image;
+    std::uint8_t resources;
     bool thirdParty = false;
-    bool subdocument = false;
     bool network = false;
     bool startAnchor = false;
     bool endAnchor = false;
     std::uint16_t domainBytes = 0;
 
     bool appliesTo(Resource resource) const noexcept {
-      switch (resource) {
-      case Resource::SCRIPT:
-        return script;
-      case Resource::IMAGE:
-        return image;
-      case Resource::SUBDOCUMENT:
-        return subdocument;
-      }
-
-      return false;
+      return (resources & resourceBit(resource)) != 0;
     }
   };
 
-  // Block/exception, three resource types, and unrestricted/third-party.
-  static constexpr std::size_t FRAGMENT_SUMMARY_SLOTS = 12;
+  // Block/exception, contextual resource types, and unrestricted/third-party.
+  static constexpr std::size_t FRAGMENT_SUMMARY_SLOTS =
+    2 * SUPPORTED_RESOURCES.size() * 2;
 
   struct FragmentNode {
     std::array<std::uint32_t, FRAGMENT_SUMMARY_SLOTS> lines{};
@@ -197,9 +210,9 @@ private:
   };
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 17 MiB + 60 bytes. Build adjacency and its queue add at most 4 MiB + 4
+  // 25 MiB + 92 bytes. Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
-  static_assert(sizeof(FragmentNode) <= 60);
+  static_assert(sizeof(FragmentNode) <= 92);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -416,9 +429,7 @@ bool control(char character) noexcept {
 
 bool validRequest(Request request) noexcept {
   return (request.scheme == "http" || request.scheme == "https") &&
-         (request.resource == Resource::SCRIPT ||
-          request.resource == Resource::IMAGE ||
-          request.resource == Resource::SUBDOCUMENT) &&
+         std::ranges::contains(SUPPORTED_RESOURCES, request.resource) &&
          validHost(withoutRootDot(request.host)) &&
          request.path.size() <= MAX_PATH_BYTES &&
          request.path.starts_with('/') && !request.path.contains('#') &&
@@ -570,9 +581,28 @@ bool networkSeparator(char character) noexcept {
          character != '.' && character != '-' && character != '%';
 }
 
+std::optional<Resource> resourceOption(std::string_view option) noexcept {
+  struct Option {
+    std::string_view name;
+    Resource resource;
+  };
+
+  constexpr std::array OPTIONS{
+    Option{"script", Resource::SCRIPT},
+    Option{"image", Resource::IMAGE},
+    Option{"subdocument", Resource::SUBDOCUMENT},
+    Option{"stylesheet", Resource::STYLESHEET},
+    Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
+    Option{"xhr", Resource::XMLHTTPREQUEST}};
+
+  const auto found = std::ranges::find(OPTIONS, option, &Option::name);
+
+  return found == OPTIONS.end() ? std::nullopt : std::optional{found->resource};
+}
+
 std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
-  constexpr std::size_t RESOURCE_TYPES = 3;
+  constexpr auto RESOURCE_TYPES = SUPPORTED_RESOURCES.size();
   constexpr std::size_t PARTY_RESTRICTIONS = 2;
 
   return (exception ? RESOURCE_TYPES * PARTY_RESTRICTIONS : 0) +
@@ -620,9 +650,11 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
     return std::unexpected(line);
   }
 
-  Rule rule{
-    std::string(pattern), line, exception, host, exactHost, type != "$image",
-    type != "$script"};
+  const auto resources = type == "$script"  ? resourceBit(Resource::SCRIPT)
+                         : type == "$image" ? resourceBit(Resource::IMAGE)
+                                            : DEFAULT_RESOURCES;
+
+  Rule rule{std::string(pattern), line, exception, host, exactHost, resources};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -642,9 +674,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
   const auto separator = text.find('$');
   const auto pattern = text.substr(0, separator);
   bool thirdParty = false;
-  bool script = true;
-  bool image = true;
-  bool subdocument = false;
+  auto resources = DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
@@ -653,18 +683,16 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
     while (true) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
+      const auto resource = resourceOption(option);
 
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
-      } else if ((option == "script" || option == "image" ||
-                  option == "subdocument" || option == "~stylesheet") &&
-                 !resourceSpecified) {
-        const bool excludeStylesheets = option == "~stylesheet";
-
+      } else if ((resource || option == "~stylesheet") && !resourceSpecified) {
         resourceSpecified = true;
-        script = option == "script" || excludeStylesheets;
-        image = option == "image" || excludeStylesheets;
-        subdocument = option == "subdocument" || excludeStylesheets;
+        resources = resource
+                      ? resourceBit(*resource)
+                      : static_cast<std::uint8_t>(
+                          ALL_RESOURCES & ~resourceBit(Resource::STYLESHEET));
       } else {
         return std::unexpected(line);
       }
@@ -682,10 +710,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
 
     if (rule) {
       rule->exception = exception;
-      rule->script = script;
-      rule->image = image;
+      rule->resources = resources;
       rule->thirdParty = thirdParty;
-      rule->subdocument = subdocument;
 
       return rule;
     }
@@ -703,10 +729,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
             exception,
             false,
             false,
-            script,
-            image,
-            thirdParty,
-            subdocument};
+            resources,
+            thirdParty};
 
   if (syntax) {
     rule.network = true;
@@ -1171,8 +1195,7 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
       }
     }
 
-    for (const auto resource :
-         {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+    for (const auto resource : SUPPORTED_RESOURCES) {
       if (!rule.appliesTo(resource)) {
         continue;
       }
