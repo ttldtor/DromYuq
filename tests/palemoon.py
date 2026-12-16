@@ -155,6 +155,42 @@ POPUP_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" hre
   setTimeout(function () { window.close(); }, 500);
 }</script>"""
 
+POPUP_FILTER_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run");
+function target(name) { return "/popup27-target?case=" + name + "&run=" + run; }
+setTimeout(function () {
+  var direct = window.open(target("direct"), "dryq27-direct");
+  var blank = window.open("about:blank", "dryq27-blank");
+  if (blank) blank.location.href = target("blank");
+  var except = window.open(target("exception"), "dryq27-exception");
+  var link = document.createElement("a");
+  link.href = target("noopener"); link.target = "_blank"; link.rel = "noopener";
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function () {
+    var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+    request.onload = function () { location.href = target("same-tab"); };
+    request.send(JSON.stringify({directClosed: !direct || direct.closed,
+      blankClosed: !blank || blank.closed, exceptionClosed: !except || except.closed}));
+  }, 3000);
+}, 500);
+</script>"""
+
+POPUP_FILTER_TARGET = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var params = new URLSearchParams(location.search), kind = params.get("case"), run = params.get("run");
+var request = new XMLHttpRequest(); request.open("POST", "/popup27-seen?run=" + run);
+request.onload = function () {
+  if (kind !== "same-tab") { window.close(); return; }
+  setInterval(function () {
+    var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+    next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+    next.send();
+  }, 300);
+};
+request.send(JSON.stringify({kind: kind, executed: true}));
+</script>"""
+
 DYNAMIC_FRAME_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), received = false;
@@ -503,6 +539,7 @@ class Stand(ThreadingHTTPServer):
                 "label": label, "requests": [], "ready": threading.Event(),
                 "result": None, "html_at": None, "result_at": None, "next": None,
                 "cosmetic_command": None, "cosmetic_observations": {},
+                "popup27_seen": [],
             }
         return run
 
@@ -571,6 +608,10 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-target":
             body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup27-test":
+            body, mime = POPUP_FILTER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup27-target":
+            body, mime = POPUP_FILTER_TARGET.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-test":
             body, mime = DYNAMIC_FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-child":
@@ -664,12 +705,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
-        if case is None or path not in ("/result", "/cosmetic-observation") or not 0 < length <= 4096:
+        if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
             self.send(404)
             return
         result = json.loads(self.rfile.read(length))
         with self.server.lock:
             self.record("POST", path, run, case, 200, length)
+            if path == "/popup27-seen":
+                case["popup27_seen"].append(result)
+                self.send(200)
+                return
             if path == "/cosmetic-observation":
                 case["cosmetic_observations"][result["index"]] = result["page"]
                 self.send(200)
@@ -2333,6 +2378,85 @@ def check_dynamic_url_rules(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_popup_filter(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "popup-filter")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                     'user_pref("browser.link.open_newwindow", 3);\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    base = f"||127.0.0.1:{port}/popup27-target"
+    (profile / "import-1.txt").write_text(
+        base + "^$popup\n@@" + base + "?case=exception^$popup\n", encoding="utf-8")
+    row = {"scenario": "popup-filter", "scenarios": [], "errors": []}
+    report["popup_filter"] = row
+    initial = stand.new_run("popup-filter-ready")
+    browser = Browser(args.browser, profile, stand.url(initial))
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        if not stand.runs[initial]["ready"].wait(args.timeout):
+            raise RuntimeError("Popup setup page did not load")
+        current = initial
+        for imported in (False, True):
+            if imported:
+                (profile / "import-1.go").touch()
+                row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
+                if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+                    raise RuntimeError(f"Unexpected popup import status: {row['status']!r}")
+            run = stand.new_run("popup-filter-cases")
+            case = stand.runs[run]
+            with stand.lock:
+                stand.runs[current]["next"] = f"http://127.0.0.1:{port}/popup27-test?run={run}"
+            deadline = time.monotonic() + args.timeout
+            names = ("exception", "noopener", "same-tab") if imported else (
+                "direct", "blank", "exception", "noopener", "same-tab")
+            expected = Counter(names)
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    markers = list(case["popup27_seen"])
+                seen = Counter(item.get("kind") for item in markers if item.get("executed") is True)
+                if case["ready"].is_set() and seen == expected:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"Popup target pages did not execute: {markers!r}")
+            time.sleep(0.5)
+            with stand.lock:
+                events = list(case["requests"])
+                markers = list(case["popup27_seen"])
+            gets = Counter(parse_qs(event["query"]).get("case", [""])[0] for event in events
+                           if event["method"] == "GET" and event["path"] == "/popup27-target")
+            if gets != expected or Counter(item.get("kind") for item in markers if item.get("executed")) != expected:
+                raise RuntimeError(f"Unexpected popup HTTP or execution: {dict(gets)!r}, {markers!r}")
+            if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+                raise RuntimeError("A popup fixture HTTP response failed")
+            if any(case["result"].get(name) is not True for name in ("directClosed", "blankClosed", "exceptionClosed")):
+                raise RuntimeError(f"A fixture popup did not close: {case['result']!r}")
+            row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
+                                     "http": events, "page": case["result"], "target_markers": markers,
+                                     "native_log": diagnostic_lines(profile)})
+            current = run
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_dynamic_rules(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "dynamic-rules")
     hosts = ("sub.page.one.test", "page.two.test", "block.dromyuq.test", "allow.dromyuq.test",
@@ -2786,6 +2910,7 @@ def main():
         check_reload(args, stand, profiles, probe, report)
         check_popup_attribution(args, stand, profiles, probe, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
+        check_popup_filter(args, stand, profiles, probe, report)
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
@@ -2830,6 +2955,8 @@ def main():
         checks.append(report["popup_attribution"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
+    if "popup_filter" in report:
+        checks.append(report["popup_filter"])
     if "dynamic_url_rules" in report:
         checks.append(report["dynamic_url_rules"])
     if "upgrade" in report:

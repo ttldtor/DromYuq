@@ -39,6 +39,94 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int popupContract(void) {
+  const char source[] = "! popup source\n"
+                        "/popup$popup\n@@/popup?allowed$popup\n"
+                        "||127.0.0.1:8080/fixed^$popup\n"
+                        "*/network*|$popup\n"
+                        "/scoped$popup,1p,domain=opener.test\n"
+                        "/union$popup,script\n"
+                        "/negative$~script\n/ordinary\n"
+                        "/bad$~popup\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[10] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_POPUP == 6 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 10,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 10 && dispositions[0] == DROMYUQ_IMPORT_IGNORED &&
+        dispositions[9] == DROMYUQ_IMPORT_UNSUPPORTED);
+  for (uint32_t index = 1; index < 9; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/POPUP",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/popup?allowed",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 3);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1:8080/fixed?x",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 4);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/network",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_FIRST, "sub.opener.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 6);
+  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_UNKNOWN, "opener.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_FIRST, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_POPUP;
+       ++resource) {
+    const int active = resource == DROMYUQ_SCRIPT || resource == DROMYUQ_POPUP;
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/UNION",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (active ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (active ? 7 : 0));
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/negative",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/ordinary",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/popup",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, 7, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char host[] = "||127.0.0.1^$popup";
+
+  CHECK(dromyuqImportHosts(host, sizeof(host) - 1, dispositions, 1, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(host, sizeof(host) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  return EXIT_SUCCESS;
+}
+
 static int sourceContract(void) {
   char source[] =
     "! scopes\n/scoped.js$domain=example.test|~blocked.example.test\n"
@@ -680,6 +768,7 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(popupContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

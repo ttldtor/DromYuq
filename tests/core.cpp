@@ -754,7 +754,8 @@ void stylesheetAndXhrFilters() {
     dispositions);
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool nonCss = resource != Resource::STYLESHEET;
+    const bool nonCss =
+      resource != Resource::STYLESHEET && resource != Resource::POPUP;
 
     expectContext(excluded, nonCss ? Decision::BLOCK : Decision::NO_MATCH,
                   nonCss ? 1 : 0, "https://site.test/negative.css",
@@ -847,12 +848,13 @@ void combinedResourceOptions() {
 
   for (const auto type : dromyuq::SUPPORTED_RESOURCES) {
     const bool scriptOrImage = type == SCRIPT || type == IMAGE;
+    const bool otherHttp = !scriptOrImage && type != Resource::POPUP;
     const bool frameOrXhr = type == SUBDOCUMENT || type == XMLHTTPREQUEST;
     expectContext(rules, scriptOrImage ? Decision::BLOCK : Decision::NO_MATCH,
                   scriptOrImage ? 1 : 0, "https://site.test/content",
                   Party::UNKNOWN, "site.test", type);
-    expectContext(rules, scriptOrImage ? Decision::NO_MATCH : Decision::BLOCK,
-                  scriptOrImage ? 0 : 2, "https://other.test/negated-path",
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 2 : 0, "https://other.test/negated-path",
                   Party::UNKNOWN, "other.test", type);
     expectContext(rules, frameOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
                   frameOrXhr ? 3 : 0, "https://other.test/mixed-path?query",
@@ -2084,6 +2086,283 @@ void sampleFixedHostCost() {
   }
 }
 
+void popupFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! popup source\n||popup.test^$popup\n@@||allow.popup.test^$popup\n"
+    "/popup-literal$popup\n@@/popup-literal?allowed$popup\n"
+    "||fixed.test/popup^$popup\n@@||fixed.test/popup?allowed|$popup\n"
+    "*/popup-network*|$popup\n@@*/popup-network*allowed|$popup\n"
+    "/scoped-single$popup,1p,domain=opener.test|~blocked.opener.test\n"
+    "/scoped-general$popup,3p,domain=general.test\n"
+    "/scoped-other$popup,3p,domain=general.test\n"
+    "@@/scoped-allow$popup,1p,domain=allow.test\n",
+    dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+        "Explicit popup filters import across every matching index");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool popup = resource == Resource::POPUP;
+    const auto block = popup ? Decision::BLOCK : Decision::NO_MATCH;
+    const auto exception = popup ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+    expectContext(rules, block, popup ? 2 : 0, {}, Party::UNKNOWN, "popup.test",
+                  resource);
+    expectContext(rules, exception, popup ? 3 : 0, {}, Party::UNKNOWN,
+                  "allow.popup.test", resource);
+    expectContext(rules, block, popup ? 4 : 0,
+                  "https://site.test/POPUP-LITERAL", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, popup ? 5 : 0,
+                  "https://site.test/popup-literal?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, block, popup ? 6 : 0, "https://fixed.test/POPUP?x",
+                  Party::UNKNOWN, "fixed.test", resource);
+    expectContext(rules, exception, popup ? 7 : 0,
+                  "https://fixed.test/popup?allowed", Party::UNKNOWN,
+                  "fixed.test", resource);
+    expectContext(rules, block, popup ? 8 : 0,
+                  "https://site.test/POPUP-NETWORK", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, popup ? 9 : 0,
+                  "https://site.test/popup-network?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/SCOPED-SINGLE",
+             Party::FIRST, "opener.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::THIRD, "opener.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::UNKNOWN, "opener.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, "blocked.opener.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, {}, "site.test", Resource::POPUP);
+  expectSite(rules, Decision::BLOCK, 11, "https://site.test/SCOPED-GENERAL",
+             Party::THIRD, "sub.general.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-general",
+             Party::UNKNOWN, "general.test", "site.test", Resource::POPUP);
+  expectSite(rules, Decision::EXCEPTION, 13, "https://site.test/SCOPED-ALLOW",
+             Party::FIRST, "allow.test", "site.test", Resource::POPUP);
+  expect(rules, Decision::NO_MATCH, 0, "popup.test", "/", Resource::POPUP);
+  expect(rules, Decision::NO_MATCH, 0, "popup.test");
+
+  const auto mixed = importFilters(
+    "||union.test^$popup,script\n/union$popup,css,image\n"
+    "||union-fixed.test/path^$xhr,popup\n*/union-net*|$popup,frame\n",
+    dispositions);
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool host =
+      resource == Resource::POPUP || resource == Resource::SCRIPT;
+    const bool literal = resource == Resource::POPUP ||
+                         resource == Resource::IMAGE ||
+                         resource == Resource::STYLESHEET;
+    const bool fixed =
+      resource == Resource::POPUP || resource == Resource::XMLHTTPREQUEST;
+    const bool network =
+      resource == Resource::POPUP || resource == Resource::SUBDOCUMENT;
+
+    expectContext(mixed, host ? Decision::BLOCK : Decision::NO_MATCH,
+                  host ? 1 : 0, {}, Party::UNKNOWN, "union.test", resource);
+    expectContext(mixed, literal ? Decision::BLOCK : Decision::NO_MATCH,
+                  literal ? 2 : 0, "https://site.test/UNION", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(mixed, fixed ? Decision::BLOCK : Decision::NO_MATCH,
+                  fixed ? 3 : 0, "https://union-fixed.test/path?x",
+                  Party::UNKNOWN, "union-fixed.test", resource);
+    expectContext(mixed, network ? Decision::BLOCK : Decision::NO_MATCH,
+                  network ? 4 : 0, "https://site.test/union-net",
+                  Party::UNKNOWN, "site.test", resource);
+  }
+}
+
+void popupExclusionsAndSummaries() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto ordinary = importFilters(
+    "||old.test^\n/unqualified\n||oldfixed.test/plain^\n*/old-net*|\n"
+    "||negative.test^$~script\n/negative$~image\n"
+    "||negativefixed.test/path^$~css\n*/negative-net*|$~xhr\n"
+    "@@/negative-exception$~css\n"
+    "/scoped-negative$domain=opener.test,~script\n",
+    dispositions);
+
+  expectContext(ordinary, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "old.test",
+                Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/unqualified", Party::UNKNOWN, "site.test",
+                Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0, "https://oldfixed.test/plain",
+                Party::UNKNOWN, "oldfixed.test", Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0, "https://site.test/old-net",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "negative.test", Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0, "https://site.test/negative",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://negativefixed.test/path", Party::UNKNOWN,
+                "negativefixed.test", Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/negative-net", Party::UNKNOWN, "site.test",
+                Resource::POPUP);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/negative-exception", Party::UNKNOWN,
+                "site.test", Resource::POPUP);
+  expectSite(ordinary, Decision::NO_MATCH, 0,
+             "https://site.test/scoped-negative", Party::FIRST, "opener.test",
+             "site.test", Resource::POPUP);
+  expectContext(ordinary, Decision::BLOCK, 5, {}, Party::UNKNOWN,
+                "negative.test", Resource::IMAGE);
+  expectContext(ordinary, Decision::BLOCK, 6, "https://site.test/negative",
+                Party::UNKNOWN, "site.test", Resource::SCRIPT);
+
+  const auto summaries =
+    importFilters("/end$popup\n@@abc/end$popup\nabc/end-more$script\n"
+                  "/suffix$popup,3p\n@@xyz/suffix$popup,3p\n",
+                  dispositions);
+
+  expectContext(summaries, Decision::EXCEPTION, 2, "https://site.test/abc/END",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(summaries, Decision::BLOCK, 1, "https://site.test/other/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(summaries, Decision::EXCEPTION, 2,
+                "https://site.test/abc/end-moreX", Party::UNKNOWN, "site.test",
+                Resource::POPUP);
+  expectContext(summaries, Decision::BLOCK, 3, "https://site.test/abc/end-more",
+                Party::UNKNOWN, "site.test", Resource::SCRIPT);
+  expectContext(summaries, Decision::EXCEPTION, 5,
+                "https://site.test/xyz/suffix", Party::THIRD, "site.test",
+                Resource::POPUP);
+  expectContext(summaries, Decision::BLOCK, 4, "https://site.test/other/suffix",
+                Party::THIRD, "site.test", Resource::POPUP);
+  expectContext(summaries, Decision::NO_MATCH, 0,
+                "https://site.test/xyz/suffix", Party::UNKNOWN, "site.test",
+                Resource::POPUP);
+
+  const auto inherited =
+    importFilters("@@/end$popup\nabc/end$popup", dispositions);
+
+  expectContext(inherited, Decision::EXCEPTION, 1, "https://site.test/abc/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+
+  const auto first =
+    importFilters("/end$popup,1p\n@@abc/end$popup,1p", dispositions);
+
+  expectContext(first, Decision::EXCEPTION, 2, "https://site.test/abc/end",
+                Party::FIRST, "site.test", Resource::POPUP);
+  expectContext(first, Decision::BLOCK, 1, "https://site.test/other/end",
+                Party::FIRST, "site.test", Resource::POPUP);
+  expectContext(first, Decision::NO_MATCH, 0, "https://site.test/abc/end",
+                Party::THIRD, "site.test", Resource::POPUP);
+  expectContext(first, Decision::NO_MATCH, 0, "https://site.test/abc/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+
+  const auto priority = importFilters(
+    "@@*/priority*allowed|$popup\n||popup.test/priority^$popup\n"
+    "@@||popup.test/priority?allowed|$popup\n@@/priority?allowed$popup\n",
+    dispositions);
+
+  expectContext(priority, Decision::EXCEPTION, 1,
+                "https://popup.test/priority?allowed", Party::UNKNOWN,
+                "popup.test", Resource::POPUP);
+}
+
+void popupGrammarAndBudget() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto invalid =
+    importFilters("/bad$~popup\n/bad$popup,~popup\n/bad$script,~popup\n"
+                  "/bad$popup,popup\n/bad$popunder\n/bad$popup,unknown-type\n"
+                  "/bad$popup,~image\n/bad$popup,script,~css\n"
+                  "!#if disabled\n/bad$popup\n!#endif\n",
+                  dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3}),
+        "Negated, repeated and unsupported popup options are never broadened");
+  expectContext(invalid, Decision::NO_MATCH, 0, "https://site.test/bad",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+
+  const auto legacy = importHosts("||popup.test^$popup", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2}),
+        "Legacy importer rejects popup options");
+  check(!Ruleset::parse("||popup.test^$popup"),
+        "Manual parser rejects popup options");
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "popup.test",
+                Resource::POPUP);
+
+  const auto pattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  std::string source;
+
+  for (std::size_t index = 0;
+       index <= dromyuq::MAX_FRAGMENT_INDEX_BYTES / pattern.size(); ++index) {
+    source +=
+      pattern + (index % 2 == 0 ? "$popup,script,1p\n" : "$popup,script,3p\n");
+  }
+
+  const auto bounded = importFilters(source, dispositions);
+
+  check(
+    dispositions.size() == 65 && dispositions[63] == 1 && dispositions[64] == 5,
+    "Popup/type unions and party indexes share the original literal budget");
+
+  for (const auto resource : {Resource::POPUP, Resource::SCRIPT}) {
+    expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + pattern,
+                  Party::FIRST, "site.test", resource);
+    expectContext(bounded, Decision::BLOCK, 2, "https://site.test" + pattern,
+                  Party::THIRD, "site.test", resource);
+    expectContext(bounded, Decision::NO_MATCH, 0, "https://site.test" + pattern,
+                  Party::UNKNOWN, "site.test", resource);
+  }
+}
+
+void samplePopupCost() {
+  using Clock = std::chrono::steady_clock;
+
+  constexpr std::size_t RULES = 4000;
+  constexpr int MATCHES = 100;
+
+  std::string source;
+
+  for (std::size_t index = 0; index < RULES; ++index) {
+    source += "/popup-" + std::to_string(index) + ".js$popup,script\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  const auto url = "https://site.test/" + std::string(16000, 'a');
+
+  check(dispositions == std::vector<std::uint8_t>(RULES, 1),
+        "Popup/type cost fixture shares literal trie states");
+
+  for (const auto resource : {Resource::POPUP, Resource::SCRIPT}) {
+    const auto begin = Clock::now();
+
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                    "site.test", resource);
+    }
+
+    const std::chrono::duration<double, std::nano> elapsed =
+      Clock::now() - begin;
+
+    std::cout << "popup_literal_rules=" << RULES << " resource="
+              << (resource == Resource::POPUP ? "popup" : "script")
+              << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
 void sampleSourceCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -2222,8 +2501,12 @@ int main() {
   fixedHostSemantics();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
+  popupFilters();
+  popupExclusionsAndSummaries();
+  popupGrammarAndBudget();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();
   sampleFixedHostCost();
+  samplePopupCost();
 }

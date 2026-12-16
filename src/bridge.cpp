@@ -204,9 +204,10 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
   }
 
   static_assert(DROMYUQ_SCRIPT == 1 &&
-                DROMYUQ_XMLHTTPREQUEST == dromyuq::SUPPORTED_RESOURCES.size());
+                DROMYUQ_XMLHTTPREQUEST == dromyuq::ALL_HTTP_RESOURCES.size() &&
+                DROMYUQ_POPUP == dromyuq::SUPPORTED_RESOURCES.size());
 
-  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_XMLHTTPREQUEST) {
+  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_POPUP) {
     return DROMYUQ_OK;
   }
 

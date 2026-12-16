@@ -51,12 +51,24 @@ inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 
 /// Resources recognized by the matcher.
-enum class Resource { SCRIPT, IMAGE, SUBDOCUMENT, STYLESHEET, XMLHTTPREQUEST };
+enum class Resource {
+  SCRIPT,
+  IMAGE,
+  SUBDOCUMENT,
+  STYLESHEET,
+  XMLHTTPREQUEST,
+  POPUP
+};
+
+/// Ordinary HTTP request types eligible for negative-only type filters.
+inline constexpr std::array ALL_HTTP_RESOURCES{
+  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST};
+  Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::POPUP};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
@@ -126,10 +138,13 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument, stylesheet and
+   * Resource modifiers accept script, image, subdocument, stylesheet, popup and
    * xmlhttprequest, including the frame, css and xhr aliases. Positive options
    * select types and a tilde excludes a type. With only exclusions, the base
-   * set is all supported types. Unqualified rules cover script and image only.
+   * set is ordinary HTTP types. Unqualified rules cover script and image only.
+   * Popup matching requires an explicit positive popup option. Other positive
+   * types may be combined with popup. Negated popup and popup mixed with
+   * negated HTTP type options are unsupported.
    * Party options accept first-party/1p and third-party/3p, including their
    * tilde negations. Each of the two token families may occur only once,
    * including aliases and negations. Distinct tokens union their effective
@@ -197,8 +212,8 @@ private:
   static constexpr std::uint8_t DEFAULT_RESOURCES =
     (1u << static_cast<unsigned>(Resource::SCRIPT)) |
     (1u << static_cast<unsigned>(Resource::IMAGE));
-  static constexpr std::uint8_t ALL_RESOURCES =
-    (1u << SUPPORTED_RESOURCES.size()) - 1;
+  static constexpr std::uint8_t ALL_HTTP_RESOURCE_MASK =
+    (1u << ALL_HTTP_RESOURCES.size()) - 1;
 
   static constexpr std::uint8_t resourceBit(Resource resource) noexcept {
     const auto index = static_cast<unsigned>(resource);
@@ -210,6 +225,8 @@ private:
 
   static_assert(SUPPORTED_RESOURCES.size() <=
                 std::numeric_limits<std::uint8_t>::digits);
+  static_assert(static_cast<std::size_t>(Resource::POPUP) ==
+                ALL_HTTP_RESOURCES.size());
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
 
@@ -239,7 +256,7 @@ private:
 
   // Block/exception, contextual resource types, and unrestricted/third-party.
   static constexpr std::size_t FRAGMENT_SUMMARY_SLOTS =
-    2 * SUPPORTED_RESOURCES.size() * 2;
+    2 * ALL_HTTP_RESOURCES.size() * 2;
 
   struct FragmentNode {
     std::array<std::uint32_t, FRAGMENT_SUMMARY_SLOTS> lines{};
@@ -254,6 +271,11 @@ private:
   };
 
   struct FragmentIndex {
+    static constexpr auto NO_POPUP_OUTPUT =
+      std::numeric_limits<std::uint32_t>::max();
+    // Block/exception, each with unrestricted/third-party winning lines.
+    using PopupSummary = std::array<std::uint32_t, 4>;
+
     std::uint32_t transition(std::uint32_t node, char symbol) const noexcept;
     void build(const std::vector<Rule> &rules, bool firstParty);
     Match match(std::string_view url, Resource resource,
@@ -261,13 +283,18 @@ private:
 
     std::vector<FragmentNode> nodes;
     std::vector<FragmentEdge> edges;
+    std::vector<std::uint32_t> popupOutputs;
+    std::vector<PopupSummary> popupSummaries;
   };
+  static_assert(sizeof(FragmentIndex::PopupSummary) == 16);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 25 MiB plus 92 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
+  // Popup payload is lazy: at most four bytes per state and sixteen per popup
+  // terminal (at least three literal bytes), below 2.34 MiB at the shared cap.
   static_assert(sizeof(FragmentNode) <= 92);
   static_assert(sizeof(FragmentEdge) <= 8);
 
@@ -690,7 +717,8 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"stylesheet", Resource::STYLESHEET},
     Option{"css", Resource::STYLESHEET},
     Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
-    Option{"xhr", Resource::XMLHTTPREQUEST}};
+    Option{"xhr", Resource::XMLHTTPREQUEST},
+    Option{"popup", Resource::POPUP}};
 
   const auto found = std::ranges::find(OPTIONS, option, &Option::name);
 
@@ -727,7 +755,7 @@ std::optional<PartyOption> partyOption(std::string_view option) noexcept {
 
 std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
-  constexpr auto RESOURCE_TYPES = SUPPORTED_RESOURCES.size();
+  constexpr auto RESOURCE_TYPES = ALL_HTTP_RESOURCES.size();
   constexpr std::size_t PARTY_RESTRICTIONS = 2;
 
   return (exception ? RESOURCE_TYPES * PARTY_RESTRICTIONS : 0) +
@@ -829,6 +857,10 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
           return std::unexpected(line);
         }
       } else if (resource) {
+        if (negated && *resource == Resource::POPUP) {
+          return std::unexpected(line);
+        }
+
         auto &types = negated ? excluded : included;
         const auto bit = resourceBit(*resource);
         if (((included | excluded) & bit) != 0) {
@@ -846,9 +878,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       options.remove_prefix(comma + 1);
     }
 
+    // Behavioral popup/negative-HTTP mixtures require separate qualification.
+    if ((included & resourceBit(Resource::POPUP)) != 0 && excluded != 0) {
+      return std::unexpected(line);
+    }
+
     if (included != 0 || excluded != 0) {
       resources = static_cast<std::uint8_t>(
-        (included != 0 ? included : ALL_RESOURCES) & ~excluded);
+        (included != 0 ? included : ALL_HTTP_RESOURCE_MASK) & ~excluded);
       if (resources == 0) {
         return std::unexpected(line);
       }
@@ -1617,10 +1654,12 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
 
   std::vector<BuildEdge> adjacency;
   std::size_t maximumNodes = 1;
+  std::size_t popupRuleCount = 0;
 
   for (const auto &rule : fragments) {
     if ((rule.party == PartyRestriction::FIRST) == firstParty) {
       maximumNodes += rule.pattern.size();
+      popupRuleCount += rule.appliesTo(Resource::POPUP);
     }
   }
 
@@ -1631,6 +1670,12 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
   nodes.reserve(maximumNodes);
   adjacency.reserve(maximumNodes - 1);
   nodes.emplace_back();
+
+  if (popupRuleCount != 0) {
+    popupOutputs.reserve(maximumNodes);
+    popupSummaries.reserve(popupRuleCount);
+    popupOutputs.push_back(NO_POPUP_OUTPUT);
+  }
 
   for (const auto &rule : fragments) {
     if ((rule.party == PartyRestriction::FIRST) != firstParty) {
@@ -1650,6 +1695,11 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
         const auto child = static_cast<std::uint32_t>(nodes.size());
 
         nodes.emplace_back();
+
+        if (popupRuleCount != 0) {
+          popupOutputs.push_back(NO_POPUP_OUTPUT);
+        }
+
         adjacency.push_back({child, nodes[node].firstEdge, symbol});
         nodes[node].firstEdge =
           static_cast<std::uint32_t>(adjacency.size() - 1);
@@ -1659,13 +1709,28 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
       }
     }
 
-    for (const auto resource : SUPPORTED_RESOURCES) {
+    for (const auto resource : ALL_HTTP_RESOURCES) {
       if (!rule.appliesTo(resource)) {
         continue;
       }
 
       auto &line = nodes[node].lines[fragmentSlot(
         rule.exception, resource, rule.party == PartyRestriction::THIRD)];
+
+      line = earlierLine(line, rule.line);
+    }
+
+    if (rule.appliesTo(Resource::POPUP)) {
+      auto &output = popupOutputs[node];
+
+      if (output == NO_POPUP_OUTPUT) {
+        output = static_cast<std::uint32_t>(popupSummaries.size());
+        popupSummaries.push_back({});
+      }
+
+      const auto slot = (rule.exception ? 2u : 0u) +
+                        (rule.party == PartyRestriction::THIRD ? 1u : 0u);
+      auto &line = popupSummaries[output][slot];
 
       line = earlierLine(line, rule.line);
     }
@@ -1728,6 +1793,23 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
           earlierLine(child.lines[slot], nodes[failure].lines[slot]);
       }
 
+      if (popupRuleCount != 0) {
+        auto &output = popupOutputs[edge.target];
+        const auto inherited = popupOutputs[failure];
+
+        // A terminal owns one record. Other nodes share already-finalized
+        // failure summaries, without dense per-state popup line arrays.
+        if (output == NO_POPUP_OUTPUT) {
+          output = inherited;
+        } else if (inherited != NO_POPUP_OUTPUT) {
+          for (std::size_t slot = 0; slot < popupSummaries[output].size();
+               ++slot) {
+            popupSummaries[output][slot] = earlierLine(
+              popupSummaries[output][slot], popupSummaries[inherited][slot]);
+          }
+        }
+      }
+
       queue.push_back(edge.target);
     }
   }
@@ -1735,7 +1817,9 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
 
 Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
                                     Party party) const noexcept {
-  if (nodes.empty()) {
+  const bool popup = resource == Resource::POPUP;
+
+  if (nodes.empty() || (popup && popupOutputs.empty())) {
     return {};
   }
 
@@ -1744,6 +1828,8 @@ Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
   std::uint32_t node = 0;
   std::uint32_t block = 0;
   std::uint32_t exception = 0;
+  const auto blockSlot = popup ? 0u : fragmentSlot(false, resource, false);
+  const auto exceptionSlot = popup ? 2u : fragmentSlot(true, resource, false);
 
   for (const char symbol : url) {
     auto next = transition(node, symbol);
@@ -1755,16 +1841,26 @@ Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
 
     node = next == NO_EDGE ? 0 : next;
 
-    const auto &lines = nodes[node].lines;
+    const std::uint32_t *lines;
 
-    block = earlierLine(block, lines[fragmentSlot(false, resource, false)]);
-    exception =
-      earlierLine(exception, lines[fragmentSlot(true, resource, false)]);
+    if (popup) {
+      const auto output = popupOutputs[node];
+
+      if (output == NO_POPUP_OUTPUT) {
+        continue;
+      }
+
+      lines = popupSummaries[output].data();
+    } else {
+      lines = nodes[node].lines.data();
+    }
+
+    block = earlierLine(block, lines[blockSlot]);
+    exception = earlierLine(exception, lines[exceptionSlot]);
 
     if (party == Party::THIRD) {
-      block = earlierLine(block, lines[fragmentSlot(false, resource, true)]);
-      exception =
-        earlierLine(exception, lines[fragmentSlot(true, resource, true)]);
+      block = earlierLine(block, lines[blockSlot + 1]);
+      exception = earlierLine(exception, lines[exceptionSlot + 1]);
     }
   }
 

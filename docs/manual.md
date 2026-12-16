@@ -157,10 +157,18 @@ registrable domain. For example, an escaped query value like
 
 The filter `-ad-manager/$~stylesheet` matches a URL such as
 `https://example.test/test-ad-manager/banner.js`. It applies to the request
-types DromYuq filters apart from CSS, including scripts, images, embedded
-documents, and XHR and Fetch. Top-level navigation remains outside request
-filtering. The tilde excludes the indicated
+subresource types DromYuq filters apart from CSS, including scripts, images,
+embedded documents, and XHR and Fetch. The tilde excludes the indicated
 resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
+
+An explicit `$popup` filter applies to the first HTTP(S) navigation from a
+blank popup window or tab when Pale Moon identifies the page that opened it.
+The opener supplies the source domain and party. An `@@` rule with `$popup`
+can permit a matching destination. When a rule blocks the request, DromYuq
+closes the newly opened context while it still shows the initial blank page.
+Opener-less targets and popunders need separate browser attribution and are
+outside this support.
+[Adblock Plus popup rule syntax](https://help.adblockplus.org/adblock-plus-help-center/how-to-write-filters)
 
 ### URL anchors and wildcards
 

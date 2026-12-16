@@ -26,6 +26,7 @@ const RESOURCE_IMAGE = 2;
 const RESOURCE_SUBDOCUMENT = 3;
 const RESOURCE_STYLESHEET = 4;
 const RESOURCE_XMLHTTPREQUEST = 5;
+const RESOURCE_POPUP = 6;
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
   [RESOURCE_IMAGE]: "image",
@@ -432,7 +433,7 @@ function requestParty(host, sourceHost) {
   }
 }
 
-function topDocumentHost(channel) {
+function* topWindows(channel) {
   const group = channel.loadGroup;
   for (const callbacks of [channel.notificationCallbacks, group && group.notificationCallbacks]) {
     if (!callbacks) {
@@ -440,15 +441,68 @@ function topDocumentHost(channel) {
     }
     try {
       const top = callbacks.getInterface(Ci.nsILoadContext).topWindow;
-      const uri = top && top.document.nodePrincipal.URI;
-      if (uri && (uri.scheme === "http" || uri.scheme === "https")) {
-        return uri.asciiHost;
+      if (top) {
+        yield top;
       }
     } catch (error) {
       // Some channels only provide the context through their load group.
     }
   }
+}
+
+function pageHost(uri) {
+  return uri && (uri.scheme === "http" || uri.scheme === "https") ? uri.asciiHost : "";
+}
+
+function topDocumentHost(channel) {
+  for (const top of topWindows(channel)) {
+    try {
+      const host = pageHost(top.document.nodePrincipal.URI);
+      if (host) {
+        return host;
+      }
+    } catch (error) {
+      // The window can go away while a request is being initialized.
+    }
+  }
   return "";
+}
+
+function initialPopup(channel, info) {
+  const trigger = info.triggeringPrincipal;
+  if (!trigger) {
+    return null;
+  }
+  for (const top of topWindows(channel)) {
+    try {
+      const opener = top.opener;
+      if (!opener || opener === top || top.closed || opener.closed || top.location.href !== "about:blank") {
+        continue;
+      }
+      const principal = opener.document.nodePrincipal;
+      const sourceHost = pageHost(principal.URI);
+      if (sourceHost && trigger.equals(principal)) {
+        return { top, opener, sourceHost };
+      }
+    } catch (error) {
+      // A detached window cannot establish the opening context.
+    }
+  }
+  return null;
+}
+
+function closeBlockedPopup(popup) {
+  Services.tm.mainThread.dispatch({
+    run() {
+      try {
+        if (!popup.top.closed && popup.top.opener === popup.opener && popup.top.location.href === "about:blank") {
+          popup.top.close();
+        }
+      } catch (error) {
+        // The rejected navigation can already have destroyed the window.
+      }
+    }
+  }, Ci.nsIThread.DISPATCH_NORMAL);
 }
 
 function dynamicMatch(state, channel, host, resource, url) {
@@ -465,7 +519,9 @@ function blockRequest(state, channel) {
   if (channel.status === Cr.NS_OK) {
     channel.cancel(Cr.NS_ERROR_ABORT);
     ++state.blockedRequests;
+    return true;
   }
+  return false;
 }
 
 function filterURL(uri) {
@@ -500,8 +556,12 @@ const observer = {
       }
       const type = info.externalContentPolicyType;
       const contextual = imported || state.dynamic;
+      const popup = imported && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
+        ? initialPopup(channel, info) : null;
       let resource;
-      if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
+      if (popup) {
+        resource = RESOURCE_POPUP;
+      } else if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
         resource = RESOURCE_SCRIPT;
       } else if (type === Ci.nsIContentPolicy.TYPE_IMAGE) {
         resource = RESOURCE_IMAGE;
@@ -523,8 +583,8 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
-      const requestURL = state.dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
-      if (state.dynamic) {
+      const requestURL = !popup && state.dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
+      if (state.dynamic && !popup) {
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
           blockRequest(state, channel);
@@ -556,7 +616,7 @@ const observer = {
         const manualLine = line.value;
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const url = spec === null ? null : ctypes.char.array()(spec);
-        const sourceHost = loadingHost(info);
+        const sourceHost = popup ? popup.sourceHost : loadingHost(info);
         const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
           ? ctypes.char.array()(sourceHost) : null;
         const party = requestParty(host, sourceHost);
@@ -568,11 +628,13 @@ const observer = {
         }
       }
       if (result === 0 && decision.value === BLOCK) {
-        blockRequest(state, channel);
+        if (blockRequest(state, channel) && popup) {
+          closeBlockedPopup(popup);
+        }
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-          (resource <= RESOURCE_SUBDOCUMENT || path.startsWith("/resource-type/"))) {
+          (resource <= RESOURCE_SUBDOCUMENT || popup || path.startsWith("/resource-type/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }
