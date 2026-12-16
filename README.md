@@ -15,10 +15,13 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
+For example, the EasyList snapshot `202612162223` imported 76,973 rules and
+reported 5,189 skipped lines in [CI on main after DRYQ-26](https://github.com/ttldtor/DromYuq/actions/runs/49921728756).
 
 | Rule family | Implemented behavior |
 | --- | --- |
 | Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets and XHR/Fetch. |
+| Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. Inline-script rules and site controls are planned. |
