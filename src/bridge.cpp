@@ -3,6 +3,8 @@
 
 #include "dromyuq/abi.h"
 
+#include <cstdint>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -37,6 +39,45 @@ int32_t dromyuqCreate(const char *bytes, uint32_t size, DromYuqRules **rules,
     }
 
     *rules = new DromYuqRules{std::move(*parsed)};
+
+    return DROMYUQ_OK;
+  } catch (...) {
+    return DROMYUQ_INTERNAL;
+  }
+}
+
+int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
+                           uint8_t *dispositions, uint32_t capacity,
+                           DromYuqRules **rules, uint32_t *lines) noexcept {
+  // Clear each available output independently, including invalid-argument
+  // calls. Handles already owned by the caller are never released here.
+  if (rules) {
+    *rules = nullptr;
+  }
+
+  if (lines) {
+    *lines = 0;
+  }
+
+  if (!rules || !lines || (!bytes && size != 0) ||
+      (!dispositions && (size != 0 || capacity != 0)) ||
+      size > dromyuq::MAX_IMPORT_BYTES) {
+    return DROMYUQ_INVALID;
+  }
+
+  try {
+    std::uint32_t count = 0;
+    auto parsed = dromyuq::Ruleset::importHosts(
+      {bytes ? bytes : "", size}, {dispositions, capacity}, count);
+
+    if (!parsed) {
+      return DROMYUQ_INVALID;
+    }
+
+    auto *created = new DromYuqRules{std::move(*parsed)};
+
+    *rules = created;
+    *lines = count;
 
     return DROMYUQ_OK;
   } catch (...) {

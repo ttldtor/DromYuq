@@ -4,8 +4,10 @@
 module;
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +18,10 @@ export namespace dromyuq {
 
 /// Maximum serialized size of a complete ruleset in bytes.
 inline constexpr std::size_t MAX_RULE_BYTES = 64 * 1024;
+/// Maximum serialized size of a filter list imported from UTF-8, in bytes.
+inline constexpr std::size_t MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+/// Maximum number of physical lines in one imported filter list.
+inline constexpr std::uint32_t MAX_IMPORT_LINES = 250000;
 /// Maximum path and query length in bytes.
 inline constexpr std::size_t MAX_PATH_BYTES = 16 * 1024;
 /// Maximum DNS name length with a trailing root dot.
@@ -26,6 +32,15 @@ enum class Resource { SCRIPT, IMAGE };
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
+
+/// Classification of one physical line from an imported filter list.
+enum class ImportDisposition : std::uint8_t {
+  IGNORED = 0,     ///< Blank line, comment, or known list header.
+  IMPORTED = 1,    ///< Supported host rule compiled into the ruleset.
+  UNSUPPORTED = 2, ///< Unsupported pattern or option.
+  DIRECTIVE = 3,   ///< Directive or line within a conditional section.
+  INVALID = 4      ///< Invalid UTF-8, NUL, or a bare carriage return.
+};
 
 /// Effective outcome and source location.
 struct Match {
@@ -55,6 +70,22 @@ public:
   static std::expected<Ruleset, std::uint32_t> parse(std::string_view text);
 
   /**
+   * Import supported host rules and classify every physical source line.
+   * @param text UTF-8 filter list, borrowed for this call, at most 8 MiB.
+   * @param dispositions Writable storage for every physical input line. Only
+   * the first lines entries are written on success. It must not alias text.
+   * @param lines Receives the number of classified physical lines on success,
+   * or zero on a rejected input size, line count, or output capacity.
+   * @return Owning ruleset or zero for an invalid size or output capacity.
+   * @throws std::bad_alloc If storage for imported rules cannot be allocated.
+   * Unsupported lines are skipped. Conditional sections and include directives
+   * are not evaluated. Input buffers are never retained by the result.
+   */
+  static std::expected<Ruleset, std::uint32_t>
+  importHosts(std::string_view text, std::span<std::uint8_t> dispositions,
+              std::uint32_t &lines);
+
+  /**
    * Match without allocation or mutation. Invalid context fails open.
    * @param request Borrowed URI components and browser resource type.
    * @return Effective decision with its original line number.
@@ -75,7 +106,10 @@ private:
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
 
+  Match matchImported(std::string_view host, Resource resource) const noexcept;
+
   std::vector<Rule> rules;
+  std::vector<Rule> hostRules;
 };
 
 } // namespace dromyuq
@@ -331,6 +365,142 @@ std::expected<Ruleset, std::uint32_t> Ruleset::parse(std::string_view text) {
   return output;
 }
 
+std::expected<Ruleset, std::uint32_t>
+Ruleset::importHosts(std::string_view text,
+                     std::span<std::uint8_t> dispositions,
+                     std::uint32_t &lines) {
+  lines = 0;
+
+  if (text.size() > MAX_IMPORT_BYTES) {
+    return std::unexpected(0u);
+  }
+
+  const auto physicalLines = static_cast<std::uint32_t>(
+    std::ranges::count(text, '\n') + (!text.empty() && text.back() != '\n'));
+
+  if (physicalLines > MAX_IMPORT_LINES || dispositions.size() < physicalLines) {
+    return std::unexpected(0u);
+  }
+
+  constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
+
+  Ruleset output;
+  std::uint32_t number = 0;
+  std::uint32_t conditionalDepth = 0;
+
+  while (!text.empty()) {
+    const auto newline = text.find('\n');
+    auto line = text.substr(0, newline);
+
+    ++number;
+
+    if (number == 1 && line.starts_with(UTF8_BOM)) {
+      line.remove_prefix(UTF8_BOM.size());
+    }
+
+    if (newline != text.npos && line.ends_with('\r')) {
+      line.remove_suffix(1);
+    }
+
+    const bool valid = validUtf8(line) && !line.contains('\r');
+
+    line = trim(line);
+
+    auto disposition = ImportDisposition::IGNORED;
+
+    // Track conditional boundaries even when the directive itself has bad
+    // bytes. Otherwise an invalid condition could expose its following rules.
+    if (line.starts_with("!#if")) {
+      ++conditionalDepth;
+      disposition = ImportDisposition::DIRECTIVE;
+    } else if (valid && line == "!#endif") {
+      if (conditionalDepth != 0) {
+        --conditionalDepth;
+      }
+
+      disposition = ImportDisposition::DIRECTIVE;
+    } else if (conditionalDepth != 0 || line.starts_with("!#")) {
+      disposition = ImportDisposition::DIRECTIVE;
+    } else if (valid && !line.empty() && !line.starts_with('!') &&
+               line != "[Adblock Plus 2.0]" && line != "[Adblock Plus]" &&
+               line != "[Adblock]") {
+      auto rule = parseRule(line, number);
+
+      if (rule && rule->host) {
+        output.hostRules.push_back(std::move(*rule));
+        disposition = ImportDisposition::IMPORTED;
+      } else {
+        disposition = ImportDisposition::UNSUPPORTED;
+      }
+    }
+
+    if (!valid) {
+      disposition = ImportDisposition::INVALID;
+    }
+
+    dispositions[number - 1] = static_cast<std::uint8_t>(disposition);
+
+    if (newline == text.npos) {
+      break;
+    }
+
+    text.remove_prefix(newline + 1);
+  }
+
+  std::ranges::sort(output.hostRules, {}, &Rule::pattern);
+  lines = number;
+
+  return output;
+}
+
+Match Ruleset::matchImported(std::string_view host,
+                             Resource resource) const noexcept {
+  if (hostRules.empty()) {
+    return {};
+  }
+
+  // Canonicalize on the stack. Each DNS suffix performs one indexed lookup,
+  // independent of unrelated domains in a large imported list.
+  std::array<char, MAX_HOST_BYTES> canonical;
+
+  std::ranges::transform(host, canonical.begin(), asciiLower);
+
+  const std::string_view normalized(canonical.data(), host.size());
+  auto suffix = normalized;
+  Match blocked;
+  Match excepted;
+
+  while (true) {
+    auto first =
+      std::ranges::lower_bound(hostRules, suffix, {}, &Rule::pattern);
+
+    for (auto rule = first; rule != hostRules.end() && rule->pattern == suffix;
+         ++rule) {
+      if ((rule->exactHost && suffix.size() != normalized.size()) ||
+          (resource == Resource::SCRIPT ? !rule->script : !rule->image)) {
+        continue;
+      }
+
+      auto &match = rule->exception ? excepted : blocked;
+
+      if (match.line == 0 || rule->line < match.line) {
+        match = {rule->exception ? Decision::EXCEPTION : Decision::BLOCK,
+                 rule->line};
+      }
+    }
+
+    const auto dot = suffix.find('.');
+
+    if (dot == suffix.npos) {
+      break;
+    }
+
+    suffix.remove_prefix(dot + 1);
+  }
+
+  return excepted.line != 0 ? excepted : blocked;
+}
+
 Match Ruleset::matchRequest(Request request) const noexcept {
   if (request.scheme != "http" && request.scheme != "https") {
     return {};
@@ -350,7 +520,11 @@ Match Ruleset::matchRequest(Request request) const noexcept {
     return {};
   }
 
-  Match blocked;
+  auto blocked = matchImported(host, request.resource);
+
+  if (blocked.decision == Decision::EXCEPTION) {
+    return blocked;
+  }
 
   for (const auto &rule : rules) {
     if (request.resource == Resource::SCRIPT ? !rule.script : !rule.image) {

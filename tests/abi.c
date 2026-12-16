@@ -22,6 +22,74 @@ static int32_t match(const DromYuqRules *rules, uint32_t type, const char *path,
                       (uint32_t)strlen(path), type, decision, line);
 }
 
+static int importContract(void) {
+  char source[] = "[Adblock Plus 2.0]\n"
+                  "||127.0.0.1^$script\n"
+                  "/promo/$script\n"
+                  "||127.0.0.1^$image\n"
+                  "@@||127.0.0.1^$script\n"
+                  "!\xFF\n"
+                  "||127.0.0.1^$unknown";
+  uint8_t dispositions[8];
+  const uint8_t expected[] = {
+    DROMYUQ_IMPORT_IGNORED,     DROMYUQ_IMPORT_IMPORTED,
+    DROMYUQ_IMPORT_UNSUPPORTED, DROMYUQ_IMPORT_IMPORTED,
+    DROMYUQ_IMPORT_IMPORTED,    DROMYUQ_IMPORT_INVALID,
+    DROMYUQ_IMPORT_UNSUPPORTED};
+  DromYuqRules *rules = NULL;
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  memset(dispositions, 255, sizeof(dispositions));
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions, 6, &rules,
+                           &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0 && dispositions[0] == 255);
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions,
+                           sizeof(dispositions), &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 7);
+  CHECK(memcmp(dispositions, expected, sizeof(expected)) == 0);
+  CHECK(dispositions[7] == 255);
+  memset(source, 0, sizeof(source));
+
+  CHECK(match(rules, DROMYUQ_SCRIPT, "/", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 5);
+  CHECK(match(rules, DROMYUQ_IMAGE, "/", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 4);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportHosts(NULL, 0, NULL, 0, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqImportHosts("\xEF\xBB\xBF", 3, dispositions, 1, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 1 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+  dromyuqRelease(rules);
+
+  rules = (DromYuqRules *)(uintptr_t)1;
+  CHECK(dromyuqImportHosts(NULL, 1, dispositions, sizeof(dispositions), &rules,
+                           &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0);
+  lines = 99;
+  CHECK(dromyuqImportHosts(NULL, 0, NULL, 0, NULL, &lines) == DROMYUQ_INVALID);
+  CHECK(lines == 0);
+  rules = (DromYuqRules *)(uintptr_t)1;
+  CHECK(dromyuqImportHosts(NULL, 0, NULL, 0, &rules, NULL) == DROMYUQ_INVALID);
+  CHECK(!rules);
+  CHECK(dromyuqImportHosts("!", 1, NULL, 1, &rules, &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0);
+  CHECK(dromyuqImportHosts(NULL, 0, NULL, 1, &rules, &lines) ==
+        DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0);
+  CHECK(dromyuqImportHosts("!", 8388609, dispositions, sizeof(dispositions),
+                           &rules, &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0);
+
+  return EXIT_SUCCESS;
+}
+
 int main(void) {
   DromYuqRules *first = NULL;
   DromYuqRules *second = NULL;
@@ -32,6 +100,7 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(importContract() == EXIT_SUCCESS);
   CHECK(dromyuqCreate(NULL, 1, &first, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, NULL, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, &first, NULL) == DROMYUQ_INVALID);

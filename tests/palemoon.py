@@ -289,7 +289,7 @@ def wait_diagnostic(browser, start, prefix, timeout):
     raise RuntimeError(f"Missing browser diagnostic {prefix!r} in {browser.profile}")
 
 
-def check_run(stand, run, browser, offset, expected, report, timeout):
+def check_run(stand, run, browser, offset, expected, report, timeout, decisions=None):
     case = stand.runs[run]
     deadline = time.monotonic() + timeout
     while not case["ready"].wait(0.2):
@@ -322,6 +322,8 @@ def check_run(stand, run, browser, offset, expected, report, timeout):
             decision, line = (1, 1) if not allowed else (0, 0)
             if exception and name == "ok":
                 decision, line = 2, 2
+            if decisions is not None:
+                decision, line = decisions[name]
             want_native[(3 if name == "pixel" else 2, 0, decision, line)] += 1
 
     actual_native = Counter(tuple(map(int, match.groups())) for line in native
@@ -454,6 +456,183 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_import(args, stand, profile_root, probe, report):
+    manual = "/control.js$script\n@@/promo/ok.js$script\n"
+    mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
+             "example.test##.ad\n||ads.test^$third-party\n!#if ext_ublock\n"
+             "||conditional.test^\n!#endif\n")
+    decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
+    decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
+    profile = create_profile(profile_root, "import")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "dromyuq-rules.txt").write_text(manual, encoding="utf-8")
+    (profile / "import-probe").touch()
+    row = {"scenario": "filter-list-import", "sessions": [], "http": [],
+           "status": [], "errors": []}
+    report["imports"].append(row)
+
+    def open_browser(label, decisions):
+        run = stand.new_run(label)
+        offset = len(diagnostic_lines(profile))
+        browser = Browser(args.browser, profile, stand.url(run))
+        row["sessions"].append({"pid": browser.process.pid})
+        try:
+            dialog = read_status_probe(browser, args.timeout)
+            if "error" in dialog:
+                raise RuntimeError(dialog["error"])
+            check_run(stand, run, browser, offset,
+                      ({name for name, value in decisions.items() if value[0] == 1}, True),
+                      row_http, args.timeout, decisions)
+            return browser, run, dialog["import"]
+        except BaseException:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            raise
+
+    def command(browser, number, source=None, remove=False):
+        if source is not None:
+            (profile / f"import-{number}.txt").write_bytes(source)
+        if remove:
+            (profile / f"import-{number}.remove").touch()
+        (profile / f"import-{number}.go").touch()
+        status = read_status_probe(browser, args.timeout, f"import-{number}.json")
+        row["status"].append(status)
+        return status
+
+    def next_page(browser, current, label, decisions):
+        offset = len(diagnostic_lines(profile))
+        upcoming = stand.new_run(label)
+        stand.advance(current, upcoming)
+        check_run(stand, upcoming, browser, offset,
+                  ({name for name, value in decisions.items() if value[0] == 1}, True),
+                  row_http, args.timeout, decisions)
+        return upcoming
+
+    def close_browser(browser):
+        try:
+            (profile / "import-stop").touch()
+            result = read_status_probe(browser, 2, "import-done.json")
+            if "error" in result:
+                row["errors"].append(result["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    row_http = {"scenarios": row["http"]}
+    browser = None
+    try:
+        browser, current, initial = open_browser("import-before", decisions_before)
+        row["status"].append(initial)
+        if initial["imported"] != "None" or not initial["importEnabled"]:
+            raise RuntimeError(f"Unexpected initial imported rules: {initial!r}")
+        imported = command(browser, 1, mixed.encode("utf-8"))
+        if (imported["imported"] != "1 active rule" or imported["skipped"] != "5" or
+                not imported["removeEnabled"] or not imported["reportEnabled"] or
+                "Line 4:" not in imported["preview"]):
+            raise RuntimeError(f"Unexpected imported status: {imported!r}")
+        exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+        for expected in ("Compatible: 1", "Skipped: 5", "Line 4:", "Line 5:",
+                         "Line 6:", "Line 7:", "Line 8:"):
+            if expected not in exported:
+                raise RuntimeError(f"Missing imported report entry {expected!r}")
+        for expected in ("Line 4: Unsupported rule syntax or options",
+                         "Line 5: Unsupported rule syntax or options",
+                         "Line 6: Conditional block or preprocessing directive",
+                         "Line 7: Conditional block or preprocessing directive",
+                         "Line 8: Conditional block or preprocessing directive"):
+            if expected not in exported:
+                raise RuntimeError(f"Missing skip reason {expected!r}")
+        if (profile / "dromyuq-imported-filters.txt").read_bytes() != mixed.encode("utf-8"):
+            raise RuntimeError("Stored filter list differs from the original bytes")
+        row["report"] = exported
+        current = next_page(browser, current, "import-applied", decisions_imported)
+        rejected = command(browser, 2, b"example.test##.ad\n")
+        if (rejected["imported"] != "1 active rule" or rejected["skipped"] != "1" or
+                rejected["detail"] != "No compatible rules. Previous import kept."):
+            raise RuntimeError(f"Unexpected rejected import status: {rejected!r}")
+        current = next_page(browser, current, "import-rejected", decisions_imported)
+        close_browser(browser)
+        browser = None
+        for path in profile.glob("import-*.go"):
+            path.unlink()
+        for path in profile.glob("import-*.json"):
+            path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+
+        browser, current, restored = open_browser("import-restored", decisions_imported)
+        row["status"].append(restored)
+        if restored["imported"] != "1 active rule":
+            raise RuntimeError(f"Import did not survive browser restart: {restored!r}")
+        removed = command(browser, 1, remove=True)
+        if removed["imported"] != "None" or removed["detail"] != "Imported list removed.":
+            raise RuntimeError(f"Unexpected removal status: {removed!r}")
+        next_page(browser, current, "import-removed", decisions_before)
+        if (profile / "dromyuq-rules.txt").read_text(encoding="utf-8") != manual:
+            raise RuntimeError("Removing the imported list modified manual rules")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close_browser(browser)
+    if row["errors"]:
+        print("Import: " + "; ".join(row["errors"]), flush=True)
+    else:
+        print("Import, failure retention, restart and removal: passed", flush=True)
+
+
+def check_real_list(args, profile_root, probe, report):
+    if args.filter_list.stat().st_size > 8 * 1024 * 1024:
+        raise RuntimeError("The external filter list exceeds 8 MiB")
+    source = args.filter_list.read_bytes()
+    profile = create_profile(profile_root, "import-real-list")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "import-1.txt").write_bytes(source)
+    browser = Browser(args.browser, profile, "about:blank")
+    row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
+           "source_bytes": len(source), "errors": []}
+    report["imports"].append(row)
+    try:
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        match = re.fullmatch(r"(\d+) active rules?", status["imported"])
+        if not match or int(match.group(1)) <= 0 or int(status["skipped"]) <= 0:
+            raise RuntimeError("External list did not produce imports and skips")
+        if not (profile / "dromyuq-imported-filters.txt").is_file():
+            raise RuntimeError("The imported profile snapshot is missing")
+        # Source lines and local paths stay in the disposable profile. Only
+        # aggregate numbers and the SHA-256 are retained in the CI report.
+        row["compatible"] = int(match.group(1))
+        row["skipped"] = int(status["skipped"])
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+    if row["errors"]:
+        print("External filter list: " + "; ".join(row["errors"]), flush=True)
+    else:
+        print(f"External filter list: {row['compatible']} compatible, {row['skipped']} skipped", flush=True)
 
 
 def check_reload(args, stand, profile_root, probe, report):
@@ -664,6 +843,8 @@ def main():
     parser.add_argument("--ui-timeout", type=int, default=240,
                         help="seconds for each live toggle (default: 240)")
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
+    parser.add_argument("--filter-list", type=Path,
+                        help="optional local UTF-8 filter list for an additional import check")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux"):
@@ -675,11 +856,13 @@ def main():
     args.browser, args.xpi = args.browser.resolve(), args.xpi.resolve()
     if not args.browser.is_file() or not args.xpi.is_file() or args.evidence.exists():
         parser.error("browser and XPI must exist; evidence directory must be new")
+    if args.filter_list is not None and not args.filter_list.is_file():
+        parser.error("filter-list must name an existing file")
 
     timestamp = datetime.now(timezone.utc)
     report = {"os": platform.platform(), "started_utc": timestamp.isoformat(),
               "xpi_sha256": sha(args.xpi), "browser": browser_info(args.browser),
-              "scenarios": [], "status_dialogs": [], "reloads": []}
+              "scenarios": [], "status_dialogs": [], "reloads": [], "imports": []}
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
@@ -690,6 +873,9 @@ def main():
         exercise(args, stand, profiles, report)
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
+        check_import(args, stand, profiles, probe, report)
+        if args.filter_list is not None:
+            check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -699,7 +885,7 @@ def main():
         report["finished_utc"] = datetime.now(timezone.utc).isoformat()
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    checks = report["scenarios"] + report["status_dialogs"] + report["reloads"]
+    checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

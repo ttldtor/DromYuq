@@ -8,6 +8,9 @@
   const STATUS_REQUEST = "dromyuq-status-request";
   const STATUS_CHANGED = "dromyuq-status-changed";
   const RELOAD_RULES = "dromyuq-reload-rules";
+  const IMPORT_LIST = "dromyuq-import-filter-list";
+  const REMOVE_IMPORT = "dromyuq-remove-imported-list";
+  const SAVE_REPORT = "dromyuq-save-import-report";
   let listening = false;
 
   function renderStatus(status) {
@@ -18,6 +21,23 @@
     const detail = document.getElementById("status-detail");
     detail.textContent = status.detail;
     detail.hidden = !status.detail;
+
+    const count = status.importedCount || 0;
+    const skipped = status.importSkipped || 0;
+    document.getElementById("imported-rules").value =
+      count ? count + (count === 1 ? " active rule" : " active rules") : "None";
+    document.getElementById("import-skipped").value =
+      typeof status.importSkipped === "number" ? String(skipped) : "";
+    const importDetail = document.getElementById("import-detail");
+    importDetail.textContent = status.importDetail || "";
+    importDetail.hidden = !status.importDetail;
+    const preview = document.getElementById("import-preview");
+    preview.textContent = status.importPreview || "";
+    preview.hidden = !status.importPreview;
+    document.getElementById("import-note").hidden = !skipped;
+    document.getElementById("import-list").disabled = !status.canReload;
+    document.getElementById("remove-import").disabled = !count;
+    document.getElementById("save-import-report").disabled = !skipped;
   }
 
   const statusListener = {
@@ -30,8 +50,31 @@
     Services.obs.notifyObservers(null, RELOAD_RULES, null);
   }
 
+  function pickFile(save) {
+    const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+    const mode = save ? Ci.nsIFilePicker.modeSave : Ci.nsIFilePicker.modeOpen;
+    picker.init(window, save ? "Save skipped rules" : "Import filter list", mode);
+    picker.appendFilter("Text files", "*.txt");
+    picker.appendFilters(Ci.nsIFilePicker.filterAll);
+    if (save) {
+      picker.defaultString = "dromyuq-skipped-rules.txt";
+      picker.defaultExtension = "txt";
+    }
+    picker.open({
+      done(result) {
+        if (!window.closed && result !== Ci.nsIFilePicker.returnCancel && picker.file) {
+          Services.obs.notifyObservers(picker.file, save ? SAVE_REPORT : IMPORT_LIST, null);
+        }
+      }
+    });
+  }
+
   function openStatus() {
     document.getElementById("reload-rules").addEventListener("command", reloadRules);
+    document.getElementById("import-list").addEventListener("command", () => pickFile(false));
+    document.getElementById("save-import-report").addEventListener("command", () => pickFile(true));
+    document.getElementById("remove-import").addEventListener("command",
+      () => Services.obs.notifyObservers(null, REMOVE_IMPORT, null));
     Services.obs.addObserver(statusListener, STATUS_CHANGED, false);
     listening = true;
 
