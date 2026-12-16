@@ -8,6 +8,8 @@
     <em:type>2</em:type>
     <em:bootstrap>true</em:bootstrap>
     <em:unpack>true</em:unpack>
+    <em:optionsURL>chrome://dromyuq/content/status.xul</em:optionsURL>
+    <em:optionsType>1</em:optionsType>
     <em:targetPlatform>@DROMYUQ_TARGET_PLATFORM@</em:targetPlatform>
     <em:targetApplication>
       <Description>
