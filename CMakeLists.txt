@@ -46,16 +46,19 @@ endif()
 configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
 set(stage "${CMAKE_CURRENT_BINARY_DIR}/xpi/$<CONFIG>")
 set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
-add_custom_target(package_xpi
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/native"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
-    "${PROJECT_SOURCE_DIR}/extension/bootstrap.js"
-    "${PROJECT_SOURCE_DIR}/LICENSE" "${stage}"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:dromyuq>" "${stage}/native/$<TARGET_FILE_NAME:dromyuq>"
-  COMMAND ${CMAKE_COMMAND} -Dstage=${stage} -Dxpi=${xpi} -Dnative=$<TARGET_FILE_NAME:dromyuq> -P "${PROJECT_SOURCE_DIR}/cmake/Pack.cmake"
-  DEPENDS dromyuq VERBATIM)
-
+find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_custom_target(package_xpi
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/native"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
+      "${PROJECT_SOURCE_DIR}/extension/bootstrap.js"
+      "${PROJECT_SOURCE_DIR}/LICENSE" "${stage}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:dromyuq>" "${stage}/native/$<TARGET_FILE_NAME:dromyuq>"
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/Pack.py"
+      "${stage}" "${xpi}" "$<TARGET_FILE_NAME:dromyuq>"
+    DEPENDS dromyuq VERBATIM)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -67,7 +70,6 @@ if(BUILD_TESTING)
   target_link_libraries(abi_test PRIVATE dromyuq)
   add_test(NAME abi COMMAND abi_test)
 
-  find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME palemoon_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/palemoon.py" --help)

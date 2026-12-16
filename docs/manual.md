@@ -94,6 +94,7 @@ ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=erro
 cmake --build ../dromyuq-build --config Release --target package_xpi
 ~~~
 
+Packaging uses Python 3.10+ and creates an XPI with file entries only.
 On either platform the XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
 documentation starts at docs/html/index.html in the same directory.
 
