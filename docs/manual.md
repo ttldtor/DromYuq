@@ -262,8 +262,8 @@ contains no file paths or rule contents.
   embedded document requests in first-party and third-party page contexts.
   A stylesheet-exclusion case verifies that CSS loads and affects the page
   while other matching subresources are blocked.
-  Linux CI compares the network pattern fixture with uBO Core 0.1.30, the
-  reference engine from uBlock Origin 1.77.4. The comparison uses the same
+  Linux CI compares the network pattern fixture with uBO Core built from the
+  uBlock Origin 1.77.4 source tag. The comparison uses the same
   synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.

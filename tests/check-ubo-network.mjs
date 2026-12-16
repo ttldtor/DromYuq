@@ -1,8 +1,8 @@
 // Copyright 2026 ttldtor
 // SPDX-License-Identifier: BSL-1.0
 //
-// The Linux CI step passes the Pale Moon matrix and the entry point of the
-// separately installed uBO Core 0.1.30 from uBlock Origin 1.77.4. The script
+// The Linux CI step passes the Pale Moon matrix and the entry point of uBO
+// Core built from the uBlock Origin 1.77.4 source tag. The script
 // fails on a network decision mismatch and adds the observed results to the
 // matrix. The reference package is never included in the add-on.
 
@@ -15,10 +15,12 @@ const [matrixPath, packagePath] = process.argv.slice(2);
 const matrix = JSON.parse(await readFile(matrixPath, "utf8"));
 const fixture = matrix.network_patterns;
 const page = fixture.scenarios.find(scenario => scenario.scenario === "after-import").page;
-const { StaticNetFilteringEngine } = await import(pathToFileURL(resolve(packagePath)).href);
-const engine = await StaticNetFilteringEngine.create();
+const { pslInit, StaticNetFilteringEngine } = await import(pathToFileURL(resolve(packagePath)).href);
+const engine = await StaticNetFilteringEngine.create({ noPSL: true });
 
 try {
+  // The fixture uses .test hostnames and loopback addresses only.
+  pslInit("test\n");
   await engine.useLists([{ name: "DromYuq loopback fixture", raw: fixture.oracle.rules }]);
   const decisions = fixture.oracle.requests.map(request => {
     const decision = engine.matchRequest({
@@ -29,7 +31,7 @@ try {
     const blocked = decision === 1;
     return { name: request.name, decision, blocked, agrees: blocked === !page[request.name].loaded };
   });
-  fixture.reference = { version: "uBlock Origin 1.77.4 / uBO Core 0.1.30", decisions };
+  fixture.reference = { version: "uBlock Origin 1.77.4 source tag", decisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = decisions.filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");

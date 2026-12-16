@@ -127,8 +127,9 @@ jobs:
           python3 -m venv "$tools"
           "$tools/bin/python" -m pip install --disable-pip-version-check cmake==4.4.2
           echo "$tools/bin" >> "$GITHUB_PATH"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends \
             clang-20 clang-tools-20 g++-14 libgtk-3-0t64 libdbus-glib-1-2 \
             openbox wmctrl xauth xvfb
       - name: Build, test and package
@@ -178,10 +179,21 @@ jobs:
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
       - name: Compare network patterns with uBlock Origin 1.77.4
         run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
           reference="$RUNNER_TEMP/dromyuq-ubo-reference"
-          npm install --prefix "$reference" --ignore-scripts --no-audit --no-fund @gorhill/ubo-core@0.1.30
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp platform/npm/package.json "$reference/"
+          )
           node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$reference/node_modules/@gorhill/ubo-core/index.js"
+            "$reference/index.js"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
