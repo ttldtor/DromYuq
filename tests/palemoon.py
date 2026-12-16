@@ -1844,6 +1844,89 @@ def measure(rows):
             for key in ("spawn_to_html_ms", "spawn_to_result_ms")}
 
 
+def check_upgrade(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "upgrade")
+    rules = profile / "dromyuq-rules.txt"
+    original = BOTH_RULES.encode("utf-8")
+    rules.write_bytes(original)
+    row = {"old_sha256": sha(args.upgrade_from), "candidate_sha256": sha(args.xpi),
+           "manual_rules_sha256": hashlib.sha256(original).hexdigest(),
+           "import_restart_evidence": "imports / filter-list-import; scenarios / import-restored",
+           "stages": [], "errors": []}
+    report["upgrade"] = row
+
+    def package_parts(path):
+        with zipfile.ZipFile(path) as package:
+            native = [name for name in package.namelist() if name.split("/")[-1] == NATIVE_ENTRY]
+            if len(native) != 1:
+                raise RuntimeError(f"Expected one native library in {path.name}")
+            return {name: hashlib.sha256(package.read(name)).hexdigest()
+                    for name in ("install.rdf", "bootstrap.js", native[0])}
+
+    def installed_parts(expected):
+        installed = profile / "extensions" / ADDON
+        actual = {name: sha(installed / name) for name in expected}
+        if actual != expected:
+            raise RuntimeError("Installed extension contents differ from the selected package")
+        return {"path": str(installed), "files": actual}
+
+    def run_stage(name, package, status_probe):
+        stage(profile, package, "upgrade-" + name)
+        if status_probe:
+            stage(profile, probe, "upgrade-status-probe")
+            (profile / "import-probe").touch()
+        offset = len(diagnostic_lines(profile))
+        run = stand.new_run("upgrade-" + name)
+        browser = Browser(args.browser, profile, stand.url(run))
+        item = {"stage": name, "pid": browser.process.pid, "errors": []}
+        row["stages"].append(item)
+        try:
+            if status_probe:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if "error" in status:
+                    raise RuntimeError(status["error"])
+                require_status(status["snapshots"][0], ("Active", "Loaded", "", True))
+                if status["import"]["imported"] != "None":
+                    raise RuntimeError("Unexpected imported list after upgrade")
+            evidence = {"scenarios": []}
+            check_run(stand, run, browser, offset, ({"ad"}, True), evidence, args.timeout)
+            item["http"] = evidence["scenarios"][0]
+            item["installed"] = installed_parts(package_parts(package))
+            if rules.read_bytes() != original:
+                raise RuntimeError("Manual rules changed during upgrade")
+            item["manual_rules_sha256"] = sha(rules)
+        finally:
+            if status_probe:
+                try:
+                    (profile / "import-stop").touch()
+                    done = read_status_probe(browser, 2, "import-done.json")
+                    if "error" in done:
+                        item["errors"].append(done["error"])
+                except (OSError, RuntimeError) as error:
+                    item["errors"].append(str(error))
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                item["errors"].append("Browser did not exit normally")
+            row["errors"].extend(item["errors"])
+
+    try:
+        old_parts = package_parts(args.upgrade_from)
+        candidate_parts = package_parts(args.xpi)
+        old_code = {name.split("/")[-1]: digest for name, digest in old_parts.items()
+                    if name != "install.rdf"}
+        candidate_code = {name.split("/")[-1]: digest for name, digest in candidate_parts.items()
+                          if name != "install.rdf"}
+        if old_code == candidate_code:
+            raise RuntimeError("Old and candidate executable components are identical")
+        run_stage("old", args.upgrade_from, False)
+        if not row["errors"]:
+            run_stage("candidate", args.xpi, True)
+    except (OSError, RuntimeError, KeyError, zipfile.BadZipFile) as error:
+        row["errors"].append(str(error))
+
+
 def exercise(args, stand, profile_root, report):
     exe, xpi = args.browser, args.xpi
     both = ({"ad"}, True)
@@ -1968,6 +2051,8 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--filter-list", type=Path,
                         help="optional local UTF-8 filter list for an additional import check")
+    parser.add_argument("--upgrade-from", type=Path,
+                        help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux"):
@@ -1981,6 +2066,10 @@ def main():
         parser.error("browser and XPI must exist; evidence directory must be new")
     if args.filter_list is not None and not args.filter_list.is_file():
         parser.error("filter-list must name an existing file")
+    if args.upgrade_from is not None:
+        args.upgrade_from = args.upgrade_from.resolve()
+        if not args.upgrade_from.is_file():
+            parser.error("upgrade-from must name an existing XPI")
 
     timestamp = datetime.now(timezone.utc)
     report = {"os": platform.platform(), "started_utc": timestamp.isoformat(),
@@ -1997,6 +2086,8 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
+        if args.upgrade_from is not None:
+            check_upgrade(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
@@ -2027,6 +2118,8 @@ def main():
         checks.append(report["resource_type_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "upgrade" in report:
+        checks.append(report["upgrade"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

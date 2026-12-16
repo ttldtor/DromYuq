@@ -269,6 +269,11 @@ contains no file paths or rule contents.
   synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
+  Pass --upgrade-from with an earlier XPI for the same platform to check
+  installation of the candidate in the same profile. Both CI jobs pin the
+  SHA-256 of their [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
+  baseline and record filtering before and after the replacement. The import
+  checks separately verify that imported filters are restored after restart.
   Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
