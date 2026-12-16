@@ -1402,6 +1402,70 @@ void sharedSourceBudgets() {
              Party::UNKNOWN, "source64.test");
 }
 
+void sourceLiteralPaths() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("/asset.js$script,third-party,domain=single.test\n"
+                  "@@/asset.js$script,third-party,domain=except.test\n"
+                  "/asset.js$script,third-party,domain=general.test\n"
+                  "/never.js$domain=general.test\n"
+                  "/asset.js$stylesheet\n*/asset*|$xhr\n"
+                  "/asset.js$stylesheet,domain=mixed.test\n"
+                  "||site.test^$image,domain=mixed.test\n"
+                  "/asset.js$script,domain=network.test\n"
+                  "*/asset*|$script,domain=network.test\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(10, 1),
+        "Single and general source indexes retain all imported source lines");
+
+  for (const auto source : {"single.test", "general.test"}) {
+    const uint32_t line = std::string_view(source) == "single.test" ? 1 : 3;
+
+    expectSite(rules, Decision::BLOCK, line, "https://site.test/ASSET.JS",
+               Party::THIRD, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::FIRST, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::UNKNOWN, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::THIRD, source, "site.test", Resource::IMAGE);
+    expectSite(rules, Decision::BLOCK, 5, "https://site.test/ASSET.JS",
+               Party::UNKNOWN, source, "site.test", Resource::STYLESHEET);
+    expectSite(rules, Decision::BLOCK, 6, "https://site.test/ASSETS",
+               Party::UNKNOWN, source, "site.test", Resource::XMLHTTPREQUEST);
+    expectSite(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, source);
+    expectSite(rules, Decision::NO_MATCH, 0,
+               "https://site.test/ASSET.JS#invalid", Party::THIRD, source);
+  }
+
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/ASSET.JS",
+             Party::THIRD, "except.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+             Party::FIRST, "except.test");
+  expectSite(rules, Decision::BLOCK, 8, {}, Party::UNKNOWN, "mixed.test",
+             "site.test", Resource::IMAGE);
+  expectSite(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "mixed.test",
+             "site.test", Resource::STYLESHEET);
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/ASSETS",
+             Party::UNKNOWN, "network.test");
+
+  for (const auto bytes : {128, 129}) {
+    const auto pattern = "/" + std::string(bytes - 1, 'a');
+    const auto bounded =
+      importFilters(pattern + "$domain=boundary.test", dispositions);
+    const auto url = "https://site.test/" + std::string(bytes - 1, 'A');
+
+    expectSite(bounded, Decision::BLOCK, 1, url, Party::UNKNOWN,
+               "boundary.test");
+    expectSite(bounded, Decision::NO_MATCH, 0,
+               url.substr(0, url.size() - 1) + 'b', Party::UNKNOWN,
+               "boundary.test");
+  }
+}
+
 void sampleSourceCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -1532,6 +1596,7 @@ int main() {
   sourcePriority();
   sourceGrammarAndLimits();
   sharedSourceBudgets();
+  sourceLiteralPaths();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();

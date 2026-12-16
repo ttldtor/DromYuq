@@ -287,10 +287,11 @@ private:
     std::string domain;
     ScopeMask positive{};
     ScopeMask negative{};
-    bool exact = false;
   };
 
   static_assert(sizeof(SourceEntry) <= 104);
+  // Keep find-based singleton scans short; long literals retain linear AC.
+  static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
@@ -328,6 +329,7 @@ private:
   std::vector<FragmentNode> fragmentNodes;
   std::vector<FragmentEdge> fragmentEdges;
   std::vector<NetworkPattern> networkPatterns;
+  std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
   std::vector<SourceEntry> sourceIndex;
   ScopeMask negativeOnlyScopes{};
@@ -1068,7 +1070,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   for (auto &scope : scopes) {
     std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
-    scope.matcher.buildFragments(scope.fragments);
+
+    if (scope.fragments.size() == 1 &&
+        scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
+        scope.matcher.hostRules.empty() &&
+        scope.matcher.networkPatterns.empty()) {
+      scope.matcher.singletonLiteral = std::move(scope.fragments.front());
+    } else {
+      scope.matcher.buildFragments(scope.fragments);
+    }
+
     output.addSourceScope(scope.scope, output.scopedRules.size());
     output.scopedRules.push_back(std::move(scope.matcher));
   }
@@ -1089,8 +1100,7 @@ void Ruleset::addSourceScope(const SourceScope &scope, std::size_t index) {
 
   for (const bool negative : {false, true}) {
     for (const auto &domain : negative ? scope.negative : scope.positive) {
-      SourceEntry entry{
-        domain, {}, {}, domain.find_first_not_of("0123456789.") == domain.npos};
+      SourceEntry entry{domain, {}, {}};
 
       (negative ? entry.negative : entry.positive)[word] = bit;
       sourceIndex.push_back(std::move(entry));
@@ -1149,7 +1159,8 @@ Ruleset::sourceScopes(std::string_view sourceHost) const noexcept {
       std::ranges::lower_bound(sourceIndex, suffix, {}, &SourceEntry::domain);
 
     if (entry != sourceIndex.end() && entry->domain == suffix &&
-        (!entry->exact || suffix.size() == normalized.size())) {
+        (suffix.size() == normalized.size() ||
+         suffix.find_first_not_of("0123456789.") != suffix.npos)) {
       for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
         included[word] |= entry->positive[word];
         excluded[word] |= entry->negative[word];
@@ -1346,11 +1357,6 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
   }
 
   const auto authority = urlAuthority(url, request);
-  std::array<char, MAX_URL_BYTES> canonical;
-
-  std::ranges::transform(url, canonical.begin(), asciiLower);
-
-  const std::string_view normalized(canonical.data(), url.size());
   Match result;
 
   for (const auto &compiled : networkPatterns) {
@@ -1361,9 +1367,8 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
     // A literal run is required even when its surrounding tokens vary.
     if (!rule.appliesTo(request.resource) ||
-        (rule.thirdParty && party != Party::THIRD) ||
-        !normalized.contains(literal) ||
-        !matchesNetwork(compiled, normalized, authority)) {
+        (rule.thirdParty && party != Party::THIRD) || !url.contains(literal) ||
+        !matchesNetwork(compiled, url, authority)) {
       continue;
     }
 
@@ -1530,8 +1535,7 @@ Match Ruleset::matchFragments(std::string_view url, Resource resource,
   std::uint32_t block = 0;
   std::uint32_t exception = 0;
 
-  for (const char character : url) {
-    const auto symbol = asciiLower(character);
+  for (const char symbol : url) {
     auto next = nextFragment(node, symbol);
 
     while (node != 0 && next == NO_EDGE) {
@@ -1633,18 +1637,34 @@ Match Ruleset::matchRequestWithSite(
     return {};
   }
 
-  if (url.empty() || url.size() > MAX_URL_BYTES ||
-      !url.starts_with(request.scheme) ||
-      !url.substr(request.scheme.size()).starts_with("://") ||
-      std::ranges::any_of(url, [](char character) {
-        const auto byte = static_cast<unsigned char>(character);
+  // All selected indexes borrow one folded URL for the duration of this call.
+  std::array<char, MAX_URL_BYTES> canonical;
+  std::string_view normalized;
 
-        return byte <= 0x20 || byte > 0x7E || character == '#';
-      })) {
-    url = {};
+  if (!url.empty() && url.size() <= MAX_URL_BYTES &&
+      url.starts_with(request.scheme) &&
+      url.substr(request.scheme.size()).starts_with("://")) {
+    bool valid = true;
+
+    for (std::size_t index = 0; index < url.size(); ++index) {
+      const auto character = url[index];
+      const auto byte = static_cast<unsigned char>(character);
+
+      if (byte <= 0x20 || byte > 0x7E || character == '#') {
+        valid = false;
+
+        break;
+      }
+
+      canonical[index] = asciiLower(character);
+    }
+
+    if (valid) {
+      normalized = {canonical.data(), url.size()};
+    }
   }
 
-  auto result = matchContextImpl(request, url, party);
+  auto result = matchContextImpl(request, normalized, party);
 
   if (scopedRules.empty()) {
     return result;
@@ -1659,8 +1679,8 @@ Match Ruleset::matchRequestWithSite(
       const auto bit = std::countr_zero(pending);
       const auto group = word * SCOPE_WORD_BITS + bit;
 
-      result = combineMatch(
-        result, scopedRules[group].matchContextImpl(request, url, party));
+      result = combineMatch(result, scopedRules[group].matchContextImpl(
+                                      request, normalized, party));
       pending &= pending - 1;
     }
   }
@@ -1670,6 +1690,19 @@ Match Ruleset::matchRequestWithSite(
 
 Match Ruleset::matchContextImpl(Request request, std::string_view url,
                                 Party party) const noexcept {
+  if (singletonLiteral) {
+    const auto &rule = *singletonLiteral;
+
+    if (rule.appliesTo(request.resource) &&
+        (!rule.thirdParty || party == Party::THIRD) && !url.empty() &&
+        url.find(rule.pattern) != url.npos) {
+      return {rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
+              rule.line};
+    }
+
+    return {};
+  }
+
   const auto hostMatch = matchRequestImpl(request, party);
 
   if (url.empty()) {
