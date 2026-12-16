@@ -1,0 +1,515 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+"""Pale Moon loopback acceptance test. Run with --help for its interface."""
+
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import platform
+import re
+import shutil
+import statistics
+import struct
+import subprocess
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+import uuid
+import zipfile
+import zlib
+
+
+ADDON = "dromyuq@ttldtor"
+BLOCK_RULE = "/promo/$script\n"
+BOTH_RULES = BLOCK_RULE + "@@/promo/ok.js$script\n"
+RESOURCES = {
+    "/promo/ad.js": "ad",
+    "/promo/ok.js": "ok",
+    "/control.js": "control",
+    "/promo/pixel.png": "pixel",
+}
+PAGE = """<!doctype html>
+<meta charset="UTF-8"><title>DromYuq loopback test</title>
+<link rel="icon" href="data:,">
+<p id="status">Testing loopback requests</p>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+var marks = {};
+var results = {};
+function send(name, loaded, width, height) {
+  results[name] = {loaded: loaded, executed: marks[name] === run,
+                   width: width, height: height};
+  if (Object.keys(results).length !== 4) return;
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.onload = function () {
+    document.getElementById("status").textContent = "Results recorded";
+    setInterval(function () {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function () {
+        if (next.status === 200) location.replace(next.responseText);
+      };
+      next.send();
+    }, 300);
+  };
+  request.send(JSON.stringify(results));
+}
+function load(path, name) {
+  var image = name === "pixel";
+  var node = document.createElement(image ? "img" : "script");
+  node.onload = function () {
+    send(name, true, node.naturalWidth || 0, node.naturalHeight || 0);
+  };
+  node.onerror = function () { send(name, false, 0, 0); };
+  node.src = path + "?run=" + run;
+  document.head.appendChild(node);
+}
+load("/promo/ad.js", "ad");
+load("/promo/ok.js", "ok");
+load("/control.js", "control");
+load("/promo/pixel.png", "pixel");
+</script>"""
+
+
+def pixel():
+    def chunk(name, content):
+        return (struct.pack(">I", len(content)) + name + content +
+                struct.pack(">I", zlib.crc32(name + content)))
+
+    return (b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"\x00\x20\x80\x40")) +
+            chunk(b"IEND", b""))
+
+
+class Stand(ThreadingHTTPServer):
+    def __init__(self, evidence):
+        self.lock = threading.Lock()
+        self.runs = {}
+        self.log = (evidence / "http.jsonl").open("x", encoding="utf-8")
+        try:
+            super().__init__(("127.0.0.1", 0), Handler)
+        except BaseException:
+            self.log.close()
+            raise
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+        self.log.close()
+
+    def new_run(self, label):
+        run = uuid.uuid4().hex
+        with self.lock:
+            self.runs[run] = {
+                "label": label, "requests": [], "ready": threading.Event(),
+                "result": None, "html_at": None, "result_at": None, "next": None,
+            }
+        return run
+
+    def advance(self, current, next_run):
+        with self.lock:
+            self.runs[current]["next"] = "/test?run=" + next_run
+
+    def url(self, run):
+        return f"http://127.0.0.1:{self.server_port}/test?run={run}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def route(self):
+        url = urlsplit(self.path)
+        run = parse_qs(url.query).get("run", [""])[0]
+        return url.path, run, self.server.runs.get(run)
+
+    def send(self, code, body=b"", mime="text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def log_message(self, _format, *_args):
+        pass
+
+    def record(self, method, path, run, case, status, size):
+        event = {"method": method, "path": path, "run": run, "status": status,
+                 "bytes": size, "at": datetime.now(timezone.utc).isoformat()}
+        case["requests"].append(event)
+        self.server.log.write(json.dumps(event) + "\n")
+        self.server.log.flush()
+
+    def do_GET(self):
+        path, run, case = self.route()
+        if case is None:
+            self.send(404)
+            return
+        if path == "/next":
+            with self.server.lock:
+                target = case["next"]
+            self.send(200, target.encode("ascii")) if target else self.send(204)
+            return
+
+        if path == "/test":
+            body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/promo/pixel.png":
+            body, mime = pixel(), "image/png"
+        elif path in RESOURCES:
+            name = json.dumps(RESOURCES[path])
+            body = f"marks[{name}] = {json.dumps(run)};".encode("ascii")
+            mime = "application/javascript"
+        else:
+            self.send(404)
+            return
+
+        with self.server.lock:
+            if path == "/test" and case["html_at"] is None:
+                case["html_at"] = time.perf_counter()
+            self.record("GET", path, run, case, 200, len(body))
+        self.send(200, body, mime)
+
+    def do_POST(self):
+        path, run, case = self.route()
+        length = int(self.headers.get("Content-Length", "0"))
+        if case is None or path != "/result" or not 0 < length <= 4096:
+            self.send(404)
+            return
+        result = json.loads(self.rfile.read(length))
+        with self.server.lock:
+            self.record("POST", path, run, case, 200, length)
+            if case["result"] is not None:
+                self.send(409)
+                return
+            case["result"] = result
+            case["result_at"] = time.perf_counter()
+            case["ready"].set()
+        self.send(200)
+
+
+class Browser:
+    def __init__(self, executable, profile, url):
+        self.profile = profile
+        self.started = time.perf_counter()
+        self.process = subprocess.Popen(
+            [str(executable), "-no-remote", "-profile", str(profile), url])
+        self.graceful = None
+        self.close_message = ""
+
+    def close(self):
+        process = self.process
+        self.graceful = True
+        if process.poll() is not None:
+            self.graceful = process.returncode == 0
+            return
+
+        # Close only this Popen process's main window. The HTML result can
+        # arrive before Windows exposes the browser's main window handle.
+        command = (
+            f"$browser = Get-Process -Id {process.pid} -ErrorAction SilentlyContinue; "
+            "for ($i = 0; $browser -and !$browser.HasExited -and $i -lt 25; $i++) { "
+            "$browser.Refresh(); if ($browser.CloseMainWindow()) { Write-Output $browser.MainWindowTitle; exit 0 }; "
+            "Start-Sleep -Milliseconds 200 }"
+        )
+        try:
+            close = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                                    "-Command", command],
+                                   capture_output=True, text=True, timeout=8, check=False)
+            self.close_message = (close.stdout + close.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.close_message = str(error)
+        finally:
+            try:
+                self.graceful = process.wait(timeout=10) == 0
+            except subprocess.TimeoutExpired:
+                self.graceful = False
+                process.kill()
+                process.wait()
+
+def create_profile(base, name):
+    profile = base / name
+    profile.mkdir()
+    (profile / "user.js").write_text("""
+user_pref("extensions.dromyuq.testDiagnostics", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("app.update.enabled", false);
+user_pref("extensions.update.enabled", false);
+user_pref("browser.pagethumbnails.capturing_disabled", true);
+""", encoding="utf-8")
+    return profile
+
+
+def stage(profile, package):
+    # UXP's XPI staging migrator reads this archive and honors em:unpack.
+    incoming = profile / "extensions" / "staged-xpis" / "dromyuq-test"
+    incoming.mkdir(parents=True)
+    shutil.copyfile(package, incoming / package.name)
+
+
+def diagnostic_lines(profile):
+    path = profile / "dromyuq-diagnostics.log"
+    return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+
+
+def wait_diagnostic(browser, start, prefix, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and browser.process.poll() is None:
+        lines = diagnostic_lines(browser.profile)
+        for index, line in enumerate(lines[start:], start):
+            if line.startswith(prefix):
+                return index
+        time.sleep(0.1)
+    raise RuntimeError(f"Missing browser diagnostic {prefix!r} in {browser.profile}")
+
+
+def check_run(stand, run, browser, offset, expected, report, timeout):
+    case = stand.runs[run]
+    deadline = time.monotonic() + timeout
+    while not case["ready"].wait(0.2):
+        if browser.process.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError(f"No page result for {case['label']} ({run})")
+    result = case["result"]
+    with stand.lock:
+        events = list(case["requests"])
+
+    native = diagnostic_lines(browser.profile)[offset:]
+    seen = Counter(event["path"] for event in events if event["method"] == "GET")
+    wanted = Counter({"/test": 1})
+    want_native = Counter()
+    filtering = expected is not None
+    blocked, exception = expected if filtering else (set(), False)
+    errors = []
+
+    for path, name in RESOURCES.items():
+        allowed = name not in blocked
+        page = result.get(name, {})
+        if allowed:
+            wanted[path] += 1
+        if page.get("loaded") is not allowed:
+            errors.append(f"{name} load should be {allowed}")
+        if name != "pixel" and page.get("executed") is not allowed:
+            errors.append(f"{name} execution should be {allowed}")
+        if name == "pixel" and (page.get("width"), page.get("height")) != (1, 1):
+            errors.append("pixel did not decode to 1x1")
+        if filtering:
+            decision, line = (1, 1) if not allowed else (0, 0)
+            if exception and name == "ok":
+                decision, line = 2, 2
+            want_native[(3 if name == "pixel" else 2, 0, decision, line)] += 1
+
+    actual_native = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+    if seen != wanted or any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+        errors.append(f"HTTP counts/status differ from {dict(wanted)}")
+    if actual_native != want_native or "channel error" in native:
+        errors.append(f"Native counts differ from {dict(want_native)}")
+
+    row = {
+        "scenario": case["label"], "run": run, "pid": browser.process.pid,
+        "profile": str(browser.profile), "get_counts": dict(seen),
+        "native_log": native, "page": result, "errors": errors,
+        "spawn_to_html_ms": round((case["html_at"] - browser.started) * 1000, 2),
+        "spawn_to_result_ms": round((case["result_at"] - browser.started) * 1000, 2),
+    }
+    report["scenarios"].append(row)
+    print(case["label"] + (": passed" if not errors else ": " + "; ".join(errors)),
+          flush=True)
+    if errors:
+        raise RuntimeError(f"Failed {case['label']}: {'; '.join(errors)}")
+    return row
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def browser_info(path):
+    with path.open("rb") as binary:
+        binary.seek(0x3C)
+        offset, = struct.unpack("<I", binary.read(4))
+        binary.seek(offset)
+        signature, machine = struct.unpack("<4sH", binary.read(6))
+    if signature != b"PE\0\0" or machine != 0x8664:
+        raise RuntimeError("The browser executable must be Windows x64.")
+    ini = (path.parent / "application.ini").read_text(encoding="utf-8")
+    fields = dict(re.findall(r"^(Version|BuildID|ID)=(.+)$", ini, re.MULTILINE))
+    return {**fields, "machine": "AMD64", "sha256": sha(path), "executable": str(path)}
+
+
+def without_dll(source, destination):
+    with zipfile.ZipFile(source) as package, zipfile.ZipFile(destination, "x") as broken:
+        for entry in package.infolist():
+            if entry.filename != "native/dromyuq.dll":
+                broken.writestr(entry, package.read(entry))
+
+
+def measure(rows):
+    return {key: statistics.median(row[key] for row in rows)
+            for key in ("spawn_to_html_ms", "spawn_to_result_ms")}
+
+
+def exercise(args, stand, profile_root, report):
+    exe, xpi = args.browser, args.xpi
+    both = ({"ad"}, True)
+    baseline_samples, enabled_samples = [], []
+
+    def launch(label, profile, expected=None, check_prefix=None):
+        run = stand.new_run(label)
+        offset = len(diagnostic_lines(profile))
+        browser = Browser(exe, profile, stand.url(run))
+        try:
+            row = check_run(stand, run, browser, offset, expected, report, args.timeout)
+            if check_prefix is not None:
+                wait_diagnostic(browser, offset, check_prefix, args.timeout)
+            return browser, run, row
+        except BaseException:
+            browser.close()
+            raise
+
+    def closed(browser, row):
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["close_message"] = browser.close_message
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+            print("Browser did not exit normally: " + browser.close_message, flush=True)
+
+    for index in range(args.samples):
+        baseline = create_profile(profile_root, f"baseline-{index + 1}")
+        browser, _, row = launch(f"baseline-{index + 1}", baseline)
+        closed(browser, row)
+        baseline_samples.append(row)
+
+    active = create_profile(profile_root, "active")
+    stage(active, xpi)
+    rules = active / "dromyuq-rules.txt"
+    browser, _, row = launch("missing-rules", active, (set(), False), "startup abi=1")
+    closed(browser, row)
+    rules.write_text("", encoding="utf-8")
+    browser, _, row = launch("empty-rules", active, (set(), False), "startup abi=1")
+    closed(browser, row)
+    rules.write_text(BLOCK_RULE, encoding="utf-8")
+    browser, _, row = launch("block-only", active, ({"ad", "ok"}, False), "startup abi=1")
+    closed(browser, row)
+    installed = active / "extensions" / ADDON
+    with zipfile.ZipFile(xpi) as package:
+        dll = installed / "native/dromyuq.dll"
+        if not dll.is_file() or dll.read_bytes() != package.read("native/dromyuq.dll"):
+            raise RuntimeError("The DLL was not unpacked from the tested package.")
+
+    rules.write_text(BOTH_RULES, encoding="utf-8")
+    browser, _, row = launch("with-exception", active, both, "startup abi=1")
+    closed(browser, row)
+
+    for index in range(args.samples):
+        # Fresh profile and XPI installation per startup comparison sample.
+        sample = create_profile(profile_root, f"timing-active-{index + 1}")
+        stage(sample, xpi)
+        (sample / rules.name).write_text(BOTH_RULES, encoding="utf-8")
+        browser, _, row = launch(f"timing-active-{index + 1}", sample, both, "startup abi=1")
+        closed(browser, row)
+        enabled_samples.append(row)
+    report["timing"] = {"samples_per_state": args.samples,
+                        "baseline_median_ms": measure(baseline_samples),
+                        "active_median_ms": measure(enabled_samples)}
+
+    invalid = create_profile(profile_root, "invalid-rules")
+    stage(invalid, xpi)
+    (invalid / rules.name).write_text(BLOCK_RULE + "/bad/$unknown", encoding="utf-8")
+    browser, _, row = launch("invalid-rules", invalid, None, "inactive Invalid rule at line 2.")
+    closed(browser, row)
+
+    broken_xpi = args.evidence / "negative-missing-dll.xpi"
+    without_dll(xpi, broken_xpi)
+    negative = create_profile(profile_root, "negative")
+    stage(negative, broken_xpi)
+    (negative / rules.name).write_text(BOTH_RULES, encoding="utf-8")
+    browser, _, row = launch("missing-dll", negative, None, "inactive Installed native library")
+    closed(browser, row)
+
+    browser, current, row = launch("restart-with-exception", active, both, "startup abi=1")
+    try:
+        if not args.skip_ui:
+            print(f"UI checkpoint, PID {browser.process.pid}: open about:addons in a new tab; disable DromYuq.",
+                  flush=True)
+            offset = wait_diagnostic(browser, len(diagnostic_lines(active)),
+                                     "shutdown", args.ui_timeout)
+            moved = dll.with_suffix(".test")
+            dll.rename(moved)
+            try:
+                report["disabled_dll_can_be_renamed"] = True
+            finally:
+                moved.rename(dll)
+            next_run = stand.new_run("disabled-in-same-process")
+            stand.advance(current, next_run)
+            check_run(stand, next_run, browser, offset, None, report, args.timeout)
+            print(f"UI checkpoint, PID {browser.process.pid}: enable DromYuq again.", flush=True)
+            offset = wait_diagnostic(browser, len(diagnostic_lines(active)),
+                                     "startup abi=1", args.ui_timeout)
+            final_run = stand.new_run("re-enabled-in-same-process")
+            stand.advance(next_run, final_run)
+            check_run(stand, final_run, browser, offset, both, report, args.timeout)
+        else:
+            report["skipped"] = ["disabled-in-same-process", "re-enabled-in-same-process"]
+    finally:
+        closed(browser, row)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Exercise an installed DromYuq XPI in a separate Pale Moon x64 profile.",
+        epilog=("Creates new evidence and browser profile directories, uses only a local HTTP "
+                "test server, and closes its own browser instances. Exit 0 means every "
+                "selected check passed; exit 1 is a test/runtime failure; exit 2 is invalid input."))
+    parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon palemoon.exe")
+    parser.add_argument("--xpi", type=Path, required=True, help="Release DromYuq XPI")
+    parser.add_argument("--profiles", type=Path, required=True, help="base for a new run directory")
+    parser.add_argument("--evidence", type=Path, required=True, help="new directory for JSON and logs")
+    parser.add_argument("--timeout", type=int, default=25, help="per-page seconds (default: 25)")
+    parser.add_argument("--ui-timeout", type=int, default=240,
+                        help="seconds for each live toggle (default: 240)")
+    parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
+    parser.add_argument("--skip-ui", action="store_true", help="omit both live toggle checks")
+    args = parser.parse_args()
+    if min(args.timeout, args.ui_timeout, args.samples) <= 0:
+        parser.error("timeouts and samples must be positive")
+    args.browser, args.xpi = args.browser.resolve(), args.xpi.resolve()
+    if not args.browser.is_file() or not args.xpi.is_file() or args.evidence.exists():
+        parser.error("browser and XPI must exist; evidence directory must be new")
+
+    timestamp = datetime.now(timezone.utc)
+    report = {"os": platform.platform(), "started_utc": timestamp.isoformat(),
+              "xpi_sha256": sha(args.xpi), "browser": browser_info(args.browser),
+              "scenarios": []}
+    args.evidence.mkdir(parents=True)
+    profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
+    profiles.mkdir(parents=True)
+    stand = Stand(args.evidence)
+    worker = threading.Thread(target=stand.serve_forever)
+    worker.start()
+    try:
+        exercise(args, stand, profiles, report)
+    except Exception as error:
+        report["error"] = str(error)
+        print(error, flush=True)
+    finally:
+        stand.close()
+        worker.join()
+        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    return 1 if "error" in report or any(row["errors"] for row in report["scenarios"]) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

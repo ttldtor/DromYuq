@@ -1,0 +1,81 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: CI
+on:
+  pull_request:
+    branches: [main, 'feature/**']
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check cmake==4.4.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import cmake; print(cmake.CMAKE_BIN_DIR)" >> $env:GITHUB_PATH
+          $llvmPackage = Join-Path $env:RUNNER_TEMP 'llvm.exe'
+          curl.exe --fail --location --retry 3 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe' --output $llvmPackage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $llvmPackage).Hash -ne '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c') {
+            throw 'LLVM SHA-256 mismatch.'
+          }
+          $llvm = Join-Path $env:RUNNER_TEMP 'llvm'
+          7z x $llvmPackage "-o$llvm" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $clang = @(Get-ChildItem -LiteralPath $llvm -Filter clang-cl.exe -Recurse)
+          if ($clang.Count -ne 1 -or !(Test-Path (Join-Path $clang[0].DirectoryName 'clang-scan-deps.exe'))) {
+            throw 'Expected clang-cl and clang-scan-deps from the same LLVM distribution.'
+          }
+          "DROMYUQ_CLANG=$($clang[0].FullName)" >> $env:GITHUB_ENV
+          $archive = Join-Path $env:RUNNER_TEMP 'doxygen.zip'
+          curl.exe --fail --location --retry 3 'https://www.doxygen.nl/files/doxygen-1.18.0.windows.x64.bin.zip' --output $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive).Hash -ne 'e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf') {
+            throw 'Doxygen SHA-256 mismatch.'
+          }
+          $directory = Join-Path $env:RUNNER_TEMP 'doxygen'
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          (Get-ChildItem -LiteralPath $directory -Filter doxygen.exe -Recurse).DirectoryName >> $env:GITHUB_PATH
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$installation) { throw 'MSVC x64 tools not found.' }
+          $dev = Join-Path $installation 'Common7\Tools\VsDevCmd.bat'
+          $commands = @(
+            "call `"$dev`" -no_logo -arch=amd64 -host_arch=amd64",
+            ('cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER="{0}" -DCMAKE_CXX_COMPILER="{0}" -DBUILD_TESTING=ON' -f $env:DROMYUQ_CLANG),
+            'cmake --build build --config Debug',
+            'ctest --test-dir build -C Debug --output-on-failure --no-tests=error',
+            'cmake --build build --config Release',
+            'ctest --test-dir build -C Release --output-on-failure --no-tests=error',
+            'cmake --build build --config Release --target package_xpi docs'
+          )
+          cmd.exe /d /c ($commands -join ' && ')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path 'build/docs/html/index.html')) { throw 'Documentation was not generated.' }
+          $files = @(Get-ChildItem 'build/DromYuq-*-Release.xpi')
+          if ($files.Count -ne 1) { throw 'Expected one Release XPI.' }
+          $name = $files[0].Name.Replace('-Release.xpi', '-windows-x64.xpi')
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path dist $name)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: palemoon-windows-x64
+          path: dist/*.xpi
+          if-no-files-found: error
