@@ -79,9 +79,11 @@ with the domains you want to filter. Choose **Reload rules** after saving.
 Copy individual rules in the form shown above. DromYuq accepts host anchors,
 exceptions and a single script or image type. Unqualified rules apply only to
 scripts and images. Dynamic rules, cosmetic filters such as ##, scriptlets,
-+
-are outside the supported grammar. A line using unsupported syntax
-rejects the new ruleset, including when it comes from a subscription file.
+regular expressions, wildcards, combined options and domain-restricted filters
+are outside the supported grammar. An unsupported pattern or option rejects
+the new ruleset. Lines beginning with ! are comments, including uBlock Origin
+pre-parsing directives such as !#if and !#include. Copy individual rules
+instead of entire lists or conditional blocks.
 Path rules described above are DromYuq's literal substring syntax.
 
 [Static filter syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax)
