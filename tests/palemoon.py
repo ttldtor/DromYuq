@@ -209,6 +209,29 @@ request.onload = function () {
 request.send(JSON.stringify({kind: kind, executed: true}));
 </script>"""
 
+POPUP_SWITCH_REUSE_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+var run = new URLSearchParams(location.search).get("run"), seen = 0;
+var held = window.open("/popup27-reuse?run=" + run, "dryq30-held");
+function send(path, value) {
+  var request = new XMLHttpRequest(); request.open("POST", path + "?run=" + run);
+  request.send(JSON.stringify(value));
+}
+window.addEventListener("message", function (event) {
+  if (event.origin !== location.origin || event.source !== held || event.data !== run) return;
+  send("/result", {created: true}); setInterval(poll, 300);
+});
+function poll() {
+  var request = new XMLHttpRequest(); request.open("GET", "/cosmetic-command?run=" + run);
+  request.onload = function () {
+    if (request.status !== 200) return;
+    var job = JSON.parse(request.responseText); if (job.index <= seen) return;
+    seen = job.index; held.location.href = "/popup27-target?case=reused&run=" + run;
+    setTimeout(function () { send("/cosmetic-observation", {index: job.index, page: {closed: held.closed}}); }, 1000);
+  }; request.send();
+}
+</script>"""
+
 DYNAMIC_FRAME_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), received = false;
@@ -680,6 +703,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/owner-target":
+            kind = parse_qs(urlsplit(self.path).query).get("case", [""])[0]
+            frame = f'<iframe src="/owner-target?run={run}&amp;case=frame"></iframe>' if kind == "top" else ""
+            body = ("<!doctype html><meta charset=utf-8><link rel=icon href=data:,>" + frame).encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/switch-test":
             body, mime = COSMETIC_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/switch-frame":
@@ -692,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-test":
             body, mime = POPUP_FILTER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup30-reuse-test":
+            body, mime = POPUP_SWITCH_REUSE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-reuse":
             body, mime = POPUP_FILTER_REUSE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-target":
@@ -2399,6 +2429,70 @@ def check_real_list(args, profile_root, probe, report):
               f"{row['skipped_reasons']}", flush=True)
 
 
+def check_navigation_owner(args, stand, profile_root, report):
+    fixture = Path(__file__).with_name("navigation-probe")
+    package_path = args.evidence / "navigation-probe.xpi"
+    with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "navigation-owner")
+    stage(profile, package_path, "navigation-probe")
+    run = stand.new_run("navigation-owner")
+    prefix = f"http://127.0.0.1:{stand.server_port}/owner-target?run={run}"
+    (profile / "owner-origin.txt").write_text(prefix, encoding="ascii")
+    row = {"scenario": "navigation-owner", "errors": []}
+    report["navigation_owner"] = row
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    try:
+        deadline = time.monotonic() + args.timeout
+        expected = {"top", "background", "frame"}
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            try:
+                result = json.loads((profile / "owner-observations.json").read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError):
+                time.sleep(0.1)
+                continue
+            with stand.lock:
+                events = list(stand.runs[run]["requests"])
+            kinds = [parse_qs(event["query"]).get("case", [""])[0] for event in events
+                     if event["method"] == "GET" and event["path"] == "/owner-target"]
+            if (Counter(entry["case"] for entry in result["observations"]) == Counter(expected) and
+                    Counter(kinds) == Counter(expected)):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Navigation owner fixture did not observe all three HTTP targets")
+        if not result["before"]["selectedIsMain"]:
+            raise RuntimeError("The background tab was selected before navigation")
+        for entry in result["observations"]:
+            if (not entry["contextPresent"] or not entry["topPresent"] or
+                    not entry["navigationPresent"] or not entry["docshellPresent"] or
+                    not entry["handlerPresent"] or not entry["ownerIsTabBrowser"] or
+                    not entry["ownerIsExpected"] or not entry["selectedIsMain"] or
+                    entry["ownerIsSelected"] != (entry["case"] != "background")):
+                raise RuntimeError(f"Unexpected navigation owner: {entry!r}")
+        if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError("Navigation owner fixture response failed")
+        row["before"] = result["before"]
+        row["observations"] = result["observations"]
+        row["http"] = events
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "owner-stop").touch()
+            row["cleanup"] = read_status_probe(browser, 2, "owner-done.json")
+            if not row["cleanup"].get("closedBackground") or not row["cleanup"].get("selectedIsMain"):
+                row["errors"].append("The fixture background tab did not close cleanly")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-attribution")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -2578,6 +2672,128 @@ def check_dynamic_url_rules(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_popup_site_switch(args, stand, profile_root, probe, report):
+    row = {"scenario": "popup-site-switch", "scenarios": [], "errors": []}
+    report["popup_site_switch"] = row
+    port = stand.server_port
+    base = f"||127.0.0.1:{port}/popup27-target"
+    imported_rules = base + "^$popup\n@@" + base + "?case=exception^$popup\n"
+
+    def profile_for(name, dynamic, imported=False, reload=False):
+        profile = create_profile(profile_root, name)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("browser.link.open_newwindow", 3);\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        if imported:
+            (profile / "dromyuq-imported-filters.txt").write_text(imported_rules, encoding="utf-8")
+        if reload:
+            (profile / "reload-probe").touch()
+        return profile
+
+    for label, dynamic, imported, names in (
+            ("switch-only", "no-popups: * on\n", False, ("noopener", "same-tab")),
+            ("switch-over-exception", "no-popups: * true\n", True, ("noopener", "same-tab")),
+            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True,
+             ("exception", "reused", "noopener", "same-tab"))):
+        profile = profile_for("popup-switch-" + label, dynamic, imported)
+        run = stand.new_run(label)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/popup27-test?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": []}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status or status["snapshots"][0]["dynamicRules"] != "Loaded":
+                raise RuntimeError(f"Unexpected popup switch status: {status!r}")
+            item["status"] = status["snapshots"][0]
+            case = stand.runs[run]
+            expected = Counter(names)
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    markers = list(case["popup27_seen"])
+                if case["ready"].is_set() and Counter(m.get("kind") for m in markers if m.get("executed")) == expected:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"Missing popup targets: {markers!r}")
+            time.sleep(0.5)
+            with stand.lock:
+                events = list(case["requests"])
+                markers = list(case["popup27_seen"])
+            gets = Counter(parse_qs(event["query"]).get("case", [""])[0] for event in events
+                           if event["method"] == "GET" and event["path"] == "/popup27-target")
+            if gets != expected or Counter(m.get("kind") for m in markers if m.get("executed")) != expected:
+                raise RuntimeError(f"Unexpected popup requests: {dict(gets)!r}, {markers!r}")
+            if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+                raise RuntimeError("Unexpected popup HTTP response")
+            if any(case["result"].get(name) is not True for name in
+                   ("directClosed", "blankClosed", "exceptionClosed", "reusedClosed")):
+                raise RuntimeError(f"Fixture popup did not close: {case['result']!r}")
+            item.update({"http": events, "page": case["result"], "target_markers": markers})
+        except (OSError, RuntimeError, KeyError) as error:
+            item["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                item["errors"].append("Browser did not exit normally")
+            row["errors"].extend(item["errors"])
+
+    profile = profile_for("popup-switch-reused", "no-popups: * off\n", reload=True)
+    run = stand.new_run("popup-switch-reused")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/popup30-reuse-test?run={run}")
+    item = {"scenario": "reused-after-enable", "pid": browser.process.pid, "errors": []}
+    row["scenarios"].append(item)
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status or status["snapshots"][0]["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Unexpected initial switch status: {status!r}")
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or case["result"] != {"created": True}:
+            raise RuntimeError("Could not create the reusable popup while switch was off")
+        (profile / "dromyuq-dynamic-rules.txt").write_text("no-popups: * on\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        item["status"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if item["status"]["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Could not enable popup switch: {item['status']!r}")
+        with stand.lock:
+            case["cosmetic_command"] = {"index": 1}
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                observed = case["cosmetic_observations"].get(1)
+                markers = list(case["popup27_seen"])
+                events = list(case["requests"])
+            if observed is not None and markers:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Reused popup did not navigate after enabling switch")
+        gets = [event for event in events if event["method"] == "GET" and event["path"] == "/popup27-target"]
+        if (observed != {"closed": True} or markers != [{"kind": "reused", "executed": True}] or
+                len(gets) != 1 or parse_qs(gets[0]["query"]).get("case") != ["reused"]):
+            raise RuntimeError(f"Unexpected reused popup result: {observed!r}, {markers!r}")
+        item.update({"http": events, "page": observed, "target_markers": markers})
+    except (OSError, RuntimeError, KeyError) as error:
+        item["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "reload-stop").touch()
+            done = read_status_probe(browser, 2, "reload-done.json")
+            if "error" in done:
+                item["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            item["errors"].append(str(error))
+        browser.close()
+        item["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            item["errors"].append("Browser did not exit normally")
+        row["errors"].extend(item["errors"])
 
 
 def check_popup_filter(args, stand, profile_root, probe, report):
@@ -3112,8 +3328,10 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_popup_attribution(args, stand, profiles, probe, report)
+        check_navigation_owner(args, stand, profiles, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
         check_popup_filter(args, stand, profiles, probe, report)
+        check_popup_site_switch(args, stand, profiles, probe, report)
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
@@ -3159,10 +3377,14 @@ def main():
         checks.append(report["network_patterns"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
+    if "navigation_owner" in report:
+        checks.append(report["navigation_owner"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
     if "popup_filter" in report:
         checks.append(report["popup_filter"])
+    if "popup_site_switch" in report:
+        checks.append(report["popup_site_switch"])
     if "dynamic_url_rules" in report:
         checks.append(report["dynamic_url_rules"])
     if "upgrade" in report:

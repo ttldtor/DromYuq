@@ -14,6 +14,7 @@ const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]
 const URL_TYPES = new Set(["*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest"]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
+const POPUP_SWITCH = "no-popups:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -73,6 +74,7 @@ function compile(text) {
   const hosts = new Map();
   const urls = new Map();
   const cosmeticSwitches = new Map();
+  const popupSwitches = new Map();
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
     const line = lines[indexInFile].replace(/^[ \t]+|[ \t]+$/g, "");
@@ -81,10 +83,11 @@ function compile(text) {
     }
     const fields = line.split(/[ \t]+/);
     const [sourceText, targetText, type, action] = fields;
-    if (fields.length === 3 && sourceText === COSMETIC_SWITCH) {
+    if (fields.length === 3 && (sourceText === COSMETIC_SWITCH || sourceText === POPUP_SWITCH)) {
       const host = hostname(targetText);
       if (host && SWITCH_STATES.has(type)) {
-        cosmeticSwitches.set(host, SWITCH_STATES.get(type));
+        const switches = sourceText === COSMETIC_SWITCH ? cosmeticSwitches : popupSwitches;
+        switches.set(host, SWITCH_STATES.get(type));
         continue;
       }
     }
@@ -109,7 +112,8 @@ function compile(text) {
   for (const [key, prefixes] of urls) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
-  return hosts.size || urls.size || cosmeticSwitches.size ? { hosts, urls, cosmeticSwitches } : null;
+  return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -212,15 +216,14 @@ function match(index, sourceHost, targetHost, type, thirdParty, reqURL) {
     matchHostname(index.hosts, sources, target, type, thirdParty);
 }
 
-function disablesCosmetics(index, sourceHost) {
-  if (!index || !index.cosmeticSwitches.size) {
+function switchEnabled(switches, sourceHost) {
+  if (!switches.size) {
     return false;
   }
   const host = hostname(sourceHost || "");
   if (!host || host === "*") {
     return false;
   }
-  const switches = index.cosmeticSwitches;
   for (const candidate of hostsFromMostSpecific(host)) {
     if (switches.has(candidate)) {
       return switches.get(candidate);
@@ -229,4 +232,12 @@ function disablesCosmetics(index, sourceHost) {
   return switches.get("*") === true;
 }
 
-var DynamicRules = Object.freeze({ DynamicRuleError, disablesCosmetics, load, match, rulesFile });
+function disablesCosmetics(index, sourceHost) {
+  return switchEnabled(index.cosmeticSwitches, sourceHost);
+}
+
+function blocksPopups(index, sourceHost) {
+  return switchEnabled(index.popupSwitches, sourceHost);
+}
+
+var DynamicRules = Object.freeze({ DynamicRuleError, blocksPopups, disablesCosmetics, load, match, rulesFile });
