@@ -746,6 +746,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/document34-target":
+            body = b"<!doctype html><meta charset=utf-8><title>Document fixture target</title>"
+            mime = "text/html; charset=utf-8"
+        elif path == "/document34-frame":
+            body = ("<!doctype html><meta charset=utf-8>"
+                    f'<iframe src="/document34-target?case=blocked&amp;phase=iframe&amp;run={run}"></iframe>'
+                    ).encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/media-resource-test":
             body, mime = MEDIA_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/media-resource/match", "/media-resource/control"):
@@ -2623,6 +2631,121 @@ def check_navigation_owner(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_document_filter(args, stand, profile_root, report):
+    fixture = Path(__file__).with_name("blocked-document-probe")
+    package_path = args.evidence / "blocked-document-probe.xpi"
+    with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "document-filter")
+    stage(profile, args.xpi)
+    stage(profile, package_path, "blocked-document-probe")
+    port = stand.server_port
+    rule_base = f"||127.0.0.1:{port}/document34-target"
+    rules = rule_base + "^$document\n@@" + rule_base + "?case=allowed^$document\n"
+    (profile / "document-filter.txt").write_text(rules, encoding="utf-8")
+    run = stand.new_run("document-filter")
+    base = f"http://127.0.0.1:{port}/document34-target"
+    baseline = f"{base}?case=blocked&phase=baseline&run={run}"
+    allowed = f"{base}?case=allowed&phase=exception&run={run}"
+    blocked = f"{base}?case=blocked&phase=blocked&run={run}"
+    blocked_back = f"{base}?case=blocked&phase=back&run={run}"
+    frame = f"http://127.0.0.1:{port}/document34-frame?run={run}"
+    row = {"scenario": "document-filter", "steps": [], "errors": []}
+    report["document_filter"] = row
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    step = 0
+
+    def command(action, url=None):
+        nonlocal step
+        step += 1
+        data = {"action": action}
+        if url is not None:
+            data["url"] = url
+        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
+        if "error" in result:
+            raise RuntimeError(f"{action}: {result['error']}")
+        row["steps"].append({"action": action, "result": result})
+        return result
+
+    def counts():
+        with stand.lock:
+            events = list(stand.runs[run]["requests"])
+        result = Counter(parse_qs(event["query"]).get("phase", [""])[0] for event in events
+                         if event["method"] == "GET" and event["path"] == "/document34-target")
+        if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError("Document fixture HTTP response failed")
+        return result, events
+
+    def expect(wanted):
+        actual, _ = counts()
+        if actual != Counter(wanted):
+            raise RuntimeError(f"Unexpected document GETs: expected {wanted!r}, got {dict(actual)!r}")
+
+    try:
+        ready = read_status_probe(browser, args.timeout, "document-ready.json")
+        if not ready.get("ready"):
+            raise RuntimeError("Document fixture probe did not start")
+        command("navigate", baseline)
+        expect({"baseline": 1})
+        if not command("import").get("snapshotExists"):
+            raise RuntimeError("Document rules did not produce an imported snapshot")
+        command("navigate", allowed)
+        expect({"baseline": 1, "exception": 1})
+        command("navigate", frame)
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            if counts()[0]["iframe"] == 1:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("The matching iframe did not reach the server")
+        expected_before = {"baseline": 1, "exception": 1, "iframe": 1}
+        expect(expected_before)
+        command("block", blocked)
+        expect(expected_before)
+        copy = command("copy")
+        if not copy.get("disabled") or not copy.get("selectedIsMain"):
+            raise RuntimeError(f"Copied blocked page was unexpectedly authorized: {copy!r}")
+        expect(expected_before)
+        proceed = command("proceed", blocked)
+        if not proceed.get("pressed"):
+            raise RuntimeError("Original proceed button was not activated")
+        expect({**expected_before, "blocked": 1})
+        command("stale")
+        expect({**expected_before, "blocked": 1})
+        command("navigate", allowed)
+        expect({"baseline": 1, "exception": 2, "iframe": 1, "blocked": 1})
+        command("block", blocked_back)
+        expect({"baseline": 1, "exception": 2, "iframe": 1, "blocked": 1})
+        back = command("back", allowed)
+        if not back.get("pressed") or back.get("url") != allowed:
+            raise RuntimeError(f"Go back did not restore the previous allowed document: {back!r}")
+        final_counts, _ = counts()
+        if (final_counts["back"] != 0 or final_counts["baseline"] != 1 or
+                final_counts["iframe"] != 1 or final_counts["blocked"] != 1 or
+                final_counts["exception"] < 2 or set(final_counts) - {"baseline", "exception", "iframe", "blocked"}):
+            raise RuntimeError(f"Unexpected document requests after Go back: {dict(final_counts)!r}")
+        row["http"] = counts()[1]
+        row["native_log"] = diagnostic_lines(profile)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "document-stop").touch()
+            row["cleanup"] = read_status_probe(browser, 2, "document-done.json")
+            if not row["cleanup"].get("selectedIsMain"):
+                row["errors"].append("Fixture did not preserve the main tab")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-attribution")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3459,6 +3582,7 @@ def main():
         check_reload(args, stand, profiles, probe, report)
         check_popup_attribution(args, stand, profiles, probe, report)
         check_navigation_owner(args, stand, profiles, report)
+        check_document_filter(args, stand, profiles, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
         check_popup_filter(args, stand, profiles, probe, report)
         check_popup_site_switch(args, stand, profiles, probe, report)
@@ -3512,6 +3636,8 @@ def main():
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
         checks.append(report["navigation_owner"])
+    if "document_filter" in report:
+        checks.append(report["document_filter"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
     if "popup_filter" in report:

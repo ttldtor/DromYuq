@@ -777,7 +777,8 @@ void stylesheetAndXhrFilters() {
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool nonCss =
-      resource != Resource::STYLESHEET && resource != Resource::POPUP;
+      resource != Resource::STYLESHEET &&
+      std::ranges::contains(dromyuq::ALL_HTTP_RESOURCES, resource);
 
     expectContext(excluded, nonCss ? Decision::BLOCK : Decision::NO_MATCH,
                   nonCss ? 1 : 0, "https://site.test/negative.css",
@@ -870,7 +871,9 @@ void combinedResourceOptions() {
 
   for (const auto type : dromyuq::SUPPORTED_RESOURCES) {
     const bool scriptOrImage = type == SCRIPT || type == IMAGE;
-    const bool otherHttp = !scriptOrImage && type != Resource::POPUP;
+    const bool otherHttp =
+      !scriptOrImage &&
+      std::ranges::contains(dromyuq::ALL_HTTP_RESOURCES, type);
     const bool frameOrXhr = type == SUBDOCUMENT || type == XMLHTTPREQUEST;
     expectContext(rules, scriptOrImage ? Decision::BLOCK : Decision::NO_MATCH,
                   scriptOrImage ? 1 : 0, "https://site.test/content",
@@ -2452,16 +2455,17 @@ void mediaUnionsAndDefaults() {
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool otherHttp =
-      resource != Resource::MEDIA && resource != Resource::POPUP;
+      resource != Resource::MEDIA &&
+      std::ranges::contains(dromyuq::ALL_HTTP_RESOURCES, resource);
     const bool mediaOrImage =
       resource == Resource::MEDIA || resource == Resource::IMAGE;
     const bool mediaOrCss =
       resource == Resource::MEDIA || resource == Resource::STYLESHEET;
     const bool mediaOrXhr =
       resource == Resource::MEDIA || resource == Resource::XMLHTTPREQUEST;
-    const bool kept = resource != Resource::POPUP &&
-                      resource != Resource::SCRIPT &&
-                      resource != Resource::IMAGE;
+    const bool kept =
+      std::ranges::contains(dromyuq::ALL_HTTP_RESOURCES, resource) &&
+      resource != Resource::SCRIPT && resource != Resource::IMAGE;
 
     expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
                   otherHttp ? 1 : 0, "https://site.test/negative-media",
@@ -2559,6 +2563,222 @@ void mediaUnionsAndDefaults() {
         "Manual parser rejects media options");
   expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "media.test",
                 Resource::MEDIA);
+}
+
+void documentFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! document source\n||doc.test^$document\n@@||allow.doc.test^$doc\n"
+    "/document-literal$doc\n@@/document-literal?allowed$document\n"
+    "||fixed.test/document^$document\n@@||fixed.test/document?allowed|$doc\n"
+    "*/document-network*|$doc\n@@*/document-network*allowed|$document\n"
+    "/scoped-single$document,1p,domain=owner.test|~blocked.owner.test\n"
+    "/scoped-general$doc,3p,domain=general.test\n"
+    "/scoped-other$document,3p,domain=general.test\n"
+    "@@/scoped-general?allowed$doc,3p,domain=general.test\n"
+    "/scoped-first$doc,1p,domain=first.test\n"
+    "/first-other$document,1p,domain=first.test\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(
+                          {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+        "Document aliases import across every matching index");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool document = resource == Resource::DOCUMENT;
+    const auto block = document ? Decision::BLOCK : Decision::NO_MATCH;
+    const auto exception = document ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+    expectContext(rules, block, document ? 2 : 0, {}, Party::UNKNOWN,
+                  "doc.test", resource);
+    expectContext(rules, exception, document ? 3 : 0, {}, Party::UNKNOWN,
+                  "allow.doc.test", resource);
+    expectContext(rules, block, document ? 4 : 0,
+                  "https://site.test/DOCUMENT-LITERAL", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, document ? 5 : 0,
+                  "https://site.test/document-literal?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, block, document ? 6 : 0,
+                  "https://fixed.test/DOCUMENT?x", Party::UNKNOWN, "fixed.test",
+                  resource);
+    expectContext(rules, exception, document ? 7 : 0,
+                  "https://fixed.test/document?allowed", Party::UNKNOWN,
+                  "fixed.test", resource);
+    expectContext(rules, block, document ? 8 : 0,
+                  "https://site.test/DOCUMENT-NETWORK", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, document ? 9 : 0,
+                  "https://site.test/document-network?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/SCOPED-SINGLE",
+             Party::FIRST, "owner.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::THIRD, "owner.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, "blocked.owner.test", "site.test",
+             Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, {}, "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 11, "https://site.test/SCOPED-GENERAL",
+             Party::THIRD, "general.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::EXCEPTION, 13,
+             "https://site.test/scoped-general?allowed", Party::THIRD,
+             "general.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-general",
+             Party::UNKNOWN, "general.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 14, "https://site.test/SCOPED-FIRST",
+             Party::FIRST, "first.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-first",
+             Party::UNKNOWN, "first.test", "site.test", Resource::DOCUMENT);
+
+  const auto unions = importFilters(
+    "||doc-union.test^$document,script\n/doc-union-literal$doc,media,image\n"
+    "||doc-union-fixed.test/path^$xhr,document\n*/doc-union-net*|$doc,frame\n",
+    dispositions);
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool host =
+      resource == Resource::DOCUMENT || resource == Resource::SCRIPT;
+    const bool literal = resource == Resource::DOCUMENT ||
+                         resource == Resource::MEDIA ||
+                         resource == Resource::IMAGE;
+    const bool fixed =
+      resource == Resource::DOCUMENT || resource == Resource::XMLHTTPREQUEST;
+    const bool network =
+      resource == Resource::DOCUMENT || resource == Resource::SUBDOCUMENT;
+
+    expectContext(unions, host ? Decision::BLOCK : Decision::NO_MATCH,
+                  host ? 1 : 0, {}, Party::UNKNOWN, "doc-union.test", resource);
+    expectContext(unions, literal ? Decision::BLOCK : Decision::NO_MATCH,
+                  literal ? 2 : 0, "https://site.test/DOC-UNION-LITERAL",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(unions, fixed ? Decision::BLOCK : Decision::NO_MATCH,
+                  fixed ? 3 : 0, "https://doc-union-fixed.test/path",
+                  Party::UNKNOWN, "doc-union-fixed.test", resource);
+    expectContext(unions, network ? Decision::BLOCK : Decision::NO_MATCH,
+                  network ? 4 : 0, "https://site.test/doc-union-net",
+                  Party::UNKNOWN, "site.test", resource);
+  }
+}
+
+void documentNavigationSummaries() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("/end$popup\n@@abc/end$document\nabc/end-more$script\n"
+                  "/end$doc\n@@xyz/end$popup\n",
+                  dispositions);
+
+  expectContext(rules, Decision::EXCEPTION, 2, "https://site.test/abc/END",
+                Party::UNKNOWN, "site.test", Resource::DOCUMENT);
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/abc/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/other/end",
+                Party::UNKNOWN, "site.test", Resource::DOCUMENT);
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/other/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(rules, Decision::EXCEPTION, 5, "https://site.test/xyz/end",
+                Party::UNKNOWN, "site.test", Resource::POPUP);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/xyz/end",
+                Party::UNKNOWN, "site.test", Resource::DOCUMENT);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/abc/end-more",
+                Party::UNKNOWN, "site.test", Resource::SCRIPT);
+
+  const auto priority = importFilters(
+    "@@*/priority*allowed|$doc\n||doc.test/priority^$document\n"
+    "@@||doc.test/priority?allowed|$doc\n@@/priority?allowed$document\n",
+    dispositions);
+  expectContext(priority, Decision::EXCEPTION, 1,
+                "https://doc.test/priority?allowed", Party::UNKNOWN, "doc.test",
+                Resource::DOCUMENT);
+
+  const auto pattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  std::string source;
+
+  for (std::size_t index = 0;
+       index <= dromyuq::MAX_FRAGMENT_INDEX_BYTES / pattern.size(); ++index) {
+    source += pattern + (index % 2 == 0 ? "$document,popup,media,1p\n"
+                                        : "$doc,popup,media,3p\n");
+  }
+  const auto bounded = importFilters(source, dispositions);
+
+  check(dispositions.size() == 65 && dispositions[63] == 1 &&
+          dispositions[64] == 5,
+        "Navigation/type mixes and party indexes share the original literal "
+        "budget");
+  for (const auto resource :
+       {Resource::DOCUMENT, Resource::POPUP, Resource::MEDIA}) {
+    expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + pattern,
+                  Party::FIRST, "site.test", resource);
+    expectContext(bounded, Decision::BLOCK, 2, "https://site.test" + pattern,
+                  Party::THIRD, "site.test", resource);
+    expectContext(bounded, Decision::NO_MATCH, 0, "https://site.test" + pattern,
+                  Party::UNKNOWN, "site.test", resource);
+  }
+}
+
+void documentDefaultsAndGrammar() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto ordinary =
+    importFilters("||ordinary.test^\n/ordinary-literal\n||ordinaryfixed.test/"
+                  "path^\n*/ordinary-net*|\n"
+                  "||negative.test^$~script\n/negative-literal$~image\n"
+                  "||negativefixed.test/path^$~media\n*/negative-net*|$~xhr\n"
+                  "/explicit-document$document\n",
+                  dispositions);
+
+  expectContext(ordinary, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "ordinary.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/ordinary-literal", Party::UNKNOWN,
+                "site.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://ordinaryfixed.test/path", Party::UNKNOWN,
+                "ordinaryfixed.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/ordinary-net", Party::UNKNOWN, "site.test",
+                Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "negative.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/negative-literal", Party::UNKNOWN,
+                "site.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://negativefixed.test/path", Party::UNKNOWN,
+                "negativefixed.test", Resource::DOCUMENT);
+  expectContext(ordinary, Decision::NO_MATCH, 0,
+                "https://site.test/negative-net", Party::UNKNOWN, "site.test",
+                Resource::DOCUMENT);
+  expect(ordinary, Decision::NO_MATCH, 0, "ordinary.test", "/",
+         Resource::DOCUMENT);
+
+  const auto invalid = importFilters(
+    "/bad$~document\n/bad$~doc\n/bad$doc,document\n/bad$document,document\n"
+    "/bad$document,~image\n/bad$doc,media,~script\n"
+    "/bad$script,~document\n/bad$document,~popup\n"
+    "!#if disabled\n/bad$doc\n!#endif\n",
+    dispositions);
+  check(dispositions ==
+          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3}),
+        "Document support preserves conservative negation, duplicate and "
+        "conditional grammar");
+
+  const auto legacy =
+    importHosts("||doc.test^$document\n||doc.test^$doc", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy importer rejects both document aliases");
+  check(!Ruleset::parse("||doc.test^$document") && !Ruleset::parse("/page$doc"),
+        "Manual grammar rejects document aliases");
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "doc.test",
+                Resource::DOCUMENT);
 }
 
 void samplePopupCost() {
@@ -2742,6 +2962,9 @@ int main() {
   popupGrammarAndBudget();
   mediaFilters();
   mediaUnionsAndDefaults();
+  documentFilters();
+  documentNavigationSummaries();
+  documentDefaultsAndGrammar();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();

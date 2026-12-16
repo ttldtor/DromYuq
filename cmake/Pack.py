@@ -24,6 +24,9 @@ def package(source, manifest, library, destination):
         "filter-import.jsm": source / "extension/filter-import.jsm",
         "cosmetic.jsm": source / "extension/cosmetic.jsm",
         "dynamic.jsm": source / "extension/dynamic.jsm",
+        "document-blocking.jsm": source / "extension/document-blocking.jsm",
+        "blocked-document.xul": source / "extension/blocked-document.xul",
+        "blocked-document.js": source / "extension/blocked-document.js",
         "LICENSE": source / "LICENSE",
         library.name: library,
     }

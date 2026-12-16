@@ -15,6 +15,7 @@ const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT,
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
+const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_FILTER_URL_BYTES = 17000;
@@ -28,6 +29,7 @@ const RESOURCE_STYLESHEET = 4;
 const RESOURCE_XMLHTTPREQUEST = 5;
 const RESOURCE_POPUP = 6;
 const RESOURCE_MEDIA = 7;
+const RESOURCE_DOCUMENT = 8;
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
   [RESOURCE_IMAGE]: "image",
@@ -44,6 +46,7 @@ let engine = null;
 let listTools = null;
 let cosmeticTools = null;
 let dynamicTools = null;
+let documentTools = null;
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -594,6 +597,8 @@ const observer = {
       const popup = (imported || popupSwitch) && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
         ? initialPopup(channel, info) : null;
       let resource;
+      let navigation;
+      let requestURL;
       if (popup) {
         if (popupSwitch && dynamicTools.blocksPopups(policy, topPageHost(popup.opener))) {
           if (blockRequest(state, channel)) {
@@ -605,6 +610,13 @@ const observer = {
           return;
         }
         resource = RESOURCE_POPUP;
+      } else if (type === Ci.nsIContentPolicy.TYPE_DOCUMENT && imported) {
+        requestURL = filterURL(uri);
+        navigation = documentTools.begin(topWindows(channel), requestURL, uri.spec, channel.requestMethod);
+        if (!navigation) {
+          return;
+        }
+        resource = RESOURCE_DOCUMENT;
       } else if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
         resource = RESOURCE_SCRIPT;
       } else if (type === Ci.nsIContentPolicy.TYPE_IMAGE) {
@@ -629,8 +641,8 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
-      const requestURL = !popup && dynamic && policy.urls.size ? filterURL(uri) : undefined;
-      if (dynamic && !popup) {
+      if (dynamic && !popup && !navigation) {
+        requestURL = policy.urls.size ? filterURL(uri) : undefined;
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
           blockRequest(state, channel);
@@ -662,10 +674,10 @@ const observer = {
         const manualLine = line.value;
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const url = spec === null ? null : ctypes.char.array()(spec);
-        const sourceHost = popup ? popup.sourceHost : loadingHost(info);
+        const sourceHost = navigation ? host : (popup ? popup.sourceHost : loadingHost(info));
         const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
           ? ctypes.char.array()(sourceHost) : null;
-        const party = requestParty(host, sourceHost);
+        const party = navigation ? PARTY_FIRST : requestParty(host, sourceHost);
         result = state.matchWithSite(imported, ...request, url, url ? url.length - 1 : 0, party,
                                      source, source ? source.length - 1 : 0, ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
@@ -673,14 +685,16 @@ const observer = {
           line.value = manualLine;
         }
       }
-      if (result === 0 && decision.value === BLOCK) {
-        if (blockRequest(state, channel) && popup) {
+      if (result === 0 && decision.value === BLOCK && blockRequest(state, channel)) {
+        if (popup) {
           closeBlockedPopup(popup);
+        } else if (navigation) {
+          documentTools.show(navigation, line.value);
         }
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-          (resource <= RESOURCE_SUBDOCUMENT || popup || path.startsWith("/resource-type/"))) {
+          (resource <= RESOURCE_SUBDOCUMENT || popup || navigation || path.startsWith("/resource-type/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }
@@ -714,9 +728,14 @@ function startup(data) {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
+    documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
     state = openNative(data);
+    documentTools.start();
     Services.obs.addObserver(observer, REQUEST, false);
   } catch (error) {
+    if (documentTools) {
+      documentTools.stop();
+    }
     if (state) {
       closeNative(state);
     }
@@ -788,6 +807,11 @@ function shutdown() {
     }
   } finally {
     effectiveTLD = null;
+    if (documentTools) {
+      documentTools.stop();
+      documentTools = null;
+      Cu.unload(DOCUMENT_MODULE);
+    }
     if (dynamicTools) {
       dynamicTools = null;
       Cu.unload(DYNAMIC_MODULE);
