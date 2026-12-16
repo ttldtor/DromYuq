@@ -117,10 +117,10 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument, stylesheet,
-   * xmlhttprequest (or its xhr alias), or ~stylesheet, with at most one such
-   * modifier per rule. The ~stylesheet form covers all supported types except
-   * stylesheet, including XHR. Unqualified rules cover script and image only.
+   * Resource modifiers accept script, image, subdocument, stylesheet and
+   * xmlhttprequest, including the frame, css and xhr aliases. Positive options
+   * select types and a tilde excludes a type. With only exclusions, the base
+   * set is all supported types. Unqualified rules cover script and image only.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
    * grammar and accepted resource and third-party modifiers are deliberately

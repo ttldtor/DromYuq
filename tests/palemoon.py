@@ -162,7 +162,7 @@ fetchTest("fetchBlocked", "blocked-data"); fetchTest("fetchControl", "control-da
 xhr("xhrNegativeBlocked", "negative-data");
 function script(name, path) {
   var node = document.createElement("script");
-  node.onload = function () { send(name, marks.script === run); };
+  node.onload = function () { send(name, marks[name] === run); };
   node.onerror = function () { send(name, false); };
   node.src = url(path, name); document.head.appendChild(node);
 }
@@ -484,7 +484,8 @@ class Handler(BaseHTTPRequestHandler):
                       "/resource-type/negative-data"):
             kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
             if kind in ("scriptControl", "scriptNegativeControl"):
-                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+                body = f"marks[{json.dumps(kind)}] = {json.dumps(run)};".encode("ascii")
+                mime = "application/javascript"
             else:
                 body, mime = run.encode("ascii"), "text/plain"
         elif path == "/pattern-test":

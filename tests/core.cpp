@@ -475,8 +475,8 @@ void subdocumentFilters() {
                 "https://site.test/frame?x&subaffid=%25", Party::THIRD,
                 "site.test", Resource::SUBDOCUMENT);
 
-  const auto invalid = importFilters("&subaffid=%$script,subdocument\n"
-                                     "||site.test^$subdocument,image\n"
+  const auto invalid = importFilters("&subaffid=%$script,subdocument,\n"
+                                     "||site.test^$subdocument,unknown-type\n"
                                      "&subaffid=%$subdocument,subdocument\n",
                                      dispositions);
 
