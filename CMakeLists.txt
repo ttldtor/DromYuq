@@ -1,7 +1,7 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 4.4)
 project(DromYuq VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
