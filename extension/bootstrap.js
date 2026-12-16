@@ -26,6 +26,13 @@ const RESOURCE_IMAGE = 2;
 const RESOURCE_SUBDOCUMENT = 3;
 const RESOURCE_STYLESHEET = 4;
 const RESOURCE_XMLHTTPREQUEST = 5;
+const DYNAMIC_RESOURCE_TYPES = {
+  [RESOURCE_SCRIPT]: "script",
+  [RESOURCE_IMAGE]: "image",
+  [RESOURCE_SUBDOCUMENT]: "sub_frame",
+  [RESOURCE_STYLESHEET]: "stylesheet",
+  [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest"
+};
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
 const PARTY_THIRD = 2;
@@ -444,17 +451,14 @@ function topDocumentHost(channel) {
   return "";
 }
 
-function dynamicMatch(state, channel, host, resource) {
+function dynamicMatch(state, channel, host, resource, url) {
   const top = topDocumentHost(channel);
   if (!top) {
     return null;
   }
   const party = requestParty(host, top);
   const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
-  const type = resource === RESOURCE_SCRIPT ? "script"
-    : resource === RESOURCE_IMAGE ? "image"
-    : resource === RESOURCE_SUBDOCUMENT ? "frame" : "other";
-  return dynamicTools.match(state.dynamic, top, host, type, thirdParty);
+  return dynamicTools.match(state.dynamic, top, host, DYNAMIC_RESOURCE_TYPES[resource], thirdParty, url);
 }
 
 function blockRequest(state, channel) {
@@ -464,14 +468,12 @@ function blockRequest(state, channel) {
   }
 }
 
-function filterURL(ctypes, uri) {
+function filterURL(uri) {
   try {
     const spec = uri.asciiSpec;
     const fragment = spec.indexOf("#");
     const length = fragment < 0 ? spec.length : fragment;
-    return length > 0 && length <= MAX_FILTER_URL_BYTES
-      ? ctypes.char.array()(spec.slice(0, length))
-      : null;
+    return length > 0 && length <= MAX_FILTER_URL_BYTES ? spec.slice(0, length) : null;
   } catch (error) {
     return null;
   }
@@ -521,8 +523,9 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
+      const requestURL = state.dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
       if (state.dynamic) {
-        const action = dynamicMatch(state, channel, host, resource);
+        const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
           blockRequest(state, channel);
           return;
@@ -551,7 +554,8 @@ const observer = {
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
-        const url = filterURL(ctypes, uri);
+        const spec = requestURL === undefined ? filterURL(uri) : requestURL;
+        const url = spec === null ? null : ctypes.char.array()(spec);
         const sourceHost = loadingHost(info);
         const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
           ? ctypes.char.array()(sourceHost) : null;

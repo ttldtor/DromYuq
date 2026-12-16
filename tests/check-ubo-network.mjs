@@ -90,12 +90,38 @@ try {
       return { name: `${scenario.scenario}/${request.name}`, decision, blocked, agrees: blocked === !page.loaded };
     }));
   dynamicFixture.reference = { version: fixture.reference.version, decisions: dynamicDecisions };
+
+  const urlFixture = matrix.dynamic_url_rules;
+  const { default: URLRules } = await import(new URL(
+    "./js/url-net-filtering.js", pathToFileURL(resolve(packagePath))).href);
+  const urlRules = new URLRules();
+  urlRules.fromString(urlFixture.oracle.url);
+  const urlHostRules = new HostRules();
+  urlHostRules.fromString(urlFixture.oracle.hostname);
+  await engine.useLists([{ name: "DromYuq dynamic URL fixture static rules", raw: urlFixture.oracle.static }]);
+  const urlDecisions = urlFixture.scenarios.flatMap(scenario =>
+    scenario.requests.map(request => {
+      const source = new URL(scenario.origin).hostname;
+      const destination = new URL(request.url).hostname;
+      const type = request.image ? "image" : "script";
+      const urlDecision = scenario.scenario === "baseline" ? 0 : urlRules.evaluateZ(source, request.url, type);
+      const hostDecision = urlDecision === 0 ? urlHostRules.evaluateCellZY(source, destination, type) : 0;
+      const effective = urlDecision || hostDecision;
+      const decision = effective === 0 || effective === 3
+        ? engine.matchRequest({ originURL: scenario.origin, url: request.url, type }) : effective;
+      const blocked = decision === 1;
+      return { name: `${scenario.scenario}/${scenario.source}/${request.name}`, urlDecision,
+        hostDecision, decision, blocked, agrees: blocked === !scenario.page[request.name].loaded };
+    }));
+  urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
-  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions, ...dynamicDecisions]
+  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
+    ...dynamicDecisions, ...urlDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
   console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party cases and ${dynamicDecisions.length} dynamic requests.`);
+  console.log(`Matched uBlock Origin network decisions for ${urlDecisions.length} dynamic URL requests.`);
 } finally {
   await StaticNetFilteringEngine.release();
 }
