@@ -476,13 +476,14 @@ def check_import(args, stand, profile_root, probe, report):
 
     def open_browser(label, decisions):
         run = stand.new_run(label)
+        offset = len(diagnostic_lines(profile))
         browser = Browser(args.browser, profile, stand.url(run))
         row["sessions"].append({"pid": browser.process.pid})
         try:
             dialog = read_status_probe(browser, args.timeout)
             if "error" in dialog:
                 raise RuntimeError(dialog["error"])
-            check_run(stand, run, browser, 0,
+            check_run(stand, run, browser, offset,
                       ({name for name, value in decisions.items() if value[0] == 1}, True),
                       row_http, args.timeout, decisions)
             return browser, run, dialog["import"]
