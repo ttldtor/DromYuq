@@ -326,6 +326,18 @@ void expectContext(const Ruleset &rules, Decision decision, uint32_t line,
         "Unexpected contextual match decision or line");
 }
 
+void expectSite(const Ruleset &rules, Decision decision, uint32_t line,
+                std::string_view url, dromyuq::Party party,
+                std::string_view sourceHost,
+                std::string_view host = "site.test",
+                Resource resource = Resource::SCRIPT) {
+  const auto match = rules.matchRequestWithSite(
+    {"https", host, "/asset.js", resource}, url, party, sourceHost);
+
+  check(match.decision == decision && match.line == line,
+        "Unexpected source-scoped match decision or line");
+}
+
 void contextualFilters() {
   using dromyuq::Party;
 
@@ -820,13 +832,15 @@ void combinedResourceOptions() {
   using dromyuq::Party;
 
   std::vector<std::uint8_t> dispositions;
-  const auto rules = importFilters("||site.test^$script,image\n"
-                                   "/negated-path$~script,~image\n"
-                                   "/mixed-path^$frame,xhr,~css\n"
-                                   "/impossible-path$script,css,xhr,~script\n",
-                                   dispositions);
+  const auto rules =
+    importFilters("||site.test^$script,image\n"
+                  "/negated-path$~script,~image\n"
+                  "/mixed-path^$frame,xhr,~css\n"
+                  "/impossible-path$script,css,xhr,~script\n"
+                  "/scoped-path$domain=origin.test,frame,xhr,~css\n",
+                  dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}),
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2, 1}),
         "Combined resource options accept distinct types and reject a repeated "
         "type");
 
@@ -842,6 +856,11 @@ void combinedResourceOptions() {
     expectContext(rules, frameOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
                   frameOrXhr ? 3 : 0, "https://other.test/mixed-path?query",
                   Party::UNKNOWN, "other.test", type);
+    expectSite(rules, frameOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
+               frameOrXhr ? 5 : 0, "https://other.test/scoped-path",
+               Party::UNKNOWN, "sub.origin.test", "other.test", type);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://other.test/scoped-path",
+               Party::UNKNOWN, "outside.test", "other.test", type);
   }
 }
 
@@ -1142,6 +1161,383 @@ void networkPriorityAndLimits() {
                 Party::UNKNOWN);
 }
 
+void sourceDomains() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! "
+    "scopes\n/"
+    "scoped.js$script,domain=example.test|other.test|~blocked.example.test\n"
+    "@@/scoped.js?allowed$domain=example.test,script\n"
+    "||ads.test^$domain=example.test,stylesheet\n"
+    "@@||ads.test^$stylesheet,domain=allowed.example.test\n"
+    "*/api/*|$xhr,domain=example.test|~blocked.example.test,third-party\n"
+    "@@*/api/*allowed|$domain=allowed.example.test,third-party,xmlhttprequest\n"
+    "/negative.js$domain=~blocked.test|~bad.test\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1}),
+        "Source scopes import with all optimized pattern forms and options");
+
+  for (const auto source : {"example.test", "sub.example.test",
+                            "SUB.EXAMPLE.TEST.", "other.test"}) {
+    expectSite(rules, Decision::BLOCK, 2, "https://site.test/scoped.js",
+               Party::UNKNOWN, source);
+  }
+
+  for (const auto source :
+       {"blocked.example.test", "sub.blocked.example.test", "badexample.test",
+        "example.test.evil", "site.test"}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js",
+               Party::THIRD, source);
+  }
+
+  expectSite(rules, Decision::EXCEPTION, 3,
+             "https://site.test/scoped.js?allowed", Party::FIRST,
+             "sub.example.test");
+  expectSite(rules, Decision::BLOCK, 4, {}, Party::UNKNOWN, "sub.example.test",
+             "ads.test", Resource::STYLESHEET);
+  expectSite(rules, Decision::EXCEPTION, 5, {}, Party::THIRD,
+             "allowed.example.test", "ads.test", Resource::STYLESHEET);
+  expectSite(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "ads.test",
+             "ads.test", Resource::STYLESHEET);
+  expectSite(rules, Decision::BLOCK, 6, "https://site.test/api/data",
+             Party::THIRD, "sub.example.test", "site.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::EXCEPTION, 7, "https://site.test/api/allowed",
+             Party::THIRD, "allowed.example.test", "site.test",
+             Resource::XMLHTTPREQUEST);
+
+  for (const auto party : {Party::FIRST, Party::UNKNOWN}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/api/data",
+               party, "example.test", "site.test", Resource::XMLHTTPREQUEST);
+  }
+
+  for (const auto source : {"good.test", "example.test", "notblocked.test"}) {
+    expectSite(rules, Decision::BLOCK, 8, "https://site.test/negative.js",
+               Party::UNKNOWN, source);
+  }
+
+  for (const auto source : {"blocked.test", "sub.bad.test"}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
+               Party::THIRD, source);
+  }
+
+  for (const auto source :
+       {"", "bad_host.test", "example.test:80", "https://example.test/",
+        "[::1]", "::1", "exampl\xC3\xA9.test"}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js",
+               Party::THIRD, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
+               Party::THIRD, source);
+  }
+
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
+             Party::THIRD, std::string(dromyuq::MAX_HOST_BYTES + 1, 'a'));
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
+             Party::THIRD, std::string_view("example.test\0evil", 17));
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "ads.test",
+                Resource::STYLESHEET);
+  expect(rules, Decision::NO_MATCH, 0, "ads.test", "/scoped.js");
+
+  const auto ip = importFilters(
+    "/ip.js$domain=127.0.0.1\n/ip-neg.js$domain=~127.0.0.1", dispositions);
+
+  expectSite(ip, Decision::BLOCK, 1, "https://site.test/ip.js", Party::UNKNOWN,
+             "127.0.0.1");
+  expectSite(ip, Decision::NO_MATCH, 0, "https://site.test/ip.js", Party::THIRD,
+             "sub.127.0.0.1");
+  expectSite(ip, Decision::NO_MATCH, 0, "https://site.test/ip-neg.js",
+             Party::THIRD, "127.0.0.1");
+  expectSite(ip, Decision::BLOCK, 2, "https://site.test/ip-neg.js",
+             Party::UNKNOWN, "sub.127.0.0.1");
+}
+
+void sourcePriority() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/ads.js$domain=one.test\n/ads.js\n||ads.test^$domain=two.test\n"
+    "@@/ads.js$domain=one.test\n@@||ads.test^$domain=two.test\n"
+    "@@*/ads.js|$domain=three.test",
+    dispositions);
+
+  expectSite(rules, Decision::EXCEPTION, 4, "https://site.test/ads.js",
+             Party::UNKNOWN, "one.test");
+  expectSite(rules, Decision::EXCEPTION, 5, "https://ads.test/ads.js",
+             Party::UNKNOWN, "two.test", "ads.test");
+  expectSite(rules, Decision::EXCEPTION, 6, "https://site.test/ads.js",
+             Party::UNKNOWN, "three.test");
+  expectSite(rules, Decision::BLOCK, 2, "https://site.test/ads.js",
+             Party::UNKNOWN, {});
+  expectSite(rules, Decision::BLOCK, 2, "https://site.test/ads.js",
+             Party::UNKNOWN, "[::1]");
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/ads.js",
+                Party::UNKNOWN);
+
+  const auto earliest = importFilters(
+    "/ads.js$domain=example.test\n@@/ads.js$domain=sub.example.test\n"
+    "@@/ads.js$domain=example.test",
+    dispositions);
+
+  expectSite(earliest, Decision::EXCEPTION, 2, "https://site.test/ads.js",
+             Party::UNKNOWN, "sub.example.test");
+  expectSite(earliest, Decision::EXCEPTION, 3, "https://site.test/ads.js",
+             Party::UNKNOWN, "example.test");
+
+  const auto veto = importFilters("/ads.js$domain=example.test|deep.blocked."
+                                  "example.test|~blocked.example.test\n"
+                                  "/ads.js$domain=other.test\n/ads.js",
+                                  dispositions);
+
+  expectSite(veto, Decision::BLOCK, 3, "https://site.test/ads.js", Party::THIRD,
+             "deep.blocked.example.test");
+  expectSite(veto, Decision::BLOCK, 1, "https://site.test/ads.js",
+             Party::UNKNOWN, "example.test");
+  expectSite(veto, Decision::BLOCK, 2, "https://site.test/ads.js",
+             Party::UNKNOWN, "other.test");
+}
+
+void sourceGrammarAndLimits() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto unsupported = importFilters(
+    "/ad.js$domain=\n/ad.js$domain=~\n/ad.js$domain=|site.test\n"
+    "/ad.js$domain=site.test|\n/ad.js$domain=site.test||other.test\n"
+    "/ad.js$domain=*.test\n/ad.js$domain=site.*\n/ad.js$domain=/site/\n"
+    "/ad.js$domain=~/(site)/\n/ad.js$domain=site.test:80\n"
+    "/ad.js$domain=https://site.test\n/ad.js$domain=site.test.\n"
+    "/ad.js$domain=site.test,domain=other.test\n/"
+    "ad.js$domain=site.test,from=other.test\n"
+    "!#if "
+    "disabled\n/ad.js$domain=site.test\n!#else\n/"
+    "ad.js$domain=other.test\n!#endif\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+                                                   2, 2, 2, 2, 3, 3, 3, 3, 3}),
+        "Malformed, unsupported and conditional domain syntax stays skipped");
+  expectSite(unsupported, Decision::NO_MATCH, 0, "https://site.test/ad.js",
+             Party::THIRD, "site.test");
+
+  const auto legacy = importHosts(
+    "||ads.test^$domain=site.test\n/ad.js$domain=~site.test", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy host import does not accept scopes");
+  check(!Ruleset::parse("||ads.test^$domain=site.test"),
+        "Manual parser rejects source-domain options");
+  expectSite(legacy, Decision::NO_MATCH, 0, {}, Party::THIRD, "site.test",
+             "ads.test");
+
+  std::string domains;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+    domains += (index ? "|" : "") + std::string("source") +
+               std::to_string(index) + ".test";
+  }
+
+  const auto names = importFilters(
+    "/ad.js$domain=" + domains + "\n/ad.js$domain=" + domains + "|extra.test",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 5}),
+        "Domain entry budget is explicit");
+  expectSite(names, Decision::BLOCK, 1, "https://site.test/ad.js",
+             Party::UNKNOWN, "source63.test");
+  expectSite(names, Decision::NO_MATCH, 0, "https://site.test/ad.js",
+             Party::THIRD, "extra.test");
+
+  std::string source;
+
+  for (std::size_t index = 0; index <= dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source += "/budget.js$domain=source" + std::to_string(index) + ".test\n";
+  }
+
+  source += "/reuse.js$domain=SOURCE0.TEST|source0.test\n";
+
+  const auto scopes = importFilters(source, dispositions);
+
+  check(dispositions.size() == 258 && dispositions[255] == 1 &&
+          dispositions[256] == 5 && dispositions[257] == 1,
+        "Scope cap preserves existing normalized scopes and reports new excess "
+        "sets");
+
+  for (const auto index : {0, 63, 64, 127, 128, 191, 192, 255}) {
+    expectSite(scopes, Decision::BLOCK, index + 1,
+               "https://site.test/budget.js", Party::UNKNOWN,
+               "source" + std::to_string(index) + ".test");
+  }
+
+  expectSite(scopes, Decision::NO_MATCH, 0, "https://site.test/budget.js",
+             Party::UNKNOWN, "source256.test");
+  expectSite(scopes, Decision::BLOCK, 258, "https://site.test/reuse.js",
+             Party::UNKNOWN, "source0.test");
+
+  source.clear();
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source += "/neg.js$domain=~excluded" + std::to_string(index) + ".test\n";
+  }
+
+  source += "@@/neg.js$domain=~excluded255.test\n";
+
+  const auto negative = importFilters(source, dispositions);
+
+  expectSite(negative, Decision::EXCEPTION, 257, "https://site.test/neg.js",
+             Party::UNKNOWN, "excluded0.test");
+  expectSite(negative, Decision::BLOCK, 1, "https://site.test/neg.js",
+             Party::UNKNOWN, "excluded255.test");
+  expectSite(negative, Decision::NO_MATCH, 0, "https://site.test/neg.js",
+             Party::UNKNOWN, {});
+}
+
+void sharedSourceBudgets() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  std::string source;
+
+  for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/glob-" + std::to_string(index) + "*$domain=source" +
+              std::to_string(index) + ".test\n";
+  }
+
+  {
+    const auto rules = importFilters(source, dispositions);
+
+    check(dispositions.size() == 129 && dispositions[127] == 1 &&
+            dispositions[128] == 5,
+          "Network pattern budget is shared across scoped matchers");
+    expectSite(rules, Decision::BLOCK, 128, "https://site.test/glob-127x",
+               Party::UNKNOWN, "source127.test");
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/glob-128x",
+               Party::UNKNOWN, "source128.test");
+  }
+
+  source.clear();
+
+  const auto pattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+
+  for (std::size_t index = 0;
+       index <= dromyuq::MAX_FRAGMENT_INDEX_BYTES / pattern.size(); ++index) {
+    source += pattern + "$domain=source" + std::to_string(index) + ".test\n";
+  }
+
+  const auto rules = importFilters(source, dispositions);
+
+  check(dispositions.size() == 65 && dispositions[63] == 1 &&
+          dispositions[64] == 5,
+        "Literal byte budget is shared across scoped matchers");
+  expectSite(rules, Decision::BLOCK, 64, "https://site.test" + pattern,
+             Party::UNKNOWN, "source63.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test" + pattern,
+             Party::UNKNOWN, "source64.test");
+}
+
+void sourceLiteralPaths() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("/asset.js$script,third-party,domain=single.test\n"
+                  "@@/asset.js$script,third-party,domain=except.test\n"
+                  "/asset.js$script,third-party,domain=general.test\n"
+                  "/never.js$domain=general.test\n"
+                  "/asset.js$stylesheet\n*/asset*|$xhr\n"
+                  "/asset.js$stylesheet,domain=mixed.test\n"
+                  "||site.test^$image,domain=mixed.test\n"
+                  "/asset.js$script,domain=network.test\n"
+                  "*/asset*|$script,domain=network.test\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(10, 1),
+        "Single and general source indexes retain all imported source lines");
+
+  for (const auto source : {"single.test", "general.test"}) {
+    const uint32_t line = std::string_view(source) == "single.test" ? 1 : 3;
+
+    expectSite(rules, Decision::BLOCK, line, "https://site.test/ASSET.JS",
+               Party::THIRD, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::FIRST, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::UNKNOWN, source);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+               Party::THIRD, source, "site.test", Resource::IMAGE);
+    expectSite(rules, Decision::BLOCK, 5, "https://site.test/ASSET.JS",
+               Party::UNKNOWN, source, "site.test", Resource::STYLESHEET);
+    expectSite(rules, Decision::BLOCK, 6, "https://site.test/ASSETS",
+               Party::UNKNOWN, source, "site.test", Resource::XMLHTTPREQUEST);
+    expectSite(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, source);
+    expectSite(rules, Decision::NO_MATCH, 0,
+               "https://site.test/ASSET.JS#invalid", Party::THIRD, source);
+  }
+
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/ASSET.JS",
+             Party::THIRD, "except.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/ASSET.JS",
+             Party::FIRST, "except.test");
+  expectSite(rules, Decision::BLOCK, 8, {}, Party::UNKNOWN, "mixed.test",
+             "site.test", Resource::IMAGE);
+  expectSite(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "mixed.test",
+             "site.test", Resource::STYLESHEET);
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/ASSETS",
+             Party::UNKNOWN, "network.test");
+
+  for (const auto bytes : {128, 129}) {
+    const auto pattern = "/" + std::string(bytes - 1, 'a');
+    const auto bounded =
+      importFilters(pattern + "$domain=boundary.test", dispositions);
+    const auto url = "https://site.test/" + std::string(bytes - 1, 'A');
+
+    expectSite(bounded, Decision::BLOCK, 1, url, Party::UNKNOWN,
+               "boundary.test");
+    expectSite(bounded, Decision::NO_MATCH, 0,
+               url.substr(0, url.size() - 1) + 'b', Party::UNKNOWN,
+               "boundary.test");
+  }
+}
+
+void sampleSourceCost() {
+  using Clock = std::chrono::steady_clock;
+
+  constexpr int MATCHES = 10;
+
+  std::string source;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source +=
+      "/unmatched.js$domain=~excluded" + std::to_string(index) + ".test\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  const auto url = "https://site.test/" + std::string(16000, 'a');
+  const auto begin = Clock::now();
+
+  check(dispositions ==
+          std::vector<std::uint8_t>(dromyuq::MAX_SOURCE_SCOPES, 1),
+        "Source cost fixture reaches the overlapping negative-only scope cap");
+
+  for (int index = 0; index < MATCHES; ++index) {
+    expectSite(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+               "origin.test");
+  }
+
+  const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+
+  std::cout << "source_scope_groups=" << dromyuq::MAX_SOURCE_SCOPES
+            << " applicable_scope_groups=" << dromyuq::MAX_SOURCE_SCOPES
+            << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+            << " match_ns=" << elapsed.count() / MATCHES << '\n';
+}
+
 void sampleCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -1235,6 +1631,12 @@ int main() {
   networkSeparatorsAndGlobs();
   networkAuthority();
   networkPriorityAndLimits();
+  sourceDomains();
+  sourcePriority();
+  sourceGrammarAndLimits();
+  sharedSourceBudgets();
+  sourceLiteralPaths();
   sampleCost();
   sampleNetworkCost();
+  sampleSourceCost();
 }

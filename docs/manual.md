@@ -130,6 +130,19 @@ For example, `&rb=&uuid=$third-party` matches a URL containing
 The same URL loaded within the same site passes this filter. See
 [uBlock Origin's third-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#3p).
 
+The filter `/promo.js$script,domain=example.test|~shop.example.test` applies
+when the HTTP(S) page that initiated the request is on `example.test` or
+one of its subdomains, excluding `shop.example.test` and its subdomains.
+The request URL may point to a different host. Multiple positive domains are
+alternatives, and any excluded domain takes precedence. A list containing
+only excluded domains applies to other known source hosts. When the source
+host is unavailable, the matcher skips rules with `domain=`. The same option
+can scope an `@@` exception or be combined with `$third-party`.
+Each `domain=` option accepts up to 64 hostname entries. An imported list
+can use up to 256 distinct sets of entries. Rules with the same set share
+that limit. The skipped-rule report identifies lines outside these limits.
+[uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
+
 The filter `&subaffid=%$subdocument,third-party` matches a frame URL
 containing `&subaffid=%` when the parent document belongs to a different
 registrable domain. For example, an escaped query value like
