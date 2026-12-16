@@ -1600,6 +1600,115 @@ def check_party_filter(args, stand, profile_root, probe, report):
         print("Third-party filter: " + "; ".join(row["errors"]), flush=True)
 
 
+def check_party_aliases(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "party-aliases")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"page.dromyuq.test,page.other.test,script.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    entries = [("first-1p", "1p", "first"), ("first-name", "first-party", "first"),
+               ("first-not-third", "~third-party", "first"), ("first-not-3p", "~3p", "first"),
+               ("third-3p", "3p", "third"), ("third-name", "third-party", "third"),
+               ("third-not-1p", "~1p", "third"), ("third-not-first", "~first-party", "third"),
+               ("both", "1p,3p", "both"), ("duplicate-first", "1p,first-party", "skip"),
+               ("duplicate-third", "3p,~third-party", "skip"),
+               ("paired-first", "1p,~third-party", "first"),
+               ("paired-third", "3p,~1p", "third"), ("control", None, "control")]
+    rules = "".join(f"/alias/{name}.js$script,{option}\n" for name, option, _ in entries if option)
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "party-aliases", "scenarios": [], "oracle": {"rules": rules}, "errors": []}
+    report["party_alias_filter"] = row
+    port = stand.server_port
+
+    def page(run, host):
+        return f"http://{host}:{port}/pattern-test?run={run}"
+
+    def new_case(label, host):
+        run = stand.new_run(label)
+        cases = [{"name": name, "url": f"http://script.dromyuq.test:{port}/alias/{name}.js?run={run}&pattern={name}",
+                  "image": False, "group": group} for name, _, group in entries]
+        stand.runs[run]["pattern_cases"] = cases
+        return run, page(run, host), cases
+
+    def check(browser, run, origin, cases, imported, same, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No party-alias page result")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        wanted_native = Counter()
+        for index, item in enumerate(cases):
+            blocked = imported and (item["group"] == "both" or item["group"] == ("first" if same else "third"))
+            parsed = urlsplit(item["url"])
+            observed = [event for event in gets if event["path"] == parsed.path and
+                        event["query"] == parsed.query and event["host"] == parsed.netloc]
+            marker = case["result"].get(item["name"], {})
+            if len(observed) != int(not blocked) or marker != {"loaded": not blocked, "executed": not blocked}:
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+            wanted_native[(2, 0, int(blocked), index + 1 if blocked else 0)] += 1
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError("Unexpected party-alias HTTP response")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        if decisions != wanted_native or "channel error" in native:
+            raise RuntimeError(f"Unexpected party-alias native decisions: {dict(decisions)!r}")
+        row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
+                                 "party": "first" if same else "third", "origin": origin,
+                                 "requests": cases, "pid": browser.process.pid,
+                                 "http": events, "page": case["result"], "native_log": native, "errors": []})
+
+    first, origin, cases = new_case("party-alias-before-first", "page.dromyuq.test")
+    browser = Browser(args.browser, profile, origin)
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        check(browser, first, origin, cases, False, True, 0)
+        current = first
+        for imported, same, host in ((False, False, "page.other.test"),
+                                     (True, True, "page.dromyuq.test"),
+                                     (True, False, "page.other.test")):
+            if imported and not row.get("status"):
+                (profile / "import-1.go").touch()
+                row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
+                if row["status"]["imported"] != "11 active rules" or row["status"]["skipped"] != "2":
+                    raise RuntimeError(f"Unexpected party-alias import status: {row['status']!r}")
+                exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+                if any(f"Line {line}: Unsupported rule syntax or options" not in exported for line in (10, 11)):
+                    raise RuntimeError("Duplicate party aliases were not reported as skipped")
+                row["report"] = exported
+            offset = len(diagnostic_lines(profile))
+            following, origin, cases = new_case("party-alias-next", host)
+            with stand.lock:
+                stand.runs[current]["next"] = origin
+            check(browser, following, origin, cases, imported, same, offset)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -2255,6 +2364,7 @@ def main():
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
+        check_party_aliases(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
@@ -2275,6 +2385,8 @@ def main():
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
     if "party_filter" in report:
         checks.append(report["party_filter"])
+    if "party_alias_filter" in report:
+        checks.append(report["party_alias_filter"])
     if "subdocument_filter" in report:
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:

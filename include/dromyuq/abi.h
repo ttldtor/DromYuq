@@ -141,12 +141,15 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * anchors and leading asterisks, ordinary URL patterns require the same safe
  * initial forms as literals. Slash-delimited regex forms, other metacharacters,
  * bare words and extended filters are skipped.
- * Options accept third-party and combinations of script, image, subdocument,
+ * Options accept first-party and third-party conditions, the 1p and 3p aliases,
+ * and combinations of script, image, subdocument,
  * stylesheet and xmlhttprequest, including the frame, css and xhr aliases.
  * A tilde excludes a resource type. With only exclusions, the base set is all
  * supported types. Top-level documents are outside that set. Rules without
  * a resource option apply to scripts and images only. Prefixing a pattern
  * with two at-signs creates an exception.
+ * A tilde reverses a party condition. A condition for one party requires
+ * known context. Both parties together are equivalent to an unqualified rule.
  * One domain= option restricts the initiating document hostname. Its nonempty
  * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
  * optional tilde exclusions. Names match DNS label suffixes; any matching

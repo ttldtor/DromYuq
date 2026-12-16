@@ -57,11 +57,24 @@ try {
       return { name: scenario.document_host, decision, blocked, agrees: blocked === !scenario.page.script.loaded };
     });
   sourceFixture.reference = { version: fixture.reference.version, decisions: sourceDecisions };
+
+  const partyFixture = matrix.party_alias_filter;
+  await engine.useLists([{ name: "DromYuq party-alias fixture", raw: partyFixture.oracle.rules }]);
+  const partyDecisions = partyFixture.scenarios
+    .filter(scenario => scenario.scenario === "after-import")
+    .flatMap(scenario => scenario.requests.map(request => {
+      const decision = engine.matchRequest({ originURL: scenario.origin, url: request.url, type: "script" });
+      const blocked = decision === 1;
+      return { name: `${scenario.party}/${request.name}`, decision, blocked,
+        agrees: blocked === !scenario.page[request.name].loaded };
+    }));
+  partyFixture.reference = { version: fixture.reference.version, decisions: partyDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
-  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions]
+  const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
+  console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party-alias cases.`);
 } finally {
   await StaticNetFilteringEngine.release();
 }

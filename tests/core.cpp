@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -515,7 +516,7 @@ void contextualGrammarAndLimits() {
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
     "token\n/promo/\n/ad[0-9]/\n||bad.test^$third-party,third-party\n"
-    "/x.js$script,unknown-type\n&x=$~third-party\n&&?\n"
+    "/x.js$script,unknown-type\n&x=$~unknown-party\n&&?\n"
     "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
     dispositions);
 
@@ -1504,6 +1505,260 @@ void sourceLiteralPaths() {
   }
 }
 
+void partyAliasPaths() {
+  using dromyuq::Party;
+
+  struct Alias {
+    std::string_view name;
+    Party side;
+  };
+
+  constexpr std::array ALIASES{
+    Alias{"first-party", Party::FIRST},  Alias{"1p", Party::FIRST},
+    Alias{"~third-party", Party::FIRST}, Alias{"~3p", Party::FIRST},
+    Alias{"third-party", Party::THIRD},  Alias{"3p", Party::THIRD},
+    Alias{"~first-party", Party::THIRD}, Alias{"~1p", Party::THIRD}};
+
+  std::vector<std::uint8_t> dispositions;
+
+  for (const auto &alias : ALIASES) {
+    const auto option = std::string(alias.name);
+    const auto rules =
+      importFilters("! party source\n||party.test^$" + option +
+                      ",script\n"
+                      "/literal.js$" +
+                      option +
+                      ",image\n"
+                      "*/network*|$xhr," +
+                      option +
+                      "\n"
+                      "/single.js$domain=single.test," +
+                      option +
+                      ",stylesheet\n"
+                      "/multi.js$domain=source.test|~blocked.source.test," +
+                      option +
+                      ",subdocument\n"
+                      "/other.js$domain=source.test|~blocked.source.test," +
+                      option +
+                      ",subdocument\n"
+                      "@@/literal.js?allowed$" +
+                      option +
+                      ",image\n"
+                      "@@/singleton-allow.js$" +
+                      option +
+                      ",domain=except.test,stylesheet\n"
+                      "@@||allowed.party.test^$" +
+                      option +
+                      ",script\n"
+                      "@@*/network*allowed|$" +
+                      option + ",xhr\n",
+                    dispositions);
+
+    check(dispositions ==
+            std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+          "All party aliases import with existing resource/domain grammar");
+
+    for (const auto party : {Party::FIRST, Party::THIRD, Party::UNKNOWN}) {
+      const bool active = party == alias.side;
+      const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
+      const auto exception = active ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+      expectContext(rules, decision, active ? 2 : 0, {}, party, "party.test");
+      expectContext(rules, decision, active ? 3 : 0,
+                    "https://site.test/LITERAL.JS", party, "site.test",
+                    Resource::IMAGE);
+      expectContext(rules, decision, active ? 4 : 0,
+                    "https://site.test/NETWORK", party, "site.test",
+                    Resource::XMLHTTPREQUEST);
+      expectSite(rules, decision, active ? 5 : 0, "https://site.test/SINGLE.JS",
+                 party, "single.test", "site.test", Resource::STYLESHEET);
+      expectSite(rules, decision, active ? 6 : 0, "https://site.test/MULTI.JS",
+                 party, "sub.source.test", "site.test", Resource::SUBDOCUMENT);
+      expectContext(rules, exception, active ? 8 : 0,
+                    "https://site.test/literal.js?allowed", party, "site.test",
+                    Resource::IMAGE);
+      expectSite(rules, exception, active ? 9 : 0,
+                 "https://site.test/SINGLETON-ALLOW.JS", party, "except.test",
+                 "site.test", Resource::STYLESHEET);
+      expectContext(rules, exception, active ? 10 : 0, {}, party,
+                    "allowed.party.test");
+      expectContext(rules, exception, active ? 11 : 0,
+                    "https://site.test/network?allowed", party, "site.test",
+                    Resource::XMLHTTPREQUEST);
+    }
+
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/multi.js",
+               alias.side, "blocked.source.test", "site.test",
+               Resource::SUBDOCUMENT);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/single.js",
+               alias.side, {}, "site.test", Resource::STYLESHEET);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/literal.js",
+                  alias.side, "site.test", Resource::SCRIPT);
+    expect(rules, Decision::NO_MATCH, 0, "party.test");
+
+    const auto legacy = importHosts("||party.test^$" + option, dispositions);
+
+    check(dispositions == std::vector<std::uint8_t>({2}),
+          "Legacy host importer keeps rejecting contextual party options");
+    check(!Ruleset::parse("||party.test^$" + option),
+          "Manual grammar keeps its original resource-only options");
+    expectContext(legacy, Decision::NO_MATCH, 0, {}, alias.side, "party.test");
+  }
+}
+
+void partyTokenCombinations() {
+  using dromyuq::Party;
+
+  struct Option {
+    std::string_view name;
+    int token;
+    Party side;
+  };
+
+  constexpr std::array OPTIONS{
+    Option{"first-party", 1, Party::FIRST},  Option{"1p", 1, Party::FIRST},
+    Option{"~first-party", 1, Party::THIRD}, Option{"~1p", 1, Party::THIRD},
+    Option{"third-party", 3, Party::THIRD},  Option{"3p", 3, Party::THIRD},
+    Option{"~third-party", 3, Party::FIRST}, Option{"~3p", 3, Party::FIRST}};
+
+  std::vector<std::uint8_t> dispositions;
+
+  // Duplicate detection uses the source token, not the effective side after
+  // negation. Two distinct tokens union their sides before normalization.
+  for (const auto &first : OPTIONS) {
+    for (const auto &second : OPTIONS) {
+      const auto options =
+        std::string(first.name) + ',' + std::string(second.name);
+      const bool supported = first.token != second.token;
+      const bool both = first.side != second.side;
+      const auto rules =
+        importFilters("||party.test^$script," + options +
+                        "\n"
+                        "/combination.js$image," +
+                        options +
+                        "\n"
+                        "*/combination*|$xhr," +
+                        options +
+                        "\n"
+                        "/combination.js$css,domain=single.test," +
+                        options +
+                        "\n"
+                        "/combination.js$frame,domain=general.test," +
+                        options +
+                        "\n"
+                        "/dummy.js$frame,domain=general.test," +
+                        options,
+                      dispositions);
+
+      check(
+        dispositions == std::vector<std::uint8_t>(6, supported ? 1 : 2),
+        "Aliases and negations retain the exact two-token duplicate contract");
+
+      for (const auto party : {Party::FIRST, Party::THIRD, Party::UNKNOWN}) {
+        const bool active = supported && (both || party == first.side);
+        const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
+
+        expectContext(rules, decision, active ? 1 : 0, {}, party, "party.test");
+        expectContext(rules, decision, active ? 2 : 0,
+                      "https://site.test/COMBINATION.JS", party, "site.test",
+                      Resource::IMAGE);
+        expectContext(rules, decision, active ? 3 : 0,
+                      "https://site.test/COMBINATION", party, "site.test",
+                      Resource::XMLHTTPREQUEST);
+        expectSite(rules, decision, active ? 4 : 0,
+                   "https://site.test/COMBINATION.JS", party, "single.test",
+                   "site.test", Resource::STYLESHEET);
+        expectSite(rules, decision, active ? 5 : 0,
+                   "https://site.test/COMBINATION.JS", party, "general.test",
+                   "site.test", Resource::SUBDOCUMENT);
+      }
+
+      expect(rules, supported && both ? Decision::BLOCK : Decision::NO_MATCH,
+             supported && both ? 1 : 0, "party.test");
+    }
+  }
+
+  const auto invalid =
+    importFilters("/bad.js$first-party=1\n/bad.js$3p=1\n/bad.js$~~1p\n"
+                  "/bad.js$strict1p\n/bad.js$strict3p\n/bad.js$unknown-party\n"
+                  "!#if disabled\n/bad.js$1p\n!#else\n/bad.js$~1p\n!#endif\n",
+                  dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3}),
+        "Unsupported party syntax and conditionals are never broadened");
+  expectContext(invalid, Decision::NO_MATCH, 0, "https://site.test/bad.js",
+                Party::FIRST);
+}
+
+void partyLiteralPriorityAndBudget() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/same.js$3p\n/same.js$1p\n/same.js\n"
+    "@@/same.js?allow$1p\n@@/same.js?allow\n@@/same.js?allow$3p\n",
+    dispositions);
+
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/SAME.JS",
+                Party::FIRST);
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/SAME.JS",
+                Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/SAME.JS",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::EXCEPTION, 4,
+                "https://site.test/same.js?allow", Party::FIRST);
+  expectContext(rules, Decision::EXCEPTION, 5,
+                "https://site.test/same.js?allow", Party::THIRD);
+  expectContext(rules, Decision::EXCEPTION, 5,
+                "https://site.test/same.js?allow", Party::UNKNOWN);
+
+  const auto mixed = importFilters(
+    "/multi.js$1p,image,css,~script,domain=origin.test|~blocked.origin.test\n"
+    "/dummy.js$3p,frame,domain=origin.test|~blocked.origin.test\n"
+    "@@*/multi*allowed|$first-party,xhr\n",
+    dispositions);
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool included =
+      resource == Resource::IMAGE || resource == Resource::STYLESHEET;
+
+    expectSite(mixed, included ? Decision::BLOCK : Decision::NO_MATCH,
+               included ? 1 : 0, "https://site.test/MULTI.JS", Party::FIRST,
+               "origin.test", "site.test", resource);
+    expectSite(mixed, Decision::NO_MATCH, 0, "https://site.test/multi.js",
+               Party::UNKNOWN, "origin.test", "site.test", resource);
+    expectSite(mixed, Decision::NO_MATCH, 0, "https://site.test/multi.js",
+               Party::FIRST, "blocked.origin.test", "site.test", resource);
+  }
+
+  expectContext(mixed, Decision::EXCEPTION, 3,
+                "https://site.test/multi?allowed", Party::FIRST, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectContext(mixed, Decision::NO_MATCH, 0, "https://site.test/multi?allowed",
+                Party::UNKNOWN, "site.test", Resource::XMLHTTPREQUEST);
+
+  const auto pattern = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  std::string source;
+
+  for (std::size_t index = 0;
+       index <= dromyuq::MAX_FRAGMENT_INDEX_BYTES / pattern.size(); ++index) {
+    source += pattern + (index % 2 == 0 ? "$1p\n" : "$3p\n");
+  }
+
+  const auto bounded = importFilters(source, dispositions);
+
+  check(dispositions.size() == 65 && dispositions[63] == 1 &&
+          dispositions[64] == 5,
+        "Both party indexes share the original literal-byte budget");
+  expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + pattern,
+                Party::FIRST);
+  expectContext(bounded, Decision::BLOCK, 2, "https://site.test" + pattern,
+                Party::THIRD);
+  expectContext(bounded, Decision::NO_MATCH, 0, "https://site.test" + pattern,
+                Party::UNKNOWN);
+}
+
 void sampleSourceCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -1636,6 +1891,9 @@ int main() {
   sourceGrammarAndLimits();
   sharedSourceBudgets();
   sourceLiteralPaths();
+  partyAliasPaths();
+  partyTokenCombinations();
+  partyLiteralPriorityAndBudget();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();
