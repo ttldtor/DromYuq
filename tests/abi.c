@@ -184,6 +184,75 @@ static int subdocumentContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int stylesheetExclusionContract(void) {
+  const char source[] = "! source\n-ad-manager/$~stylesheet\n"
+                        "@@-ad-manager/allowed$~stylesheet\n";
+  const char *url = "http://127.0.0.1/vendor-AD-MANAGER/asset";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[3] = {255, 255, 255};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 3,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 3 && dispositions[0] == DROMYUQ_IMPORT_IGNORED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_IMPORTED);
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_SUBDOCUMENT;
+       ++resource) {
+    CHECK(matchContext(rules, resource, url, DROMYUQ_PARTY_FIRST, &decision,
+                       &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_BLOCK && line == 2);
+    CHECK(matchContext(rules, resource,
+                       "http://127.0.0.1/vendor-ad-manager/allowed",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_EXCEPTION && line == 3);
+  }
+
+  CHECK(matchContext(rules, 4, url, DROMYUQ_PARTY_THIRD, &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, 99, url, DROMYUQ_PARTY_THIRD, &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT,
+                     "http://127.0.0.1/vendor-ad-manager2/asset",
+                     DROMYUQ_PARTY_THIRD, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(match(rules, DROMYUQ_SUBDOCUMENT, "/vendor-ad-manager/frame", &decision,
+              &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportHosts(source, sizeof(source) - 1, dispositions, 3, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 3 && dispositions[1] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dispositions[2] == DROMYUQ_IMPORT_UNSUPPORTED);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char host[] = "||127.0.0.1^$third-party,~stylesheet";
+
+  CHECK(dromyuqImportFilters(host, sizeof(host) - 1, dispositions, 1, &rules,
+                             &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 1 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, NULL, DROMYUQ_PARTY_THIRD,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_SUBDOCUMENT, NULL, DROMYUQ_PARTY_FIRST,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
 static int importContract(void) {
   char source[] = "[Adblock Plus 2.0]\n"
                   "||127.0.0.1^$script\n"
@@ -264,6 +333,7 @@ int main(void) {
   CHECK(dromyuqAbiVersion() == 1);
   CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(subdocumentContract() == EXIT_SUCCESS);
+  CHECK(stylesheetExclusionContract() == EXIT_SUCCESS);
   CHECK(importContract() == EXIT_SUCCESS);
   CHECK(dromyuqCreate(NULL, 1, &first, &line) == DROMYUQ_INVALID);
   CHECK(dromyuqCreate(NULL, 0, NULL, &line) == DROMYUQ_INVALID);

@@ -121,12 +121,16 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
 /**
  * Import host filters and conservative case-insensitive ASCII URL literals.
  * Host anchors accept the existing host grammar. Literal patterns begin with
- * a slash, question mark, ampersand, http:// or https:// and have at least
- * three characters including a letter or digit. Letters, digits and URL
+ * a slash, question mark, ampersand, http:// or https://. Path fragments
+ * containing a slash may also begin with an ASCII letter, digit, hyphen,
+ * underscore or period. Patterns have at least three characters including a
+ * letter or digit. Letters, digits and URL
  * punctuation . _ - ~ : / ? & = % + , ; and at-sign are accepted.
  * Slash-delimited regex forms, metacharacters, bare words and extended filters
- * are skipped. Options accept third-party and at most one script, image or
- * subdocument resource restriction, in either order. Rules without a resource
+ * are skipped. Options accept third-party and at most one script, image,
+ * subdocument or ~stylesheet resource restriction, in either order. The
+ * ~stylesheet option matches all three supported types and does not add
+ * stylesheet or main-document filtering. Rules without a resource
  * option apply to scripts and images only. Prefixing a pattern with two
  * at-signs creates an exception.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.

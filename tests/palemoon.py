@@ -180,6 +180,69 @@ document.body.appendChild(image);
 setTimeout(send, 2500);
 </script>"""
 
+# The stylesheet's matching URL must remain usable while the same pattern
+# blocks other subresources. The initial text color makes a missing CSS rule
+# distinguishable from a successful stylesheet load.
+STYLESHEET_PAGE = """<!doctype html>
+<meta charset="UTF-8"><title>DromYuq stylesheet exclusion test</title>
+<link rel="icon" href="data:,">
+<p id="status">Testing stylesheet exclusion</p>
+<p id="css-target" style="font-weight: normal">Style target</p>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+var marks = {};
+var results = {document: true, frame: false,
+               script: {loaded: false, executed: false},
+               image: {loaded: false, width: 0, height: 0},
+               control: {loaded: false, executed: false},
+               stylesheet: {loaded: false, color: ""}};
+var base = "http://script.dromyuq.test:" + location.port;
+window.addEventListener("message", function (event) {
+  if (event.origin === base && event.data && event.data.run === run &&
+      event.data.name === "stylesheet-frame") results.frame = true;
+});
+function send() {
+  results.stylesheet.color = getComputedStyle(document.getElementById("css-target")).color;
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.onload = function () {
+    document.getElementById("status").textContent = "Results recorded";
+    setInterval(function () {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function () {
+        if (next.status === 200) location.replace(next.responseText);
+      };
+      next.send();
+    }, 300);
+  };
+  request.send(JSON.stringify(results));
+}
+var css = document.createElement("link");
+css.rel = "stylesheet";
+css.onload = function () { results.stylesheet.loaded = true; };
+css.href = base + "/asset-ad-manager/style.css?run=" + run;
+document.head.appendChild(css);
+function script(name, path) {
+  var node = document.createElement("script");
+  node.onload = function () { results[name] = {loaded: true, executed: marks[name] === run}; };
+  node.src = base + path + "?run=" + run;
+  document.head.appendChild(node);
+}
+script("script", "/asset-ad-manager/script.js");
+script("control", "/stylesheet-control.js");
+var image = document.createElement("img");
+image.onload = function () {
+  results.image = {loaded: true, width: image.naturalWidth, height: image.naturalHeight};
+};
+image.src = base + "/asset-ad-manager/pixel.png?run=" + run;
+document.body.appendChild(image);
+var frame = document.createElement("iframe");
+frame.src = base + "/asset-ad-manager/frame?run=" + run;
+document.body.appendChild(frame);
+setTimeout(send, 2500);
+</script>"""
+
 
 def pixel():
     def chunk(name, content):
@@ -269,6 +332,21 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/page-ad-manager/view":
+            body, mime = STYLESHEET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/asset-ad-manager/style.css":
+            body, mime = b"#css-target { color: rgb(17, 34, 51); }", "text/css"
+        elif path == "/asset-ad-manager/frame":
+            body = ("<!doctype html><meta charset=utf-8><script>"
+                    f"parent.postMessage({{name:'stylesheet-frame',run:{json.dumps(run)}}},'*');"
+                    "</script>").encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path in ("/asset-ad-manager/script.js", "/stylesheet-control.js"):
+            name = "script" if path == "/asset-ad-manager/script.js" else "control"
+            body = f"marks[{json.dumps(name)}] = {json.dumps(run)};".encode("ascii")
+            mime = "application/javascript"
+        elif path == "/asset-ad-manager/pixel.png":
+            body, mime = pixel(), "image/png"
         elif path in ("/frame-match", "/frame-control"):
             name = json.dumps(path.removeprefix("/frame-"))
             body = ("<!doctype html><meta charset=utf-8><script>"
@@ -295,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with self.server.lock:
-            if path in ("/test", "/party-test", "/frame-test") and case["html_at"] is None:
+            if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime)
@@ -579,6 +657,118 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_stylesheet_exclusion(args, stand, profile_root, probe, report):
+    # Both aliases are redirected to localhost only in the disposable profile.
+    profile = create_profile(profile_root, "stylesheet-exclusion")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"script.dromyuq.test,page.other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "import-1.txt").write_text(
+        "! Original test fixture\n[Adblock Plus 2.0]\n"
+        "-ad-manager/$~stylesheet\n||ads.test^$domain=example.test\n", encoding="utf-8")
+    row = {"scenario": "stylesheet-exclusion-filter", "scenarios": [], "errors": []}
+    report["stylesheet_exclusion_filter"] = row
+
+    def page_url(run):
+        return f"http://page.other.test:{stand.server_port}/page-ad-manager/view?run={run}"
+
+    def check(browser, run, label, imported, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No stylesheet exclusion result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        wanted = Counter({"/page-ad-manager/view": 1, "/asset-ad-manager/style.css": 1,
+                          "/stylesheet-control.js": 1})
+        if not imported:
+            wanted.update({"/asset-ad-manager/script.js": 1,
+                           "/asset-ad-manager/pixel.png": 1, "/asset-ad-manager/frame": 1})
+        if gets != wanted:
+            raise RuntimeError(f"{label}: expected HTTP {dict(wanted)}, got {dict(gets)}")
+        if sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1:
+            raise RuntimeError(f"{label}: expected one page report")
+        for event in events:
+            if event["status"] != 200 or event["bytes"] == 0:
+                raise RuntimeError(f"{label}: an observed response failed")
+            host = "page.other.test" if event["path"] in ("/page-ad-manager/view", "/result") else "script.dromyuq.test"
+            if event["host"] != f"{host}:{stand.server_port}":
+                raise RuntimeError(f"{label}: unexpected origin in the HTTP log")
+
+        markers = case["result"]
+        expected_script = {"loaded": not imported, "executed": not imported}
+        expected_image = {"loaded": not imported, "width": 0 if imported else 1,
+                          "height": 0 if imported else 1}
+        if (markers.get("document") is not True or markers.get("frame") is not (not imported) or
+                markers.get("script") != expected_script or markers.get("image") != expected_image or
+                markers.get("control") != {"loaded": True, "executed": True} or
+                markers.get("stylesheet") != {"loaded": True, "color": "rgb(17, 34, 51)"}):
+            raise RuntimeError(f"{label}: unexpected stylesheet or resource markers: {markers!r}")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        if imported:
+            wanted_native = Counter({(2, 0, 0, 0): 1, (2, 0, 1, 3): 1,
+                                     (3, 0, 1, 3): 1, (7, 0, 1, 3): 1})
+        else:
+            wanted_native = Counter({(2, 0, 0, 0): 2, (3, 0, 0, 0): 1})
+        if decisions != wanted_native or "channel error" in native:
+            raise RuntimeError(f"{label}: unexpected native decisions {dict(decisions)}")
+        row["scenarios"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_host": "page.other.test", "resource_host": "script.dromyuq.test",
+                                 "get_counts": dict(gets), "page": markers,
+                                 "native_log": native, "errors": []})
+        print(f"Stylesheet exclusion {label}: passed", flush=True)
+
+    initial = stand.new_run("stylesheet-before-import")
+    browser = Browser(args.browser, profile, page_url(initial))
+    row["pid"] = browser.process.pid
+    try:
+        dialog = read_status_probe(browser, args.timeout)
+        if "error" in dialog:
+            raise RuntimeError(dialog["error"])
+        check(browser, initial, "stylesheet-before-import", False, 0)
+        (profile / "import-1.go").touch()
+        imported = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status"] = imported
+        if imported["imported"] != "1 active rule" or imported["skipped"] != "1":
+            raise RuntimeError(f"Unexpected stylesheet exclusion import status: {imported!r}")
+        exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+        if "Compatible: 1" not in exported or "Line 4: Unsupported rule syntax or options" not in exported:
+            raise RuntimeError("The unsupported stylesheet fixture rule was not reported")
+        row["report"] = exported
+        offset = len(diagnostic_lines(profile))
+        following = stand.new_run("stylesheet-after-import")
+        with stand.lock:
+            stand.runs[initial]["next"] = page_url(following)
+        check(browser, following, "stylesheet-after-import", True, offset)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+    if row["errors"]:
+        print("Stylesheet exclusion: " + "; ".join(row["errors"]), flush=True)
 
 
 def check_subdocument_filter(args, stand, profile_root, probe, report):
@@ -989,7 +1179,8 @@ def check_real_list(args, profile_root, probe, report):
         # Find the rule in the current upstream input instead of hard-coding
         # its mutable line number. Inspect only its disposition in the report.
         targets = {b"&rb=&uuid=$third-party": "known_filter",
-                   b"&subaffid=%$subdocument,third-party": "subdocument_filter"}
+                   b"&subaffid=%$subdocument,third-party": "subdocument_filter",
+                   b"-ad-manager/$~stylesheet": "stylesheet_exclusion_filter"}
         results = {name: {"positions": [], "classifications": {}}
                    for name in targets.values()}
         for number, line in enumerate(source.splitlines(), 1):
@@ -1271,6 +1462,7 @@ def main():
         check_import(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
+        check_stylesheet_exclusion(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
     except Exception as error:
@@ -1287,6 +1479,8 @@ def main():
         checks.append(report["party_filter"])
     if "subdocument_filter" in report:
         checks.append(report["subdocument_filter"])
+    if "stylesheet_exclusion_filter" in report:
+        checks.append(report["stylesheet_exclusion_filter"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

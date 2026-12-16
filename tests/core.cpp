@@ -558,6 +558,108 @@ void contextualGrammarAndLimits() {
                 dromyuq::Party::THIRD);
 }
 
+void stylesheetExclusionFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! EasyList literal\n-ad-manager/$~stylesheet\n"
+                  "@@-ad-manager/allowed$~stylesheet\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1}),
+        "The exact stylesheet-excluding literal and its exception must import");
+
+  for (const auto resource :
+       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+    expectContext(rules, Decision::BLOCK, 2,
+                  "https://site.test/vendor-ad-manager/asset", Party::FIRST,
+                  "site.test", resource);
+    expectContext(rules, Decision::BLOCK, 2,
+                  "https://site.test/VENDOR-AD-MANAGER/asset", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, Decision::EXCEPTION, 3,
+                  "https://site.test/vendor-ad-manager/allowed", Party::THIRD,
+                  "site.test", resource);
+  }
+
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager2/asset", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager%2Fasset", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager/asset.css", Party::THIRD,
+                "site.test", static_cast<Resource>(3));
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager/document", Party::THIRD,
+                "site.test", static_cast<Resource>(4));
+
+  const auto gated = importFilters("-ad-manager/$third-party,~stylesheet\n"
+                                   "||frame.test^$~stylesheet,third-party\n",
+                                   dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1}),
+        "Third-party and stylesheet exclusion may appear in either order");
+
+  for (const auto resource :
+       {Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT}) {
+    expectContext(gated, Decision::BLOCK, 1,
+                  "https://site.test/vendor-ad-manager/asset", Party::THIRD,
+                  "site.test", resource);
+    expectContext(gated, Decision::NO_MATCH, 0,
+                  "https://site.test/vendor-ad-manager/asset", Party::FIRST,
+                  "site.test", resource);
+    expectContext(gated, Decision::NO_MATCH, 0,
+                  "https://site.test/vendor-ad-manager/asset", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(gated, Decision::BLOCK, 2, {}, Party::THIRD, "frame.test",
+                  resource);
+  }
+
+  const auto unqualified = importFilters("-ad-manager/", dispositions);
+
+  expectContext(unqualified, Decision::BLOCK, 1,
+                "https://site.test/vendor-ad-manager/asset", Party::THIRD);
+  expectContext(unqualified, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager/frame", Party::THIRD,
+                "site.test", Resource::SUBDOCUMENT);
+
+  const auto unsupported = importFilters(
+    "-ad-manager/$~stylesheet,script\n-ad-manager/$image,~stylesheet\n"
+    "-ad-manager/$~stylesheet,subdocument\n"
+    "-ad-manager/$~stylesheet,~stylesheet\n"
+    "-ad-manager/$stylesheet\n-ad-manager/$~image\n"
+    "admanager\nexample.test\n/ad-manager/\n-ad*manager/\n"
+    "-ad-manager/##.advert\n-ad-manager\\/\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(12, 2),
+        "Incompatible options and ambiguous pattern syntax must stay skipped");
+  expectContext(unsupported, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager/asset", Party::THIRD);
+
+  const auto legacy = importHosts(
+    "-ad-manager/$~stylesheet\n||site.test^$~stylesheet\n", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy host import continues to reject stylesheet exclusion");
+  check(!Ruleset::parse("||site.test^$~stylesheet") &&
+          !Ruleset::parse("-ad-manager/$~stylesheet"),
+        "Manual rule syntax remains unchanged");
+  expectContext(legacy, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-manager/asset", Party::THIRD);
+
+  const auto pathPrefixes =
+    importFilters("manager/path\n-manager/path\n_manager/path\n.manager/path\n"
+                  "1manager/path\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(5, 1),
+        "Conservative ASCII path prefixes must import");
+  expectContext(pathPrefixes, Decision::BLOCK, 1,
+                "https://site.test/manager/path", Party::UNKNOWN);
+}
+
 void sampleCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -607,5 +709,6 @@ int main() {
   contextualPriority();
   subdocumentFilters();
   contextualGrammarAndLimits();
+  stylesheetExclusionFilters();
   sampleCost();
 }
