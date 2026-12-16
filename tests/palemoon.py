@@ -1745,6 +1745,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("wild-query", base + f"/pattern/{run}/wild-query/promo/pixel.gif?extra=1", False, False),
             ("except-script", base + "/except" + query("except-script"), False, False),
             ("except-image", base + "/except" + query("except-image"), True, True),
+            ("capacity-hit", base + "/capacity-hit" + query("capacity-hit"), False, True),
+            ("capacity-near", base + "/capacity-hitX" + query("capacity-near"), False, False),
+            ("capacity-exception", base + "/capacity-exception" + query("capacity-exception"), False, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked}
                 for name, url, image, blocked in paths]
@@ -1752,9 +1755,15 @@ def check_network_patterns(args, stand, profile_root, probe, report):
     for run in (before, after):
         stand.runs[run]["pattern_cases"] = cases(run)
     exact = cases(after)[0]["url"]
+    fixed_rule_count = 160
     rules = (f"|{exact}|\n||script.dromyuq.test:{port}/banner^$script\n"
              f"*/promo/*pixel.gif|\n||script.dromyuq.test:{port}/except^\n"
-             f"@@||script.dromyuq.test:{port}/except^$script\n")
+             f"@@||script.dromyuq.test:{port}/except^$script\n"
+             f"||script.dromyuq.test:{port}/capacity-exception^$script\n" +
+             "".join(f"||script.dromyuq.test:{port}/capacity-filler-{index}^$script\n"
+                     for index in range(fixed_rule_count)) +
+             f"||script.dromyuq.test:{port}/capacity-hit^$script\n"
+             f"@@||script.dromyuq.test:{port}/capacity-exception^$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -1762,7 +1771,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
 
     row["oracle"] = {"rules": rules, "origin": page(after), "requests": cases(after)}
 
-    def check(browser, run, imported):
+    def check(browser, run, imported, offset):
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout
         while not case["ready"].wait(0.2):
@@ -1781,23 +1790,30 @@ def check_network_patterns(args, stand, profile_root, probe, report):
                 raise RuntimeError(f"{item['name']}: unexpected GET or execution: {marker!r}, GETs={len(matching)}")
         if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
             raise RuntimeError("A network-pattern response failed")
+        native = diagnostic_lines(profile)[offset:]
+        if imported:
+            expected_hit = f"match type=2 status=0 decision=1 line={fixed_rule_count + 7}"
+            expected_exception = f"match type=2 status=0 decision=2 line={fixed_rule_count + 8}"
+            if native.count(expected_hit) != 1 or native.count(expected_exception) != 1:
+                raise RuntimeError("Late fixed rule or exception missing from native decisions")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "pid": browser.process.pid, "page": case["result"],
-                                 "http": events, "errors": []})
+                                 "http": events, "native_log": native, "errors": []})
 
     browser = Browser(args.browser, profile, page(before))
     try:
         status = read_status_probe(browser, args.timeout)
         if "error" in status:
             raise RuntimeError(status["error"])
-        check(browser, before, False)
+        check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != "5 active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 8} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
+        offset = len(diagnostic_lines(profile))
         with stand.lock:
             stand.runs[before]["next"] = page(after)
-        check(browser, after, True)
+        check(browser, after, True, offset)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
