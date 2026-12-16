@@ -591,7 +591,9 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"script", Resource::SCRIPT},
     Option{"image", Resource::IMAGE},
     Option{"subdocument", Resource::SUBDOCUMENT},
+    Option{"frame", Resource::SUBDOCUMENT},
     Option{"stylesheet", Resource::STYLESHEET},
+    Option{"css", Resource::STYLESHEET},
     Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
     Option{"xhr", Resource::XMLHTTPREQUEST}};
 
@@ -678,21 +680,24 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
-    bool resourceSpecified = false;
+    std::uint8_t included = 0;
+    std::uint8_t excluded = 0;
 
     while (true) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
-      const auto resource = resourceOption(option);
+      const bool negated = option.starts_with('~');
+      const auto resource = resourceOption(negated ? option.substr(1) : option);
 
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
-      } else if ((resource || option == "~stylesheet") && !resourceSpecified) {
-        resourceSpecified = true;
-        resources = resource
-                      ? resourceBit(*resource)
-                      : static_cast<std::uint8_t>(
-                          ALL_RESOURCES & ~resourceBit(Resource::STYLESHEET));
+      } else if (resource) {
+        auto &types = negated ? excluded : included;
+        const auto bit = resourceBit(*resource);
+        if ((types & bit) != 0) {
+          return std::unexpected(line);
+        }
+        types |= bit;
       } else {
         return std::unexpected(line);
       }
@@ -702,6 +707,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
       }
 
       options.remove_prefix(comma + 1);
+    }
+
+    if (included != 0 || excluded != 0) {
+      resources = static_cast<std::uint8_t>(
+        (included != 0 ? included : ALL_RESOURCES) & ~excluded);
+      if (resources == 0) {
+        return std::unexpected(line);
+      }
     }
   }
 

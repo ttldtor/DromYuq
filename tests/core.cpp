@@ -503,7 +503,7 @@ void contextualGrammarAndLimits() {
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
     "token\n/promo/\n/ad[0-9]/\n||bad.test^$third-party,third-party\n"
-    "/x.js$script,image\n&x=$~third-party\n&&?\n"
+    "/x.js$script,unknown-type\n&x=$~third-party\n&&?\n"
     "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
     dispositions);
 
@@ -627,10 +627,10 @@ void stylesheetExclusionFilters() {
                 "site.test", Resource::SUBDOCUMENT);
 
   const auto unsupported = importFilters(
-    "-ad-manager/$~stylesheet,script\n-ad-manager/$image,~stylesheet\n"
-    "-ad-manager/$~stylesheet,subdocument\n"
+    "-ad-manager/$~stylesheet,unknown-type\n-ad-manager/$image,~unknown-type\n"
+    "-ad-manager/$~stylesheet,subdocument,\n"
     "-ad-manager/$~stylesheet,~stylesheet\n"
-    "-ad-manager/$~image\n"
+    "-ad-manager/$~\n"
     "admanager\nexample.test\n/ad-manager/\n"
     "-ad-manager/##.advert\n-ad-manager\\/\n",
     dispositions);
@@ -782,18 +782,18 @@ void stylesheetAndXhrFilters() {
   }
 
   const auto unsupported = importFilters(
-    "/asset.css$stylesheet,stylesheet\n/asset.css$stylesheet,script\n"
+    "/asset.css$stylesheet,stylesheet\n/asset.css$stylesheet,script,\n"
     "/api/data$xmlhttprequest,xhr\n/api/data$xhr,xhr\n"
-    "/api/data$xmlhttprequest,image\n/api/data$subdocument,xhr\n"
-    "/api/data$~stylesheet,xhr\n/asset.css$stylesheet,~stylesheet\n"
-    "/api/data$~xhr\n/api/data$fetch\n"
+    "/api/data$xmlhttprequest,~unknown-type\n/api/data$subdocument,xhr,\n"
+    "/api/data$~stylesheet,xhr,~\n/asset.css$stylesheet,~stylesheet\n"
+    "/api/data$~~xhr\n/api/data$fetch\n"
     "!#if disabled\n/asset.css$stylesheet\n/api/data$xhr\n!#endif\n",
     dispositions);
 
-  check(dispositions ==
-          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3}),
-        "Duplicate, mixed, negated or conditional new resource options stay "
-        "skipped");
+  check(
+    dispositions ==
+      std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3}),
+    "Duplicate, malformed, contradictory or conditional options stay skipped");
   expectContext(unsupported, Decision::NO_MATCH, 0,
                 "https://site.test/api/data", Party::THIRD, "site.test",
                 Resource::XMLHTTPREQUEST);
@@ -812,6 +812,36 @@ void stylesheetAndXhrFilters() {
                 Resource::STYLESHEET);
   expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::THIRD, "site.test",
                 Resource::XMLHTTPREQUEST);
+}
+
+void combinedResourceOptions() {
+  using enum dromyuq::Resource;
+  using dromyuq::Decision;
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||site.test^$script,image\n"
+                                   "/negated-path$~script,~image\n"
+                                   "/mixed-path^$frame,css,xhr,~css\n"
+                                   "/impossible-path$script,~script\n",
+                                   dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}),
+        "Combined resource options import only if a supported type remains");
+
+  for (const auto type : dromyuq::SUPPORTED_RESOURCES) {
+    const bool scriptOrImage = type == SCRIPT || type == IMAGE;
+    const bool frameOrXhr = type == SUBDOCUMENT || type == XMLHTTPREQUEST;
+    expectContext(rules, scriptOrImage ? Decision::BLOCK : Decision::NO_MATCH,
+                  scriptOrImage ? 1 : 0, "https://site.test/content",
+                  Party::UNKNOWN, "site.test", type);
+    expectContext(rules, scriptOrImage ? Decision::NO_MATCH : Decision::BLOCK,
+                  scriptOrImage ? 0 : 2, "https://other.test/negated-path",
+                  Party::UNKNOWN, "other.test", type);
+    expectContext(rules, frameOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  frameOrXhr ? 3 : 0, "https://other.test/mixed-path?query",
+                  Party::UNKNOWN, "other.test", type);
+  }
 }
 
 void networkAnchors() {
@@ -1046,7 +1076,7 @@ void networkPriorityAndLimits() {
   const auto unsupported = importFilters(
     "||host.test\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
     "/regex.*/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
-    "/path^$script,image\n/path*$third-party,third-party\n"
+    "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
     dispositions);
 
@@ -1199,6 +1229,7 @@ int main() {
   contextualGrammarAndLimits();
   stylesheetExclusionFilters();
   stylesheetAndXhrFilters();
+  combinedResourceOptions();
   networkAnchors();
   networkSeparatorsAndGlobs();
   networkAuthority();
