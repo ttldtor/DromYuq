@@ -2363,6 +2363,204 @@ void popupGrammarAndBudget() {
   }
 }
 
+void mediaFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! media source\n||media.test^$media\n@@||allow.media.test^$media\n"
+    "/media-literal$media\n@@/media-literal?allowed$media\n"
+    "||fixed.test/audio^$media\n@@||fixed.test/audio?allowed|$media\n"
+    "*/media-network*|$media\n@@*/media-network*allowed|$media\n"
+    "/scoped-single$media,1p,domain=opener.test|~blocked.opener.test\n"
+    "/scoped-general$media,3p,domain=general.test\n"
+    "/scoped-other$media,3p,domain=general.test\n"
+    "/scoped-first$media,1p,domain=first.test\n"
+    "/first-other$media,1p,domain=first.test\n"
+    "@@/scoped-first?allowed$media,1p,domain=first.test\n"
+    "@@/scoped-general?allowed$media,3p,domain=general.test\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(
+                          {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+        "Media filters import across every matching index");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool media = resource == Resource::MEDIA;
+    const auto block = media ? Decision::BLOCK : Decision::NO_MATCH;
+    const auto exception = media ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+    expectContext(rules, block, media ? 2 : 0, {}, Party::UNKNOWN, "media.test",
+                  resource);
+    expectContext(rules, exception, media ? 3 : 0, {}, Party::UNKNOWN,
+                  "allow.media.test", resource);
+    expectContext(rules, block, media ? 4 : 0,
+                  "https://site.test/MEDIA-LITERAL", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, media ? 5 : 0,
+                  "https://site.test/media-literal?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, block, media ? 6 : 0, "https://fixed.test/AUDIO?x",
+                  Party::UNKNOWN, "fixed.test", resource);
+    expectContext(rules, exception, media ? 7 : 0,
+                  "https://fixed.test/audio?allowed", Party::UNKNOWN,
+                  "fixed.test", resource);
+    expectContext(rules, block, media ? 8 : 0,
+                  "https://site.test/MEDIA-NETWORK", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, exception, media ? 9 : 0,
+                  "https://site.test/media-network?allowed", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectSite(rules, Decision::BLOCK, 10, "https://site.test/SCOPED-SINGLE",
+             Party::FIRST, "opener.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::THIRD, "opener.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, "blocked.opener.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::BLOCK, 11, "https://site.test/SCOPED-GENERAL",
+             Party::THIRD, "general.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::EXCEPTION, 16,
+             "https://site.test/scoped-general?allowed", Party::THIRD,
+             "general.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::BLOCK, 13, "https://site.test/SCOPED-FIRST",
+             Party::FIRST, "first.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::EXCEPTION, 15,
+             "https://site.test/scoped-first?allowed", Party::FIRST,
+             "first.test", "site.test", Resource::MEDIA);
+  expectSite(rules, Decision::NO_MATCH, 0,
+             "https://site.test/scoped-first?allowed", Party::UNKNOWN,
+             "first.test", "site.test", Resource::MEDIA);
+}
+
+void mediaUnionsAndDefaults() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/negative-media$~media\n||negative.test^$~media\n"
+    "||negativefixed.test/path^$~media\n*/negative-net*|$~media\n"
+    "/union-positive$media,image\n*/union-network*|$media,css,~script\n"
+    "||union-fixed.test/path^$media,xhr\n/keep-media$~script,~image\n"
+    "/both-behavioral$media,popup\n@@/both-behavioral$popup\n"
+    "@@/both-behavioral?allow$media\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(11, 1),
+        "Media positive/negative unions retain the existing type grammar");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool otherHttp =
+      resource != Resource::MEDIA && resource != Resource::POPUP;
+    const bool mediaOrImage =
+      resource == Resource::MEDIA || resource == Resource::IMAGE;
+    const bool mediaOrCss =
+      resource == Resource::MEDIA || resource == Resource::STYLESHEET;
+    const bool mediaOrXhr =
+      resource == Resource::MEDIA || resource == Resource::XMLHTTPREQUEST;
+    const bool kept = resource != Resource::POPUP &&
+                      resource != Resource::SCRIPT &&
+                      resource != Resource::IMAGE;
+
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 1 : 0, "https://site.test/negative-media",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 2 : 0, {}, Party::UNKNOWN, "negative.test",
+                  resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 3 : 0, "https://negativefixed.test/path",
+                  Party::UNKNOWN, "negativefixed.test", resource);
+    expectContext(rules, otherHttp ? Decision::BLOCK : Decision::NO_MATCH,
+                  otherHttp ? 4 : 0, "https://site.test/negative-net",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, mediaOrImage ? Decision::BLOCK : Decision::NO_MATCH,
+                  mediaOrImage ? 5 : 0, "https://site.test/union-positive",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, mediaOrCss ? Decision::BLOCK : Decision::NO_MATCH,
+                  mediaOrCss ? 6 : 0, "https://site.test/union-network",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, mediaOrXhr ? Decision::BLOCK : Decision::NO_MATCH,
+                  mediaOrXhr ? 7 : 0, "https://union-fixed.test/path",
+                  Party::UNKNOWN, "union-fixed.test", resource);
+    expectContext(rules, kept ? Decision::BLOCK : Decision::NO_MATCH,
+                  kept ? 8 : 0, "https://site.test/keep-media", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expectContext(rules, Decision::BLOCK, 9, "https://site.test/both-behavioral",
+                Party::UNKNOWN, "site.test", Resource::MEDIA);
+  expectContext(rules, Decision::EXCEPTION, 10,
+                "https://site.test/both-behavioral", Party::UNKNOWN,
+                "site.test", Resource::POPUP);
+  expectContext(rules, Decision::EXCEPTION, 11,
+                "https://site.test/both-behavioral?allow", Party::UNKNOWN,
+                "site.test", Resource::MEDIA);
+  expectContext(rules, Decision::EXCEPTION, 10,
+                "https://site.test/both-behavioral?allow", Party::UNKNOWN,
+                "site.test", Resource::POPUP);
+
+  const auto defaults =
+    importFilters("||default.test^\n/default-literal\n||defaultfixed.test/"
+                  "path^\n*/default-network*|\n",
+                  dispositions);
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool active = resource == Resource::SCRIPT ||
+                        resource == Resource::IMAGE ||
+                        resource == Resource::MEDIA;
+    const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
+
+    expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
+                  "default.test", resource);
+    expectContext(defaults, decision, active ? 2 : 0,
+                  "https://site.test/default-literal", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(defaults, decision, active ? 3 : 0,
+                  "https://defaultfixed.test/path", Party::UNKNOWN,
+                  "defaultfixed.test", resource);
+    expectContext(defaults, decision, active ? 4 : 0,
+                  "https://site.test/default-network", Party::UNKNOWN,
+                  "site.test", resource);
+  }
+
+  expect(defaults, Decision::NO_MATCH, 0, "default.test", "/", Resource::MEDIA);
+  const auto scopedDefault =
+    importFilters("/scoped-default$domain=origin.test,1p", dispositions);
+  expectSite(scopedDefault, Decision::BLOCK, 1,
+             "https://site.test/SCOPED-DEFAULT", Party::FIRST, "origin.test",
+             "site.test", Resource::MEDIA);
+  expectSite(scopedDefault, Decision::NO_MATCH, 0,
+             "https://site.test/scoped-default", Party::UNKNOWN, "origin.test",
+             "site.test", Resource::MEDIA);
+  expectSite(scopedDefault, Decision::NO_MATCH, 0,
+             "https://site.test/scoped-default", Party::FIRST, "outside.test",
+             "site.test", Resource::MEDIA);
+
+  const auto manual = parse("||default.test^");
+  expectContext(manual, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "default.test", Resource::MEDIA);
+  const auto oldHostImport = importHosts("||default.test^", dispositions);
+  expectContext(oldHostImport, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                "default.test", Resource::MEDIA);
+
+  const auto invalid = importFilters(
+    "/bad$media,media\n/bad$media,~media\n/bad$audio\n/bad$~audio\n"
+    "/bad$popup,~media\n!#if disabled\n/bad$media\n!#endif\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 3, 3, 3}),
+        "Media support does not widen duplicate, alias, popup-mix or "
+        "conditional syntax");
+  const auto legacy = importHosts("||media.test^$media", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2}),
+        "Legacy importer rejects media options");
+  check(!Ruleset::parse("||media.test^$media"),
+        "Manual parser rejects media options");
+  expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN, "media.test",
+                Resource::MEDIA);
+}
+
 void samplePopupCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -2542,6 +2740,8 @@ int main() {
   popupLiteralHostnameOverlap();
   popupExclusionsAndSummaries();
   popupGrammarAndBudget();
+  mediaFilters();
+  mediaUnionsAndDefaults();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();

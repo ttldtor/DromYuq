@@ -158,8 +158,8 @@ registrable domain. For example, an escaped query value like
 The filter `-ad-manager/$~stylesheet` matches a URL such as
 `https://example.test/test-ad-manager/banner.js`. It applies to the request
 subresource types DromYuq filters apart from CSS, including scripts, images,
-embedded documents, and XHR and Fetch. The tilde excludes the indicated
-resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
+embedded documents, XHR and Fetch, and audio or video (`$media`). The tilde
+excludes the indicated resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
@@ -308,12 +308,12 @@ news.example * 3p-script block
 A hostname rule takes precedence over a type rule. `block` cancels the request
 and `allow` permits it. `noop` passes the request to manual and imported static
 rules. The browser must associate the request with an HTTP(S) top-level page.
-This mode applies to scripts, images, frames, stylesheets and XHR/Fetch.
+This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, and HTTP media.
 [uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
 
 An absolute HTTP(S) URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, or `xmlhttprequest` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, or `media` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.

@@ -203,11 +203,10 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
     return DROMYUQ_INVALID;
   }
 
-  static_assert(DROMYUQ_SCRIPT == 1 &&
-                DROMYUQ_XMLHTTPREQUEST == dromyuq::ALL_HTTP_RESOURCES.size() &&
-                DROMYUQ_POPUP == dromyuq::SUPPORTED_RESOURCES.size());
+  static_assert(DROMYUQ_SCRIPT == 1 && DROMYUQ_POPUP == 6 &&
+                DROMYUQ_MEDIA == dromyuq::SUPPORTED_RESOURCES.size());
 
-  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_POPUP) {
+  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_MEDIA) {
     return DROMYUQ_OK;
   }
 

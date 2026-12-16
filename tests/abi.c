@@ -39,6 +39,97 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int mediaContract(void) {
+  const char source[] = "! media source\n/typed-media$media\n"
+                        "@@/typed-media?allowed$media\n"
+                        "||127.0.0.1:8080/track^$media\n"
+                        "*/media-net*|$media\n"
+                        "/scoped$media,3p,domain=origin.test\n"
+                        "/negative$~media\n/unqualified\n/mix$media,popup\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[9] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_POPUP == 6 && DROMYUQ_MEDIA == 7 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 9,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 9 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_MEDIA;
+       ++resource) {
+    const int media = resource == DROMYUQ_MEDIA;
+    const int mixed = media || resource == DROMYUQ_POPUP;
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/TYPED-MEDIA",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (media ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (media ? 2 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/typed-media?allowed",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (media ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (media ? 3 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/mix",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (mixed ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (mixed ? 9 : 0));
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_MEDIA, "http://127.0.0.1:8080/track",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 4);
+  CHECK(matchContext(rules, DROMYUQ_MEDIA, "http://127.0.0.1/media-net",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchSite(rules, DROMYUQ_MEDIA, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_THIRD, "origin.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 6);
+  CHECK(matchSite(rules, DROMYUQ_MEDIA, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_UNKNOWN, "origin.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_MEDIA, "http://127.0.0.1/negative",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, "http://127.0.0.1/negative",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 7);
+  CHECK(matchContext(rules, DROMYUQ_MEDIA, "http://127.0.0.1/unqualified",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 8);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/unqualified",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(match(rules, DROMYUQ_MEDIA, "/unqualified", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char explicitType[] = "||127.0.0.1^$media";
+  CHECK(dromyuqImportHosts(explicitType, sizeof(explicitType) - 1, dispositions,
+                           1, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(explicitType, sizeof(explicitType) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  const char legacy[] = "||127.0.0.1^";
+  CHECK(dromyuqCreate(legacy, sizeof(legacy) - 1, &rules, &line) == DROMYUQ_OK);
+  CHECK(matchContext(rules, DROMYUQ_MEDIA, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
 static int popupContract(void) {
   const char source[] = "! popup source\n"
                         "/popup$popup\n@@/popup?allowed$popup\n"
@@ -107,7 +198,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, 7, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
+  CHECK(matchContext(rules, 8, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
                      &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
@@ -769,6 +860,7 @@ int main(void) {
 
   CHECK(dromyuqAbiVersion() == 1);
   CHECK(popupContract() == EXIT_SUCCESS);
+  CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

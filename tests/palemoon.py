@@ -7,6 +7,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -20,6 +21,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 import uuid
+import wave
 import zipfile
 import zlib
 
@@ -120,6 +122,36 @@ load("near", "&rb=&uuid2=fixture");
 load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
+
+MEDIA_RESOURCE_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
+function send(name, result) {
+  if (results[name]) return;
+  results[name] = result;
+  if (Object.keys(results).length !== 4) return;
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(results));
+}
+function audio(name, path) {
+  var node = document.createElement("audio"); node.preload = "auto";
+  node.onloadeddata = function () {
+    send(name, {loaded: true, duration: node.duration > 0, readyState: node.readyState});
+  };
+  node.onerror = function () { send(name, {loaded: false, duration: false, readyState: node.readyState}); };
+  node.src = "/media-resource/" + path + "?kind=" + name + "&run=" + run;
+  document.body.appendChild(node);
+}
+function start() {
+  audio("match", "match"); audio("exception", "match"); audio("control", "control");
+  var script = document.createElement("script");
+  script.onload = function () { send("script", {loaded: true, executed: marks.script === run}); };
+  script.onerror = function () { send("script", {loaded: false, executed: false}); };
+  script.src = "/media-resource/match?kind=script&run=" + run; document.head.appendChild(script);
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+else start();
+</script>"""
 
 POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
@@ -615,6 +647,16 @@ def pixel():
             chunk(b"IEND", b""))
 
 
+def audio_wave():
+    output = io.BytesIO()
+    with wave.open(output, "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(8000)
+        stream.writeframes(b"\0\0" * 4000)
+    return output.getvalue()
+
+
 class Stand(ThreadingHTTPServer):
     def __init__(self, evidence):
         self.lock = threading.Lock()
@@ -678,6 +720,7 @@ class Handler(BaseHTTPRequestHandler):
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
+                 "range": self.headers.get("Range", ""),
                  "query": urlsplit(self.path).query,
                  "referer": self.headers.get("Referer", ""),
                  "at": datetime.now(timezone.utc).isoformat()}
@@ -703,6 +746,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/media-resource-test":
+            body, mime = MEDIA_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/media-resource/match", "/media-resource/control"):
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            if kind == "script":
+                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+            else:
+                body, mime = audio_wave(), "audio/wav"
         elif path == "/switch-test":
             body, mime = COSMETIC_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/switch-frame":
@@ -1489,6 +1540,85 @@ def check_source_domains(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_media_resource(args, stand, profile_root, probe, report):
+    row = {"scenario": "media-resource", "scenarios": [], "errors": []}
+    report["media_resource"] = row
+    port = stand.server_port
+    static_base = f"||127.0.0.1:{port}/media-resource/match"
+    target = f"http://127.0.0.1:{port}/media-resource/match"
+    cases = (
+        ("baseline", "", "", set()),
+        ("media-block", static_base + "^$media\n", "", {"match", "exception"}),
+        ("media-exception", static_base + "^$media\n@@" + static_base +
+         "?kind=exception^$media\n", "", {"match"}),
+        ("media-negated", static_base + "^$~media\n", "", {"script"}),
+        ("dynamic-media", "", f"127.0.0.1 {target} media block\n", {"match", "exception"}),
+    )
+    for label, imported, dynamic, blocked in cases:
+        profile = create_profile(profile_root, "media-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        if imported:
+            (profile / "dromyuq-imported-filters.txt").write_text(imported, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("media-" + label)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/media-resource-test?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "errors": []}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            item["status"] = status
+            expected_count = imported.count("\n")
+            expected_import = f"{expected_count} active rule{'s' if expected_count != 1 else ''}" if imported else "None"
+            if status["import"]["imported"] != expected_import:
+                raise RuntimeError(f"Unexpected media import status: {status!r}")
+            if dynamic and status["snapshots"][0]["dynamicRules"] != "Loaded":
+                raise RuntimeError(f"Dynamic media rules did not load: {status!r}")
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No media page result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            gets = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in events
+                           if event["method"] == "GET" and event["path"].startswith("/media-resource/"))
+            for name in ("match", "exception", "control", "script"):
+                allowed = name not in blocked
+                marker = case["result"].get(name, {})
+                if bool(gets[name]) is not allowed or marker.get("loaded") is not allowed:
+                    raise RuntimeError(f"{label}/{name}: unexpected GET or load: {marker!r}, GETs={gets[name]}")
+                if name == "script":
+                    if marker.get("executed") is not allowed:
+                        raise RuntimeError(f"{label}: unexpected script execution")
+                elif marker.get("duration") is not allowed or (allowed and marker.get("readyState", 0) < 2):
+                    raise RuntimeError(f"{label}/{name}: audio metadata or loaded data differs: {marker!r}")
+            if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                    any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+                raise RuntimeError(f"{label}: unexpected HTTP response")
+            item.update({"get_counts": dict(gets), "http": events, "page": case["result"],
+                         "native_log": diagnostic_lines(profile)})
+        except (OSError, RuntimeError, KeyError) as error:
+            item["errors"].append(str(error))
+        finally:
+            try:
+                (profile / "import-stop").touch()
+                done = read_status_probe(browser, 2, "import-done.json")
+                if "error" in done:
+                    item["errors"].append(done["error"])
+            except (OSError, RuntimeError) as error:
+                item["errors"].append(str(error))
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                item["errors"].append("Browser did not exit normally")
+            row["errors"].extend(item["errors"])
 
 
 def check_resource_types(args, stand, profile_root, probe, report):
@@ -3273,6 +3403,7 @@ def main():
         check_cosmetic_filter(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
+        check_media_resource(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
@@ -3301,6 +3432,8 @@ def main():
         checks.append(report["cosmetic_site_switch"])
     if "resource_type_filter" in report:
         checks.append(report["resource_type_filter"])
+    if "media_resource" in report:
+        checks.append(report["media_resource"])
     if "source_domain_filter" in report:
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:

@@ -6,6 +6,9 @@ applies imported cosmetic selectors in web documents.
 
 ## Compatibility
 
+See the [DromYuq 0.1.0 compatibility table](https://github.com/ttldtor/DromYuq/blob/v0.1.0/README.md#compatibility)
+for the rule families and browser versions in the stable release.
+
 The XPI declares **Pale Moon 35.1.x x64**, starting at **35.1.0**. GitHub CI
 tests both packages using **Pale Moon 35.1.0**, with Windows x64 and Linux x64
 runners. [Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
@@ -20,7 +23,7 @@ reported 5,189 skipped lines in [CI on main after DRYQ-26](https://github.com/tt
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets and XHR/Fetch. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, and audio or video. |
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Exceptions use the same selector as the hiding rule. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
@@ -65,7 +68,7 @@ See the [import guide](docs/manual.md#importing-a-filter-list) for examples.
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
 and the native library contract. The add-on watches HTTP and HTTPS requests
-for scripts, images and embedded documents. It ships without a blocking list
+for supported resource types. It ships without a blocking list
 and makes no requests of its own.
 
 ## Build and test
