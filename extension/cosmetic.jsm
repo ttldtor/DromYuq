@@ -84,7 +84,9 @@ function parseCosmetic(text, fragment) {
 }
 
 function compile(lines) {
-  const fragment = Services.appShell.hiddenDOMWindow.document.createDocumentFragment();
+  // The import is restored before Pale Moon has a hidden or visible window.
+  const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
+  const fragment = parser.parseFromString("<!doctype html>", "text/html").createDocumentFragment();
   const selectors = [];
   const selectorIds = new Map();
   const rules = [];
