@@ -1038,6 +1038,9 @@ def check_resource_types(args, stand, profile_root, probe, report):
                                 r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
         normalized = Counter()
         for (resource_type, status, decision, line), count in decisions.items():
+            # Pale Moon can request tab icons independently of the fixture.
+            if (resource_type, status, decision, line) == (3, 0, 0, 0):
+                continue
             normalized[(11 if resource_type == 20 else resource_type, status, decision, line)] += count
         wanted_native = Counter({(2, 0, 0, 0): 1})
         if imported:
