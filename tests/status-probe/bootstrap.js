@@ -62,7 +62,7 @@ async function probe(parent) {
   let result;
   try {
     const addon = await new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
-    if (!addon || !addon.isActive || addon.optionsType !== AddonManager.OPTIONS_TYPE_DIALOG ||
+    if (!addon || !addon.isActive || Number(addon.optionsType) !== AddonManager.OPTIONS_TYPE_DIALOG ||
         !addon.optionsURL) {
       throw new Error("The installed add-on has no enabled preferences dialog.");
     }

@@ -42,7 +42,7 @@ jobs:
           }
           "DROMYUQ_CLANG=$($clang[0].FullName)" >> $env:GITHUB_ENV
           $archive = Join-Path $env:RUNNER_TEMP 'doxygen.zip'
-          curl.exe --fail --location --retry 3 'https://www.doxygen.nl/files/doxygen-1.18.0.windows.x64.bin.zip' --output $archive
+          curl.exe --fail --location --retry 3 'https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.windows.x64.bin.zip' --output $archive
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash $archive).Hash -ne 'e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf') {
             throw 'Doxygen SHA-256 mismatch.'
