@@ -11,9 +11,26 @@
   const IMPORT_LIST = "dromyuq-import-filter-list";
   const REMOVE_IMPORT = "dromyuq-remove-imported-list";
   const SAVE_REPORT = "dromyuq-save-import-report";
+  const COUNT_REFRESH_MS = 500;
   let listening = false;
+  let countTimer = null;
+
+  function readStatus() {
+    const reply = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+    Services.obs.notifyObservers(reply, STATUS_REQUEST, null);
+    return reply.data ? JSON.parse(reply.data) : null;
+  }
+
+  function renderCount(status) {
+    const label = document.getElementById("blocked-requests");
+    const value = String(status ? status.blockedRequests : 0);
+    if (label.value !== value) {
+      label.value = value;
+    }
+  }
 
   function renderStatus(status) {
+    renderCount(status);
     document.getElementById("filtering-status").value = status.active ? "Active" : "Inactive";
     document.getElementById("rules-status").value = status.rules;
     document.getElementById("reload-rules").disabled = !status.canReload;
@@ -83,14 +100,15 @@
     Services.obs.addObserver(statusListener, STATUS_CHANGED, false);
     listening = true;
 
-    const reply = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
-    Services.obs.notifyObservers(reply, STATUS_REQUEST, null);
-    renderStatus(reply.data ? JSON.parse(reply.data) : {
-      active: false, canReload: false, rules: "Not loaded", detail: "DromYuq is unavailable."
+    renderStatus(readStatus() || {
+      active: false, canReload: false, rules: "Not loaded", detail: "DromYuq is unavailable.",
+      blockedRequests: 0
     });
+    countTimer = window.setInterval(() => renderCount(readStatus()), COUNT_REFRESH_MS);
   }
 
   function closeStatus() {
+    window.clearInterval(countTimer);
     if (listening) {
       Services.obs.removeObserver(statusListener, STATUS_CHANGED);
       listening = false;

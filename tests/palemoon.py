@@ -471,7 +471,7 @@ def check_import(args, stand, profile_root, probe, report):
     (profile / "dromyuq-rules.txt").write_text(manual, encoding="utf-8")
     (profile / "import-probe").touch()
     row = {"scenario": "filter-list-import", "sessions": [], "http": [],
-           "status": [], "errors": []}
+           "status": [], "blocked_requests": [], "errors": []}
     report["imports"].append(row)
 
     def open_browser(label, decisions):
@@ -511,6 +511,13 @@ def check_import(args, stand, profile_root, probe, report):
                   row_http, args.timeout, decisions)
         return upcoming
 
+    def check_counter(browser, number, expected):
+        (profile / f"counter-{number}.go").touch()
+        sample = read_status_probe(browser, args.timeout, f"counter-{number}.json")
+        row["blocked_requests"].append(sample)
+        if sample != {"value": str(expected)}:
+            raise RuntimeError(f"Expected {expected} blocked requests, got {sample!r}")
+
     def close_browser(browser):
         try:
             (profile / "import-stop").touch()
@@ -527,6 +534,7 @@ def check_import(args, stand, profile_root, probe, report):
     browser = None
     try:
         browser, current, initial = open_browser("import-before", decisions_before)
+        check_counter(browser, 1, 1)
         row["status"].append(initial)
         if (initial["imported"] != "None" or not initial["importEnabled"] or
                 not initial["actionsVisible"] or initial["previewVisible"]):
@@ -553,21 +561,23 @@ def check_import(args, stand, profile_root, probe, report):
             raise RuntimeError("Stored filter list differs from the original bytes")
         row["report"] = exported
         current = next_page(browser, current, "import-applied", decisions_imported)
+        check_counter(browser, 2, 3)
         rejected = command(browser, 2, b"example.test##.ad\n")
         if (rejected["imported"] != "1 active rule" or rejected["skipped"] != "1" or
                 rejected["detail"] != "No compatible rules. Previous import kept."):
             raise RuntimeError(f"Unexpected rejected import status: {rejected!r}")
         current = next_page(browser, current, "import-rejected", decisions_imported)
+        check_counter(browser, 3, 5)
         close_browser(browser)
         browser = None
-        for path in profile.glob("import-*.go"):
-            path.unlink()
-        for path in profile.glob("import-*.json"):
-            path.unlink()
+        for pattern in ("import-*.go", "import-*.json", "counter-*.go", "counter-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
         (profile / "import-stop").unlink()
         (profile / "status-probe.json").unlink()
 
         browser, current, restored = open_browser("import-restored", decisions_imported)
+        check_counter(browser, 1, 2)
         row["status"].append(restored)
         if (restored["imported"] != "1 active rule" or not restored["actionsVisible"] or
                 not restored["previewVisible"] or not restored["previewScrollable"]):
@@ -577,6 +587,7 @@ def check_import(args, stand, profile_root, probe, report):
                 not removed["actionsVisible"] or removed["previewVisible"]):
             raise RuntimeError(f"Unexpected removal status: {removed!r}")
         next_page(browser, current, "import-removed", decisions_before)
+        check_counter(browser, 2, 3)
         if (profile / "dromyuq-rules.txt").read_text(encoding="utf-8") != manual:
             raise RuntimeError("Removing the imported list modified manual rules")
     except (OSError, RuntimeError, KeyError) as error:

@@ -131,6 +131,7 @@ function importSnapshot(dialog) {
 // these snapshots while the original dialog and browser process stay open.
 async function runImports(dialog) {
   let index = 1;
+  let counterIndex = 1;
   let deadline = Date.now() + 30000;
   while (!profileFile("import-stop").exists()) {
     if (profileFile("import-" + index + ".go").exists()) {
@@ -151,6 +152,13 @@ async function runImports(dialog) {
       }
       writeResult(state, "import-" + index + ".json");
       ++index;
+      deadline = Date.now() + 30000;
+    } else if (profileFile("counter-" + counterIndex + ".go").exists()) {
+      // Let the open dialog refresh on its own after the HTTP fixture completes.
+      await new Promise(resolve => dialog.setTimeout(resolve, 750));
+      const value = dialog.document.getElementById("blocked-requests").value;
+      writeResult({ value }, "counter-" + counterIndex + ".json");
+      ++counterIndex;
       deadline = Date.now() + 30000;
     } else {
       if (Date.now() >= deadline) {

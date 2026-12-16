@@ -17,6 +17,10 @@
         <label id="filtering-status"/>
       </row>
       <row align="center">
+        <label value="Blocked requests this session" control="blocked-requests"/>
+        <label id="blocked-requests" value="0"/>
+      </row>
+      <row align="center">
         <label value="Rules"/>
         <label id="rules-status"/>
       </row>
