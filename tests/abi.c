@@ -30,6 +30,142 @@ static int32_t matchContext(const DromYuqRules *rules, uint32_t resource,
     url ? (uint32_t)strlen(url) : 0, party, decision, line);
 }
 
+static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
+                         const char *url, uint32_t party, const char *source,
+                         int32_t *decision, uint32_t *line) {
+  return dromyuqMatchWithSite(
+    rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, resource, url,
+    url ? (uint32_t)strlen(url) : 0, party, source,
+    source ? (uint32_t)strlen(source) : 0, decision, line);
+}
+
+static int sourceContract(void) {
+  char source[] =
+    "! scopes\n/scoped.js$domain=example.test|~blocked.example.test\n"
+    "/scoped.js\n@@/scoped.js?allowed$domain=example.test\n"
+    "||127.0.0.1^$stylesheet,domain=example.test\n"
+    "@@||127.0.0.1^$domain=allowed.example.test,stylesheet\n"
+    "*/api/*|$xhr,domain=example.test,third-party\n"
+    "/negative.js$domain=~blocked.test\n";
+  const char *url = "http://127.0.0.1/scoped.js";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[8] = {99, 99, 99, 99, 99, 99, 99, 99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 8,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 8 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  memset(source, 0, sizeof(source));
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_UNKNOWN,
+                  "SUB.EXAMPLE.TEST.", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD,
+                  "blocked.example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, NULL,
+                  &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, "[::1]",
+                  &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/scoped.js?allowed",
+                  DROMYUQ_PARTY_FIRST, "example.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 4);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/scoped.js?allowed",
+                  DROMYUQ_PARTY_FIRST, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  CHECK(matchSite(rules, DROMYUQ_STYLESHEET, NULL, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchSite(rules, DROMYUQ_STYLESHEET, NULL, DROMYUQ_PARTY_THIRD,
+                  "allowed.example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 6);
+  CHECK(matchSite(rules, DROMYUQ_STYLESHEET, NULL, DROMYUQ_PARTY_THIRD, NULL,
+                  &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_XMLHTTPREQUEST, "http://127.0.0.1/api/data",
+                  DROMYUQ_PARTY_THIRD, "example.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 7);
+  CHECK(matchSite(rules, DROMYUQ_XMLHTTPREQUEST, "http://127.0.0.1/api/data",
+                  DROMYUQ_PARTY_UNKNOWN, "example.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_XMLHTTPREQUEST, "http://127.0.0.1/api/data",
+                  DROMYUQ_PARTY_THIRD, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/negative.js",
+                  DROMYUQ_PARTY_UNKNOWN, "good.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 8);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/negative.js",
+                  DROMYUQ_PARTY_THIRD, "sub.blocked.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/negative.js",
+                  DROMYUQ_PARTY_THIRD, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+
+  CHECK(dromyuqMatchWithSite(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9,
+                             DROMYUQ_SCRIPT, url, (uint32_t)strlen(url),
+                             DROMYUQ_PARTY_THIRD, "x", UINT32_MAX, &decision,
+                             &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+
+  const char nulSource[] = "example.test\0invalid";
+
+  CHECK(dromyuqMatchWithSite(
+          rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT, url,
+          (uint32_t)strlen(url), DROMYUQ_PARTY_THIRD, nulSource,
+          sizeof(nulSource) - 1, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 3);
+  decision = 99;
+  line = 99;
+  CHECK(dromyuqMatchWithSite(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9,
+                             DROMYUQ_SCRIPT, url, (uint32_t)strlen(url),
+                             DROMYUQ_PARTY_THIRD, NULL, 1, &decision,
+                             &line) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  decision = 99;
+  line = 99;
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", NULL, &line) == DROMYUQ_INVALID);
+  CHECK(line == 0);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, NULL) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char oldImport[] = "||127.0.0.1^$domain=example.test";
+
+  CHECK(dromyuqImportHosts(oldImport, sizeof(oldImport) - 1, dispositions, 1,
+                           &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 1 && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD,
+                  "example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(oldImport, sizeof(oldImport) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  return EXIT_SUCCESS;
+}
+
 static int networkContract(void) {
   const char source[] = "! network source\n"
                         "|http://127.0.0.1/banner.js|$script\n"
@@ -192,7 +328,7 @@ static int subdocumentContract(void) {
   const char source[] = "&subaffid=%$subdocument,third-party\n"
                         "||127.0.0.1^$third-party,subdocument\n"
                         "@@&subaffid=%25allowed$third-party,subdocument\n"
-                        "||127.0.0.1^$subdocument,image";
+                        "||127.0.0.1^$subdocument,unknown-type";
   const char *url = "http://127.0.0.1/frame?x&subaffid=%25";
   DromYuqRules *rules = NULL;
   uint8_t dispositions[4] = {255, 255, 255, 255};
@@ -544,6 +680,7 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(subdocumentContract() == EXIT_SUCCESS);

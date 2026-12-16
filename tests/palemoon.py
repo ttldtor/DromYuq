@@ -121,6 +121,30 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+SOURCE_DOMAIN_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
+function send(name, loaded) {
+  results[name] = {loaded: loaded, executed: marks[name] === true};
+  if (Object.keys(results).length !== 2) return;
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.onload = function () { setInterval(function () {
+    var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+    next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+    next.send();
+  }, 300); };
+  request.send(JSON.stringify(results));
+}
+function load(name) {
+  var script = document.createElement("script");
+  script.onload = function () { send(name, true); };
+  script.onerror = function () { send(name, false); };
+  script.src = "http://127.0.0.1:" + location.port + "/source-domain/" + name + ".js";
+  document.head.appendChild(script);
+}
+load("script"); load("control");
+</script>"""
+
 RESOURCE_TYPE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,">
 <p id="blocked-css" style="font-weight: normal">Blocked stylesheet target</p>
@@ -129,7 +153,7 @@ RESOURCE_TYPE_PAGE = """<!doctype html><meta charset="UTF-8">
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
 function send(name, value) {
   results[name] = value;
-  if (Object.keys(results).length !== 7) return;
+  if (Object.keys(results).length !== 9) return;
   results.blockedWeight = getComputedStyle(document.getElementById("blocked-css")).fontWeight;
   results.controlWeight = getComputedStyle(document.getElementById("control-css")).fontWeight;
   var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
@@ -159,10 +183,15 @@ function fetchTest(name, path) {
 css("cssBlocked", "blocked-css"); css("cssControl", "control-css");
 xhr("xhrBlocked", "blocked-data"); xhr("xhrControl", "control-data");
 fetchTest("fetchBlocked", "blocked-data"); fetchTest("fetchControl", "control-data");
-var script = document.createElement("script");
-script.onload = function () { send("scriptControl", marks.script === run); };
-script.onerror = function () { send("scriptControl", false); };
-script.src = url("blocked-data", "scriptControl"); document.head.appendChild(script);
+xhr("xhrNegativeBlocked", "negative-data");
+function script(name, path) {
+  var node = document.createElement("script");
+  node.onload = function () { send(name, marks[name] === run); };
+  node.onerror = function () { send(name, false); };
+  node.src = url(path, name); document.head.appendChild(node);
+}
+script("scriptControl", "blocked-data");
+script("scriptNegativeControl", "negative-data");
 </script>"""
 
 PATTERN_PAGE = """<!doctype html><meta charset="UTF-8">
@@ -425,15 +454,19 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         url = urlsplit(self.path)
         run = parse_qs(url.query).get("run", [""])[0]
+        if not run and url.path.startswith("/source-domain/"):
+            run = parse_qs(urlsplit(self.headers.get("Referer", "")).query).get("run", [""])[0]
         if not run:
             match = re.match(r"^/pattern/([0-9a-f]{32})/", url.path)
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
-    def send(self, code, body=b"", mime="text/plain"):
+    def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
+        if referrer_policy:
+            self.send_header("Referrer-Policy", referrer_policy)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -446,6 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
                  "query": urlsplit(self.path).query,
+                 "referer": self.headers.get("Referer", ""),
                  "at": datetime.now(timezone.utc).isoformat()}
         case["requests"].append(event)
         self.server.log.write(json.dumps(event) + "\n")
@@ -469,16 +503,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/source-domain-test":
+            body, mime = SOURCE_DOMAIN_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/source-domain/script.js", "/source-domain/control.js"):
+            name = "script" if path.endswith("/script.js") else "control"
+            body = f"marks[{json.dumps(name)}] = true;".encode("ascii")
+            mime = "application/javascript"
         elif path == "/resource-type-test":
             body, mime = RESOURCE_TYPE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/resource-type/blocked-css", "/resource-type/control-css"):
             name = "blocked-css" if path.endswith("blocked-css") else "control-css"
             body = f"#{name} {{ font-weight: bold !important; }}".encode("ascii")
             mime = "text/css"
-        elif path in ("/resource-type/blocked-data", "/resource-type/control-data"):
+        elif path in ("/resource-type/blocked-data", "/resource-type/control-data",
+                      "/resource-type/negative-data"):
             kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
-            if kind == "scriptControl":
-                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+            if kind in ("scriptControl", "scriptNegativeControl"):
+                body = f"marks[{json.dumps(kind)}] = {json.dumps(run)};".encode("ascii")
+                mime = "application/javascript"
             else:
                 body, mime = run.encode("ascii"), "text/plain"
         elif path == "/pattern-test":
@@ -545,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view", "/cosmetic-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
-        self.send(200, body, mime)
+        self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
 
     def do_POST(self):
         path, run, case = self.route()
@@ -984,18 +1026,134 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
 
 
+def check_source_domains(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "source-domains")
+    hosts = ("site.dromyuq.test", "sub.site.dromyuq.test", "excluded.site.dromyuq.test",
+             "allow.site.dromyuq.test", "other.test", "notsite.dromyuq.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(hosts) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    target = f"||127.0.0.1:{port}/source-domain/script.js"
+    rules = (target + "$script,domain=site.dromyuq.test|~excluded.site.dromyuq.test\n" +
+             "@@" + target + "$script,domain=allow.site.dromyuq.test\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "source-domain-filter", "scenarios": [], "errors": []}
+    row["oracle"] = {"rules": rules, "url": f"http://127.0.0.1:{port}/source-domain/script.js"}
+    report["source_domain_filter"] = row
+
+    def page_url(run, host):
+        return f"http://{host}:{port}/source-domain-test?run={run}"
+
+    def check(browser, run, host, imported, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No source-domain page result for {host}")
+        with stand.lock:
+            events = list(case["requests"])
+        blocked = imported and host in hosts[:2]
+        wanted = Counter({"/source-domain-test": 1, "/source-domain/control.js": 1})
+        if not blocked:
+            wanted["/source-domain/script.js"] = 1
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        if gets != wanted:
+            raise RuntimeError(f"{host}: unexpected HTTP requests {dict(gets)!r}")
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError(f"{host}: unexpected response")
+        for event in events:
+            if event["path"].startswith("/source-domain/"):
+                if event["host"] != f"127.0.0.1:{port}" or event["referer"] != page_url(run, host):
+                    raise RuntimeError(f"{host}: unexpected script host or Referer")
+            elif event["host"] != f"{host}:{port}":
+                raise RuntimeError(f"{host}: unexpected document host")
+        markers = case["result"]
+        expected = {"script": {"loaded": not blocked, "executed": not blocked},
+                    "control": {"loaded": True, "executed": True}}
+        if markers != expected:
+            raise RuntimeError(f"{host}: unexpected script effects {markers!r}")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        target_decision = (1, 1) if blocked else ((2, 2) if imported and host == hosts[3] else (0, 0))
+        wanted_native = Counter({(2, 0, 0, 0): 1})
+        wanted_native[(2, 0, *target_decision)] += 1
+        if decisions != wanted_native or "channel error" in native:
+            raise RuntimeError(f"{host}: unexpected native decisions {dict(decisions)!r}")
+        row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
+                                 "document_host": host, "run": run, "pid": browser.process.pid,
+                                 "document_url": page_url(run, host),
+                                 "http": events, "page": markers, "native_log": native, "errors": []})
+
+    initial = stand.new_run("source-domain-before")
+    browser = Browser(args.browser, profile, page_url(initial, hosts[0]))
+    row["pid"] = browser.process.pid
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        check(browser, initial, hosts[0], False, 0)
+        current = initial
+        for host in hosts[1:]:
+            offset = len(diagnostic_lines(profile))
+            following = stand.new_run("source-domain-before")
+            with stand.lock:
+                stand.runs[current]["next"] = page_url(following, host)
+            check(browser, following, host, False, offset)
+            current = following
+        (profile / "import-1.go").touch()
+        row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
+        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+            raise RuntimeError(f"Unexpected source-domain import status: {row['status']!r}")
+        for host in hosts:
+            offset = len(diagnostic_lines(profile))
+            following = stand.new_run("source-domain-after")
+            with stand.lock:
+                stand.runs[current]["next"] = page_url(following, host)
+            check(browser, following, host, True, offset)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_resource_types(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "resource-types")
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     port = stand.server_port
-    (profile / "import-1.txt").write_text(
-        f"||127.0.0.1:{port}/resource-type/blocked-css^$stylesheet\n"
-        f"||127.0.0.1:{port}/resource-type/blocked-data^$xmlhttprequest\n",
-        encoding="utf-8")
+    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$css,xhr,~script\n"
+             f"||127.0.0.1:{port}/resource-type/negative-data^$~script,~css\n"
+             f"||127.0.0.1:{port}/resource-type/control-data^$script,css,xhr,~script\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "resource-type-filter", "scenarios": [], "errors": []}
     report["resource_type_filter"] = row
+    cases = (
+        ("cssBlocked", "blocked-css", "stylesheet"), ("cssControl", "control-css", "stylesheet"),
+        ("xhrBlocked", "blocked-data", "xmlhttprequest"), ("xhrControl", "control-data", "xmlhttprequest"),
+        ("fetchBlocked", "blocked-data", "xmlhttprequest"), ("fetchControl", "control-data", "xmlhttprequest"),
+        ("scriptControl", "blocked-data", "script"), ("scriptNegativeControl", "negative-data", "script"),
+        ("xhrNegativeBlocked", "negative-data", "xmlhttprequest"),
+    )
 
     def page_url(run):
         return f"http://127.0.0.1:{port}/resource-type-test?run={run}"
@@ -1014,11 +1172,13 @@ def check_resource_types(args, stand, profile_root, probe, report):
                           ("/resource-type/control-css", "cssControl"): 1,
                           ("/resource-type/control-data", "xhrControl"): 1,
                           ("/resource-type/control-data", "fetchControl"): 1,
-                          ("/resource-type/blocked-data", "scriptControl"): 1})
+                          ("/resource-type/blocked-data", "scriptControl"): 1,
+                          ("/resource-type/negative-data", "scriptNegativeControl"): 1})
         if not imported:
             wanted.update({("/resource-type/blocked-css", "cssBlocked"): 1,
                            ("/resource-type/blocked-data", "xhrBlocked"): 1,
-                           ("/resource-type/blocked-data", "fetchBlocked"): 1})
+                           ("/resource-type/blocked-data", "fetchBlocked"): 1,
+                           ("/resource-type/negative-data", "xhrNegativeBlocked"): 1})
         if gets != wanted:
             raise RuntimeError(f"Unexpected resource-type GETs: {dict(gets)!r}")
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
@@ -1028,7 +1188,8 @@ def check_resource_types(args, stand, profile_root, probe, report):
         expected = {"cssBlocked": not imported, "cssControl": True,
                     "xhrBlocked": not imported, "xhrControl": True,
                     "fetchBlocked": not imported, "fetchControl": True,
-                    "scriptControl": True, "blockedWeight": "400" if imported else "700",
+                    "scriptControl": True, "scriptNegativeControl": True,
+                    "xhrNegativeBlocked": not imported, "blockedWeight": "400" if imported else "700",
                     "controlWeight": "700"}
         if markers != expected:
             raise RuntimeError(f"Unexpected resource-type effects: {markers!r}")
@@ -1042,11 +1203,12 @@ def check_resource_types(args, stand, profile_root, probe, report):
             if (resource_type, status, decision, line) == (3, 0, 0, 0):
                 continue
             normalized[(11 if resource_type == 20 else resource_type, status, decision, line)] += count
-        wanted_native = Counter({(2, 0, 0, 0): 1})
+        wanted_native = Counter({(2, 0, 0, 0): 2})
         if imported:
             wanted_native.update({(4, 0, 0, 0): 1, (4, 0, 1, 1): 1,
-                                  (11, 0, 0, 0): 2, (11, 0, 1, 2): 2})
-        xhr_missing = imported and (decisions[(11, 0, 0, 0)] < 1 or decisions[(11, 0, 1, 2)] < 1)
+                                  (11, 0, 0, 0): 2, (11, 0, 1, 1): 2, (11, 0, 1, 2): 1})
+        xhr_missing = imported and any(decisions[(11, 0, decision, line)] < 1
+                                       for decision, line in ((0, 0), (1, 1), (1, 2)))
         if normalized != wanted_native or xhr_missing or "channel error" in native:
             raise RuntimeError(f"Unexpected resource-type native decisions: {dict(decisions)!r}")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
@@ -1065,13 +1227,17 @@ def check_resource_types(args, stand, profile_root, probe, report):
         check(browser, initial, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "1":
             raise RuntimeError(f"Unexpected resource-type import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         following = stand.new_run("resource-types-after")
         with stand.lock:
             stand.runs[initial]["next"] = page_url(following)
         check(browser, following, True, offset)
+        row["oracle"] = {"rules": rules, "origin": page_url(following), "requests": [
+            {"name": name, "url": f"http://127.0.0.1:{port}/resource-type/{path}?run={following}&kind={name}",
+             "type": resource} for name, path, resource in cases
+        ]}
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
@@ -1101,7 +1267,7 @@ def check_stylesheet_exclusion(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "-ad-manager/$~stylesheet\n||ads.test^$domain=example.test\n", encoding="utf-8")
+        "-ad-manager/$~stylesheet\n||ads.test^$redirect=noopjs\n", encoding="utf-8")
     row = {"scenario": "stylesheet-exclusion-filter", "scenarios": [], "errors": []}
     report["stylesheet_exclusion_filter"] = row
 
@@ -1213,7 +1379,7 @@ def check_subdocument_filter(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "&subaffid=%$subdocument,third-party\n||ads.test^$domain=example.test\n"
+        "&subaffid=%$subdocument,third-party\n||ads.test^$redirect=noopjs\n"
         "&outeronly=%$subdocument\n",
         encoding="utf-8")
     row = {"scenario": "third-party-subdocument-filter", "scenarios": [], "errors": []}
@@ -1337,7 +1503,7 @@ def check_party_filter(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "&rb=&uuid=$third-party\n||ads.test^$domain=example.test\n", encoding="utf-8")
+        "&rb=&uuid=$third-party\n||ads.test^$redirect=noopjs\n", encoding="utf-8")
     row = {"scenario": "third-party-query-filter", "scenarios": [], "errors": []}
     report["party_filter"] = row
 
@@ -1542,7 +1708,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$domain=example.test\n!#if ext_ublock\n"
+             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$redirect=noopjs\n!#if ext_ublock\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -2093,6 +2259,7 @@ def main():
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
+        check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
@@ -2116,6 +2283,8 @@ def main():
         checks.append(report["cosmetic_filter"])
     if "resource_type_filter" in report:
         checks.append(report["resource_type_filter"])
+    if "source_domain_filter" in report:
+        checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
     if "upgrade" in report:

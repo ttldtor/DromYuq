@@ -5,6 +5,7 @@ module;
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <expected>
 #include <limits>
@@ -40,6 +41,10 @@ inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 128;
 /// Sum of network token and accepting states, independent of literal indexing.
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
+/// Maximum number of normalized source-domain sets in one imported list.
+inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
+/// Maximum number of positive and negative domains in one domain= option.
+inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 
 /// Resources recognized by the matcher.
 enum class Resource { SCRIPT, IMAGE, SUBDOCUMENT, STYLESHEET, XMLHTTPREQUEST };
@@ -117,10 +122,15 @@ public:
    * rejected size, line count, or output capacity.
    * @return Owning ruleset or zero for an invalid size or output capacity.
    * @throws std::bad_alloc If storage for the input or index is unavailable.
-   * Resource modifiers accept script, image, subdocument, stylesheet,
-   * xmlhttprequest (or its xhr alias), or ~stylesheet, with at most one such
-   * modifier per rule. The ~stylesheet form covers all supported types except
-   * stylesheet, including XHR. Unqualified rules cover script and image only.
+   * Resource modifiers accept script, image, subdocument, stylesheet and
+   * xmlhttprequest, including the frame, css and xhr aliases. Positive options
+   * select types and a tilde excludes a type. With only exclusions, the base
+   * set is all supported types. Unqualified rules cover script and image only.
+   * One domain= option may contain up to 64 ASCII DNS or IPv4 names separated
+   * by pipes. A tilde excludes a domain; exclusions veto positive matches.
+   * Up to 256 normalized source-domain sets are indexed. Empty entries,
+   * entity/regex scopes and repeated domain= options are unsupported. Excess
+   * supported scope sets or entries receive ImportDisposition::LIMIT.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
    * grammar and accepted resource and third-party modifiers are deliberately
@@ -156,6 +166,21 @@ public:
    */
   Match matchRequestWithContext(Request request, std::string_view url,
                                 Party party) const noexcept;
+
+  /**
+   * Match with an authoritative initiating document hostname.
+   * @param request Borrowed canonical request components and resource type.
+   * @param url Borrowed escaped full URL, with contextual matching limits.
+   * @param party Initiator relationship; unknown excludes third-party rules.
+   * @param sourceHost Borrowed ASCII source hostname, without scheme or port.
+   * Empty, malformed or overlong names suppress only domain-scoped rules.
+   * @return Earliest applicable source line, with exception priority.
+   * Positive scope domains match DNS suffixes; any negative match vetoes the
+   * scope. IPv4 entries are exact. Matching allocates no storage, retains no
+   * buffers and mutates no state. All pattern budgets are shared by scopes.
+   */
+  Match matchRequestWithSite(Request request, std::string_view url, Party party,
+                             std::string_view sourceHost) const noexcept;
 
 private:
   static constexpr std::uint8_t DEFAULT_RESOURCES =
@@ -210,7 +235,8 @@ private:
   };
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 25 MiB + 92 bytes. Build adjacency and its queue add at most 4 MiB + 4
+  // 25 MiB plus 92 bytes per possible root, including scoped indexes.
+  // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
   static_assert(sizeof(FragmentNode) <= 92);
   static_assert(sizeof(FragmentEdge) <= 8);
@@ -244,10 +270,35 @@ private:
   // less than 224 KiB including pattern records and serialized bodies on x64.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
+  static constexpr std::size_t SCOPE_WORD_BITS = 64;
+  static constexpr std::size_t SCOPE_WORDS =
+    (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
+  using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
+
+  struct SourceScope {
+    std::vector<std::string> positive;
+    std::vector<std::string> negative;
+    bool limited = false;
+
+    bool operator==(const SourceScope &) const = default;
+  };
+
+  struct SourceEntry {
+    std::string domain;
+    ScopeMask positive{};
+    ScopeMask negative{};
+  };
+
+  static_assert(sizeof(SourceEntry) <= 104);
+  // Keep find-based singleton scans short; long literals retain linear AC.
+  static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
+
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
   static std::expected<Rule, std::uint32_t>
-  parseFilterRule(std::string_view text, std::uint32_t line);
+  parseFilterRule(std::string_view text, std::uint32_t line,
+                  std::optional<SourceScope> &scope);
+  static std::optional<SourceScope> parseSourceScope(std::string_view value);
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended);
@@ -255,6 +306,11 @@ private:
   Match matchImported(std::string_view host, Resource resource,
                       Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
+  Match matchContextImpl(Request request, std::string_view url,
+                         Party party) const noexcept;
+  ScopeMask sourceScopes(std::string_view sourceHost) const noexcept;
+  void addSourceScope(const SourceScope &scope, std::size_t index);
+  void buildSourceIndex();
   Match matchFragments(std::string_view url, Resource resource,
                        Party party) const noexcept;
   std::uint32_t nextFragment(std::uint32_t node, char symbol) const noexcept;
@@ -273,6 +329,10 @@ private:
   std::vector<FragmentNode> fragmentNodes;
   std::vector<FragmentEdge> fragmentEdges;
   std::vector<NetworkPattern> networkPatterns;
+  std::optional<Rule> singletonLiteral;
+  std::vector<Ruleset> scopedRules;
+  std::vector<SourceEntry> sourceIndex;
+  ScopeMask negativeOnlyScopes{};
 };
 
 } // namespace dromyuq
@@ -591,7 +651,9 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"script", Resource::SCRIPT},
     Option{"image", Resource::IMAGE},
     Option{"subdocument", Resource::SUBDOCUMENT},
+    Option{"frame", Resource::SUBDOCUMENT},
     Option{"stylesheet", Resource::STYLESHEET},
+    Option{"css", Resource::STYLESHEET},
     Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
     Option{"xhr", Resource::XMLHTTPREQUEST}};
 
@@ -664,7 +726,8 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 }
 
 std::expected<Ruleset::Rule, std::uint32_t>
-Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
+Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
+                         std::optional<SourceScope> &scope) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -678,21 +741,30 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
-    bool resourceSpecified = false;
+    std::uint8_t included = 0;
+    std::uint8_t excluded = 0;
 
     while (true) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
-      const auto resource = resourceOption(option);
+      const bool negated = option.starts_with('~');
+      const auto resource = resourceOption(negated ? option.substr(1) : option);
 
       if (option == "third-party" && !thirdParty) {
         thirdParty = true;
-      } else if ((resource || option == "~stylesheet") && !resourceSpecified) {
-        resourceSpecified = true;
-        resources = resource
-                      ? resourceBit(*resource)
-                      : static_cast<std::uint8_t>(
-                          ALL_RESOURCES & ~resourceBit(Resource::STYLESHEET));
+      } else if (option.starts_with("domain=") && !scope) {
+        scope = parseSourceScope(option.substr(7));
+
+        if (!scope) {
+          return std::unexpected(line);
+        }
+      } else if (resource) {
+        auto &types = negated ? excluded : included;
+        const auto bit = resourceBit(*resource);
+        if (((included | excluded) & bit) != 0) {
+          return std::unexpected(line);
+        }
+        types |= bit;
       } else {
         return std::unexpected(line);
       }
@@ -702,6 +774,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
       }
 
       options.remove_prefix(comma + 1);
+    }
+
+    if (included != 0 || excluded != 0) {
+      resources = static_cast<std::uint8_t>(
+        (included != 0 ? included : ALL_RESOURCES) & ~excluded);
+      if (resources == 0) {
+        return std::unexpected(line);
+      }
     }
   }
 
@@ -745,6 +825,50 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
   std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
 
   return rule;
+}
+
+std::optional<Ruleset::SourceScope>
+Ruleset::parseSourceScope(std::string_view value) {
+  SourceScope scope;
+  std::size_t count = 0;
+
+  while (true) {
+    const auto pipe = value.find('|');
+    auto domain = value.substr(0, pipe);
+    const bool negative = domain.starts_with('~');
+
+    if (negative) {
+      domain.remove_prefix(1);
+    }
+
+    if (!validHost(domain)) {
+      return std::nullopt;
+    }
+
+    if (++count > MAX_SOURCE_DOMAINS) {
+      scope.limited = true;
+    } else {
+      auto normalized = std::string(domain);
+
+      std::ranges::transform(normalized, normalized.begin(), asciiLower);
+      (negative ? scope.negative : scope.positive)
+        .push_back(std::move(normalized));
+    }
+
+    if (pipe == value.npos) {
+      break;
+    }
+
+    value.remove_prefix(pipe + 1);
+  }
+
+  for (auto *domains : {&scope.positive, &scope.negative}) {
+    std::ranges::sort(*domains);
+    domains->erase(std::unique(domains->begin(), domains->end()),
+                   domains->end());
+  }
+
+  return scope;
 }
 
 std::expected<Ruleset, std::uint32_t> Ruleset::parse(std::string_view text) {
@@ -831,8 +955,17 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   Ruleset output;
   std::vector<Rule> fragments;
+
+  struct ScopeBuilder {
+    SourceScope scope;
+    Ruleset matcher;
+    std::vector<Rule> fragments;
+  };
+
+  std::vector<ScopeBuilder> scopes;
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
+  std::size_t networkCount = 0;
   std::uint32_t number = 0;
   std::uint32_t conditionalDepth = 0;
 
@@ -872,35 +1005,61 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     } else if (valid && !line.empty() && !line.starts_with('!') &&
                line != "[Adblock Plus 2.0]" && line != "[Adblock Plus]" &&
                line != "[Adblock]") {
-      auto rule =
-        extended ? parseFilterRule(line, number) : parseRule(line, number);
+      std::optional<SourceScope> scope;
+      auto rule = extended ? parseFilterRule(line, number, scope)
+                           : parseRule(line, number);
 
-      if (rule && rule->host) {
-        output.hostRules.push_back(std::move(*rule));
-        disposition = ImportDisposition::IMPORTED;
-      } else if (extended && rule && rule->network) {
-        const auto states = rule->pattern.size() + 1;
+      if (!rule || (!extended && !rule->host)) {
+        disposition = ImportDisposition::UNSUPPORTED;
+      } else if ((scope && scope->limited) ||
+                 (rule->network &&
+                  (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
+                   networkCount >= MAX_NETWORK_PATTERNS ||
+                   rule->pattern.size() + 1 >
+                     MAX_NETWORK_STATES - networkStates)) ||
+                 (!rule->host && !rule->network &&
+                  (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
+                   rule->pattern.size() >
+                     MAX_FRAGMENT_INDEX_BYTES - fragmentBytes))) {
+        disposition = ImportDisposition::LIMIT;
+      } else {
+        auto *matcher = &output;
+        auto *literals = &fragments;
 
-        if (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
-            output.networkPatterns.size() >= MAX_NETWORK_PATTERNS ||
-            states > MAX_NETWORK_STATES - networkStates) {
-          disposition = ImportDisposition::LIMIT;
-        } else {
-          networkStates += states;
-          output.addNetworkPattern(std::move(*rule));
-          disposition = ImportDisposition::IMPORTED;
+        if (scope) {
+          auto found =
+            std::ranges::find_if(scopes, [&](const ScopeBuilder &candidate) {
+              return candidate.scope == *scope;
+            });
+
+          if (found == scopes.end() && scopes.size() < MAX_SOURCE_SCOPES) {
+            scopes.push_back({std::move(*scope), {}, {}});
+            found = scopes.end() - 1;
+          }
+
+          if (found == scopes.end()) {
+            matcher = nullptr;
+          } else {
+            matcher = &found->matcher;
+            literals = &found->fragments;
+          }
         }
-      } else if (extended && rule) {
-        if (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
-            rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes) {
+
+        if (!matcher) {
           disposition = ImportDisposition::LIMIT;
+        } else if (rule->host) {
+          matcher->hostRules.push_back(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
+        } else if (rule->network) {
+          networkStates += rule->pattern.size() + 1;
+          ++networkCount;
+          matcher->addNetworkPattern(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
-          fragments.push_back(std::move(*rule));
+          literals->push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         }
-      } else {
-        disposition = ImportDisposition::UNSUPPORTED;
       }
     }
 
@@ -919,9 +1078,122 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   output.buildFragments(fragments);
+
+  output.scopedRules.reserve(scopes.size());
+
+  for (auto &scope : scopes) {
+    std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
+
+    if (scope.fragments.size() == 1 &&
+        scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
+        scope.matcher.hostRules.empty() &&
+        scope.matcher.networkPatterns.empty()) {
+      scope.matcher.singletonLiteral = std::move(scope.fragments.front());
+    } else {
+      scope.matcher.buildFragments(scope.fragments);
+    }
+
+    output.addSourceScope(scope.scope, output.scopedRules.size());
+    output.scopedRules.push_back(std::move(scope.matcher));
+  }
+
+  output.buildSourceIndex();
   lines = number;
 
   return output;
+}
+
+void Ruleset::addSourceScope(const SourceScope &scope, std::size_t index) {
+  const auto word = index / SCOPE_WORD_BITS;
+  const auto bit = std::uint64_t{1} << (index % SCOPE_WORD_BITS);
+
+  if (scope.positive.empty()) {
+    negativeOnlyScopes[word] |= bit;
+  }
+
+  for (const bool negative : {false, true}) {
+    for (const auto &domain : negative ? scope.negative : scope.positive) {
+      SourceEntry entry{domain, {}, {}};
+
+      (negative ? entry.negative : entry.positive)[word] = bit;
+      sourceIndex.push_back(std::move(entry));
+    }
+  }
+}
+
+void Ruleset::buildSourceIndex() {
+  std::ranges::sort(sourceIndex, {}, &SourceEntry::domain);
+
+  std::size_t written = 0;
+
+  for (auto &entry : sourceIndex) {
+    if (written != 0 && sourceIndex[written - 1].domain == entry.domain) {
+      auto &previous = sourceIndex[written - 1];
+
+      for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
+        previous.positive[word] |= entry.positive[word];
+        previous.negative[word] |= entry.negative[word];
+      }
+    } else {
+      if (&entry != &sourceIndex[written]) {
+        sourceIndex[written] = std::move(entry);
+      }
+
+      ++written;
+    }
+  }
+
+  sourceIndex.resize(written);
+}
+
+Ruleset::ScopeMask
+Ruleset::sourceScopes(std::string_view sourceHost) const noexcept {
+  if (sourceHost.empty() || sourceHost.size() > MAX_HOST_BYTES) {
+    return {};
+  }
+
+  sourceHost = withoutRootDot(sourceHost);
+
+  if (!validHost(sourceHost)) {
+    return {};
+  }
+
+  std::array<char, MAX_HOST_BYTES> canonical;
+
+  std::ranges::transform(sourceHost, canonical.begin(), asciiLower);
+
+  const std::string_view normalized(canonical.data(), sourceHost.size());
+  auto suffix = normalized;
+  auto included = negativeOnlyScopes;
+  ScopeMask excluded{};
+
+  while (true) {
+    const auto entry =
+      std::ranges::lower_bound(sourceIndex, suffix, {}, &SourceEntry::domain);
+
+    if (entry != sourceIndex.end() && entry->domain == suffix &&
+        (suffix.size() == normalized.size() ||
+         suffix.find_first_not_of("0123456789.") != suffix.npos)) {
+      for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
+        included[word] |= entry->positive[word];
+        excluded[word] |= entry->negative[word];
+      }
+    }
+
+    const auto dot = suffix.find('.');
+
+    if (dot == suffix.npos) {
+      break;
+    }
+
+    suffix.remove_prefix(dot + 1);
+  }
+
+  for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
+    included[word] &= ~excluded[word];
+  }
+
+  return included;
 }
 
 void Ruleset::addNetworkPattern(Rule rule) {
@@ -1098,11 +1370,6 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
   }
 
   const auto authority = urlAuthority(url, request);
-  std::array<char, MAX_URL_BYTES> canonical;
-
-  std::ranges::transform(url, canonical.begin(), asciiLower);
-
-  const std::string_view normalized(canonical.data(), url.size());
   Match result;
 
   for (const auto &compiled : networkPatterns) {
@@ -1113,9 +1380,8 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
     // A literal run is required even when its surrounding tokens vary.
     if (!rule.appliesTo(request.resource) ||
-        (rule.thirdParty && party != Party::THIRD) ||
-        !normalized.contains(literal) ||
-        !matchesNetwork(compiled, normalized, authority)) {
+        (rule.thirdParty && party != Party::THIRD) || !url.contains(literal) ||
+        !matchesNetwork(compiled, url, authority)) {
       continue;
     }
 
@@ -1282,8 +1548,7 @@ Match Ruleset::matchFragments(std::string_view url, Resource resource,
   std::uint32_t block = 0;
   std::uint32_t exception = 0;
 
-  for (const char character : url) {
-    const auto symbol = asciiLower(character);
+  for (const char symbol : url) {
     auto next = nextFragment(node, symbol);
 
     while (node != 0 && next == NO_EDGE) {
@@ -1364,8 +1629,9 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
 
 Match Ruleset::matchRequest(Request request) const noexcept {
   // The legacy entry point recognizes only the original two resources.
-  if (request.resource != Resource::SCRIPT &&
-      request.resource != Resource::IMAGE) {
+  if ((request.resource != Resource::SCRIPT &&
+       request.resource != Resource::IMAGE) ||
+      !validRequest(request)) {
     return {};
   }
 
@@ -1374,20 +1640,85 @@ Match Ruleset::matchRequest(Request request) const noexcept {
 
 Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
                                        Party party) const noexcept {
+  return matchRequestWithSite(request, url, party, {});
+}
+
+Match Ruleset::matchRequestWithSite(
+  Request request, std::string_view url, Party party,
+  std::string_view sourceHost) const noexcept {
   if (!validRequest(request)) {
+    return {};
+  }
+
+  // All selected indexes borrow one folded URL for the duration of this call.
+  std::array<char, MAX_URL_BYTES> canonical;
+  std::string_view normalized;
+
+  if (!url.empty() && url.size() <= MAX_URL_BYTES &&
+      url.starts_with(request.scheme) &&
+      url.substr(request.scheme.size()).starts_with("://")) {
+    bool valid = true;
+
+    for (std::size_t index = 0; index < url.size(); ++index) {
+      const auto character = url[index];
+      const auto byte = static_cast<unsigned char>(character);
+
+      if (byte <= 0x20 || byte > 0x7E || character == '#') {
+        valid = false;
+
+        break;
+      }
+
+      canonical[index] = asciiLower(character);
+    }
+
+    if (valid) {
+      normalized = {canonical.data(), url.size()};
+    }
+  }
+
+  auto result = matchContextImpl(request, normalized, party);
+
+  if (scopedRules.empty()) {
+    return result;
+  }
+
+  const auto selected = sourceScopes(sourceHost);
+
+  for (std::size_t word = 0; word < selected.size(); ++word) {
+    auto pending = selected[word];
+
+    while (pending != 0) {
+      const auto bit = std::countr_zero(pending);
+      const auto group = word * SCOPE_WORD_BITS + bit;
+
+      result = combineMatch(result, scopedRules[group].matchContextImpl(
+                                      request, normalized, party));
+      pending &= pending - 1;
+    }
+  }
+
+  return result;
+}
+
+Match Ruleset::matchContextImpl(Request request, std::string_view url,
+                                Party party) const noexcept {
+  if (singletonLiteral) {
+    const auto &rule = *singletonLiteral;
+
+    if (rule.appliesTo(request.resource) &&
+        (!rule.thirdParty || party == Party::THIRD) && !url.empty() &&
+        url.find(rule.pattern) != url.npos) {
+      return {rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
+              rule.line};
+    }
+
     return {};
   }
 
   const auto hostMatch = matchRequestImpl(request, party);
 
-  if (url.empty() || url.size() > MAX_URL_BYTES ||
-      !url.starts_with(request.scheme) ||
-      !url.substr(request.scheme.size()).starts_with("://") ||
-      std::ranges::any_of(url, [](char character) {
-        const auto byte = static_cast<unsigned char>(character);
-
-        return byte <= 0x20 || byte > 0x7E || character == '#';
-      })) {
+  if (url.empty()) {
     return hostMatch;
   }
 
@@ -1397,10 +1728,6 @@ Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
 }
 
 Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
-  if (!validRequest(request)) {
-    return {};
-  }
-
   const auto host = withoutRootDot(request.host);
   const auto path = request.path;
 

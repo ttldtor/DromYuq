@@ -114,15 +114,34 @@ when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, the option `$third-party`
-and at most one resource option from `script`, `image`, `subdocument`,
-`stylesheet`, `xmlhttprequest`, and `~stylesheet`. A filter without a
-resource option applies to scripts and images. Both `xmlhttprequest` and its
-alias `xhr` cover XMLHttpRequest and Fetch.
+and the resource options `script`, `image`, `subdocument`, `stylesheet`
+and `xmlhttprequest`. The aliases `frame`, `css` and `xhr` are also accepted.
+Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
+
+Combine positive options to match any of those types. Prefix a type with
+`~` to exclude it. A rule with only negative types applies to the remaining
+types DromYuq filters. For example, `$script,image` matches either type,
+and `$~script,~image` matches embedded documents, stylesheets and XHR/Fetch.
+A filter without type options keeps the script and image defaults. Use each
+type once per rule. Aliases and negated forms count as the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
 The same URL loaded within the same site passes this filter. See
 [uBlock Origin's third-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#3p).
+
+The filter `/promo.js$script,domain=example.test|~shop.example.test` applies
+when the HTTP(S) page that initiated the request is on `example.test` or
+one of its subdomains, excluding `shop.example.test` and its subdomains.
+The request URL may point to a different host. Multiple positive domains are
+alternatives, and any excluded domain takes precedence. A list containing
+only excluded domains applies to other known source hosts. When the source
+host is unavailable, the matcher skips rules with `domain=`. The same option
+can scope an `@@` exception or be combined with `$third-party`.
+Each `domain=` option accepts up to 64 hostname entries. An imported list
+can use up to 256 distinct sets of entries. Rules with the same set share
+that limit. The skipped-rule report identifies lines outside these limits.
+[uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 
 The filter `&subaffid=%$subdocument,third-party` matches a frame URL
 containing `&subaffid=%` when the parent document belongs to a different
