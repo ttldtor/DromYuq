@@ -78,6 +78,49 @@ load("/control.js", "control");
 load("/promo/pixel.png", "pixel");
 </script>"""
 
+# The host names below are mapped to loopback only in the isolated browser
+# profile. All script URLs target the same local server on the same port.
+PARTY_PAGE = """<!doctype html>
+<meta charset="UTF-8"><title>DromYuq third-party test</title>
+<link rel="icon" href="data:,">
+<p id="status">Testing third-party requests</p>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+var marks = {};
+var results = {};
+function send(name, loaded) {
+  results[name] = {loaded: loaded, executed: marks[name] === run};
+  if (Object.keys(results).length !== 4) return;
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.onload = function () {
+    document.getElementById("status").textContent = "Results recorded";
+    setInterval(function () {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function () {
+        if (next.status === 200) location.replace(next.responseText);
+      };
+      next.send();
+    }, 300);
+  };
+  request.send(JSON.stringify(results));
+}
+function load(name, suffix) {
+  var node = document.createElement("script");
+  node.onload = function () { send(name, true); };
+  node.onerror = function () { send(name, false); };
+  node.src = "http://script.dromyuq.test:" + location.port + "/party-" +
+             name + ".js?run=" + run + suffix;
+  document.head.appendChild(node);
+}
+load("match", "&rb=&uuid=fixture");
+load("missing", "&rb=&other=fixture");
+load("near", "&rb=&uuid2=fixture");
+load("uppercase", "&RB=&uuid=fixture");
+</script>"""
+PARTY_NAMES = {"match", "missing", "near", "uppercase"}
+
 
 def pixel():
     def chunk(name, content):
@@ -143,7 +186,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
-                 "bytes": size, "at": datetime.now(timezone.utc).isoformat()}
+                 "bytes": size, "host": self.headers.get("Host", ""),
+                 "at": datetime.now(timezone.utc).isoformat()}
         case["requests"].append(event)
         self.server.log.write(json.dumps(event) + "\n")
         self.server.log.flush()
@@ -161,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/party-test":
+            body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path.startswith("/party-") and path.endswith(".js") and path[7:-3] in PARTY_NAMES:
+            name = json.dumps(path[7:-3])
+            body = f"marks[{name}] = {json.dumps(run)};".encode("ascii")
+            mime = "application/javascript"
         elif path == "/promo/pixel.png":
             body, mime = pixel(), "image/png"
         elif path in RESOURCES:
@@ -172,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         with self.server.lock:
-            if path == "/test" and case["html_at"] is None:
+            if path in ("/test", "/party-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime)
@@ -458,10 +508,122 @@ def require_status(result, expected):
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
 
 
+def check_party_filter(args, stand, profile_root, probe, report):
+    # Both base domains are resolved to loopback by this disposable profile.
+    # The source rule is an original fixture with the exact EasyList pattern.
+    profile = create_profile(profile_root, "third-party")
+    prefs = profile / "user.js"
+    with prefs.open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"page.dromyuq.test,script.dromyuq.test,page.other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "import-1.txt").write_text(
+        "! Original test fixture\n[Adblock Plus 2.0]\n"
+        "&rb=&uuid=$third-party\n||ads.test^$domain=example.test\n", encoding="utf-8")
+    row = {"scenario": "third-party-query-filter", "scenarios": [], "errors": []}
+    report["party_filter"] = row
+
+    def page_url(run, host):
+        return f"http://{host}:{stand.server_port}/party-test?run={run}"
+
+    def check(browser, run, label, page_host, blocked, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No third-party page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        wanted = Counter({"/party-test": 1, "/party-missing.js": 1, "/party-near.js": 1})
+        if not blocked:
+            wanted["/party-match.js"] = 1
+            wanted["/party-uppercase.js"] = 1
+        if gets != wanted:
+            raise RuntimeError(f"{label}: expected HTTP {dict(wanted)}, got {dict(gets)}")
+        for event in events:
+            if event["status"] != 200 or event["bytes"] == 0:
+                raise RuntimeError(f"{label}: an observed response failed")
+            expected_host = page_host if event["path"] in ("/party-test", "/result") else "script.dromyuq.test"
+            if event["host"] != f"{expected_host}:{stand.server_port}":
+                raise RuntimeError(f"{label}: unexpected origin in the HTTP log")
+        if sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1:
+            raise RuntimeError(f"{label}: expected one page report")
+        for name in PARTY_NAMES:
+            allowed = name not in ("match", "uppercase") or not blocked
+            marker = case["result"].get(name, {})
+            if marker.get("loaded") is not allowed or marker.get("executed") is not allowed:
+                raise RuntimeError(f"{label}: unexpected loading or execution of {name}")
+        native = diagnostic_lines(profile)[offset:]
+        decisions = Counter(tuple(map(int, match.groups())) for line in native
+                            if (match := re.fullmatch(
+                                r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
+        wanted_native = Counter({(2, 0, 0, 0): 2 if blocked else 4})
+        if blocked:
+            wanted_native[(2, 0, 1, 3)] = 2
+        if decisions != wanted_native or "channel error" in native:
+            raise RuntimeError(f"{label}: unexpected native decisions {dict(decisions)}")
+        row["scenarios"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_host": page_host, "script_host": "script.dromyuq.test",
+                                 "get_counts": dict(gets), "page": case["result"],
+                                 "native_log": native, "errors": []})
+        print(f"Third-party filter {label}: passed", flush=True)
+
+    def advance(browser, current, label, host, blocked):
+        offset = len(diagnostic_lines(profile))
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = page_url(following, host)
+        check(browser, following, label, host, blocked, offset)
+        return following
+
+    initial = stand.new_run("third-party-before-import")
+    browser = Browser(args.browser, profile, page_url(initial, "page.other.test"))
+    row["pid"] = browser.process.pid
+    try:
+        dialog = read_status_probe(browser, args.timeout)
+        if "error" in dialog:
+            raise RuntimeError(dialog["error"])
+        check(browser, initial, "third-party-before-import", "page.other.test", False, 0)
+        (profile / "import-1.go").touch()
+        imported = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status"] = imported
+        if imported["imported"] != "1 active rule" or imported["skipped"] != "1":
+            raise RuntimeError(f"Unexpected third-party import status: {imported!r}")
+        exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+        if "Compatible: 1" not in exported or "Line 4: Unsupported rule syntax or options" not in exported:
+            raise RuntimeError("The unsupported third-party fixture rule was not reported")
+        row["report"] = exported
+        cross = advance(browser, initial, "different-base-domain", "page.other.test", True)
+        same = advance(browser, cross, "same-base-domain", "page.dromyuq.test", False)
+        advance(browser, same, "different-base-domain-again", "page.other.test", True)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+    if row["errors"]:
+        print("Third-party filter: " + "; ".join(row["errors"]), flush=True)
+
+
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##." + "ad" * 50 + "\n||ads.test^$third-party\n!#if ext_ublock\n"
+             "example.test##." + "ad" * 50 + "\n||ads.test^$domain=example.test\n!#if ext_ublock\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -629,6 +791,22 @@ def check_real_list(args, profile_root, probe, report):
         # aggregate numbers and the SHA-256 are retained in the CI report.
         row["compatible"] = int(match.group(1))
         row["skipped"] = int(status["skipped"])
+        # Find the rule in the current upstream input instead of hard-coding
+        # its mutable line number. Inspect only its disposition in the report.
+        target = b"&rb=&uuid=$third-party"
+        positions = [number for number, line in enumerate(source.splitlines(), 1)
+                     if line.strip() == target]
+        classifications = {number: "supported" for number in positions}
+        if positions:
+            with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
+                for entry in skipped:
+                    match = re.match(r"Line (\d+): ([^|]+) \|", entry)
+                    if match and int(match.group(1)) in classifications:
+                        reason = match.group(2).strip()
+                        if reason != "Conditional block or preprocessing directive":
+                            raise RuntimeError("The known network filter was skipped unexpectedly")
+                        classifications[int(match.group(1))] = "conditional"
+        row["known_filter"] = {"positions": positions, "classifications": classifications}
     except (OSError, RuntimeError, KeyError, ValueError) as error:
         row["errors"].append(str(error))
     finally:
@@ -889,6 +1067,7 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
+        check_party_filter(args, stand, profiles, probe, report)
         if args.filter_list is not None:
             check_real_list(args, profiles, probe, report)
     except Exception as error:
@@ -901,6 +1080,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "party_filter" in report:
+        checks.append(report["party_filter"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0
 
 

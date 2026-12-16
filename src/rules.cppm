@@ -7,6 +7,7 @@ module;
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +27,12 @@ inline constexpr std::uint32_t MAX_IMPORT_LINES = 250000;
 inline constexpr std::size_t MAX_PATH_BYTES = 16 * 1024;
 /// Maximum DNS name length with a trailing root dot.
 inline constexpr std::size_t MAX_HOST_BYTES = 254;
+/// Maximum full escaped HTTP(S) URL length accepted by fragment matching.
+inline constexpr std::size_t MAX_URL_BYTES = 17000;
+/// Maximum byte length of one imported literal URL pattern.
+inline constexpr std::size_t MAX_FRAGMENT_BYTES = 4096;
+/// Sum of accepted literal pattern lengths, bounding the matching index.
+inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 
 /// Resources recognized by the matcher.
 enum class Resource { SCRIPT, IMAGE };
@@ -33,13 +40,17 @@ enum class Resource { SCRIPT, IMAGE };
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
 
+/// Relationship of the request to its initiating document.
+enum class Party { UNKNOWN, FIRST, THIRD };
+
 /// Classification of one physical line from an imported filter list.
 enum class ImportDisposition : std::uint8_t {
   IGNORED = 0,     ///< Blank line, comment, or known list header.
   IMPORTED = 1,    ///< Supported host rule compiled into the ruleset.
   UNSUPPORTED = 2, ///< Unsupported pattern or option.
   DIRECTIVE = 3,   ///< Directive or line within a conditional section.
-  INVALID = 4      ///< Invalid UTF-8, NUL, or a bare carriage return.
+  INVALID = 4,     ///< Invalid UTF-8, NUL, or a bare carriage return.
+  LIMIT = 5        ///< Valid literal pattern exceeds an index budget.
 };
 
 /// Effective outcome and source location.
@@ -86,11 +97,42 @@ public:
               std::uint32_t &lines);
 
   /**
+   * Import host filters and conservative literal URL filters.
+   * @param text UTF-8 filter list, borrowed for this call, at most 8 MiB.
+   * @param dispositions Writable storage for every physical input line, which
+   * must not alias text. Receives an ImportDisposition for each line.
+   * @param lines Receives the physical line count on success, or zero on a
+   * rejected size, line count, or output capacity.
+   * @return Owning ruleset or zero for an invalid size or output capacity.
+   * @throws std::bad_alloc If storage for the input or index is unavailable.
+   * The ruleset owns all imported values. Literal URL patterns are ASCII and
+   * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
+   * grammar and accepted resource and third-party modifiers are deliberately
+   * narrower than general filter-list syntax. Conditional content is skipped.
+   */
+  static std::expected<Ruleset, std::uint32_t>
+  importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
+                std::uint32_t &lines);
+
+  /**
    * Match without allocation or mutation. Invalid context fails open.
    * @param request Borrowed URI components and browser resource type.
    * @return Effective decision with its original line number.
    */
   Match matchRequest(Request request) const noexcept;
+
+  /**
+   * Match with an escaped full URL and known or unknown first-party context.
+   * @param request Borrowed URI components and browser resource type.
+   * @param url Full canonical escaped ASCII HTTP(S) URL, excluding fragments.
+   * Empty, invalid or overlong URLs disable literal matching for this call.
+   * @param party Initiating document relationship. Unknown matches only rules
+   * without a third-party restriction.
+   * @return The earliest effective source line. Exceptions take priority.
+   * The call retains no buffers, allocates no storage, and never mutates rules.
+   */
+  Match matchRequestWithContext(Request request, std::string_view url,
+                                Party party) const noexcept;
 
 private:
   struct Rule {
@@ -101,15 +143,41 @@ private:
     bool exactHost;
     bool script;
     bool image;
+    bool thirdParty = false;
+  };
+
+  struct FragmentNode {
+    std::array<std::uint32_t, 8> lines{};
+    std::uint32_t firstEdge = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t edgeCount = 0;
+    std::uint32_t failure = 0;
+  };
+
+  struct FragmentEdge {
+    std::uint32_t target;
+    char symbol;
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
+  static std::expected<Rule, std::uint32_t>
+  parseFilterRule(std::string_view text, std::uint32_t line);
+  static std::expected<Ruleset, std::uint32_t>
+  importList(std::string_view text, std::span<std::uint8_t> dispositions,
+             std::uint32_t &lines, bool extended);
 
-  Match matchImported(std::string_view host, Resource resource) const noexcept;
+  Match matchImported(std::string_view host, Resource resource,
+                      Party party) const noexcept;
+  Match matchRequestImpl(Request request, Party party) const noexcept;
+  Match matchFragments(std::string_view url, Resource resource,
+                       Party party) const noexcept;
+  std::uint32_t nextFragment(std::uint32_t node, char symbol) const noexcept;
+  void buildFragments(const std::vector<Rule> &fragments);
 
   std::vector<Rule> rules;
   std::vector<Rule> hostRules;
+  std::vector<FragmentNode> fragmentNodes;
+  std::vector<FragmentEdge> fragmentEdges;
 };
 
 } // namespace dromyuq
@@ -264,6 +332,70 @@ bool control(char character) noexcept {
   return byte < 0x20 || byte == 0x7F;
 }
 
+bool validRequest(Request request) noexcept {
+  return (request.scheme == "http" || request.scheme == "https") &&
+         (request.resource == Resource::SCRIPT ||
+          request.resource == Resource::IMAGE) &&
+         validHost(withoutRootDot(request.host)) &&
+         request.path.size() <= MAX_PATH_BYTES &&
+         request.path.starts_with('/') && !request.path.contains('#') &&
+         validUtf8(request.path) && !std::ranges::any_of(request.path, control);
+}
+
+std::uint32_t earlierLine(std::uint32_t first, std::uint32_t second) noexcept {
+  return first == 0 ? second : second == 0 ? first : std::min(first, second);
+}
+
+Match combineMatch(Match first, Match second) noexcept {
+  if (first.decision == Decision::NO_MATCH) {
+    return second;
+  }
+
+  if (second.decision == Decision::NO_MATCH) {
+    return first;
+  }
+
+  if (first.decision != second.decision) {
+    return first.decision == Decision::EXCEPTION ? first : second;
+  }
+
+  return first.line <= second.line ? first : second;
+}
+
+bool validFragment(std::string_view pattern) noexcept {
+  const bool prefix = pattern.starts_with('/') || pattern.starts_with('?') ||
+                      pattern.starts_with('&') ||
+                      pattern.starts_with("http://") ||
+                      pattern.starts_with("https://");
+
+  if (!prefix || pattern.size() < 3 ||
+      (pattern.starts_with('/') && pattern.ends_with('/'))) {
+    return false;
+  }
+
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@";
+  bool alphanumeric = false;
+
+  for (const char character : pattern) {
+    const auto lower = asciiLower(character);
+    const bool word = digit(lower) || (lower >= 'a' && lower <= 'z');
+
+    if (!word && PUNCTUATION.find(character) == PUNCTUATION.npos) {
+      return false;
+    }
+
+    alphanumeric = alphanumeric || word;
+  }
+
+  return alphanumeric;
+}
+
+std::size_t fragmentSlot(bool exception, Resource resource,
+                         bool thirdParty) noexcept {
+  return (exception ? 4 : 0) + (resource == Resource::IMAGE ? 2 : 0) +
+         (thirdParty ? 1 : 0);
+}
+
 } // namespace
 
 std::expected<Ruleset::Rule, std::uint32_t>
@@ -311,6 +443,80 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
   }
+
+  return rule;
+}
+
+std::expected<Ruleset::Rule, std::uint32_t>
+Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
+  const bool exception = text.starts_with("@@");
+
+  if (exception) {
+    text.remove_prefix(2);
+  }
+
+  const auto separator = text.find('$');
+  const auto pattern = text.substr(0, separator);
+  bool thirdParty = false;
+  bool script = true;
+  bool image = true;
+
+  if (separator != text.npos) {
+    auto options = text.substr(separator + 1);
+    bool resourceSpecified = false;
+
+    while (true) {
+      const auto comma = options.find(',');
+      const auto option = options.substr(0, comma);
+
+      if (option == "third-party" && !thirdParty) {
+        thirdParty = true;
+      } else if ((option == "script" || option == "image") &&
+                 !resourceSpecified) {
+        resourceSpecified = true;
+        script = option == "script";
+        image = option == "image";
+      } else {
+        return std::unexpected(line);
+      }
+
+      if (comma == options.npos) {
+        break;
+      }
+
+      options.remove_prefix(comma + 1);
+    }
+  }
+
+  if (pattern.starts_with("||")) {
+    auto rule = parseRule(pattern, line);
+
+    if (!rule) {
+      return rule;
+    }
+
+    rule->exception = exception;
+    rule->script = script;
+    rule->image = image;
+    rule->thirdParty = thirdParty;
+
+    return rule;
+  }
+
+  if (!validFragment(pattern)) {
+    return std::unexpected(line);
+  }
+
+  Rule rule{std::string(pattern),
+            line,
+            exception,
+            false,
+            false,
+            script,
+            image,
+            thirdParty};
+
+  std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
 
   return rule;
 }
@@ -369,6 +575,19 @@ std::expected<Ruleset, std::uint32_t>
 Ruleset::importHosts(std::string_view text,
                      std::span<std::uint8_t> dispositions,
                      std::uint32_t &lines) {
+  return importList(text, dispositions, lines, false);
+}
+
+std::expected<Ruleset, std::uint32_t>
+Ruleset::importFilters(std::string_view text,
+                       std::span<std::uint8_t> dispositions,
+                       std::uint32_t &lines) {
+  return importList(text, dispositions, lines, true);
+}
+
+std::expected<Ruleset, std::uint32_t>
+Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
+                    std::uint32_t &lines, bool extended) {
   lines = 0;
 
   if (text.size() > MAX_IMPORT_BYTES) {
@@ -385,6 +604,8 @@ Ruleset::importHosts(std::string_view text,
   constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
 
   Ruleset output;
+  std::vector<Rule> fragments;
+  std::size_t fragmentBytes = 0;
   std::uint32_t number = 0;
   std::uint32_t conditionalDepth = 0;
 
@@ -424,11 +645,21 @@ Ruleset::importHosts(std::string_view text,
     } else if (valid && !line.empty() && !line.starts_with('!') &&
                line != "[Adblock Plus 2.0]" && line != "[Adblock Plus]" &&
                line != "[Adblock]") {
-      auto rule = parseRule(line, number);
+      auto rule =
+        extended ? parseFilterRule(line, number) : parseRule(line, number);
 
       if (rule && rule->host) {
         output.hostRules.push_back(std::move(*rule));
         disposition = ImportDisposition::IMPORTED;
+      } else if (extended && rule) {
+        if (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
+            rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes) {
+          disposition = ImportDisposition::LIMIT;
+        } else {
+          fragmentBytes += rule->pattern.size();
+          fragments.push_back(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
+        }
       } else {
         disposition = ImportDisposition::UNSUPPORTED;
       }
@@ -448,13 +679,194 @@ Ruleset::importHosts(std::string_view text,
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
+  output.buildFragments(fragments);
   lines = number;
 
   return output;
 }
 
-Match Ruleset::matchImported(std::string_view host,
-                             Resource resource) const noexcept {
+std::uint32_t Ruleset::nextFragment(std::uint32_t node,
+                                    char symbol) const noexcept {
+  const auto &state = fragmentNodes[node];
+  const auto first = fragmentEdges.begin() + state.firstEdge;
+  const auto last = first + state.edgeCount;
+  const auto edge = std::lower_bound(
+    first, last, symbol, [](const FragmentEdge &candidate, char value) {
+      return candidate.symbol < value;
+    });
+
+  return edge != last && edge->symbol == symbol
+           ? edge->target
+           : std::numeric_limits<std::uint32_t>::max();
+}
+
+void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
+  if (fragments.empty()) {
+    return;
+  }
+
+  constexpr auto NO_EDGE = std::numeric_limits<std::uint32_t>::max();
+
+  struct BuildEdge {
+    std::uint32_t target;
+    std::uint32_t next;
+    char symbol;
+  };
+
+  std::vector<BuildEdge> edges;
+  std::size_t maximumNodes = 1;
+
+  for (const auto &rule : fragments) {
+    maximumNodes += rule.pattern.size();
+  }
+
+  fragmentNodes.reserve(maximumNodes);
+  edges.reserve(maximumNodes - 1);
+  fragmentNodes.emplace_back();
+
+  for (const auto &rule : fragments) {
+    std::uint32_t node = 0;
+
+    for (const char symbol : rule.pattern) {
+      auto edge = fragmentNodes[node].firstEdge;
+
+      while (edge != NO_EDGE && edges[edge].symbol != symbol) {
+        edge = edges[edge].next;
+      }
+
+      if (edge == NO_EDGE) {
+        const auto child = static_cast<std::uint32_t>(fragmentNodes.size());
+
+        fragmentNodes.emplace_back();
+        edges.push_back({child, fragmentNodes[node].firstEdge, symbol});
+        fragmentNodes[node].firstEdge =
+          static_cast<std::uint32_t>(edges.size() - 1);
+        node = child;
+      } else {
+        node = edges[edge].target;
+      }
+    }
+
+    for (const auto resource : {Resource::SCRIPT, Resource::IMAGE}) {
+      if (resource == Resource::SCRIPT ? !rule.script : !rule.image) {
+        continue;
+      }
+
+      auto &line =
+        fragmentNodes[node]
+          .lines[fragmentSlot(rule.exception, resource, rule.thirdParty)];
+
+      line = earlierLine(line, rule.line);
+    }
+  }
+
+  // Flatten the temporary linked adjacency into sorted contiguous transitions.
+  // No node owns a vector. The accepted-pattern budget bounds states and edges.
+  fragmentEdges.reserve(edges.size());
+
+  for (auto &node : fragmentNodes) {
+    auto edge = node.firstEdge;
+    const auto offset = static_cast<std::uint32_t>(fragmentEdges.size());
+
+    while (edge != NO_EDGE) {
+      fragmentEdges.push_back({edges[edge].target, edges[edge].symbol});
+      edge = edges[edge].next;
+    }
+
+    node.firstEdge = offset;
+    node.edgeCount = static_cast<std::uint32_t>(fragmentEdges.size()) - offset;
+    std::sort(fragmentEdges.begin() + offset, fragmentEdges.end(),
+              [](const FragmentEdge &left, const FragmentEdge &right) {
+                return left.symbol < right.symbol;
+              });
+  }
+
+  std::vector<std::uint32_t> queue;
+
+  queue.reserve(fragmentNodes.size());
+
+  const auto &root = fragmentNodes.front();
+
+  for (std::uint32_t index = 0; index < root.edgeCount; ++index) {
+    queue.push_back(fragmentEdges[root.firstEdge + index].target);
+  }
+
+  for (std::size_t pending = 0; pending < queue.size(); ++pending) {
+    const auto parent = queue[pending];
+    const auto &node = fragmentNodes[parent];
+
+    for (std::uint32_t index = 0; index < node.edgeCount; ++index) {
+      const auto edge = fragmentEdges[node.firstEdge + index];
+      auto fallback = node.failure;
+      auto next = nextFragment(fallback, edge.symbol);
+
+      while (fallback != 0 && next == NO_EDGE) {
+        fallback = fragmentNodes[fallback].failure;
+        next = nextFragment(fallback, edge.symbol);
+      }
+
+      const auto failure = next == NO_EDGE ? 0 : next;
+      auto &child = fragmentNodes[edge.target];
+
+      child.failure = failure;
+
+      // Propagate fixed-size winning-line summaries instead of lists of
+      // suffix outputs, preventing quadratic storage for overlapping patterns.
+      for (std::size_t slot = 0; slot < child.lines.size(); ++slot) {
+        child.lines[slot] =
+          earlierLine(child.lines[slot], fragmentNodes[failure].lines[slot]);
+      }
+
+      queue.push_back(edge.target);
+    }
+  }
+}
+
+Match Ruleset::matchFragments(std::string_view url, Resource resource,
+                              Party party) const noexcept {
+  if (fragmentNodes.empty()) {
+    return {};
+  }
+
+  constexpr auto NO_EDGE = std::numeric_limits<std::uint32_t>::max();
+
+  std::uint32_t node = 0;
+  std::uint32_t block = 0;
+  std::uint32_t exception = 0;
+
+  for (const char character : url) {
+    const auto symbol = asciiLower(character);
+    auto next = nextFragment(node, symbol);
+
+    while (node != 0 && next == NO_EDGE) {
+      node = fragmentNodes[node].failure;
+      next = nextFragment(node, symbol);
+    }
+
+    node = next == NO_EDGE ? 0 : next;
+
+    const auto &lines = fragmentNodes[node].lines;
+
+    block = earlierLine(block, lines[fragmentSlot(false, resource, false)]);
+    exception =
+      earlierLine(exception, lines[fragmentSlot(true, resource, false)]);
+
+    if (party == Party::THIRD) {
+      block = earlierLine(block, lines[fragmentSlot(false, resource, true)]);
+      exception =
+        earlierLine(exception, lines[fragmentSlot(true, resource, true)]);
+    }
+  }
+
+  if (exception != 0) {
+    return {Decision::EXCEPTION, exception};
+  }
+
+  return block != 0 ? Match{Decision::BLOCK, block} : Match{};
+}
+
+Match Ruleset::matchImported(std::string_view host, Resource resource,
+                             Party party) const noexcept {
   if (hostRules.empty()) {
     return {};
   }
@@ -477,6 +889,7 @@ Match Ruleset::matchImported(std::string_view host,
     for (auto rule = first; rule != hostRules.end() && rule->pattern == suffix;
          ++rule) {
       if ((rule->exactHost && suffix.size() != normalized.size()) ||
+          (rule->thirdParty && party != Party::THIRD) ||
           (resource == Resource::SCRIPT ? !rule->script : !rule->image)) {
         continue;
       }
@@ -502,25 +915,40 @@ Match Ruleset::matchImported(std::string_view host,
 }
 
 Match Ruleset::matchRequest(Request request) const noexcept {
-  if (request.scheme != "http" && request.scheme != "https") {
+  return matchRequestImpl(request, Party::UNKNOWN);
+}
+
+Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
+                                       Party party) const noexcept {
+  if (!validRequest(request)) {
     return {};
   }
 
-  if (request.resource != Resource::SCRIPT &&
-      request.resource != Resource::IMAGE) {
+  const auto hostMatch = matchRequestImpl(request, party);
+
+  if (url.empty() || url.size() > MAX_URL_BYTES ||
+      !url.starts_with(request.scheme) ||
+      !url.substr(request.scheme.size()).starts_with("://") ||
+      std::ranges::any_of(url, [](char character) {
+        const auto byte = static_cast<unsigned char>(character);
+
+        return byte <= 0x20 || byte > 0x7E || character == '#';
+      })) {
+    return hostMatch;
+  }
+
+  return combineMatch(hostMatch, matchFragments(url, request.resource, party));
+}
+
+Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
+  if (!validRequest(request)) {
     return {};
   }
 
   const auto host = withoutRootDot(request.host);
   const auto path = request.path;
 
-  if (!validHost(host) || path.size() > MAX_PATH_BYTES ||
-      !path.starts_with('/') || path.contains('#') || !validUtf8(path) ||
-      std::ranges::any_of(path, control)) {
-    return {};
-  }
-
-  auto blocked = matchImported(host, request.resource);
+  auto blocked = matchImported(host, request.resource, party);
 
   if (blocked.decision == Decision::EXCEPTION) {
     return blocked;

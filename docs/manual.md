@@ -4,12 +4,20 @@
 
 Pale Moon delivers http-on-modify-request to a synchronous main-thread
 observer. The observer reads the channel URI and external content policy type.
-It calls ABI version 1 once per HTTP(S) script or image request with the scheme,
-ASCII host, and escaped path with query. The host excludes the port. The path
-excludes the fragment. C++ evaluates the immutable ruleset and returns a decision
-and the one-based line of the effective rule. The observer calls
+For HTTP(S) script and image requests, it passes the scheme, ASCII host,
+and escaped path with query to the manual matcher. The imported matcher also
+receives the full escaped URL without the URL fragment and a party classification.
+The host excludes the port. C++ evaluates the immutable rulesets and returns
+a decision and the one-based line of the effective rule. The observer calls
 nsIHttpChannel.cancel only for a block. Unsupported types, schemes, URI
 components and bridge failures leave the request alone.
+
+For the party classification, the observer compares the registrable domains of
+the request and its loading principal using Pale Moon's effective TLD service.
+Subdomains of the same registrable domain are first-party. IP addresses and
+local hostnames with no registrable domain are compared as exact hosts. A
+missing or non-HTTP(S) loading context leaves the party unknown. Imported
+third-party rules require a known third-party context.
 
 The native library is loaded by absolute path from the browser's installed,
 unpacked add-on directory. The XPI contains dromyuq.dll on Windows or
@@ -95,13 +103,27 @@ Save a UTF-8 filter list locally, then choose **Import list** in the status
 dialog. For example, use the [official EasyList text file](https://easylist.to/easylist/easylist.txt).
 The importer accepts lists up to 8 MiB and 250,000 physical lines.
 
-Supported lines use the host rules shown above, with an optional exception
-prefix and at most one script or image type. Unsupported options, paths,
-wildcards, regexes, cosmetic rules, scriptlets, includes and rules inside
-conditional blocks are skipped. Blank lines, comments and known headers are
-ignored. The dialog shows the active rule count, the skipped count and a
-preview. **Save skipped rules** writes a report with all skipped line numbers,
-reasons and short excerpts. Skipped exceptions can change which requests
+Supported lines include domain-anchored rules and literal URL substrings
+beginning with `/`, `?`, `&`, `http://` or `https://`. The match is
+ASCII case-insensitive and uses the escaped URL, including its query string.
+Both forms can use the exception prefix `@@`, the option `$third-party`
+and at most one of `script` and `image`. A filter without a resource option
+applies to both scripts and images.
+
+For example, `&rb=&uuid=$third-party` matches a URL containing
+`&rb=&uuid=` when a page loads it from another registrable domain.
+The same URL loaded within the same site passes this filter. See
+[uBlock Origin's third-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#3p).
+
+Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
+up to 256 KiB of literal pattern text per list, in source order. The matcher
+checks literal patterns against escaped URLs up to 17,000 bytes. It can still
+apply domain-anchored rules when the full escaped URL is unavailable.
+Unsupported options, wildcards, regexes, cosmetic rules, scriptlets, includes
+and rules inside conditional blocks are skipped. Blank lines, comments and
+known headers are ignored. The dialog shows the active rule count, skipped
+count and a preview. **Save skipped rules** writes all skipped line numbers
+with reasons and short excerpts. Skipped exceptions can change which requests
 are blocked compared with uBlock Origin.
 
 An accepted import replaces the previous imported list and leaves the manual
@@ -191,6 +213,8 @@ contains no file paths or rule contents.
   scenarios cover valid replacement, failure with retained rules, an empty
   file, and recovery after an invalid startup file. Import scenarios cover
   line classification, the report, request decisions, restart and removal.
+  The loopback server also checks a literal URL rule in first-party and
+  third-party page contexts against actual script requests.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   Use --help for inputs, options, output and exit codes.
