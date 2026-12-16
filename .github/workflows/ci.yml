@@ -12,6 +12,10 @@ on:
       release_tag:
         type: string
         default: ''
+    outputs:
+      release_artifact:
+        description: ID of the verified XPI and checksum archive
+        value: ${{ jobs.release_assets.outputs.archive }}
 
 permissions:
   contents: read
@@ -19,6 +23,9 @@ permissions:
 jobs:
   windows:
     name: Windows x64
+    outputs:
+      evidence: ${{ steps.upload_evidence.outputs.artifact-id }}
+      package: ${{ steps.upload_package.outputs.artifact-id }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 25
     steps:
@@ -110,6 +117,7 @@ jobs:
             if ($remaining.Count) { throw 'A Pale Moon process from the smoke test is still running.' }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_evidence
         if: always()
         with:
           name: palemoon-windows-evidence
@@ -118,6 +126,7 @@ jobs:
             ${{ runner.temp }}/palemoon-evidence/http.jsonl
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_package
         with:
           name: palemoon-windows-x64
           path: dist/*.xpi
@@ -125,6 +134,9 @@ jobs:
 
   linux:
     name: Linux x64
+    outputs:
+      evidence: ${{ steps.upload_evidence.outputs.artifact-id }}
+      package: ${{ steps.upload_package.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -213,6 +225,7 @@ jobs:
           node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
             "$reference/index.js"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_evidence
         if: always()
         with:
           name: palemoon-linux-evidence
@@ -221,6 +234,7 @@ jobs:
             ${{ runner.temp }}/palemoon-evidence/http.jsonl
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_package
         with:
           name: palemoon-linux-x64
           path: dist/*.xpi
@@ -231,14 +245,34 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [windows, linux]
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      archive: ${{ steps.upload_release.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: palemoon-*
-          path: checked-inputs
+      - name: Download platform artifacts by producer ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_EVIDENCE: ${{ needs.windows.outputs.evidence }}
+          WINDOWS_PACKAGE: ${{ needs.windows.outputs.package }}
+          LINUX_EVIDENCE: ${{ needs.linux.outputs.evidence }}
+          LINUX_PACKAGE: ${{ needs.linux.outputs.package }}
+        run: |
+          download() {
+            local artifact_id=$1 destination=$2 archive
+            [[ $artifact_id =~ ^[0-9]+$ ]]
+            archive="$RUNNER_TEMP/dromyuq-$artifact_id.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
+            unzip -q "$archive" -d "checked-inputs/$destination"
+          }
+          download "$WINDOWS_EVIDENCE" palemoon-windows-evidence
+          download "$WINDOWS_PACKAGE" palemoon-windows-x64
+          download "$LINUX_EVIDENCE" palemoon-linux-evidence
+          download "$LINUX_PACKAGE" palemoon-linux-x64
       - name: Match XPI packages against the browser evidence
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -256,6 +290,7 @@ jobs:
           fi
           [[ ! -e invalid-release ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload_release
         with:
           name: release-assets
           path: checked-release/
