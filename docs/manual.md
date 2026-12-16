@@ -286,7 +286,7 @@ The dialog reads a snapshot from the bootstrap script and receives updates
 after a reload or when the add-on is disabled or re-enabled. The status
 contains no file paths or rule contents.
 
-## Dynamic network rules
+## Dynamic rules and site switches
 
 Save `dromyuq-dynamic-rules.txt` as UTF-8 alongside the manual rules file in
 the Pale Moon profile. Choose **Reload rules** to apply edits without restarting.
@@ -294,7 +294,7 @@ The **Dynamic rules** row reports the latest attempt. When an edit is invalid,
 the previous working dynamic rules remain active. A missing or empty file
 turns dynamic filtering off. The file limit is 64 KiB.
 
-Each line has four fields, `source destination type action`. The source is
+Each network rule has four fields, `source destination type action`. The source is
 the top-level page's hostname. Hostnames also match their subdomains. A
 destination hostname rule takes a `*` type. With `*` as the destination, you
 can select `*`, `image`, `1p-script`, `3p-script`, `3p`, or `3p-frame`.
@@ -325,6 +325,23 @@ news.example https://ads.example/banner/control.png image allow
 ~~~
 
 [uBlock Origin dynamic URL filtering](https://github.com/gorhill/uBlock/wiki/Dynamic-URL-filtering)
+
+### Cosmetic filtering by site
+
+Add a `no-cosmetic-filtering:` line to the same file to disable element
+hiding for a top-level site and its embedded frames. Use `on` or `true`
+to disable hiding and `off` or `false` to enable it. The most specific
+hostname wins, followed by its parent domains and then `*`. Without a
+matching switch, the imported cosmetic rules apply as usual. Network
+filtering continues in all cases.
+
+~~~text
+no-cosmetic-filtering: example.test on
+no-cosmetic-filtering: news.example.test off
+~~~
+
+**Reload rules** reapplies the switch to already open pages. See the
+[uBlock Origin site switch syntax](https://github.com/gorhill/uBlock/wiki/Manually-editing-per-site-switches).
 
 ## Developer tools
 
