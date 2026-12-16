@@ -156,7 +156,7 @@ function safeWrite(file, write) {
 
 function saveList(bytes) {
   safeWrite(storedFile(), stream => {
-    const binary = Cc["@mozilla.org/network/binaryoutputstream;1"]
+    const binary = Cc["@mozilla.org/binaryoutputstream;1"]
       .createInstance(Ci.nsIBinaryOutputStream);
     binary.setOutputStream(stream);
     binary.writeByteArray(bytes, bytes.length);

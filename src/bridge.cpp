@@ -3,6 +3,7 @@
 
 #include "dromyuq/abi.h"
 
+#include <cstdint>
 #include <span>
 #include <string_view>
 #include <utility>

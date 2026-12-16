@@ -460,7 +460,7 @@ def require_status(result, expected):
 
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
-    mixed = ("! Fixture\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
+    mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
              "example.test##.ad\n||ads.test^$third-party\n!#if ext_ublock\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -530,7 +530,9 @@ def check_import(args, stand, profile_root, probe, report):
         if initial["imported"] != "None" or not initial["importEnabled"]:
             raise RuntimeError(f"Unexpected initial imported rules: {initial!r}")
         imported = command(browser, 1, mixed.encode("utf-8"))
-        if imported["imported"] != "1 active rule" or imported["skipped"] != "5":
+        if (imported["imported"] != "1 active rule" or imported["skipped"] != "5" or
+                not imported["removeEnabled"] or not imported["reportEnabled"] or
+                "Line 4:" not in imported["preview"]):
             raise RuntimeError(f"Unexpected imported status: {imported!r}")
         exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
         for expected in ("Compatible: 1", "Skipped: 5", "Line 4:", "Line 5:",
@@ -544,6 +546,8 @@ def check_import(args, stand, profile_root, probe, report):
                          "Line 8: Conditional block or preprocessing directive"):
             if expected not in exported:
                 raise RuntimeError(f"Missing skip reason {expected!r}")
+        if (profile / "dromyuq-imported-filters.txt").read_bytes() != mixed.encode("utf-8"):
+            raise RuntimeError("Stored filter list differs from the original bytes")
         row["report"] = exported
         current = next_page(browser, current, "import-applied", decisions_imported)
         rejected = command(browser, 2, b"example.test##.ad\n")
@@ -602,7 +606,7 @@ def check_real_list(args, profile_root, probe, report):
         status = read_status_probe(browser, args.timeout, "import-1.json")
         match = re.fullmatch(r"(\d+) active rules?", status["imported"])
         if not match or int(match.group(1)) <= 0 or int(status["skipped"]) <= 0:
-            raise RuntimeError(f"External list did not produce imports and skips: {status!r}")
+            raise RuntimeError("External list did not produce imports and skips")
         if not (profile / "dromyuq-imported-filters.txt").is_file():
             raise RuntimeError("The imported profile snapshot is missing")
         # Source lines and local paths stay in the disposable profile. Only
