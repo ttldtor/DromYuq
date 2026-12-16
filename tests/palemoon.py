@@ -121,6 +121,30 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run");
+function target(name) { return "/popup-target?run=" + run + "&kind=" + name; }
+setTimeout(function () {
+  var direct = window.open(target("direct"), "fixture-direct");
+  var blank = window.open("about:blank", "fixture-blank");
+  if (blank) blank.location.href = target("blank");
+  var link = document.createElement("a");
+  link.href = target("noopener"); link.target = "_blank"; link.rel = "noopener";
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function () {
+    var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+    request.onload = function () { location.href = target("same-tab"); };
+    request.send(JSON.stringify({directHandle: !!direct, blankHandle: !!blank}));
+  }, 2500);
+}, 500);
+</script>"""
+
+POPUP_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>if (new URLSearchParams(location.search).get("kind") !== "same-tab") {
+  setTimeout(function () { window.close(); }, 500);
+}</script>"""
+
 SOURCE_DOMAIN_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
@@ -503,6 +527,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup-fixture":
+            body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/popup-target":
+            body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/source-domain-test":
             body, mime = SOURCE_DOMAIN_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/source-domain/script.js", "/source-domain/control.js"):
@@ -2068,6 +2096,63 @@ def check_real_list(args, profile_root, probe, report):
               f"{row['skipped_reasons']}", flush=True)
 
 
+def check_popup_attribution(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "popup-attribution")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                     'user_pref("browser.link.open_newwindow", 3);\n')
+    stage(profile, probe, "popup-status-probe")
+    (profile / "popup-probe").touch()
+    run = stand.new_run("popup-attribution")
+    origin = f"http://127.0.0.1:{stand.server_port}/popup-fixture?run={run}"
+    row = {"scenario": "popup-attribution", "origin": origin, "errors": []}
+    report["popup_attribution"] = row
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout, "popup-ready.json")
+        if ready.get("ready") is not True:
+            raise RuntimeError(f"Popup observer did not start: {ready!r}")
+        (profile / "popup-start").write_text(origin, encoding="ascii")
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        expected = {"direct", "blank", "noopener", "same-tab"}
+        kinds = []
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                events = list(case["requests"])
+            kinds = [parse_qs(event["query"]).get("kind", [""])[0] for event in events
+                     if event["method"] == "GET" and event["path"] == "/popup-target"]
+            if case["ready"].is_set() and Counter(kinds) == Counter(expected):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"Missing popup fixture requests: {kinds!r}")
+        if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError("A popup fixture HTTP response failed")
+        row["http"] = events
+        row["page"] = case["result"]
+        (profile / "popup-stop").touch()
+        row["observations"] = read_status_probe(browser, args.timeout, "popup-observations.json")
+        observed = [parse_qs(urlsplit(entry["url"]).query).get("kind", [""])[0]
+                    for entry in row["observations"]["entries"]]
+        if Counter(observed) != Counter(expected):
+            raise RuntimeError(f"The request observer missed popup targets: {observed!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if "observations" not in row and browser.process.poll() is None:
+            try:
+                (profile / "popup-stop").touch()
+                row["observations"] = read_status_probe(browser, 2, "popup-observations.json")
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(f"Popup cleanup failed: {error}")
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_reload(args, stand, profile_root, probe, report):
     both = ({"ad"}, True)
     invalid = BLOCK_RULE + "/bad/$unknown"
@@ -2395,6 +2480,7 @@ def main():
         exercise(args, stand, profiles, report)
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
+        check_popup_attribution(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
@@ -2434,6 +2520,8 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "popup_attribution" in report:
+        checks.append(report["popup_attribution"])
     if "upgrade" in report:
         checks.append(report["upgrade"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0

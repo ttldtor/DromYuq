@@ -232,9 +232,100 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    probe(subject);
+    if (profileFile("popup-probe").exists()) {
+      observePopupFixture(subject);
+    } else {
+      probe(subject);
+    }
   }
 };
+
+// Observer-only fixture: record the load context of its own loopback targets.
+function observePopupFixture(parent) {
+  const entries = [];
+  const originalBrowser = parent.gBrowser.selectedBrowser;
+  const safe = read => { try { return read(); } catch (_) { return null; } };
+  const windowURL = win => win ? safe(() => win.location.href) : null;
+  const principalURL = principal => principal ? safe(() => principal.URI.spec) : null;
+  const observer = {
+    observe(subject) {
+      const channel = safe(() => subject.QueryInterface(Ci.nsIHttpChannel));
+      const url = channel && safe(() => channel.URI.spec);
+      if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) return;
+      const callbacks = safe(() => channel.notificationCallbacks);
+      const groupCallbacks = safe(() => channel.loadGroup.notificationCallbacks);
+      const context = (callbacks && safe(() => callbacks.getInterface(Ci.nsILoadContext))) ||
+        (groupCallbacks && safe(() => groupCallbacks.getInterface(Ci.nsILoadContext)));
+      const top = context && safe(() => context.topWindow);
+      const associated = context && safe(() => context.associatedWindow);
+      const loadInfo = safe(() => channel.loadInfo);
+      const topURL = windowURL(top);
+      const associatedURL = windowURL(associated);
+      const topOpenerURL = windowURL(top && safe(() => top.opener));
+      const associatedOpenerURL = windowURL(associated && safe(() => associated.opener));
+      entries.push({
+        url,
+        top: topURL,
+        associated: associatedURL,
+        topOpener: topOpenerURL,
+        associatedOpener: associatedOpenerURL,
+        topPresent: !!top,
+        associatedPresent: !!associated,
+        topOpenerPresent: !!(top && safe(() => top.opener)),
+        associatedOpenerPresent: !!(associated && safe(() => associated.opener)),
+        topIsTarget: topURL === url,
+        associatedIsTarget: associatedURL === url,
+        topIsFixture: !!topURL && topURL.includes("/popup-fixture?"),
+        associatedIsFixture: !!associatedURL && associatedURL.includes("/popup-fixture?"),
+        loadingPrincipal: principalURL(loadInfo && safe(() => loadInfo.loadingPrincipal)),
+        triggeringPrincipal: principalURL(loadInfo && safe(() => loadInfo.triggeringPrincipal))
+      });
+    }
+  };
+  Services.obs.addObserver(observer, "http-on-modify-request", false);
+  writeResult({ready: true}, "popup-ready.json");
+  let started = false;
+  function poll() {
+    if (!started && profileFile("popup-start").exists()) {
+      started = true;
+      const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+      input.init(profileFile("popup-start"), 1, 0, 0);
+      const text = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+      text.init(input);
+      const url = text.read(text.available());
+      text.close();
+      originalBrowser.loadURI(url);
+    }
+    if (!profileFile("popup-stop").exists()) {
+      parent.setTimeout(poll, 50);
+      return;
+    }
+    Services.obs.removeObserver(observer, "http-on-modify-request");
+    let closedTabs = 0;
+    const tabs = Array.from(parent.gBrowser.tabs);
+    for (const tab of tabs) {
+      const browser = parent.gBrowser.getBrowserForTab(tab);
+      const url = safe(() => browser.currentURI.spec) || "";
+      if (browser !== originalBrowser && /^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) {
+        parent.gBrowser.removeTab(tab);
+        ++closedTabs;
+      }
+    }
+    let closedWindows = 0;
+    const windows = Services.wm.getEnumerator("navigator:browser");
+    while (windows.hasMoreElements()) {
+      const win = windows.getNext();
+      if (win === parent) continue;
+      const url = safe(() => win.gBrowser.selectedBrowser.currentURI.spec) || "";
+      if (/^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) {
+        win.close();
+        ++closedWindows;
+      }
+    }
+    writeResult({entries, closedTabs, closedWindows}, "popup-observations.json");
+  }
+  parent.setTimeout(poll, 50);
+}
 
 function startup() {
   Services.obs.addObserver(ready, BROWSER_READY, false);
