@@ -98,10 +98,58 @@ async function runReloads(dialog) {
   }
 }
 
+function importSnapshot(dialog) {
+  const doc = dialog.document;
+  return {
+    imported: doc.getElementById("imported-rules").value,
+    skipped: doc.getElementById("import-skipped").value,
+    detail: doc.getElementById("import-detail").textContent,
+    preview: doc.getElementById("import-preview").textContent,
+    importEnabled: !doc.getElementById("import-list").disabled,
+    removeEnabled: !doc.getElementById("remove-import").disabled,
+    reportEnabled: !doc.getElementById("save-import-report").disabled
+  };
+}
+
+// The harness provides paths after the trusted file-picker boundary. It reads
+// these snapshots while the original dialog and browser process stay open.
+async function runImports(dialog) {
+  let index = 1;
+  let deadline = Date.now() + 30000;
+  while (!profileFile("import-stop").exists()) {
+    if (profileFile("import-" + index + ".go").exists()) {
+      const doc = dialog.document;
+      if (profileFile("import-" + index + ".remove").exists()) {
+        if (doc.getElementById("remove-import").disabled) {
+          throw new Error("The Remove imported list button is disabled.");
+        }
+        doc.getElementById("remove-import").doCommand();
+      } else {
+        Services.obs.notifyObservers(profileFile("import-" + index + ".txt"),
+                                     "dromyuq-import-filter-list", null);
+      }
+      const state = importSnapshot(dialog);
+      if (!doc.getElementById("save-import-report").disabled) {
+        Services.obs.notifyObservers(profileFile("import-report-" + index + ".txt"),
+                                     "dromyuq-save-import-report", null);
+      }
+      writeResult(state, "import-" + index + ".json");
+      ++index;
+      deadline = Date.now() + 30000;
+    } else {
+      if (Date.now() >= deadline) {
+        throw new Error("Timed out waiting for an import test step.");
+      }
+      await new Promise(resolve => dialog.setTimeout(resolve, 50));
+    }
+  }
+}
+
 async function probe(parent) {
   let dialog;
   let result;
   const reload = profileFile("reload-probe").exists();
+  const importing = profileFile("import-probe").exists();
   const scriptErrors = [];
   const listener = {
     observe(message) {
@@ -127,7 +175,11 @@ async function probe(parent) {
 
     const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial] };
-    if (reload) {
+    if (importing) {
+      result.import = importSnapshot(dialog);
+      writeResult(result);
+      await runImports(dialog);
+    } else if (reload) {
       writeResult(result);
       await runReloads(dialog);
     } else if (initial.rules === "Loaded") {
@@ -144,7 +196,9 @@ async function probe(parent) {
     }
     Services.console.unregisterListener(listener);
   }
-  if (reload) {
+  if (importing) {
+    writeResult(result.error ? result : {}, "import-done.json");
+  } else if (reload) {
     writeResult(result.error ? result : {}, "reload-done.json");
   } else {
     writeResult(result);

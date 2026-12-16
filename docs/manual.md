@@ -20,7 +20,7 @@ active state and removes the observer before destroying the handle and closing
 the library. Native code uses no callbacks, timers, workers or browser APIs.
 
 The C header include/dromyuq/abi.h documents ownership, errors and byte lengths.
-The extension owns its handle and calls the same library to destroy it before
+The extension owns its ruleset handles and calls the same library to destroy them before
 unloading. The internal C++ module dromyuq.rules owns parsed values independently
 of the source buffer. The parser constructs a candidate before publishing any
 handle. On reload, the bootstrap replaces the active handle only after the new
@@ -82,12 +82,34 @@ scripts and images. Dynamic rules, cosmetic filters such as `##`, scriptlets,
 wildcards, combined options and domain-restricted filters are outside the
 supported grammar. Unsupported options and invalid DromYuq patterns reject the
 new ruleset. Slash-delimited uBlock Origin regular expressions use DromYuq's
-literal path semantics if the parser accepts them. Copy host rules as shown
+literal path semantics if the manual parser accepts them. Copy host rules as shown
 above to preserve their meaning. Lines beginning with ! are comments, including
 pre-parsing directives such as `!#if` and `!#include`. Copy individual rules
 instead of entire lists or conditional blocks.
 
 [Static filter syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax)
+
+## Importing a filter list
+
+Save a UTF-8 filter list locally, then choose **Import list** in the status
+dialog. For example, use the [official EasyList text file](https://easylist.to/easylist/easylist.txt).
+The importer accepts lists up to 8 MiB and 250,000 physical lines.
+
+Supported lines use the host rules shown above, with an optional exception
+prefix and at most one script or image type. Unsupported options, paths,
+wildcards, regexes, cosmetic rules, scriptlets, includes and rules inside
+conditional blocks are skipped. Blank lines, comments and known headers are
+ignored. The dialog shows the active rule count, the skipped count and a
+preview. **Save skipped rules** writes a report with all skipped line numbers,
+reasons and short excerpts. Skipped exceptions can change which requests
+are blocked compared with uBlock Origin.
+
+An accepted import replaces the previous imported list and leaves the manual
+file intact. DromYuq stores a copy in its profile and restores it at startup.
+Manual and imported rules both apply. An exception in either set overrides a
+block. An unreadable or oversized list, a list with no compatible rules or a
+failed save leaves the previous import active. **Remove imported list**
+removes the stored copy and leaves manual rules in effect.
 
 ## Build and verification
 
@@ -162,7 +184,10 @@ contains no file paths or rule contents.
   dialog and records its displayed labels in the browser matrix. It presses
   **Reload rules** between HTTP checks in the same browser process. The
   scenarios cover valid replacement, failure with retained rules, an empty
-  file, and recovery after an invalid startup file.
+  file, and recovery after an invalid startup file. Import scenarios cover
+  line classification, the report, request decisions, restart and removal.
+  Pass --filter-list to scan an additional local filter list. Linux CI uses
+  EasyList for this check and retains its SHA-256 and aggregate counts.
   Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing

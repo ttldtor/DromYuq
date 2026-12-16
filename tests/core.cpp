@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <expected>
 #include <iostream>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 import dromyuq.rules;
 
@@ -157,6 +159,148 @@ void byteOrderMark() {
   check(!utf16 && utf16.error() == 1, "UTF-16 is outside the rule file format");
 }
 
+Ruleset importHosts(std::string_view text,
+                    std::vector<std::uint8_t> &dispositions) {
+  dispositions.assign(text.size(), 255);
+
+  std::uint32_t lines = 99;
+  auto imported = Ruleset::importHosts(text, dispositions, lines);
+
+  check(imported.has_value(), "Expected successful host import");
+  dispositions.resize(lines);
+
+  return std::move(*imported);
+}
+
+void importedLines() {
+  const std::string source = "\xEF\xBB\xBF[Adblock Plus 2.0]\r\n"
+                             "! list comment\n\n"
+                             "||Ads.Example.test^$script\n"
+                             "||example.test^$image\n"
+                             "@@||cdn.ads.example.test^$script\n"
+                             "||bad.test^$script,image\n"
+                             "/promo/$script\n"
+                             "site.test##.ad\n"
+                             "!#if env_chromium\n"
+                             "||conditional.test^\n"
+                             "!#if nested\n"
+                             "||nested.test^\n"
+                             "!#else\n"
+                             "@@||conditional.test^\n"
+                             "!#endif\n"
+                             "!#endif\n"
+                             "!#include https://example.test/other.txt\n"
+                             "!\xFF\n"
+                             "||127.0.0.1^\n"
+                             "||ads.example.test^$script\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importHosts(source, dispositions);
+  const std::vector<std::uint8_t> expected = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3,
+                                              3, 3, 3, 3, 3, 3, 3, 4, 1, 1};
+
+  check(dispositions == expected,
+        "Every source line must retain its disposition");
+  expect(rules, Decision::BLOCK, 4, "ads.example.test");
+  expect(rules, Decision::BLOCK, 4, "sub.ADS.EXAMPLE.test.");
+  expect(rules, Decision::EXCEPTION, 6, "cdn.ads.example.test");
+  expect(rules, Decision::BLOCK, 5, "example.test", "/", Resource::IMAGE);
+  expect(rules, Decision::NO_MATCH, 0, "notads.example.test");
+  expect(rules, Decision::NO_MATCH, 0, "ads.example.test.other");
+  expect(rules, Decision::NO_MATCH, 0, "conditional.test");
+  expect(rules, Decision::NO_MATCH, 0, "nested.test");
+  expect(rules, Decision::NO_MATCH, 0, "bad.test");
+  expect(rules, Decision::NO_MATCH, 0, "site.test", "/promo/");
+  expect(rules, Decision::BLOCK, 20, "127.0.0.1");
+  expect(rules, Decision::NO_MATCH, 0, "sub.127.0.0.1");
+
+  const auto conditional =
+    importHosts("!#if test\n!#endif-extra\n||still-conditional.test^\n!#endif\n"
+                "||outside.test^\n",
+                dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({3, 3, 3, 3, 1}),
+        "Malformed conditional terminators must not expose enclosed rules");
+  expect(conditional, Decision::NO_MATCH, 0, "still-conditional.test");
+  expect(conditional, Decision::BLOCK, 5, "outside.test");
+}
+
+void importBoundaries() {
+  std::vector<std::uint8_t> dispositions;
+  const auto blocks = importHosts(
+    "||example.test^\n||ads.example.test^\n||ads.example.test^", dispositions);
+
+  check(dispositions.size() == 3, "Final line without a newline is classified");
+  expect(blocks, Decision::BLOCK, 1, "ads.example.test");
+
+  const auto exceptions = importHosts(
+    "||example.test^\n@@||example.test^\n@@||ads.example.test^", dispositions);
+
+  expect(exceptions, Decision::EXCEPTION, 2, "ads.example.test");
+  expect(exceptions, Decision::EXCEPTION, 2, "ads.example.test", "/",
+         Resource::IMAGE, "https");
+  expect(exceptions, Decision::NO_MATCH, 0, "ads.example.test", "/",
+         Resource::SCRIPT, "file");
+
+  const auto malformed = importHosts(
+    std::string_view("!\0\n!\xFF\n||bad.test^\r", 18), dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({4, 4, 4}),
+        "NUL, invalid UTF-8 and bare CR must be reported");
+  expect(malformed, Decision::NO_MATCH, 0, "bad.test");
+  expect(importHosts("", dispositions), Decision::NO_MATCH, 0, "example.test");
+  check(dispositions.empty(), "Empty import has no physical lines");
+  expect(importHosts("\xEF\xBB\xBF", dispositions), Decision::NO_MATCH, 0,
+         "example.test");
+  check(dispositions == std::vector<std::uint8_t>({0}),
+        "A BOM-only input has one ignored physical line");
+
+  std::uint32_t lines = 42;
+  auto noCapacity = Ruleset::importHosts("\n", {}, lines);
+
+  check(!noCapacity && lines == 0,
+        "Import rejects insufficient report storage");
+
+  std::string full(dromyuq::MAX_IMPORT_BYTES, '!');
+
+  check(importHosts(full, dispositions)
+            .matchRequest({"http", "example.test", "/", Resource::SCRIPT})
+            .line == 0,
+        "Exact import byte limit is accepted");
+  full.push_back('!');
+
+  const auto oversized = Ruleset::importHosts(full, {}, lines);
+
+  check(!oversized && lines == 0,
+        "Import byte limit is enforced before parsing");
+
+  const auto excessLines = Ruleset::importHosts(
+    std::string(dromyuq::MAX_IMPORT_LINES + 1, '\n'), {}, lines);
+
+  check(!excessLines && lines == 0, "Import physical line limit is enforced");
+}
+
+void importedIndex() {
+  constexpr std::uint32_t RULE_COUNT = 20000;
+
+  std::string source;
+
+  for (std::uint32_t index = 0; index < RULE_COUNT; ++index) {
+    source += "||host" + std::to_string(index) + ".example.test^$script\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importHosts(source, dispositions);
+
+  check(source.size() > dromyuq::MAX_RULE_BYTES &&
+          dispositions.size() == RULE_COUNT,
+        "Imported lists can exceed the strict manual-file limit");
+  expect(rules, Decision::BLOCK, RULE_COUNT, "host19999.example.test");
+  expect(rules, Decision::BLOCK, RULE_COUNT, "sub.HOST19999.example.test");
+  expect(rules, Decision::NO_MATCH, 0, "unlisted.example.test");
+  expect(rules, Decision::NO_MATCH, 0, "host19999.example.test", "/",
+         Resource::IMAGE);
+}
+
 void sampleCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -199,5 +343,8 @@ int main() {
   paths();
   invalidRules();
   byteOrderMark();
+  importedLines();
+  importBoundaries();
+  importedIndex();
   sampleCost();
 }

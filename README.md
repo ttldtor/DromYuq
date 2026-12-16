@@ -31,7 +31,10 @@ an exception to /promo/ok.js.
 @@/promo/ok.js$script
 ~~~
 
-For rules copied from uBlock Origin, see [compatible examples](docs/manual.md#copying-rules-from-ublock-origin).
+To import an EasyList file or another local filter list, choose **Import list**
+in the status dialog. DromYuq loads compatible host rules and reports skipped
+lines. See the [import guide](docs/manual.md#importing-a-filter-list) for limits
+and examples.
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
 and the native library contract. The prototype covers HTTP and HTTPS script and

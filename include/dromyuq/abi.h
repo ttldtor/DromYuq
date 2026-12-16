@@ -49,6 +49,15 @@ enum DromYuqResource {
   DROMYUQ_IMAGE = 2   /**< Image subresource. */
 };
 
+/** Values written for physical lines by dromyuqImportHosts. */
+enum DromYuqImportDisposition {
+  DROMYUQ_IMPORT_IGNORED = 0,     /**< Blank, comment, or known list header. */
+  DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported host rule was compiled. */
+  DROMYUQ_IMPORT_UNSUPPORTED = 2, /**< Unsupported pattern or option. */
+  DROMYUQ_IMPORT_DIRECTIVE = 3,   /**< Directive or conditional section. */
+  DROMYUQ_IMPORT_INVALID = 4      /**< Invalid UTF-8, NUL, or bare CR. */
+};
+
 /**
  * Report the layout and semantics of the exported C interface.
  * @return ABI version, currently 1.
@@ -68,6 +77,37 @@ DROMYUQ_API uint32_t dromyuqAbiVersion(void) DROMYUQ_NOEXCEPT;
 DROMYUQ_API int32_t dromyuqCreate(const char *bytes, uint32_t size,
                                   DromYuqRules **rules,
                                   uint32_t *line) DROMYUQ_NOEXCEPT;
+
+/**
+ * Import the supported host-rule subset of a UTF-8 filter list. Unsupported
+ * lines are skipped, with their original physical line numbers preserved.
+ * Blank lines and comments are ignored. Conditional sections and include
+ * directives are skipped without evaluation. Regex and path rules are skipped.
+ * @param bytes Input borrowed for this call. Null is valid only with size 0.
+ * @param size Input length in bytes, excluding any terminator, at most 8388608.
+ * @param dispositions Writable byte array with an entry for every physical
+ * input line. Null is valid only with size and capacity 0. Successful calls
+ * write one DromYuqImportDisposition
+ * value per physical line, beginning at index 0. Other entries are untouched.
+ * @param capacity Length of dispositions in bytes. Must hold the physical line
+ * count, which is at most 250000. A BOM-only input counts as one ignored line.
+ * @param rules Required writable output. Receives an owning handle on success,
+ * or null on failure. The incoming value is ignored. Release with
+ * dromyuqRelease before unloading this library.
+ * @param lines Required writable output. Receives the number of classified
+ * physical lines on success, or zero on failure. A final LF adds no extra line.
+ * @return DROMYUQ_OK on success, DROMYUQ_INVALID for invalid arguments, byte or
+ * line limits, or insufficient disposition capacity,
+ * or DROMYUQ_INTERNAL for allocation failure. On error, any disposition values
+ * already written must be ignored. All supplied nonnull output pointers must
+ * be writable. No input or output buffers may alias one another. The result
+ * owns its parsed values and retains no supplied buffers. An empty input
+ * creates an empty ruleset with lines 0. Existing handles remain valid.
+ */
+DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
+                                       uint8_t *dispositions, uint32_t capacity,
+                                       DromYuqRules **rules,
+                                       uint32_t *lines) DROMYUQ_NOEXCEPT;
 
 /**
  * Evaluate one request without retaining any buffers. Multiple matches may

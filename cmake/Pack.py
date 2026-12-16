@@ -21,6 +21,7 @@ def package(source, manifest, library, destination):
         "chrome.manifest": source / "extension/chrome.manifest",
         "status.xul": source / "extension/status.xul",
         "status.js": source / "extension/status.js",
+        "filter-import.jsm": source / "extension/filter-import.jsm",
         "LICENSE": source / "LICENSE",
         library.name: library,
     }

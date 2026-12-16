@@ -8,10 +8,17 @@ const REQUEST = "http-on-modify-request";
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
 const RELOAD_RULES = "dromyuq-reload-rules";
+const IMPORT_LIST = "dromyuq-import-filter-list";
+const REMOVE_IMPORT = "dromyuq-remove-imported-list";
+const SAVE_REPORT = "dromyuq-save-import-report";
+const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
+const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const ABI_VERSION = 1;
 const BLOCK = 1;
+const EXCEPTION = 2;
 let engine = null;
+let listTools = null;
 let diagnostics = false;
 let statusRegistered = false;
 let status = { active: false, canReload: false, rules: "Not loaded", detail: "" };
@@ -21,20 +28,37 @@ class RuleLoadError extends Error {}
 
 const statusProvider = {
   observe(subject, topic) {
-    if (topic === RELOAD_RULES) {
-      replaceRules(false);
-      return;
+    switch (topic) {
+      case RELOAD_RULES:
+        replaceRules(false);
+        break;
+      case IMPORT_LIST:
+        importList(subject.QueryInterface(Ci.nsIFile));
+        break;
+      case REMOVE_IMPORT:
+        removeImport();
+        break;
+      case SAVE_REPORT:
+        saveImportReport(subject.QueryInterface(Ci.nsIFile));
+        break;
+      case STATUS_REQUEST:
+        subject.QueryInterface(Ci.nsISupportsString).data = JSON.stringify(status);
+        break;
     }
-    subject.QueryInterface(Ci.nsISupportsString).data = JSON.stringify(status);
   }
 };
 
 function publishStatus(rules, detail = "") {
+  const report = engine && engine.importReport;
   status = {
-    active: Boolean(engine && engine.handle),
+    active: Boolean(engine && (engine.handle || engine.imported)),
     canReload: Boolean(engine),
     rules,
-    detail
+    detail,
+    importedCount: engine ? engine.importedCount : 0,
+    importSkipped: report ? report.skipped : null,
+    importDetail: engine ? engine.importDetail : "",
+    importPreview: report ? report.preview : ""
   };
   Services.obs.notifyObservers(null, STATUS_CHANGED, JSON.stringify(status));
 }
@@ -76,9 +100,14 @@ function readRules(ctypes) {
   }
 }
 
-function readRuleSource(ctypes) {
+function manualFile() {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
   file.append("dromyuq-rules.txt");
+  return file;
+}
+
+function readRuleSource(ctypes) {
+  const file = manualFile();
   if (!file.exists()) {
     return { buffer: null, length: 0, rules: "No rules file" };
   }
@@ -137,8 +166,11 @@ function openNative(data) {
                                    pointer.ptr, u32.ptr);
     const match = library.declare("dromyuqMatch", abi, i32, pointer, chars, u32,
                                   chars, u32, chars, u32, u32, i32.ptr, u32.ptr);
-    return { ctypes, library, pointer, create, match, release, version,
-             handle: null, dll: diagnostics ? dll.path : "" };
+    const importHosts = library.declare("dromyuqImportHosts", abi, i32, ctypes.uint8_t.ptr, u32,
+                                        ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
+    return { ctypes, library, pointer, create, match, release, version, importHosts,
+             handle: null, imported: null, importedCount: 0, importReport: null,
+             importDetail: "", dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
     throw error;
@@ -182,7 +214,11 @@ function replaceRules(initial) {
       Services.console.logStringMessage("DromYuq kept the previous rules. " + message);
     } else {
       publishStatus("Load failed", message);
-      reportInactive(message);
+      if (state.imported) {
+        Services.console.logStringMessage("DromYuq could not load its rules file. " + message);
+      } else {
+        reportInactive(message);
+      }
     }
     return;
   }
@@ -204,10 +240,99 @@ function replaceRules(initial) {
   }
 }
 
+function loadImport(state, file, persist) {
+  state.importReport = null;
+  let candidate;
+  let adopted = false;
+  try {
+    const bytes = listTools.read(file);
+    candidate = listTools.compile(state, bytes);
+    state.importReport = candidate.report;
+    if (!candidate.report.accepted) {
+      state.importDetail = state.imported ? "No compatible rules. Previous import kept."
+                                           : "No compatible rules.";
+      return;
+    }
+
+    if (persist) {
+      try {
+        listTools.saveList(bytes);
+      } catch (error) {
+        throw new listTools.ImportError("Could not save the selected list.");
+      }
+    }
+
+    // Publish the replacement on the main thread after the file commit.
+    const previous = state.imported;
+    state.imported = candidate.handle;
+    state.importedCount = candidate.report.accepted;
+    adopted = true;
+    if (previous) {
+      state.release(previous);
+    }
+    state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
+  } catch (error) {
+    const message = error instanceof listTools.ImportError ? error.message
+                                                          : "Could not read the selected filter list.";
+    state.importDetail = state.imported ? message + " Previous import kept." : message;
+  } finally {
+    if (candidate && !adopted) {
+      state.release(candidate.handle);
+    }
+  }
+}
+
+function importList(file) {
+  if (engine) {
+    loadImport(engine, file, true);
+    publishStatus(status.rules, status.detail);
+  }
+}
+
+function removeImport() {
+  const state = engine;
+  if (!state || !state.imported) {
+    return;
+  }
+
+  try {
+    const file = listTools.storedFile();
+    if (file.exists()) {
+      file.remove(false);
+    }
+    const previous = state.imported;
+    state.imported = null;
+    state.importedCount = 0;
+    state.importReport = null;
+    state.release(previous);
+    state.importDetail = "Imported list removed.";
+  } catch (error) {
+    state.importDetail = "Could not remove the imported list.";
+  }
+  publishStatus(status.rules, status.detail);
+}
+
+function saveImportReport(file) {
+  if (!engine || !engine.importReport || !engine.importReport.skipped) {
+    return;
+  }
+
+  try {
+    if (file.equals(manualFile()) || file.equals(listTools.storedFile())) {
+      throw new Error("Cannot replace a rules file.");
+    }
+    listTools.saveReport(file, engine.importReport);
+    engine.importDetail = "Skipped-rule report saved.";
+  } catch (error) {
+    engine.importDetail = "Could not save the skipped-rule report.";
+  }
+  publishStatus(status.rules, status.detail);
+}
+
 const observer = {
   observe(subject) {
     const state = engine;
-    if (!state || !state.handle) {
+    if (!state || (!state.handle && !state.imported)) {
       return;
     }
     try {
@@ -245,16 +370,29 @@ const observer = {
       const pathBytes = ctypes.char.array()(path);
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
-      const status = state.match(state.handle, schemeBytes, schemeBytes.length - 1,
-                                 hostBytes, hostBytes.length - 1,
-                                 pathBytes, pathBytes.length - 1,
-                                 resource, decision.address(), line.address());
-      if (status === 0 && decision.value === BLOCK) {
+      function evaluate(handle) {
+        return state.match(handle, schemeBytes, schemeBytes.length - 1,
+                           hostBytes, hostBytes.length - 1,
+                           pathBytes, pathBytes.length - 1,
+                           resource, decision.address(), line.address());
+      }
+
+      let result = state.handle ? evaluate(state.handle) : 0;
+      if (result === 0 && decision.value !== EXCEPTION && state.imported) {
+        const manualDecision = decision.value;
+        const manualLine = line.value;
+        result = evaluate(state.imported);
+        if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
+          decision.value = manualDecision;
+          line.value = manualLine;
+        }
+      }
+      if (result === 0 && decision.value === BLOCK) {
         channel.cancel(Cr.NS_ERROR_ABORT);
       }
 
       if (diagnostics && host === "127.0.0.1") {
-        writeTestLog("match type=" + type + " status=" + status +
+        writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }
     } catch (error) {
@@ -268,17 +406,23 @@ function startup(data) {
     return;
   }
 
-  Services.obs.addObserver(statusProvider, STATUS_REQUEST, false);
+  const registered = [];
   try {
-    Services.obs.addObserver(statusProvider, RELOAD_RULES, false);
+    for (const topic of STATUS_TOPICS) {
+      Services.obs.addObserver(statusProvider, topic, false);
+      registered.push(topic);
+    }
   } catch (error) {
-    Services.obs.removeObserver(statusProvider, STATUS_REQUEST);
+    for (const topic of registered) {
+      Services.obs.removeObserver(statusProvider, topic);
+    }
     throw error;
   }
   statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
   let state;
   try {
+    listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     state = openNative(data);
     Services.obs.addObserver(observer, REQUEST, false);
   } catch (error) {
@@ -293,17 +437,33 @@ function startup(data) {
   }
 
   engine = state;
+  try {
+    const file = listTools.storedFile();
+    if (file.exists()) {
+      loadImport(state, file, false);
+    }
+  } catch (error) {
+    state.importDetail = "Could not read the stored filter list.";
+  }
   replaceRules(true);
 }
 
 function closeNative(state) {
   try {
-    if (state.handle) {
-      state.release(state.handle);
+    try {
+      if (state.handle) {
+        state.release(state.handle);
+      }
+    } finally {
+      if (state.imported) {
+        state.release(state.imported);
+      }
     }
   } finally {
     state.handle = null;
+    state.imported = null;
     state.create = null;
+    state.importHosts = null;
     state.match = null;
     state.release = null;
     state.library.close();
@@ -315,8 +475,9 @@ function shutdown() {
     return;
   }
 
-  Services.obs.removeObserver(statusProvider, RELOAD_RULES);
-  Services.obs.removeObserver(statusProvider, STATUS_REQUEST);
+  for (const topic of STATUS_TOPICS) {
+    Services.obs.removeObserver(statusProvider, topic);
+  }
   statusRegistered = false;
 
   // Clear the active reference before detaching the request observer and
@@ -333,6 +494,10 @@ function shutdown() {
       writeTestLog("shutdown");
     }
   } finally {
+    if (listTools) {
+      listTools = null;
+      Cu.unload(IMPORT_MODULE);
+    }
     publishStatus("Not loaded", "DromYuq is disabled.");
   }
 }
