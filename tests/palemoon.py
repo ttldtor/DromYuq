@@ -2096,7 +2096,8 @@ def check_real_list(args, profile_root, probe, report):
 def check_dynamic_rules(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "dynamic-rules")
     hosts = ("sub.page.one.test", "page.two.test", "block.dromyuq.test", "allow.dromyuq.test",
-             "noop.dromyuq.test", "control.dromyuq.test", "frame.third.test")
+             "noop.dromyuq.test", "control.dromyuq.test", "frame.third.test", "same.one.test",
+             "type.dromyuq.test", "image.one.test")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
         output.write('\nuser_pref("network.proxy.type", 0);\n'
                      'user_pref("network.dns.disableIPv6", true);\n'
@@ -2111,7 +2112,9 @@ def check_dynamic_rules(args, stand, profile_root, probe, report):
                "page.one.test allow.dromyuq.test * allow\n"
                "page.one.test noop.dromyuq.test * noop\n"
                "page.one.test control.dromyuq.test * allow\n"
-               "page.one.test * 3p-script block\n")
+               "page.one.test * 3p-script block\n"
+               "page.one.test * 1p-script block\n"
+               "page.one.test * image block\n")
     rules.write_text(dynamic, encoding="utf-8")
     row = {"scenario": "dynamic-rules", "scenarios": [], "status": [], "errors": [],
            "oracle": {"dynamic": dynamic, "static": manual}}
@@ -2125,9 +2128,12 @@ def check_dynamic_rules(args, stand, profile_root, probe, report):
             ("allow", "allow.dromyuq.test", "static"),
             ("noop", "noop.dromyuq.test", "static"),
             ("noop-control", "noop.dromyuq.test", "control"),
-            ("control", "control.dromyuq.test", "control")]
+            ("control", "control.dromyuq.test", "control"),
+            ("first-type", "same.one.test", "control"),
+            ("third-type", "type.dromyuq.test", "control"),
+            ("image-type", "image.one.test", "control")]
         requests = [{"name": name, "url": f"http://{destination}:{port}/dynamic/{path}.js?run={run}&pattern={name}",
-                     "image": False} for name, destination, path in specs]
+                     "image": name == "image-type"} for name, destination, path in specs]
         stand.runs[run]["pattern_cases"] = requests
         page = "dynamic-frame-test" if frame else "pattern-test"
         return run, f"http://{host}:{port}/{page}?run={run}", requests
@@ -2143,7 +2149,7 @@ def check_dynamic_rules(args, stand, profile_root, probe, report):
         gets = [event for event in events if event["method"] == "GET"]
         for item in requests:
             name = item["name"]
-            blocked = (source_one if name in ("block", "frame") else
+            blocked = (source_one if name in ("block", "frame", "first-type", "third-type", "image-type") else
                        not source_one if name == "allow" else name == "noop")
             parsed = urlsplit(item["url"])
             observed = [event for event in gets if event["path"] == parsed.path and

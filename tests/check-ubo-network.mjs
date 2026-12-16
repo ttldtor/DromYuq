@@ -80,9 +80,10 @@ try {
     scenario.requests.map(request => {
       const source = new URL(scenario.origin).hostname;
       const destination = new URL(request.url).hostname;
-      const dynamicDecision = hostRules.evaluateCellZY(source, destination, "script");
+      const type = request.image ? "image" : "script";
+      const dynamicDecision = hostRules.evaluateCellZY(source, destination, type);
       const decision = dynamicDecision === 0 || dynamicDecision === 3
-        ? engine.matchRequest({ originURL: scenario.origin, url: request.url, type: "script" })
+        ? engine.matchRequest({ originURL: scenario.origin, url: request.url, type })
         : dynamicDecision;
       const blocked = decision === 1;
       const page = request.name === "frame" ? scenario.page : scenario.page[request.name];
