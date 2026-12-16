@@ -69,8 +69,9 @@ and makes no requests of its own.
 
 GitHub Actions builds and tests Debug and Release on Windows and Ubuntu 24.04
 x64, generates API documentation, and tests both packaged XPIs in Pale Moon.
-The test release workflow publishes the packages and checksums for a validated
-test tag. See the [build commands](docs/manual.md#build-and-verification) and
+CI checks the release package manifests and matches each XPI to the browser
+test that exercised it. The release workflow publishes these packages and
+SHA-256 checksums for versioned tags. See the [build commands](docs/manual.md#build-and-verification) and
 [loopback test](docs/manual.md#developer-tools) for local reproduction.
 
 Copyright 2026 ttldtor. [Boost Software License 1.0](LICENSE).
