@@ -997,7 +997,7 @@ def check_resource_types(args, stand, profile_root, probe, report):
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     port = stand.server_port
-    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$css,xhr,~script\n"
+    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$script,css,xhr,~script\n"
              f"||127.0.0.1:{port}/resource-type/negative-data^$~script,~css\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "resource-type-filter", "scenarios": [], "errors": []}
