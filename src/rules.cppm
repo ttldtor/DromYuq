@@ -46,7 +46,8 @@ class Ruleset {
 public:
   /**
    * Validate and compile the complete input. No partial ruleset is returned.
-   * @param text UTF-8 input borrowed for this call.
+   * @param text UTF-8 input with an optional leading byte order mark, borrowed
+   * for this call.
    * @return Owning ruleset or the one-based bad line. Zero indicates excess
    * size.
    * @throws std::bad_alloc If storage for the input rules cannot be allocated.
@@ -283,6 +284,12 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 std::expected<Ruleset, std::uint32_t> Ruleset::parse(std::string_view text) {
   if (text.size() > MAX_RULE_BYTES) {
     return std::unexpected(0u);
+  }
+
+  constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
+
+  if (text.starts_with(UTF8_BOM)) {
+    text.remove_prefix(UTF8_BOM.size());
   }
 
   Ruleset output;

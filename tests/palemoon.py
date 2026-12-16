@@ -421,7 +421,8 @@ def exercise(args, stand, profile_root, report):
     rules.write_text("", encoding="utf-8")
     browser, _, row = launch("empty-rules", active, (set(), False), "startup abi=1")
     closed(browser, row)
-    rules.write_text(BLOCK_RULE, encoding="utf-8")
+    # Exercise the UTF-8 marker emitted by some Windows editors.
+    rules.write_text(BLOCK_RULE, encoding="utf-8-sig")
     browser, _, row = launch("block-only", active, ({"ad", "ok"}, False), "startup abi=1")
     closed(browser, row)
     installed = active / "extensions" / ADDON
