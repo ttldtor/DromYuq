@@ -41,6 +41,10 @@ inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 128;
 /// Sum of network token and accepting states, independent of literal indexing.
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
+/// Maximum number of fixed hostname-anchored URL rules across all scopes.
+inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
+/// Sum of accepted fixed hostname-anchored pattern body lengths.
+inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized source-domain sets in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
 /// Maximum number of positive and negative domains in one domain= option.
@@ -146,6 +150,9 @@ public:
    * a star consumes any byte sequence. Unsupported grammar is never widened.
    * Automata add less than approximately 224 KiB on x64 and use bounded,
    * allocation-free bitset matching without regex backtracking.
+   * Compatible fixed hostname-anchored patterns without stars or internal
+   * carets use a separate host index. Its 4096-rule/256-KiB body budget is
+   * global across scopes; each body keeps the existing 256-byte limit.
    */
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
@@ -337,6 +344,11 @@ private:
   Match matchFragments(std::string_view url, Resource resource,
                        Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
+  static bool isFixedHostRule(const Rule &rule) noexcept;
+  static std::string_view fixedHostKey(const Rule &rule) noexcept;
+  void sortFixedHostRules();
+  Match matchFixedHostRules(std::string_view url, Request request,
+                            Party party) const noexcept;
   void addNetworkPattern(Rule rule);
   static UrlAuthority urlAuthority(std::string_view url,
                                    Request request) noexcept;
@@ -351,6 +363,7 @@ private:
   FragmentIndex fragments;
   FragmentIndex firstPartyFragments;
   std::vector<NetworkPattern> networkPatterns;
+  std::vector<Rule> fixedHostRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
   std::vector<SourceEntry> sourceIndex;
@@ -1027,6 +1040,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
   std::size_t networkCount = 0;
+  std::size_t fixedCount = 0;
+  std::size_t fixedBytes = 0;
   std::uint32_t number = 0;
   std::uint32_t conditionalDepth = 0;
 
@@ -1069,19 +1084,25 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       std::optional<SourceScope> scope;
       auto rule = extended ? parseFilterRule(line, number, scope)
                            : parseRule(line, number);
+      const bool fixed = rule && isFixedHostRule(*rule);
+      const bool networkLimited =
+        rule && rule->network &&
+        (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
+         (!fixed &&
+          (networkCount >= MAX_NETWORK_PATTERNS ||
+           rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates)));
+      const bool fixedLimited =
+        fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
+                  rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
+      const bool literalLimited =
+        rule && !rule->host && !rule->network &&
+        (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
+         rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
       if (!rule || (!extended && !rule->host)) {
         disposition = ImportDisposition::UNSUPPORTED;
-      } else if ((scope && scope->limited) ||
-                 (rule->network &&
-                  (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
-                   networkCount >= MAX_NETWORK_PATTERNS ||
-                   rule->pattern.size() + 1 >
-                     MAX_NETWORK_STATES - networkStates)) ||
-                 (!rule->host && !rule->network &&
-                  (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
-                   rule->pattern.size() >
-                     MAX_FRAGMENT_INDEX_BYTES - fragmentBytes))) {
+      } else if ((scope && scope->limited) || networkLimited || fixedLimited ||
+                 literalLimited) {
         disposition = ImportDisposition::LIMIT;
       } else {
         auto *matcher = &output;
@@ -1111,6 +1132,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         } else if (rule->host) {
           matcher->hostRules.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
+        } else if (fixed) {
+          ++fixedCount;
+          fixedBytes += rule->pattern.size();
+          matcher->fixedHostRules.push_back(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
         } else if (rule->network) {
           networkStates += rule->pattern.size() + 1;
           ++networkCount;
@@ -1138,16 +1164,19 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
+  output.sortFixedHostRules();
   output.buildFragments(fragments);
 
   output.scopedRules.reserve(scopes.size());
 
   for (auto &scope : scopes) {
     std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
+    scope.matcher.sortFixedHostRules();
 
     if (scope.fragments.size() == 1 &&
         scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
         scope.matcher.hostRules.empty() &&
+        scope.matcher.fixedHostRules.empty() &&
         scope.matcher.networkPatterns.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
     } else {
@@ -1257,6 +1286,30 @@ Ruleset::sourceScopes(std::string_view sourceHost) const noexcept {
   return included;
 }
 
+bool Ruleset::isFixedHostRule(const Rule &rule) noexcept {
+  if (!rule.network || rule.domainBytes == 0 || rule.pattern.contains('*')) {
+    return false;
+  }
+
+  const auto caret = rule.pattern.find('^');
+
+  return caret == rule.pattern.npos || caret + 1 == rule.pattern.size();
+}
+
+std::string_view Ruleset::fixedHostKey(const Rule &rule) noexcept {
+  return std::string_view(rule.pattern).substr(0, rule.domainBytes);
+}
+
+void Ruleset::sortFixedHostRules() {
+  std::ranges::sort(fixedHostRules, [](const Rule &left, const Rule &right) {
+    const auto leftHost = fixedHostKey(left);
+    const auto rightHost = fixedHostKey(right);
+
+    return leftHost != rightHost ? leftHost < rightHost
+                                 : left.pattern < right.pattern;
+  });
+}
+
 void Ruleset::addNetworkPattern(Rule rule) {
   std::size_t written = 0;
 
@@ -1332,6 +1385,80 @@ Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url,
   }
 
   return {hostBegin, hostEnd};
+}
+
+Match Ruleset::matchFixedHostRules(std::string_view url, Request request,
+                                   Party party) const noexcept {
+  if (fixedHostRules.empty()) {
+    return {};
+  }
+
+  const auto authority = urlAuthority(url, request);
+
+  if (authority.hostEnd == 0) {
+    return {};
+  }
+
+  // Use the real folded URL hostname, preserving root-dot and explicit-port
+  // behavior of the general network matcher. Userinfo is outside this view.
+  const auto host =
+    url.substr(authority.hostBegin, authority.hostEnd - authority.hostBegin);
+  const auto tail = url.substr(authority.hostEnd);
+  auto suffix = host;
+  Match result;
+
+  while (!suffix.empty()) {
+    const auto first =
+      std::ranges::lower_bound(fixedHostRules, suffix, {}, fixedHostKey);
+
+    for (auto rule = first;
+         rule != fixedHostRules.end() && fixedHostKey(*rule) == suffix;
+         ++rule) {
+      if ((rule->exactHost && suffix.size() != host.size()) ||
+          !rule->appliesTo(request.resource) || !rule->appliesToParty(party)) {
+        continue;
+      }
+
+      auto literal = std::string_view(rule->pattern).substr(rule->domainBytes);
+      const bool separator = literal.ends_with('^');
+
+      if (separator) {
+        literal.remove_suffix(1);
+      }
+
+      if (!tail.starts_with(literal)) {
+        continue;
+      }
+
+      auto remaining = tail.substr(literal.size());
+
+      if (separator && !remaining.empty()) {
+        if (!networkSeparator(remaining.front())) {
+          continue;
+        }
+
+        remaining.remove_prefix(1);
+      }
+
+      if (rule->endAnchor && !remaining.empty()) {
+        continue;
+      }
+
+      result = combineMatch(
+        result,
+        {rule->exception ? Decision::EXCEPTION : Decision::BLOCK, rule->line});
+    }
+
+    const auto dot = suffix.find('.');
+
+    if (dot == suffix.npos) {
+      break;
+    }
+
+    suffix.remove_prefix(dot + 1);
+  }
+
+  return result;
 }
 
 bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
@@ -1809,7 +1936,8 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url,
 
   return combineMatch(
     combineMatch(hostMatch, matchFragments(url, request.resource, party)),
-    matchNetwork(url, request, party));
+    combineMatch(matchFixedHostRules(url, request, party),
+                 matchNetwork(url, request, party)));
 }
 
 Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
