@@ -460,6 +460,64 @@ setTimeout(send, 2500);
 
 # The test-owned page reports computed styles from its current DOM, and can
 # take further snapshots without navigating after an import or removal.
+COSMETIC_SWITCH_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><p id="switch-ad" class="switch-ad">Top ad</p>
+<script>
+var run = new URLSearchParams(location.search).get("run"), seen = 0, network = "pending";
+var frame = document.createElement("iframe");
+frame.src = "http://frame.other.test:" + location.port + "/switch-frame?run=" + run;
+document.documentElement.appendChild(frame);
+var script = document.createElement("script");
+script.onload = function () { network = "loaded"; };
+script.onerror = function () { network = "blocked"; };
+script.src = "/switch/network.js?run=" + run; document.head.appendChild(script);
+function send(path, value, callback) {
+  var request = new XMLHttpRequest(); request.open("POST", path + "?run=" + run);
+  request.onload = callback || function () {}; request.send(JSON.stringify(value));
+}
+function hidden() { var s = getComputedStyle(document.getElementById("switch-ad"));
+  return s.display === "none" || s.visibility === "hidden"; }
+window.addEventListener("message", function (event) {
+  if (event.origin !== "http://frame.other.test:" + location.port || !event.data ||
+      event.data.run !== run) return;
+  if (event.data.ready) { waitNetwork(); return; }
+  var value = {topHidden: hidden(), frameHidden: event.data.hidden, network: network};
+  if (event.data.index === 0) {
+    send("/result", value, function () { setInterval(poll, 300); });
+  } else {
+    send("/cosmetic-observation", {index: event.data.index, page: value});
+  }
+});
+function ask(index) { frame.contentWindow.postMessage({run: run, index: index}, "*"); }
+function waitNetwork() {
+  if (network === "pending") { setTimeout(waitNetwork, 50); return; }
+  setTimeout(function () { ask(0); }, 250);
+}
+function poll() {
+  var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+  next.onload = function () { if (next.status === 200) location.replace(next.responseText); }; next.send();
+  var command = new XMLHttpRequest(); command.open("GET", "/cosmetic-command?run=" + run);
+  command.onload = function () {
+    if (command.status !== 200) return;
+    var job = JSON.parse(command.responseText);
+    if (job.index <= seen) return;
+    seen = job.index; setTimeout(function () { ask(job.index); }, 250);
+  }; command.send();
+}
+</script>"""
+
+COSMETIC_SWITCH_FRAME = """<!doctype html><meta charset="UTF-8">
+<p id="switch-ad" class="switch-ad">Frame ad</p><script>
+var run = new URLSearchParams(location.search).get("run");
+window.addEventListener("message", function (event) {
+  if (event.source !== parent || !event.data || event.data.run !== run) return;
+  var s = getComputedStyle(document.getElementById("switch-ad"));
+  parent.postMessage({run: run, index: event.data.index,
+    hidden: s.display === "none" || s.visibility === "hidden"}, "*");
+});
+parent.postMessage({run: run, ready: true}, "*");
+</script>"""
+
 COSMETIC_PAGE = """<!doctype html>
 <meta charset="UTF-8"><title>DromYuq cosmetic test</title>
 <link rel="icon" href="data:,">
@@ -622,6 +680,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/switch-test":
+            body, mime = COSMETIC_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/switch-frame":
+            body, mime = COSMETIC_SWITCH_FRAME.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/switch/network.js":
+            body, mime = b"window.switchNetworkLoaded = true;", "application/javascript"
         elif path == "/popup-fixture":
             body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-target":
@@ -1021,6 +1085,124 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_cosmetic_site_switch(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "cosmetic-site-switch")
+    hosts = ("other.test", "site.dromyuq.test", "child.site.dromyuq.test",
+             "exact.site.dromyuq.test", "nested.exact.site.dromyuq.test", "frame.other.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(hosts) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    (profile / "dromyuq-rules.txt").write_text("/switch/network.js$script\n", encoding="utf-8")
+    (profile / "dromyuq-imported-filters.txt").write_text("##.switch-ad\n", encoding="utf-8")
+    rules = profile / "dromyuq-dynamic-rules.txt"
+    rules.write_text("no-cosmetic-filtering: * on\n"
+                     "no-cosmetic-filtering: site.dromyuq.test off\n"
+                     "no-cosmetic-filtering: exact.site.dromyuq.test true\n"
+                     "no-cosmetic-filtering: nested.exact.site.dromyuq.test false\n", encoding="utf-8")
+    row = {"scenario": "cosmetic-site-switch", "snapshots": [], "status": [], "errors": []}
+    report["cosmetic_site_switch"] = row
+
+    def page(run, host):
+        return f"http://{host}:{stand.server_port}/switch-test?run={run}"
+
+    def validate(browser, run, label, host, hidden, index=0):
+        case = stand.runs[run]
+        if index:
+            with stand.lock:
+                case["cosmetic_command"] = {"index": index}
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                result = case["cosmetic_observations"].get(index) if index else case["result"]
+                events = list(case["requests"])
+            if result is not None:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"No cosmetic switch snapshot for {label}")
+        expected = {"topHidden": hidden, "frameHidden": hidden, "network": "blocked"}
+        if result != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {result!r}")
+        gets = Counter((event["path"], event["host"]) for event in events if event["method"] == "GET")
+        wanted = Counter({("/switch-test", f"{host}:{stand.server_port}"): 1,
+                          ("/switch-frame", f"frame.other.test:{stand.server_port}"): 1})
+        if gets != wanted or any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError(f"{label}: unexpected HTTP requests {dict(gets)!r}")
+        row["snapshots"].append({"scenario": label, "host": host, "run": run,
+                                 "pid": browser.process.pid, "page": result, "http": events, "errors": []})
+
+    current = stand.new_run("cosmetic-switch-wildcard")
+    browser = Browser(args.browser, profile, page(current, hosts[0]))
+    row["pid"] = browser.process.pid
+    try:
+        initial = read_status_probe(browser, args.timeout)
+        if "error" in initial:
+            raise RuntimeError(initial["error"])
+        row["status"].append(initial["snapshots"][0])
+        if row["status"][0]["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Unexpected dynamic status: {row['status'][0]!r}")
+        validate(browser, current, "wildcard-on", hosts[0], False)
+        for host, hidden, label in ((hosts[1], True, "parent-off"),
+                                    (hosts[2], True, "inherited-off"),
+                                    (hosts[3], False, "exact-true"),
+                                    (hosts[4], True, "nested-false")):
+            following = stand.new_run(label)
+            with stand.lock:
+                stand.runs[current]["next"] = page(following, host)
+            validate(browser, following, label, host, hidden)
+            current = following
+        rules.write_text("no-cosmetic-filtering: * off\n"
+                         "no-cosmetic-filtering: nested.exact.site.dromyuq.test on\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "reload-1.json")
+        row["status"].append(status)
+        if status["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Cosmetic switch reload failed: {status!r}")
+        validate(browser, current, "live-after-reload", hosts[4], False, 1)
+        rules.write_text("no-cosmetic-filtering: * off\ninvalid\n", encoding="utf-8")
+        (profile / "reload-2.go").touch()
+        status = read_status_probe(browser, args.timeout, "reload-2.json")
+        row["status"].append(status)
+        if (status["dynamicRules"] != "Previous rules kept" or
+                status["dynamicDetail"] != "Invalid dynamic rule at line 2."):
+            raise RuntimeError(f"Unexpected rejected switch reload: {status!r}")
+        validate(browser, current, "live-after-invalid", hosts[4], False, 2)
+        following = stand.new_run("wildcard-off-retained")
+        with stand.lock:
+            stand.runs[current]["next"] = page(following, hosts[0])
+        validate(browser, following, "wildcard-off-retained", hosts[0], True)
+        current = following
+        following = stand.new_run("switch-before-removal")
+        with stand.lock:
+            stand.runs[current]["next"] = page(following, hosts[4])
+        validate(browser, following, "before-removal", hosts[4], False)
+        rules.unlink()
+        (profile / "reload-3.go").touch()
+        status = read_status_probe(browser, args.timeout, "reload-3.json")
+        row["status"].append(status)
+        if status["dynamicRules"] != "No rules file":
+            raise RuntimeError(f"Unexpected status after switch file removal: {status!r}")
+        validate(browser, following, "live-after-removal", hosts[4], True, 1)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "reload-stop").touch()
+            done = read_status_probe(browser, 2, "reload-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
 
 
 def check_cosmetic_filter(args, stand, profile_root, probe, report):
@@ -2941,6 +3123,7 @@ def main():
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
+        check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
@@ -2966,6 +3149,8 @@ def main():
         checks.append(report["stylesheet_exclusion_filter"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
+    if "cosmetic_site_switch" in report:
+        checks.append(report["cosmetic_site_switch"])
     if "resource_type_filter" in report:
         checks.append(report["resource_type_filter"])
     if "source_domain_filter" in report:

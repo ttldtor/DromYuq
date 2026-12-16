@@ -19,6 +19,7 @@ const HIDE_DECLARATION = "{display:none!important;}\n";
 const DOCUMENT_TOPIC = "document-element-inserted";
 
 let active = null;
+let disablesCosmetics = null;
 let observing = false;
 let documents = new WeakMap();
 const live = new Set();
@@ -260,6 +261,9 @@ function apply(state) {
     return;
   }
   try {
+    if (disablesCosmetics(document)) {
+      return;
+    }
     const utils = windowUtils(document);
     for (const sheet of sheetsForHost(host)) {
       utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
@@ -377,6 +381,7 @@ function stop() {
     observing = false;
   }
   active = null;
+  disablesCosmetics = null;
   for (const state of live) {
     forget(state);
   }
@@ -385,22 +390,27 @@ function stop() {
   cacheBytes = 0;
 }
 
-function replace(cosmetics) {
+function refresh() {
+  for (const state of live) {
+    apply(state);
+  }
+}
+
+function replace(cosmetics, isDisabled) {
   if (!cosmetics || !cosmetics.hasHidingRules) {
     stop();
     return;
   }
   active = cosmetics;
+  disablesCosmetics = isDisabled;
   cache.clear();
   cacheBytes = 0;
   if (!observing) {
     Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
     observing = true;
   }
-  for (const state of live) {
-    apply(state);
-  }
+  refresh();
   visitExisting();
 }
 
-var CosmeticFilters = Object.freeze({ compile, replace, stop });
+var CosmeticFilters = Object.freeze({ compile, refresh, replace, stop });

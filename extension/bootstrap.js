@@ -232,6 +232,7 @@ function createRules(state) {
 }
 
 function replaceDynamicRules(state) {
+  const previous = state.dynamic;
   try {
     const candidate = dynamicTools.load();
     state.dynamic = candidate.index;
@@ -241,6 +242,11 @@ function replaceDynamicRules(state) {
     state.dynamicRules = state.dynamic ? "Previous rules kept" : "Load failed";
     state.dynamicDetail = error instanceof dynamicTools.DynamicRuleError
       ? error.message : "Could not read the dynamic rules file.";
+    return;
+  }
+  if ((previous && previous.cosmeticSwitches.size) ||
+      (state.dynamic && state.dynamic.cosmeticSwitches.size)) {
+    cosmeticTools.refresh();
   }
 }
 
@@ -288,9 +294,23 @@ function replaceRules(initial) {
   }
 }
 
+function cosmeticsDisabled(document) {
+  const index = engine && engine.dynamic;
+  if (!index || !index.cosmeticSwitches.size) {
+    return false;
+  }
+  try {
+    const uri = document.defaultView.top.document.nodePrincipal.URI;
+    return dynamicTools.disablesCosmetics(index, pageHost(uri));
+  } catch (error) {
+    // An inaccessible top document has no known site policy.
+    return false;
+  }
+}
+
 function replaceCosmetics(rules) {
   try {
-    cosmeticTools.replace(rules);
+    cosmeticTools.replace(rules, cosmeticsDisabled);
     return true;
   } catch (error) {
     Cu.reportError(error);
@@ -546,7 +566,8 @@ const observer = {
   observe(subject) {
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
-    if (!state || (!state.handle && !imported && !state.dynamic)) {
+    const dynamic = state && state.dynamic && (state.dynamic.hosts.size || state.dynamic.urls.size);
+    if (!state || (!state.handle && !imported && !dynamic)) {
       return;
     }
     try {
@@ -562,7 +583,7 @@ const observer = {
         return;
       }
       const type = info.externalContentPolicyType;
-      const contextual = imported || state.dynamic;
+      const contextual = imported || dynamic;
       const popup = imported && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
         ? initialPopup(channel, info) : null;
       let resource;
@@ -590,8 +611,8 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
-      const requestURL = !popup && state.dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
-      if (state.dynamic && !popup) {
+      const requestURL = !popup && dynamic && state.dynamic.urls.size ? filterURL(uri) : undefined;
+      if (dynamic && !popup) {
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
           blockRequest(state, channel);
