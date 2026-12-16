@@ -10,9 +10,14 @@ const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
 
-function writeResult(result) {
+function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
-  file.append("status-probe.json");
+  file.append(name);
+  return file;
+}
+
+function writeResult(result, name = "status-probe.json") {
+  const file = profileFile(name);
   const output = Cc["@mozilla.org/network/file-output-stream;1"]
     .createInstance(Ci.nsIFileOutputStream);
   output.init(file, 0x02 | 0x08 | 0x20, 0o600, 0);
@@ -32,7 +37,8 @@ function snapshot(dialog) {
   return {
     filtering: doc.getElementById("filtering-status").value,
     rules: doc.getElementById("rules-status").value,
-    detail: detail.hidden ? "" : detail.textContent
+    detail: detail.hidden ? "" : detail.textContent,
+    reloadEnabled: !doc.getElementById("reload-rules").disabled
   };
 }
 
@@ -68,9 +74,34 @@ function toggle(addon, disabled) {
   });
 }
 
+// The Python fixture changes the rules file and signals each button press.
+// The real dialog stays open as the same browser loads the next HTTP case.
+async function runReloads(dialog) {
+  let index = 1;
+  let deadline = Date.now() + 30000;
+  while (!profileFile("reload-stop").exists()) {
+    if (profileFile("reload-" + index + ".go").exists()) {
+      const button = dialog.document.getElementById("reload-rules");
+      if (button.disabled) {
+        throw new Error("The Reload rules button is disabled.");
+      }
+      button.doCommand();
+      writeResult(snapshot(dialog), "reload-" + index + ".json");
+      ++index;
+      deadline = Date.now() + 30000;
+    } else {
+      if (Date.now() >= deadline) {
+        throw new Error("Timed out waiting for a reload test step.");
+      }
+      await new Promise(resolve => dialog.setTimeout(resolve, 50));
+    }
+  }
+}
+
 async function probe(parent) {
   let dialog;
   let result;
+  const reload = profileFile("reload-probe").exists();
   const scriptErrors = [];
   const listener = {
     observe(message) {
@@ -96,7 +127,10 @@ async function probe(parent) {
 
     const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial] };
-    if (initial.rules === "Loaded") {
+    if (reload) {
+      writeResult(result);
+      await runReloads(dialog);
+    } else if (initial.rules === "Loaded") {
       await toggle(addon, true);
       result.snapshots.push(snapshot(dialog));
       await toggle(addon, false);
@@ -110,7 +144,11 @@ async function probe(parent) {
     }
     Services.console.unregisterListener(listener);
   }
-  writeResult(result);
+  if (reload) {
+    writeResult(result.error ? result : {}, "reload-done.json");
+  } else {
+    writeResult(result);
+  }
 }
 
 const ready = {

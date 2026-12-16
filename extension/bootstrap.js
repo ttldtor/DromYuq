@@ -7,35 +7,35 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
+const RELOAD_RULES = "dromyuq-reload-rules";
 const MAX_RULE_BYTES = 64 * 1024;
 const ABI_VERSION = 1;
 const BLOCK = 1;
-let active = null;
+let engine = null;
 let diagnostics = false;
 let statusRegistered = false;
-let status = { active: false, rules: "Not loaded", detail: "" };
+let status = { active: false, canReload: false, rules: "Not loaded", detail: "" };
 
-class StartupError extends Error {
-  constructor(message, rules = "Not loaded") {
-    super(message);
-    this.rules = rules;
-  }
-}
-
-class RuleLoadError extends StartupError {
-  constructor(message) {
-    super(message, "Load failed");
-  }
-}
+class StartupError extends Error {}
+class RuleLoadError extends Error {}
 
 const statusProvider = {
-  observe(subject) {
+  observe(subject, topic) {
+    if (topic === RELOAD_RULES) {
+      replaceRules(false);
+      return;
+    }
     subject.QueryInterface(Ci.nsISupportsString).data = JSON.stringify(status);
   }
 };
 
-function publishStatus(active, rules, detail = "") {
-  status = { active, rules, detail };
+function publishStatus(rules, detail = "") {
+  status = {
+    active: Boolean(engine && engine.handle),
+    canReload: Boolean(engine),
+    rules,
+    detail
+  };
   Services.obs.notifyObservers(null, STATUS_CHANGED, JSON.stringify(status));
 }
 
@@ -120,8 +120,6 @@ function openNative(data) {
   }
 
   const library = ctypes.open(dll.path);
-  let release = null;
-  let handle = null;
 
   try {
     const abi = ctypes.default_abi;
@@ -134,41 +132,82 @@ function openNative(data) {
       throw new StartupError("Incompatible native ABI version.");
     }
 
-    release = library.declare("dromyuqRelease", abi, ctypes.void_t, pointer);
+    const release = library.declare("dromyuqRelease", abi, ctypes.void_t, pointer);
     const create = library.declare("dromyuqCreate", abi, i32, ctypes.uint8_t.ptr, u32,
                                    pointer.ptr, u32.ptr);
     const match = library.declare("dromyuqMatch", abi, i32, pointer, chars, u32,
                                   chars, u32, chars, u32, u32, i32.ptr, u32.ptr);
-    const source = readRules(ctypes);
-    handle = pointer();
-    const line = u32();
-    const start = Date.now();
-    const status = create(source.buffer, source.length, handle.address(),
-                          line.address());
-    const prepareMs = Date.now() - start;
-    if (status !== 0 || handle.isNull()) {
-      throw new RuleLoadError(line.value ? "Invalid rule at line " + line.value + "."
-                                 : "Could not create native ruleset.");
-    }
-
-    return { ctypes, library, release, handle, match, version, prepareMs,
-             rules: source.rules, dll: diagnostics ? dll.path : "" };
+    return { ctypes, library, pointer, create, match, release, version,
+             handle: null, dll: diagnostics ? dll.path : "" };
   } catch (error) {
-    try {
-      if (handle && !handle.isNull()) {
-        release(handle);
-      }
-    } finally {
-      library.close();
-    }
+    library.close();
     throw error;
+  }
+}
+
+function createRules(state) {
+  const { ctypes } = state;
+  const source = readRules(ctypes);
+  const handle = state.pointer();
+  const line = ctypes.uint32_t();
+  const start = Date.now();
+  const result = state.create(source.buffer, source.length, handle.address(),
+                              line.address());
+  const prepareMs = Date.now() - start;
+  if (result !== 0 || handle.isNull()) {
+    if (!handle.isNull()) {
+      state.release(handle);
+    }
+    throw new RuleLoadError(line.value ? "Invalid rule at line " + line.value + "."
+                                      : "Could not create native ruleset.");
+  }
+
+  return { handle, rules: source.rules, prepareMs };
+}
+
+function replaceRules(initial) {
+  const state = engine;
+  if (!state) {
+    return;
+  }
+
+  let candidate;
+  try {
+    candidate = createRules(state);
+  } catch (error) {
+    const message = error instanceof RuleLoadError ? error.message
+                                                   : "Could not create native ruleset.";
+    if (state.handle) {
+      publishStatus("Previous rules kept", message);
+      Services.console.logStringMessage("DromYuq kept the previous rules. " + message);
+    } else {
+      publishStatus("Load failed", message);
+      reportInactive(message);
+    }
+    return;
+  }
+
+  // The matcher and the button run on the main thread. Publish the new
+  // handle before releasing the old one and sending any status notifications.
+  const previous = state.handle;
+  state.handle = candidate.handle;
+  if (previous) {
+    state.release(previous);
+  }
+  publishStatus(candidate.rules, initial ? "" : "Rules reloaded.");
+
+  if (initial) {
+    writeTestLog("startup abi=" + state.version + " app=" + Services.appinfo.ID +
+                 " version=" + Services.appinfo.version + " build=" + Services.appinfo.appBuildID +
+                 " platform=" + Services.appinfo.XPCOMABI +
+                 " prepareMs=" + candidate.prepareMs + " dll=" + state.dll);
   }
 }
 
 const observer = {
   observe(subject) {
-    const state = active;
-    if (!state) {
+    const state = engine;
+    if (!state || !state.handle) {
       return;
     }
     try {
@@ -230,6 +269,12 @@ function startup(data) {
   }
 
   Services.obs.addObserver(statusProvider, STATUS_REQUEST, false);
+  try {
+    Services.obs.addObserver(statusProvider, RELOAD_RULES, false);
+  } catch (error) {
+    Services.obs.removeObserver(statusProvider, STATUS_REQUEST);
+    throw error;
+  }
   statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
   let state;
@@ -242,24 +287,23 @@ function startup(data) {
     }
     const knownError = error instanceof StartupError;
     const message = knownError ? error.message : "Could not start the native engine.";
-    publishStatus(false, knownError ? error.rules : "Not loaded", message);
+    publishStatus("Not loaded", message);
     reportInactive(message);
     return;
   }
 
-  active = state;
-  publishStatus(true, state.rules);
-  writeTestLog("startup abi=" + state.version + " app=" + Services.appinfo.ID +
-               " version=" + Services.appinfo.version + " build=" +
-               Services.appinfo.appBuildID + " platform=" + Services.appinfo.XPCOMABI +
-               " prepareMs=" + state.prepareMs + " dll=" + state.dll);
+  engine = state;
+  replaceRules(true);
 }
 
 function closeNative(state) {
   try {
-    state.release(state.handle);
+    if (state.handle) {
+      state.release(state.handle);
+    }
   } finally {
     state.handle = null;
+    state.create = null;
     state.match = null;
     state.release = null;
     state.library.close();
@@ -271,13 +315,14 @@ function shutdown() {
     return;
   }
 
+  Services.obs.removeObserver(statusProvider, RELOAD_RULES);
   Services.obs.removeObserver(statusProvider, STATUS_REQUEST);
   statusRegistered = false;
 
   // Clear the active reference before detaching the request observer and
   // releasing the native objects. Status listeners never see that handle.
-  const state = active;
-  active = null;
+  const state = engine;
+  engine = null;
   try {
     if (state) {
       try {
@@ -288,7 +333,7 @@ function shutdown() {
       writeTestLog("shutdown");
     }
   } finally {
-    publishStatus(false, "Not loaded", "DromYuq is disabled.");
+    publishStatus("Not loaded", "DromYuq is disabled.");
   }
 }
 

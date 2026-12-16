@@ -23,8 +23,10 @@ The C header include/dromyuq/abi.h documents ownership, errors and byte lengths.
 The extension owns its handle and calls the same library to destroy it before
 unloading. The internal C++ module dromyuq.rules owns parsed values independently
 of the source buffer. The parser constructs a candidate before publishing any
-handle. A failed parse leaves separately held handles valid. There is no live
-reload while a ruleset is active.
+handle. On reload, the bootstrap replaces the active handle only after the new
+file is read and parsed successfully. It releases the old handle on the same
+thread, then publishes the new status. A failed load leaves the current handle
+in use.
 
 ## Rule syntax
 
@@ -33,9 +35,9 @@ an optional leading UTF-8 byte order mark. LF and CRLF are accepted, including a
 optional final newline. The parser
 removes surrounding ASCII spaces and tabs. Blank lines and lines beginning with
 ! are ignored. Invalid UTF-8, NUL, a bare CR, invalid patterns, and unsupported
-options reject the complete file. Replace the file while filtering is stopped
-or use atomic file replacement before restarting. The parser can detect invalid
-bytes and syntax. A valid but prematurely truncated file is indistinguishable
+options reject the complete file. Finish saving the file before choosing
+**Reload rules**. An editor that saves by atomic replacement avoids exposing
+partially written content. The parser can detect invalid bytes and syntax. A valid but prematurely truncated file is indistinguishable
 from an intentional shorter list.
 
 - `||ads.example.test^` matches this ASCII DNS host and its subdomains.
@@ -56,6 +58,36 @@ from an intentional shorter list.
 The browser bridge leaves overlong inputs unfiltered. Host and path limits are
 254 and 16,384 bytes respectively. Rules use a project-specific subset of
 filter syntax. No external lists, update service or telemetry are included.
+
+### Copying rules from uBlock Origin
+
+Open **Dashboard → My filters** in uBlock Origin and copy compatible static
+network rules into dromyuq-rules.txt. For example, these rules use one host
+anchor and one resource type per line.
+
+~~~text
+||example.test^$script
+@@||static.example.test^$script
+||ads.example.test^$image
+~~~
+
+The first rule blocks scripts from example.test and its subdomains. The second
+allows scripts from static.example.test and its subdomains. The third blocks
+images from ads.example.test and its subdomains. Replace the sample domains
+with the domains you want to filter. Choose **Reload rules** after saving.
+
+Copy individual rules in the form shown above. DromYuq accepts host anchors,
+exceptions and a single script or image type. Unqualified rules apply only to
+scripts and images. Dynamic rules, cosmetic filters such as `##`, scriptlets,
+wildcards, combined options and domain-restricted filters are outside the
+supported grammar. Unsupported options and invalid DromYuq patterns reject the
+new ruleset. Slash-delimited uBlock Origin regular expressions use DromYuq's
+literal path semantics if the parser accepts them. Copy host rules as shown
+above to preserve their meaning. Lines beginning with ! are comments, including
+pre-parsing directives such as `!#if` and `!#include`. Copy individual rules
+instead of entire lists or conditional blocks.
+
+[Static filter syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax)
 
 ## Build and verification
 
@@ -108,9 +140,17 @@ or empty rules file leaves it active with no filtering rules. The dialog reports
 a successful load, a file or rule error, or a startup problem. An invalid rule
 reports its line number.
 
-The dialog displays the most recent load attempt. It reads a snapshot from
-the bootstrap script and receives updates while open when the add-on is
-disabled or re-enabled. The status contains no file paths or rule contents.
+The dialog displays the most recent load attempt. Choose **Reload rules** to
+read the saved file while the browser is running. An invalid or unreadable
+file leaves the previous ruleset in use. A valid empty file or a missing file
+installs an empty ruleset, so request blocking stops. If the file was invalid at
+startup, correct it and choose **Reload rules** to activate filtering. Restarting
+or re-enabling the add-on also reads the file. Saving alone does not trigger a
+reload.
+
+The dialog reads a snapshot from the bootstrap script and receives updates
+after a reload or when the add-on is disabled or re-enabled. The status
+contains no file paths or rule contents.
 
 ## Developer tools
 
@@ -119,7 +159,10 @@ disabled or re-enabled. The status contains no file paths or rule contents.
   It creates separate browser profiles, stages the XPI for the browser to unpack,
   verifies HTTP requests, page execution and the status dialog, and closes
   its own browser processes. A test-only add-on opens the installed status
-  dialog and records its displayed labels in the browser matrix.
+  dialog and records its displayed labels in the browser matrix. It presses
+  **Reload rules** between HTTP checks in the same browser process. The
+  scenarios cover valid replacement, failure with retained rules, an empty
+  file, and recovery after an invalid startup file.
   Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing

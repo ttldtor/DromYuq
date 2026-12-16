@@ -16,12 +16,11 @@ starts with an empty ruleset. Add your own rules to enable blocking.
 2. In **Help → Troubleshooting Information**, use **Profile Folder → Open
    Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root. A UTF-8 byte order mark
    is optional.
-3. Restart the browser or disable and re-enable DromYuq in Add-ons Manager to
-   read the file.
-4. In **Add-ons Manager → Extensions**, open DromYuq's **Options** or
-   **Preferences** to see whether filtering is active and how the rules file
-   loaded. If a rule is invalid, the dialog gives its line number.
-5. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
+3. In **Add-ons Manager → Extensions**, open DromYuq's **Options** or
+   **Preferences** and choose **Reload rules** after saving the file. The
+   browser keeps running. If the file contains an invalid rule, the dialog
+   shows its line number and the previous rules stay in effect.
+4. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
    rules file belongs to the profile and can be removed separately.
 
 A sample rules file blocks scripts beneath paths containing /promo/ and grants
@@ -31,6 +30,8 @@ an exception to /promo/ok.js.
 /promo/$script
 @@/promo/ok.js$script
 ~~~
+
+For rules copied from uBlock Origin, see [compatible examples](docs/manual.md#copying-rules-from-ublock-origin).
 
 See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
 and the native library contract. The prototype covers HTTP and HTTPS script and
