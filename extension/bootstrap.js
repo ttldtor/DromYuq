@@ -14,6 +14,7 @@ const SAVE_REPORT = "dromyuq-save-import-report";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
+const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_FILTER_URL_BYTES = 17000;
@@ -32,6 +33,7 @@ const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
 let cosmeticTools = null;
+let dynamicTools = null;
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -69,10 +71,12 @@ function serializeStatus() {
 function publishStatus(rules, detail = "") {
   const report = engine && engine.importReport;
   status = {
-    active: Boolean(engine && (engine.handle || engine.imported)),
+    active: Boolean(engine && (engine.handle || engine.imported || engine.dynamic)),
     canReload: Boolean(engine),
     rules,
     detail,
+    dynamicRules: engine ? engine.dynamicRules : "Not loaded",
+    dynamicDetail: engine ? engine.dynamicDetail : "",
     importedCount: engine ? engine.importedCount : 0,
     importSkipped: report ? report.skipped : null,
     importDetail: engine ? engine.importDetail : "",
@@ -191,7 +195,7 @@ function openNative(data) {
                                           i32.ptr, u32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              handle: null, imported: null, importedCount: 0, importReport: null,
-             hasImportedNetworkRules: false,
+             hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
@@ -219,11 +223,25 @@ function createRules(state) {
   return { handle, rules: source.rules, prepareMs };
 }
 
+function replaceDynamicRules(state) {
+  try {
+    const candidate = dynamicTools.load();
+    state.dynamic = candidate.index;
+    state.dynamicRules = candidate.status;
+    state.dynamicDetail = "";
+  } catch (error) {
+    state.dynamicRules = state.dynamic ? "Previous rules kept" : "Load failed";
+    state.dynamicDetail = error instanceof dynamicTools.DynamicRuleError
+      ? error.message : "Could not read the dynamic rules file.";
+  }
+}
+
 function replaceRules(initial) {
   const state = engine;
   if (!state) {
     return;
   }
+  replaceDynamicRules(state);
 
   let candidate;
   try {
@@ -236,7 +254,7 @@ function replaceRules(initial) {
       Services.console.logStringMessage("DromYuq kept the previous rules. " + message);
     } else {
       publishStatus("Load failed", message);
-      if (state.imported) {
+      if (state.imported || state.dynamic) {
         Services.console.logStringMessage("DromYuq could not load its rules file. " + message);
       } else {
         reportInactive(message);
@@ -358,7 +376,7 @@ function saveImportReport(file) {
   }
 
   try {
-    if (file.equals(manualFile()) || file.equals(listTools.storedFile())) {
+    if (file.equals(manualFile()) || file.equals(listTools.storedFile()) || file.equals(dynamicTools.rulesFile())) {
       throw new Error("Cannot replace a rules file.");
     }
     listTools.saveReport(file, engine.importReport);
@@ -407,6 +425,45 @@ function requestParty(host, sourceHost) {
   }
 }
 
+function topDocumentHost(channel) {
+  const group = channel.loadGroup;
+  for (const callbacks of [channel.notificationCallbacks, group && group.notificationCallbacks]) {
+    if (!callbacks) {
+      continue;
+    }
+    try {
+      const top = callbacks.getInterface(Ci.nsILoadContext).topWindow;
+      const uri = top && top.document.nodePrincipal.URI;
+      if (uri && (uri.scheme === "http" || uri.scheme === "https")) {
+        return uri.asciiHost;
+      }
+    } catch (error) {
+      // Some channels only provide the context through their load group.
+    }
+  }
+  return "";
+}
+
+function dynamicMatch(state, channel, host, resource) {
+  const top = topDocumentHost(channel);
+  if (!top) {
+    return null;
+  }
+  const party = requestParty(host, top);
+  const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
+  const type = resource === RESOURCE_SCRIPT ? "script"
+    : resource === RESOURCE_IMAGE ? "image"
+    : resource === RESOURCE_SUBDOCUMENT ? "frame" : "other";
+  return dynamicTools.match(state.dynamic, top, host, type, thirdParty);
+}
+
+function blockRequest(state, channel) {
+  if (channel.status === Cr.NS_OK) {
+    channel.cancel(Cr.NS_ERROR_ABORT);
+    ++state.blockedRequests;
+  }
+}
+
 function filterURL(ctypes, uri) {
   try {
     const spec = uri.asciiSpec;
@@ -424,7 +481,7 @@ const observer = {
   observe(subject) {
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
-    if (!state || (!state.handle && !imported)) {
+    if (!state || (!state.handle && !imported && !state.dynamic)) {
       return;
     }
     try {
@@ -440,17 +497,18 @@ const observer = {
         return;
       }
       const type = info.externalContentPolicyType;
+      const contextual = imported || state.dynamic;
       let resource;
       if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
         resource = RESOURCE_SCRIPT;
       } else if (type === Ci.nsIContentPolicy.TYPE_IMAGE) {
         resource = RESOURCE_IMAGE;
-      } else if (type === Ci.nsIContentPolicy.TYPE_SUBDOCUMENT && imported) {
+      } else if (type === Ci.nsIContentPolicy.TYPE_SUBDOCUMENT && contextual) {
         resource = RESOURCE_SUBDOCUMENT;
-      } else if (type === Ci.nsIContentPolicy.TYPE_STYLESHEET && imported) {
+      } else if (type === Ci.nsIContentPolicy.TYPE_STYLESHEET && contextual) {
         resource = RESOURCE_STYLESHEET;
       } else if ((type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST ||
-                  type === Ci.nsIContentPolicy.TYPE_FETCH) && imported) {
+                  type === Ci.nsIContentPolicy.TYPE_FETCH) && contextual) {
         resource = RESOURCE_XMLHTTPREQUEST;
       } else {
         return;
@@ -463,6 +521,20 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
+      if (state.dynamic) {
+        const action = dynamicMatch(state, channel, host, resource);
+        if (action === "block") {
+          blockRequest(state, channel);
+          return;
+        }
+        if (action === "allow") {
+          return;
+        }
+      }
+      const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
+      if ((!state.handle || !manualResource) && !imported) {
+        return;
+      }
       const ctypes = state.ctypes;
       const schemeBytes = ctypes.char.array()(scheme);
       const hostBytes = ctypes.char.array()(host);
@@ -473,7 +545,6 @@ const observer = {
                        pathBytes, pathBytes.length - 1, resource];
       const outputs = [decision.address(), line.address()];
 
-      const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
       let result = state.handle && manualResource
         ? state.match(state.handle, ...request, ...outputs)
         : 0;
@@ -492,9 +563,8 @@ const observer = {
           line.value = manualLine;
         }
       }
-      if (result === 0 && decision.value === BLOCK && channel.status === Cr.NS_OK) {
-        channel.cancel(Cr.NS_ERROR_ABORT);
-        ++state.blockedRequests;
+      if (result === 0 && decision.value === BLOCK) {
+        blockRequest(state, channel);
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
@@ -531,6 +601,7 @@ function startup(data) {
   try {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
+    dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     state = openNative(data);
     Services.obs.addObserver(observer, REQUEST, false);
   } catch (error) {
@@ -570,6 +641,7 @@ function closeNative(state) {
   } finally {
     state.handle = null;
     state.imported = null;
+    state.dynamic = null;
     state.create = null;
     state.importFilters = null;
     state.matchWithSite = null;
@@ -604,6 +676,10 @@ function shutdown() {
     }
   } finally {
     effectiveTLD = null;
+    if (dynamicTools) {
+      dynamicTools = null;
+      Cu.unload(DYNAMIC_MODULE);
+    }
     if (listTools) {
       listTools = null;
       Cu.unload(IMPORT_MODULE);

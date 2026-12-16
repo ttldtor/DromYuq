@@ -38,6 +38,10 @@
     const detail = document.getElementById("status-detail");
     detail.textContent = status.detail;
     detail.hidden = !status.detail;
+    document.getElementById("dynamic-rules").value = status.dynamicRules || "Not loaded";
+    const dynamicDetail = document.getElementById("dynamic-detail");
+    dynamicDetail.textContent = status.dynamicDetail || "";
+    dynamicDetail.hidden = !status.dynamicDetail;
 
     const count = status.importedCount || 0;
     const skipped = status.importSkipped || 0;
