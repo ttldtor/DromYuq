@@ -370,6 +370,16 @@ values apply. While on, the switch takes priority over imported popup
 exceptions. Setting it to off lets the imported popup rules decide.
 The browser must identify a verified opener as described under popup filtering.
 
+### Strict navigation by site
+
+Add `no-strict-blocking: example.test on` to allow a matching top-level
+destination through the explicit document filters. Hostname inheritance
+and the wildcard default use the same precedence as the other switches.
+An exact `off` entry restores document filtering for that host. Subresource
+and popup decisions use their own rules.
+
+[Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an

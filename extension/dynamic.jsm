@@ -15,6 +15,7 @@ const URL_TYPES = new Set(["*", "script", "image", "sub_frame", "stylesheet", "x
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
 const POPUP_SWITCH = "no-popups:";
+const STRICT_SWITCH = "no-strict-blocking:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -75,6 +76,12 @@ function compile(text) {
   const urls = new Map();
   const cosmeticSwitches = new Map();
   const popupSwitches = new Map();
+  const strictSwitches = new Map();
+  const siteSwitches = new Map([
+    [COSMETIC_SWITCH, cosmeticSwitches],
+    [POPUP_SWITCH, popupSwitches],
+    [STRICT_SWITCH, strictSwitches]
+  ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
     const line = lines[indexInFile].replace(/^[ \t]+|[ \t]+$/g, "");
@@ -83,10 +90,10 @@ function compile(text) {
     }
     const fields = line.split(/[ \t]+/);
     const [sourceText, targetText, type, action] = fields;
-    if (fields.length === 3 && (sourceText === COSMETIC_SWITCH || sourceText === POPUP_SWITCH)) {
+    const switches = fields.length === 3 && siteSwitches.get(sourceText);
+    if (switches) {
       const host = hostname(targetText);
       if (host && SWITCH_STATES.has(type)) {
-        const switches = sourceText === COSMETIC_SWITCH ? cosmeticSwitches : popupSwitches;
         switches.set(host, SWITCH_STATES.get(type));
         continue;
       }
@@ -112,8 +119,8 @@ function compile(text) {
   for (const [key, prefixes] of urls) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
-  return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches } : null;
+  return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size || strictSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -240,4 +247,10 @@ function blocksPopups(index, sourceHost) {
   return switchEnabled(index.popupSwitches, sourceHost);
 }
 
-var DynamicRules = Object.freeze({ DynamicRuleError, blocksPopups, disablesCosmetics, load, match, rulesFile });
+function bypassesStrictBlocking(index, destinationHost) {
+  return switchEnabled(index.strictSwitches, destinationHost);
+}
+
+var DynamicRules = Object.freeze({
+  DynamicRuleError, blocksPopups, bypassesStrictBlocking, disablesCosmetics, load, match, rulesFile
+});
