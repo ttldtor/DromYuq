@@ -997,8 +997,9 @@ def check_resource_types(args, stand, profile_root, probe, report):
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     port = stand.server_port
-    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$script,css,xhr,~script\n"
-             f"||127.0.0.1:{port}/resource-type/negative-data^$~script,~css\n")
+    rules = (f"||127.0.0.1:{port}/resource-type/blocked-$css,xhr,~script\n"
+             f"||127.0.0.1:{port}/resource-type/negative-data^$~script,~css\n"
+             f"||127.0.0.1:{port}/resource-type/control-data^$script,css,xhr,~script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "resource-type-filter", "scenarios": [], "errors": []}
     report["resource_type_filter"] = row
@@ -1082,7 +1083,7 @@ def check_resource_types(args, stand, profile_root, probe, report):
         check(browser, initial, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "1":
             raise RuntimeError(f"Unexpected resource-type import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         following = stand.new_run("resource-types-after")

@@ -822,12 +822,13 @@ void combinedResourceOptions() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters("||site.test^$script,image\n"
                                    "/negated-path$~script,~image\n"
-                                   "/mixed-path^$frame,css,xhr,~css\n"
-                                   "/impossible-path$script,~script\n",
+                                   "/mixed-path^$frame,xhr,~css\n"
+                                   "/impossible-path$script,css,xhr,~script\n",
                                    dispositions);
 
   check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}),
-        "Combined resource options import only if a supported type remains");
+        "Combined resource options accept distinct types and reject a repeated "
+        "type");
 
   for (const auto type : dromyuq::SUPPORTED_RESOURCES) {
     const bool scriptOrImage = type == SCRIPT || type == IMAGE;

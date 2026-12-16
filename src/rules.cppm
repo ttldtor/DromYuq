@@ -694,7 +694,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line) {
       } else if (resource) {
         auto &types = negated ? excluded : included;
         const auto bit = resourceBit(*resource);
-        if ((types & bit) != 0) {
+        if (((included | excluded) & bit) != 0) {
           return std::unexpected(line);
         }
         types |= bit;

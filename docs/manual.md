@@ -122,7 +122,8 @@ Combine positive options to match any of those types. Prefix a type with
 `~` to exclude it. A rule with only negative types applies to the remaining
 types DromYuq filters. For example, `$script,image` matches either type,
 and `$~script,~image` matches embedded documents, stylesheets and XHR/Fetch.
-A filter without type options keeps the script and image defaults.
+A filter without type options keeps the script and image defaults. Use each
+type once per rule. Aliases and negated forms count as the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
