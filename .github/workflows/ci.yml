@@ -27,6 +27,20 @@ jobs:
           python -m pip install --disable-pip-version-check cmake==4.4.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -c "import cmake; print(cmake.CMAKE_BIN_DIR)" >> $env:GITHUB_PATH
+          $llvmPackage = Join-Path $env:RUNNER_TEMP 'llvm.exe'
+          curl.exe --fail --location --retry 3 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe' --output $llvmPackage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $llvmPackage).Hash -ne '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c') {
+            throw 'LLVM SHA-256 mismatch.'
+          }
+          $llvm = Join-Path $env:RUNNER_TEMP 'llvm'
+          7z x $llvmPackage "-o$llvm" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $clang = @(Get-ChildItem -LiteralPath $llvm -Filter clang-cl.exe -Recurse)
+          if ($clang.Count -ne 1 -or !(Test-Path (Join-Path $clang[0].DirectoryName 'clang-scan-deps.exe'))) {
+            throw 'Expected clang-cl and clang-scan-deps from the same LLVM distribution.'
+          }
+          "DROMYUQ_CLANG=$($clang[0].FullName)" >> $env:GITHUB_ENV
           $archive = Join-Path $env:RUNNER_TEMP 'doxygen.zip'
           curl.exe --fail --location --retry 3 'https://www.doxygen.nl/files/doxygen-1.18.0.windows.x64.bin.zip' --output $archive
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -45,7 +59,7 @@ jobs:
           $dev = Join-Path $installation 'Common7\Tools\VsDevCmd.bat'
           $commands = @(
             "call `"$dev`" -no_logo -arch=amd64 -host_arch=amd64",
-            'cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DBUILD_TESTING=ON',
+            ('cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER="{0}" -DCMAKE_CXX_COMPILER="{0}" -DBUILD_TESTING=ON' -f $env:DROMYUQ_CLANG),
             'cmake --build build --config Debug',
             'ctest --test-dir build -C Debug --output-on-failure --no-tests=error',
             'cmake --build build --config Release',
