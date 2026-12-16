@@ -171,9 +171,12 @@ match literally. A caret matches a separator or the end of the URL.
 Letters, digits, dot, underscore, hyphen and percent are part of tokens.
 An asterisk matches zero or more URL characters.
 
-The matcher accepts up to 128 rules with extended URL patterns per list,
-with 256 pattern bytes per rule and 4,096 matching states overall. The
-report identifies rules outside these limits.
+Domain-anchored URL patterns with a fixed suffix after the hostname use a
+hostname index. These patterns can have one final `^` separator and a trailing
+`|` URL anchor. They accept up to 4,096 rules and 256 KiB of pattern text per
+list. Other extended URL patterns accept up to 128 rules and 4,096 matching
+states. Both groups accept up to 256 pattern bytes per rule. The skip report
+identifies rules that exceed the limits.
 
 Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher

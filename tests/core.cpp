@@ -1759,6 +1759,331 @@ void partyLiteralPriorityAndBudget() {
                 Party::UNKNOWN);
 }
 
+void fixedHostSemantics() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! fixed source\n||ads.test/banner^$script\n"
+                  "@@||ads.test/banner?allow|$script\n||ads.test/plain$script\n"
+                  "||ads.test/end|$image\n||ads.test/sep^|$stylesheet\n"
+                  "||ads.test:8080/port^$xhr\n||ads.test^|$subdocument\n"
+                  "||127.0.0.1/banner^$script\n||ads.test/a^b$script\n"
+                  "||ads.test/wild*|$script\n",
+                  dispositions);
+
+  check(dispositions ==
+          std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}),
+        "Fixed host patterns and remaining general patterns retain their "
+        "source lines");
+
+  for (const auto host : {"ads.test", "sub.ads.test", "SUB.ADS.TEST"}) {
+    expectContext(rules, Decision::BLOCK, 2,
+                  "https://" + std::string(host) + "/BANNER?x", Party::UNKNOWN,
+                  host);
+  }
+
+  for (const auto host : {"badads.test", "ads.test.evil"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  "https://" + std::string(host) + "/banner", Party::THIRD,
+                  host);
+  }
+
+  for (const auto url : {"https://other.test/ads.test/banner",
+                         "https://other.test/?url=https://ads.test/banner",
+                         "https://ads.test@other.test/banner"}) {
+    expectContext(rules, Decision::NO_MATCH, 0, url, Party::THIRD,
+                  "other.test");
+  }
+
+  expectContext(rules, Decision::BLOCK, 2, "https://user:pass@ads.test/banner",
+                Party::FIRST, "ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test/banner",
+                Party::THIRD, "other.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test:8080/banner",
+                Party::THIRD, "ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test:bad/banner",
+                Party::THIRD, "ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test./banner",
+                Party::THIRD, "ads.test.");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://ads.test/banner#fragment", Party::THIRD, "ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "ads.test");
+  expect(rules, Decision::NO_MATCH, 0, "ads.test", "/banner");
+
+  for (const auto suffix :
+       {"", "/next", "?query", "=x", "&k", ":8080", "+", ";", "~", "@"}) {
+    expectContext(rules, Decision::BLOCK, 2,
+                  std::string("https://ads.test/banner") + suffix,
+                  Party::UNKNOWN, "ads.test");
+  }
+
+  for (const auto suffix : {"X", "1", "_", "-", ".", "%2f"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  std::string("https://ads.test/banner") + suffix, Party::THIRD,
+                  "ads.test");
+  }
+
+  expectContext(rules, Decision::EXCEPTION, 3, "https://ads.test/banner?allow",
+                Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 2, "https://ads.test/banner?allow&x",
+                Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 4, "https://ads.test/plain-extension",
+                Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 5, "https://ads.test/end",
+                Party::UNKNOWN, "ads.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test/end?x",
+                Party::THIRD, "ads.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test/end/",
+                Party::THIRD, "ads.test", Resource::IMAGE);
+
+  for (const auto suffix : {"", "?", "/"}) {
+    expectContext(rules, Decision::BLOCK, 6,
+                  std::string("https://ads.test/sep") + suffix, Party::UNKNOWN,
+                  "ads.test", Resource::STYLESHEET);
+  }
+
+  for (const auto suffix : {"?x", "/next", "X", "%20"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  std::string("https://ads.test/sep") + suffix, Party::THIRD,
+                  "ads.test", Resource::STYLESHEET);
+  }
+
+  expectContext(rules, Decision::BLOCK, 7, "https://ads.test:8080/PORT?x",
+                Party::UNKNOWN, "ads.test", Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.test:8081/port",
+                Party::THIRD, "ads.test", Resource::XMLHTTPREQUEST);
+
+  for (const auto tail : {"", "/", "?"}) {
+    expectContext(rules, Decision::BLOCK, 8,
+                  std::string("https://ads.test") + tail, Party::UNKNOWN,
+                  "ads.test", Resource::SUBDOCUMENT);
+  }
+
+  for (const auto tail : {":8080", "/frame"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  std::string("https://ads.test") + tail, Party::THIRD,
+                  "ads.test", Resource::SUBDOCUMENT);
+  }
+
+  expectContext(rules, Decision::BLOCK, 9, "https://127.0.0.1/banner",
+                Party::UNKNOWN, "127.0.0.1");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.127.0.0.1/banner",
+                Party::THIRD, "sub.127.0.0.1");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://127.0.0.10/banner",
+                Party::THIRD, "127.0.0.10");
+  expectContext(rules, Decision::BLOCK, 10, "https://ads.test/a/b",
+                Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 11, "https://ads.test/wild-asset",
+                Party::UNKNOWN, "ads.test");
+}
+
+void fixedHostPriorityAndScope() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto earlierNfa = importFilters(
+    "! priority\n@@||ads.test/wild*allowed|$script\n"
+    "||ads.test/wild^$script\n@@||ads.test/wild?allowed|$script\n"
+    "/wild?other$script\n||ads.test^$script\n@@/wild?allowed$script\n",
+    dispositions);
+
+  expectContext(earlierNfa, Decision::EXCEPTION, 2,
+                "https://ads.test/wild?allowed", Party::UNKNOWN, "ads.test");
+  expectContext(earlierNfa, Decision::BLOCK, 3, "https://ads.test/wild?other",
+                Party::UNKNOWN, "ads.test");
+
+  const auto earlierFixed =
+    importFilters("@@||ads.test/path^$script\n@@||ads.test/path*|$script\n"
+                  "@@/path$script\n||ads.test^$script",
+                  dispositions);
+
+  expectContext(earlierFixed, Decision::EXCEPTION, 1, "https://ads.test/path?x",
+                Party::UNKNOWN, "ads.test");
+
+  const auto scoped = importFilters(
+    "! scoped "
+    "fixed\n||ads.test/"
+    "gated^$1p,script,domain=origin.test|~blocked.origin.test\n"
+    "@@||ads.test/gated?allow|$~3p,script,domain=allow.origin.test\n"
+    "/scoped.js$css,domain=origin.test|~blocked.origin.test\n"
+    "||ads.test/data^$xhr,3p,domain=origin.test\n",
+    dispositions);
+
+  expectSite(scoped, Decision::BLOCK, 2, "https://ads.test/GATED?x",
+             Party::FIRST, "origin.test", "ads.test");
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://ads.test/gated?x",
+             Party::THIRD, "origin.test", "ads.test");
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://ads.test/gated?x",
+             Party::UNKNOWN, "origin.test", "ads.test");
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://ads.test/gated?x",
+             Party::FIRST, "blocked.origin.test", "ads.test");
+  expectSite(scoped, Decision::EXCEPTION, 3, "https://ads.test/gated?allow",
+             Party::FIRST, "allow.origin.test", "ads.test");
+  expectSite(scoped, Decision::BLOCK, 2, "https://ads.test/gated?allow",
+             Party::FIRST, "origin.test", "ads.test");
+  expectSite(scoped, Decision::BLOCK, 4, "https://ads.test/SCOPED.JS",
+             Party::UNKNOWN, "origin.test", "ads.test", Resource::STYLESHEET);
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://ads.test/scoped.js",
+             Party::FIRST, "blocked.origin.test", "ads.test",
+             Resource::STYLESHEET);
+  expectSite(scoped, Decision::BLOCK, 5, "https://ads.test/DATA?x",
+             Party::THIRD, "origin.test", "ads.test", Resource::XMLHTTPREQUEST);
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://ads.test/data?x",
+             Party::UNKNOWN, "origin.test", "ads.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(scoped, Decision::NO_MATCH, 0, {}, Party::FIRST, "origin.test",
+             "ads.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://ads.test/gated?x",
+                Party::FIRST, "ads.test");
+}
+
+void fixedHostCoverageAndBudgets() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  std::string source;
+
+  // These remain genuinely NFA rules after fixed hostname patterns move out.
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "*/nfa-" + std::to_string(index) + "*|$script\n";
+  }
+
+  constexpr std::size_t FIXED_COUNT = 512;
+
+  for (std::size_t index = 0; index < FIXED_COUNT; ++index) {
+    source += "||fixed.test/path-" + std::to_string(index) + "^$script\n";
+  }
+
+  source += "*/last-nfa*|$script\n||fixed.test/internal^separator$script\n";
+
+  {
+    const auto rules = importFilters(source, dispositions);
+
+    check(dispositions.size() ==
+              dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 2 &&
+            dispositions[127] == 1 && dispositions[128] == 1 &&
+            dispositions[639] == 1 && dispositions[640] == 5 &&
+            dispositions[641] == 5,
+          "Fixed rules bypass exhausted NFA capacity without widening the "
+          "remaining NFA cap");
+    expectContext(rules, Decision::BLOCK, 640, "https://fixed.test/path-511?x",
+                  Party::UNKNOWN, "fixed.test");
+    expectContext(rules, Decision::BLOCK, 1, "https://site.test/nfa-0x",
+                  Party::UNKNOWN);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/last-nfax",
+                  Party::UNKNOWN);
+  }
+
+  source.clear();
+
+  for (std::size_t index = 0; index <= dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+    source += "||host" + std::to_string(index) + ".test/path^$domain=" +
+              (index % 2 == 0 ? "first.test\n" : "second.test\n");
+  }
+
+  {
+    const auto rules = importFilters(source, dispositions);
+
+    check(dispositions.size() == 4097 && dispositions[4095] == 1 &&
+            dispositions[4096] == 5,
+          "Fixed rule-count budget is global across source scopes");
+    expectSite(rules, Decision::BLOCK, 4096, "https://host4095.test/path?x",
+               Party::UNKNOWN, "second.test", "host4095.test");
+    expectSite(rules, Decision::NO_MATCH, 0, "https://host4096.test/path?x",
+               Party::UNKNOWN, "first.test", "host4096.test");
+  }
+
+  source.clear();
+
+  const std::string host = "bytes.test";
+  const auto body =
+    host + "/" +
+    std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES - host.size() - 2, 'a') +
+    "^";
+  const auto accepted = dromyuq::MAX_FIXED_HOST_BYTES / body.size();
+
+  for (std::size_t index = 0; index <= accepted; ++index) {
+    source += "||" + body +
+              "$domain=" + (index % 2 == 0 ? "first.test\n" : "second.test\n");
+  }
+
+  source += "*/free-nfa*|\n/free-literal.js\n";
+
+  const auto rules = importFilters(source, dispositions);
+
+  check(body.size() == 256 && dispositions.size() == accepted + 3 &&
+          dispositions[accepted - 1] == 1 && dispositions[accepted] == 5 &&
+          dispositions[accepted + 1] == 1 && dispositions[accepted + 2] == 1,
+        "Fixed string bytes are global across scopes, independent of "
+        "NFA/literal budgets");
+  expectSite(rules, Decision::BLOCK, 1,
+             "https://" + body.substr(0, body.size() - 1), Party::UNKNOWN,
+             "first.test", host);
+  expectSite(rules, Decision::BLOCK, 2,
+             "https://" + body.substr(0, body.size() - 1), Party::UNKNOWN,
+             "second.test", host);
+  expectContext(rules, Decision::BLOCK, static_cast<uint32_t>(accepted + 2),
+                "https://site.test/free-nfax", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, static_cast<uint32_t>(accepted + 3),
+                "https://site.test/free-literal.js", Party::UNKNOWN);
+
+  const auto tooLong =
+    importFilters("||long.test/" + std::string(256, 'a'), dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({5}),
+        "Fixed patterns retain the existing per-body byte cap");
+  expectContext(tooLong, Decision::NO_MATCH, 0, "https://long.test/path",
+                Party::UNKNOWN, "long.test");
+}
+
+void sampleFixedHostCost() {
+  using Clock = std::chrono::steady_clock;
+
+  constexpr int MATCHES = 100;
+  constexpr std::size_t SHARED_PREFIX_BYTES = 40;
+
+  for (const bool sharedHost : {true, false}) {
+    std::string source;
+    const auto pathPrefix =
+      sharedHost ? "/" + std::string(SHARED_PREFIX_BYTES, 'a') + '-'
+                 : std::string("/missing-");
+
+    for (std::size_t index = 0; index < dromyuq::MAX_FIXED_HOST_RULES;
+         ++index) {
+      const auto host =
+        sharedHost ? "same.test" : "host" + std::to_string(index) + ".test";
+
+      source += "||" + host + pathPrefix + std::to_string(index) + "^\n";
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    const std::string host = sharedHost ? "same.test" : "host4095.test";
+    const auto url =
+      "https://" + host + pathPrefix + 'z' + std::string(16000, 'a');
+    const auto begin = Clock::now();
+
+    check(dispositions ==
+            std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
+          "Fixed host cost fixture reaches the full rule-count budget");
+
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                    host);
+    }
+
+    const std::chrono::duration<double, std::nano> elapsed =
+      Clock::now() - begin;
+
+    std::cout << "fixed_rules=" << dromyuq::MAX_FIXED_HOST_RULES << " scenario="
+              << (sharedHost ? "same-host-shared-prefix-miss"
+                             : "mostly-unrelated-hosts-prefix-miss")
+              << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
 void sampleSourceCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -1894,7 +2219,11 @@ int main() {
   partyAliasPaths();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();
+  fixedHostSemantics();
+  fixedHostPriorityAndScope();
+  fixedHostCoverageAndBudgets();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();
+  sampleFixedHostCost();
 }
