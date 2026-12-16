@@ -32,12 +32,17 @@
     importDetail.textContent = status.importDetail || "";
     importDetail.hidden = !status.importDetail;
     const preview = document.getElementById("import-preview");
-    preview.textContent = status.importPreview || "";
-    preview.hidden = !status.importPreview;
+    const previousPreview = preview.value;
+    preview.value = status.importPreview || "";
+    preview.hidden = !preview.value;
+    if (preview.value !== previousPreview) {
+      preview.scrollTop = 0;
+    }
     document.getElementById("import-note").hidden = !skipped;
     document.getElementById("import-list").disabled = !status.canReload;
     document.getElementById("remove-import").disabled = !count;
     document.getElementById("save-import-report").disabled = !skipped;
+    window.sizeToContent();
   }
 
   const statusListener = {
