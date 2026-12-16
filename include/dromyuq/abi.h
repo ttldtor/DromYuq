@@ -141,6 +141,10 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * anchors and leading asterisks, ordinary URL patterns require the same safe
  * initial forms as literals. Slash-delimited regex forms, other metacharacters,
  * bare words and extended filters are skipped.
+ * Fixed domain-anchored URL patterns use a separate index for up to 4096 rules
+ * and 256 KiB of pattern text per list. These patterns contain no wildcard and
+ * have at most one caret, at the end of the body. Scoped rules share the same
+ * budget. Other extended patterns keep their separate wildcard budgets.
  * Options accept first-party and third-party conditions, the 1p and 3p aliases,
  * and combinations of script, image, subdocument,
  * stylesheet and xmlhttprequest, including the frame, css and xhr aliases.

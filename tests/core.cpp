@@ -2041,22 +2041,27 @@ void sampleFixedHostCost() {
   using Clock = std::chrono::steady_clock;
 
   constexpr int MATCHES = 100;
+  constexpr std::size_t SHARED_PREFIX_BYTES = 40;
 
   for (const bool sharedHost : {true, false}) {
     std::string source;
+    const auto pathPrefix =
+      sharedHost ? "/" + std::string(SHARED_PREFIX_BYTES, 'a') + '-'
+                 : std::string("/missing-");
 
     for (std::size_t index = 0; index < dromyuq::MAX_FIXED_HOST_RULES;
          ++index) {
       const auto host =
         sharedHost ? "same.test" : "host" + std::to_string(index) + ".test";
 
-      source += "||" + host + "/missing-" + std::to_string(index) + "^\n";
+      source += "||" + host + pathPrefix + std::to_string(index) + "^\n";
     }
 
     std::vector<std::uint8_t> dispositions;
     const auto rules = importFilters(source, dispositions);
     const std::string host = sharedHost ? "same.test" : "host4095.test";
-    const auto url = "https://" + host + "/no-prefix" + std::string(16000, 'a');
+    const auto url =
+      "https://" + host + pathPrefix + 'z' + std::string(16000, 'a');
     const auto begin = Clock::now();
 
     check(dispositions ==
@@ -2072,8 +2077,8 @@ void sampleFixedHostCost() {
       Clock::now() - begin;
 
     std::cout << "fixed_rules=" << dromyuq::MAX_FIXED_HOST_RULES << " scenario="
-              << (sharedHost ? "same-host-prefix-miss"
-                             : "unrelated-hosts-prefix-miss")
+              << (sharedHost ? "same-host-shared-prefix-miss"
+                             : "mostly-unrelated-hosts-prefix-miss")
               << " url_bytes=" << url.size() << " match_calls=" << MATCHES
               << " match_ns=" << elapsed.count() / MATCHES << '\n';
   }
