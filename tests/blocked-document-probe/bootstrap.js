@@ -46,6 +46,13 @@ function run(parent) {
   }
   const blockedPrefix = "chrome://dromyuq/content/blocked-document.xul#";
   async function execute(command) {
+    if (command.action === "status" || command.action === "reload") {
+      if (command.action === "reload") Services.obs.notifyObservers(null, "dromyuq-reload-rules", null);
+      const reply = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+      Services.obs.notifyObservers(reply, "dromyuq-status-request", null);
+      if (!reply.data) throw new Error("Product status is unavailable");
+      return JSON.parse(reply.data);
+    }
     if (command.action === "import") {
       Services.obs.notifyObservers(file("document-filter.txt"), "dromyuq-import-filter-list", null);
       return {snapshotExists: file("dromyuq-imported-filters.txt").exists()};

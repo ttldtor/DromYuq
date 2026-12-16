@@ -613,7 +613,7 @@ const observer = {
       } else if (type === Ci.nsIContentPolicy.TYPE_DOCUMENT && imported) {
         requestURL = filterURL(uri);
         navigation = documentTools.begin(topWindows(channel), requestURL, uri.spec, channel.requestMethod);
-        if (!navigation) {
+        if (!navigation || (policy && dynamicTools.bypassesStrictBlocking(policy, uri.asciiHost))) {
           return;
         }
         resource = RESOURCE_DOCUMENT;

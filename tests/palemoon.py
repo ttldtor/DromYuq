@@ -123,6 +123,18 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+STRICT_SWITCH_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), script = document.createElement("script");
+function send(loaded) {
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify({scriptLoaded: loaded, scriptExecuted: window.strict35Executed === true}));
+}
+script.onload = function () { send(true); };
+script.onerror = function () { send(false); };
+script.src = "/strict35/script.js?run=" + run; document.head.appendChild(script);
+</script>"""
+
 MEDIA_RESOURCE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
@@ -746,6 +758,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/strict35/target":
+            body, mime = STRICT_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/strict35/source":
+            body, mime = b"<!doctype html><meta charset=utf-8><title>Source</title>", "text/html; charset=utf-8"
+        elif path == "/strict35/script.js":
+            body, mime = b"window.strict35Executed = true;", "application/javascript"
         elif path == "/document34-target":
             body = b"<!doctype html><meta charset=utf-8><title>Document fixture target</title>"
             mime = "text/html; charset=utf-8"
@@ -2631,6 +2649,106 @@ def check_navigation_owner(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_strict_site_switch(args, stand, profile_root, report):
+    profile = create_profile(profile_root, "strict-site-switch")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"source.other.test,child.dest.dromyuq.test,disabled.dest.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    package_path = args.evidence / "blocked-document-probe.xpi"
+    stage(profile, package_path, "blocked-document-probe")
+    (profile / "dromyuq-imported-filters.txt").write_text(
+        "/strict35/target$document\n/strict35/script.js$script\n", encoding="utf-8")
+    dynamic = profile / "dromyuq-dynamic-rules.txt"
+    dynamic.write_text("no-strict-blocking: * on\n", encoding="utf-8")
+    row = {"scenario": "strict-site-switch", "steps": [], "scenarios": [], "errors": []}
+    report["strict_site_switch"] = row
+    port = stand.server_port
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    step = 0
+
+    def command(action, url=None):
+        nonlocal step
+        step += 1
+        data = {"action": action}
+        if url is not None:
+            data["url"] = url
+        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
+        row["steps"].append({"action": action, "result": result})
+        if "error" in result:
+            raise RuntimeError(f"{action}: {result['error']}; state={result.get('state')!r}")
+        return result
+
+    def check_status(status):
+        if status.get("dynamicRules") != "Loaded" or status.get("importedCount") != 2:
+            raise RuntimeError(f"Strict switch or imported rules not loaded: {status!r}")
+
+    def source_page():
+        run = stand.new_run("strict-source")
+        command("navigate", f"http://source.other.test:{port}/strict35/source?run={run}")
+
+    def visit(label, host, allowed):
+        run = stand.new_run(label)
+        url = f"http://{host}:{port}/strict35/target?run={run}"
+        result = command("navigate" if allowed else "block", url)
+        case = stand.runs[run]
+        if allowed:
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No script decision for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        wanted = Counter({"/strict35/target": 1}) if allowed else Counter()
+        if gets != wanted or any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError(f"{label}: unexpected HTTP requests {dict(gets)!r}")
+        if allowed and case["result"] != {"scriptLoaded": False, "scriptExecuted": False}:
+            raise RuntimeError(f"{label}: ordinary static script filtering changed: {case['result']!r}")
+        if not allowed and not (result.get("proceedEnabled") and result.get("backEnabled")):
+            raise RuntimeError(f"{label}: expected an authorized blocked page: {result!r}")
+        row["scenarios"].append({"scenario": label, "host": host, "url": url, "result": result,
+                                 "http": events, "page": case["result"], "errors": []})
+
+    try:
+        ready = read_status_probe(browser, args.timeout, "document-ready.json")
+        if not ready.get("ready"):
+            raise RuntimeError("Strict switch probe did not start")
+        check_status(command("status"))
+        source_page()
+        visit("wildcard-on", "127.0.0.1", True)
+        dynamic.write_text("no-strict-blocking: * on\nno-strict-blocking: 127.0.0.1 off\n", encoding="utf-8")
+        check_status(command("reload"))
+        source_page()
+        visit("exact-off", "127.0.0.1", False)
+        dynamic.write_text("no-strict-blocking: * off\nno-strict-blocking: dest.dromyuq.test true\n"
+                           "no-strict-blocking: disabled.dest.dromyuq.test false\n", encoding="utf-8")
+        check_status(command("reload"))
+        source_page()
+        visit("destination-inherited", "child.dest.dromyuq.test", True)
+        source_page()
+        visit("destination-exact-false", "disabled.dest.dromyuq.test", False)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        row["native_log"] = diagnostic_lines(profile)
+        try:
+            (profile / "document-stop").touch()
+            row["cleanup"] = read_status_probe(browser, 2, "document-done.json")
+            if not row["cleanup"].get("selectedIsMain"):
+                row["errors"].append("Fixture did not preserve the main tab")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_document_filter(args, stand, profile_root, report):
     fixture = Path(__file__).with_name("blocked-document-probe")
     package_path = args.evidence / "blocked-document-probe.xpi"
@@ -3590,6 +3708,7 @@ def main():
         check_popup_attribution(args, stand, profiles, probe, report)
         check_navigation_owner(args, stand, profiles, report)
         check_document_filter(args, stand, profiles, report)
+        check_strict_site_switch(args, stand, profiles, report)
         check_dynamic_rules(args, stand, profiles, probe, report)
         check_popup_filter(args, stand, profiles, probe, report)
         check_popup_site_switch(args, stand, profiles, probe, report)
@@ -3645,6 +3764,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
+    if "strict_site_switch" in report:
+        checks.append(report["strict_site_switch"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
     if "popup_filter" in report:
