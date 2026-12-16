@@ -4,7 +4,7 @@
 
 var EXPORTED_SYMBOLS = ["DocumentBlocking"];
 
-const { interfaces: Ci, utils: Cu } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 
 const TOPIC = "dromyuq:blocked-document";
@@ -53,7 +53,8 @@ function begin(windows, requestKey, url, method) {
 
 function show(record, line, trace) {
   const { browser } = record;
-  record.page = PAGE + Services.uuid.generateUUID().toString().slice(1, -1);
+  const uuid = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+  record.page = PAGE + uuid.generateUUID().toString().slice(1, -1);
   record.line = line;
   record.trace = trace;
   records.set(browser, record);

@@ -686,7 +686,7 @@ const observer = {
         }
       }
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-        path === "/document34-target";
+        (path === "/document34-target" || path.startsWith("/document34-target?"));
       if (result === 0 && decision.value === BLOCK && blockRequest(state, channel)) {
         if (popup) {
           closeBlockedPopup(popup);
@@ -701,7 +701,7 @@ const observer = {
                      " decision=" + decision.value + " line=" + line.value);
       }
     } catch (error) {
-      writeTestLog("channel error");
+      writeTestLog("channel error " + error);
     }
   }
 };
