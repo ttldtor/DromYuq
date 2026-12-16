@@ -139,7 +139,7 @@ jobs:
           cmake --build build --config Debug
           ctest --test-dir build -C Debug --output-on-failure --no-tests=error
           cmake --build build --config Release
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          ctest --test-dir build -C Release --verbose --no-tests=error
           cmake --build build --config Release --target package_xpi
           shopt -s nullglob
           packages=(build/DromYuq-*-Release.xpi)
@@ -190,6 +190,9 @@ jobs:
           (
             cd "$source"
             bash tools/make-nodejs.sh "$reference"
+            # The tag's Node packer omits some transitive modules, such as publicsuffix.js.
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
             cp platform/npm/package.json "$reference/"
           )
           node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
