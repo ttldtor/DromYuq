@@ -121,6 +121,36 @@ load("uppercase", "&RB=&uuid=fixture");
 </script>"""
 PARTY_NAMES = {"match", "missing", "near", "uppercase"}
 
+DYNAMIC_FRAME_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), received = false;
+window.addEventListener("message", function (event) {
+  if (event.origin !== "http://frame.third.test:" + location.port ||
+      !event.data || event.data.run !== run || received) return;
+  received = true;
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.onload = function () { setInterval(function () {
+    var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+    next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+    next.send();
+  }, 300); };
+  request.send(JSON.stringify(event.data));
+});
+var frame = document.createElement("iframe");
+frame.src = "http://frame.third.test:" + location.port + "/dynamic-frame-child?run=" + run;
+document.documentElement.appendChild(frame);
+</script>"""
+
+DYNAMIC_FRAME_CHILD = """<!doctype html><meta charset="UTF-8"><script>
+var run = new URLSearchParams(location.search).get("run"), marks = {};
+var script = document.createElement("script");
+function send(loaded) { parent.postMessage({run: run, loaded: loaded, executed: marks.frame === run}, "*"); }
+script.onload = function () { send(true); };
+script.onerror = function () { send(false); };
+script.src = "http://block.dromyuq.test:" + location.port + "/dynamic/control.js?run=" + run + "&pattern=frame";
+document.head.appendChild(script);
+</script>"""
+
 SOURCE_DOMAIN_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
@@ -503,6 +533,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/dynamic-frame-test":
+            body, mime = DYNAMIC_FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/dynamic-frame-child":
+            body, mime = DYNAMIC_FRAME_CHILD.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/source-domain-test":
             body, mime = SOURCE_DOMAIN_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/source-domain/script.js", "/source-domain/control.js"):
@@ -818,6 +852,7 @@ def check_status_dialogs(args, profile_root, report):
         ("missing-rules", None, [("Active", "No rules file", "", True)]),
         ("empty-rules", "", [("Active", "Empty file", "", True)]),
         ("loaded-rules", BOTH_RULES, [loaded, disabled, loaded]),
+        ("empty-dynamic-rules", BOTH_RULES, [loaded, disabled, loaded]),
         ("invalid-rules", BLOCK_RULE + "/bad/$unknown",
          [("Inactive", "Load failed", "Invalid rule at line 2.", True)]),
         ("oversized-rules", "!" * (64 * 1024 + 1),
@@ -833,6 +868,8 @@ def check_status_dialogs(args, profile_root, report):
         stage(profile, probe, "dromyuq-status-probe")
         if rules is not None:
             (profile / "dromyuq-rules.txt").write_text(rules, encoding="utf-8")
+        if name == "empty-dynamic-rules":
+            (profile / "dromyuq-dynamic-rules.txt").write_text("", encoding="utf-8")
 
         browser = Browser(args.browser, profile, "about:blank")
         errors = []
@@ -848,6 +885,10 @@ def check_status_dialogs(args, profile_root, report):
                 actual = [status_values(entry) for entry in result["snapshots"]]
                 if actual != expected:
                     errors.append(f"Expected {expected!r}, got {actual!r}")
+                if name in ("loaded-rules", "empty-dynamic-rules"):
+                    expected_dynamic = "Empty file" if name == "empty-dynamic-rules" else "No rules file"
+                    if result["snapshots"][0]["dynamicRules"] != expected_dynamic:
+                        errors.append(f"Expected dynamic status {expected_dynamic!r}")
         except (OSError, RuntimeError) as error:
             errors.append(str(error))
         finally:
@@ -2052,6 +2093,124 @@ def check_real_list(args, profile_root, probe, report):
               f"{row['skipped_reasons']}", flush=True)
 
 
+def check_dynamic_rules(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "dynamic-rules")
+    hosts = ("sub.page.one.test", "page.two.test", "block.dromyuq.test", "allow.dromyuq.test",
+             "noop.dromyuq.test", "control.dromyuq.test", "frame.third.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(hosts) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    manual = "/dynamic/static.js$script\n"
+    (profile / "dromyuq-rules.txt").write_text(manual, encoding="utf-8")
+    rules = profile / "dromyuq-dynamic-rules.txt"
+    dynamic = ("page.one.test block.dromyuq.test * block\n"
+               "page.one.test allow.dromyuq.test * allow\n"
+               "page.one.test noop.dromyuq.test * noop\n"
+               "page.one.test control.dromyuq.test * allow\n"
+               "page.one.test * 3p-script block\n")
+    rules.write_text(dynamic, encoding="utf-8")
+    row = {"scenario": "dynamic-rules", "scenarios": [], "status": [], "errors": [],
+           "oracle": {"dynamic": dynamic, "static": manual}}
+    report["dynamic_rules"] = row
+    port = stand.server_port
+
+    def new_case(host, frame=False):
+        run = stand.new_run("dynamic-frame" if frame else "dynamic-page")
+        specs = [("frame", "block.dromyuq.test", "control")] if frame else [
+            ("block", "block.dromyuq.test", "control"),
+            ("allow", "allow.dromyuq.test", "static"),
+            ("noop", "noop.dromyuq.test", "static"),
+            ("noop-control", "noop.dromyuq.test", "control"),
+            ("control", "control.dromyuq.test", "control")]
+        requests = [{"name": name, "url": f"http://{destination}:{port}/dynamic/{path}.js?run={run}&pattern={name}",
+                     "image": False} for name, destination, path in specs]
+        stand.runs[run]["pattern_cases"] = requests
+        page = "dynamic-frame-test" if frame else "pattern-test"
+        return run, f"http://{host}:{port}/{page}?run={run}", requests
+
+    def check(browser, run, origin, requests, source_one, frame, label, offset):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No dynamic rules result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        for item in requests:
+            name = item["name"]
+            blocked = (source_one if name in ("block", "frame") else
+                       not source_one if name == "allow" else name == "noop")
+            parsed = urlsplit(item["url"])
+            observed = [event for event in gets if event["path"] == parsed.path and
+                        event["query"] == parsed.query and event["host"] == parsed.netloc]
+            marker = case["result"] if frame else case["result"].get(name, {})
+            if (len(observed) != int(not blocked) or marker.get("loaded") is not (not blocked) or
+                    marker.get("executed") is not (not blocked)):
+                raise RuntimeError(f"{label}/{name}: unexpected request or execution: {marker!r}")
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError(f"{label}: unexpected HTTP response")
+        if frame and sum(event["path"] == "/dynamic-frame-child" for event in gets) != 1:
+            raise RuntimeError(f"{label}: cross-origin frame did not load")
+        row["scenarios"].append({"scenario": label, "origin": origin, "pid": browser.process.pid,
+                                 "requests": requests, "http": events, "page": case["result"],
+                                 "native_log": diagnostic_lines(profile)[offset:], "errors": []})
+
+    current, origin, requests = new_case(hosts[0])
+    browser = Browser(args.browser, profile, origin)
+    row["pid"] = browser.process.pid
+    try:
+        result = read_status_probe(browser, args.timeout)
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        initial = result["snapshots"][0]
+        row["status"].append(initial)
+        if initial["dynamicRules"] != "Loaded" or initial["dynamicDetail"]:
+            raise RuntimeError(f"Unexpected initial dynamic status: {initial!r}")
+        check(browser, current, origin, requests, True, False, "before-source-one", 0)
+        for index, (host, frame, label) in enumerate((
+                (hosts[1], False, "before-source-two"),
+                (hosts[0], True, "before-frame-source-one"),
+                (hosts[1], True, "before-frame-source-two"),
+                (hosts[0], False, "retained-source-one"),
+                (hosts[1], False, "retained-source-two"),
+                (hosts[0], True, "retained-frame-source-one"),
+                (hosts[1], True, "retained-frame-source-two"))):
+            if index == 3:
+                rules.write_text("page.one.test block.dromyuq.test * block\ninvalid\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                status = read_status_probe(browser, args.timeout, "reload-1.json")
+                row["status"].append(status)
+                if (status["dynamicRules"] != "Previous rules kept" or
+                        status["dynamicDetail"] != "Invalid dynamic rule at line 2."):
+                    raise RuntimeError(f"Unexpected dynamic reload status: {status!r}")
+            offset = len(diagnostic_lines(profile))
+            following, origin, requests = new_case(host, frame)
+            with stand.lock:
+                stand.runs[current]["next"] = origin
+            check(browser, following, origin, requests, host == hosts[0], frame, label, offset)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "reload-stop").touch()
+            done = read_status_probe(browser, 2, "reload-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_reload(args, stand, profile_root, probe, report):
     both = ({"ad"}, True)
     invalid = BLOCK_RULE + "/bad/$unknown"
@@ -2379,6 +2538,7 @@ def main():
         exercise(args, stand, profiles, report)
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
+        check_dynamic_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
@@ -2418,6 +2578,8 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "dynamic_rules" in report:
+        checks.append(report["dynamic_rules"])
     if "upgrade" in report:
         checks.append(report["upgrade"])
     return 1 if "error" in report or any(row["errors"] for row in checks) else 0

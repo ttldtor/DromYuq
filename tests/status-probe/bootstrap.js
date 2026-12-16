@@ -34,10 +34,13 @@ function writeResult(result, name = "status-probe.json") {
 function snapshot(dialog) {
   const doc = dialog.document;
   const detail = doc.getElementById("status-detail");
+  const dynamicDetail = doc.getElementById("dynamic-detail");
   return {
     filtering: doc.getElementById("filtering-status").value,
     rules: doc.getElementById("rules-status").value,
     detail: detail.hidden ? "" : detail.textContent,
+    dynamicRules: doc.getElementById("dynamic-rules").value,
+    dynamicDetail: dynamicDetail.hidden ? "" : dynamicDetail.textContent,
     reloadEnabled: !doc.getElementById("reload-rules").disabled
   };
 }
