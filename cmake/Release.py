@@ -23,6 +23,7 @@ NAMESPACES = {
     "em": "http://www.mozilla.org/2004/em-rdf#",
 }
 PALE_MOON = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}"
+ADDON_ID = "dromyuq@ttldtor"
 
 
 def checked_package(artifacts, platform, expected_platform, native):
@@ -34,27 +35,38 @@ def checked_package(artifacts, platform, expected_platform, native):
                 any(other_native in names for _, other_native in PLATFORMS.values()
                     if other_native != native) or archive.testzip() is not None):
             raise ValueError(f"Invalid archive contents in {package.name}")
-        manifest = ElementTree.fromstring(archive.read("install.rdf"))
+        parts = {name: archive.read(name) for name in ("install.rdf", "bootstrap.js", native)}
+        manifest = ElementTree.fromstring(parts["install.rdf"])
 
     addon = manifest.find("rdf:Description", NAMESPACES)
     application = addon.find("em:targetApplication/rdf:Description", NAMESPACES)
     version = addon.findtext("em:version", namespaces=NAMESPACES)
     target = addon.findtext("em:targetPlatform", namespaces=NAMESPACES)
+    settings = {name: addon.findtext(f"em:{name}", namespaces=NAMESPACES)
+                for name in ("id", "bootstrap", "unpack")}
     app_id = application.findtext("em:id", namespaces=NAMESPACES)
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
     if (re.fullmatch(VERSION, version or "") is None or target != expected_platform or
-            app_id != PALE_MOON or package.name != f"DromYuq-{version}-{platform}-x64.xpi"):
+            settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "true"} or app_id != PALE_MOON or
+            package.name != f"DromYuq-{version}-{platform}-x64.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
     evidence = artifacts / f"palemoon-{platform}-evidence" / "matrix.json"
     tested = json.loads(evidence.read_text(encoding="utf-8"))
     upgrade = tested["upgrade"]
+    old, candidate = upgrade["stages"]
+    installed = {name: hashlib.sha256(data).hexdigest() for name, data in parts.items()}
+    status = candidate["status"]["snapshots"][0]
     if ("error" in tested or tested["xpi_sha256"] != digest or
             tested["browser"]["Version"] != minimum or tested["browser"]["machine"] != "AMD64" or
             not maximum or upgrade["candidate_sha256"] != digest or upgrade["errors"] or
-            [stage["stage"] for stage in upgrade["stages"]] != ["old", "candidate"] or
-            any(stage["errors"] or not stage["graceful_exit"] for stage in upgrade["stages"])):
+            old["stage"] != "old" or candidate["stage"] != "candidate" or
+            any(stage["errors"] or not stage["graceful_exit"] or
+                stage["manual_rules_sha256"] != upgrade["manual_rules_sha256"]
+                for stage in (old, candidate)) or
+            candidate["installed"]["files"] != installed or
+            status["filtering"] != "Active" or status["rules"] != "Loaded"):
         raise ValueError(f"Browser evidence does not qualify {package.name}")
     return version, minimum, maximum, package, digest
 
@@ -87,7 +99,7 @@ def main():
     args = parser.parse_args()
     try:
         assemble(args.artifacts, args.output, args.tag)
-    except (OSError, ValueError, AttributeError, KeyError, BadZipFile, ElementTree.ParseError) as error:
+    except (OSError, ValueError, AttributeError, KeyError, IndexError, BadZipFile, ElementTree.ParseError) as error:
         parser.exit(1, f"Release assets: {error}\n")
 
 

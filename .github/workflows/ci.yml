@@ -251,6 +251,10 @@ jobs:
           fi
           python3 cmake/Release.py --artifacts checked-inputs --output checked-release --tag "$tag"
           (cd checked-release && sha256sum --check SHA256SUMS)
+          if python3 cmake/Release.py --artifacts checked-inputs --output invalid-release --tag invalid; then
+            exit 1
+          fi
+          [[ ! -e invalid-release ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-assets
