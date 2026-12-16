@@ -1,0 +1,34 @@
+# DromYuq
+
+DromYuq filters script and image requests in Pale Moon on Windows x64. A privileged
+bootstrap extension passes the request context to a native C++ ruleset and
+cancels the HTTP channel when that ruleset returns a block.
+
+## Install and configure
+
+1. Open a Pale Moon 35.1.x x64 profile. In Add-ons Manager, choose **Install
+   Add-on From File** and select the Release XPI. For a test use an isolated
+   profile.
+2. In **Help → Troubleshooting Information**, use **Profile Folder → Open
+   Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root.
+3. Restart the browser or disable and re-enable DromYuq in Add-ons Manager to
+   read the file. A missing file acts as an empty ruleset. An invalid file
+   leaves filtering inactive and reports the first affected line in Browser
+   Console.
+4. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
+   rules file belongs to the profile and can be removed separately.
+
+A sample rules file blocks scripts beneath paths containing /promo/ and grants
+an exception to /promo/ok.js.
+
+~~~text
+/promo/$script
+@@/promo/ok.js$script
+~~~
+
+See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
+and the native library contract. The prototype covers HTTP and HTTPS script and
+image subresources. It leaves document navigation and other resource types
+alone. It ships without a blocking list and makes no requests of its own.
+
+Copyright 2026 ttldtor. [Boost Software License 1.0](LICENSE).

@@ -1,0 +1,373 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+
+module;
+
+#include <algorithm>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
+#include <vector>
+
+export module dromyuq.rules;
+
+export namespace dromyuq {
+
+/// Maximum serialized size of a complete ruleset in bytes.
+inline constexpr std::size_t MAX_RULE_BYTES = 64 * 1024;
+/// Maximum path and query length in bytes.
+inline constexpr std::size_t MAX_PATH_BYTES = 16 * 1024;
+/// Maximum DNS name length with a trailing root dot.
+inline constexpr std::size_t MAX_HOST_BYTES = 254;
+
+/// Resources recognized by the matcher.
+enum class Resource { SCRIPT, IMAGE };
+
+/// Effective outcome of matching a request.
+enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
+
+/// Effective outcome and source location.
+struct Match {
+  Decision decision = Decision::NO_MATCH; ///< Effective decision.
+  std::uint32_t line = 0; ///< One-based rule line, or zero when unmatched.
+};
+
+/// Canonical URI components borrowed for a single call.
+struct Request {
+  std::string_view scheme; ///< Lowercase HTTP or HTTPS URI scheme.
+  std::string_view host;   ///< ASCII DNS name or IPv4 address, without a port.
+  std::string_view path;   ///< UTF-8 path and query, excluding the fragment.
+  Resource resource;       ///< Browser-classified subresource.
+};
+
+/// An immutable collection of parsed rules. Independent reads may overlap.
+class Ruleset {
+public:
+  /**
+   * Validate and compile the complete input. No partial ruleset is returned.
+   * @param text UTF-8 input borrowed for this call.
+   * @return Owning ruleset or the one-based bad line. Zero indicates excess
+   * size.
+   * @throws std::bad_alloc If storage for the input rules cannot be allocated.
+   */
+  static std::expected<Ruleset, std::uint32_t> parse(std::string_view text);
+
+  /**
+   * Match without allocation or mutation. Invalid context fails open.
+   * @param request Borrowed URI components and browser resource type.
+   * @return Effective decision with its original line number.
+   */
+  Match matchRequest(Request request) const noexcept;
+
+private:
+  struct Rule {
+    std::string pattern;
+    std::uint32_t line;
+    bool exception;
+    bool host;
+    bool exactHost;
+    bool script;
+    bool image;
+  };
+
+  static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
+                                                      std::uint32_t line);
+
+  std::vector<Rule> rules;
+};
+
+} // namespace dromyuq
+
+namespace dromyuq {
+namespace {
+
+bool validUtf8(std::string_view value) noexcept {
+  auto rest = value;
+
+  while (!rest.empty()) {
+    const auto lead = static_cast<unsigned char>(rest.front());
+
+    rest.remove_prefix(1);
+
+    if (lead == 0) {
+      return false;
+    }
+
+    if (lead < 0x80) {
+      continue;
+    }
+
+    if (lead < 0xC2 || lead > 0xF4) {
+      return false;
+    }
+
+    const std::size_t length = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+
+    if (rest.size() < length) {
+      return false;
+    }
+
+    const auto second = static_cast<unsigned char>(rest.front());
+
+    if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second > 0x9F) ||
+        (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second > 0x8F)) {
+      return false;
+    }
+
+    for (const auto byte : rest.substr(0, length)) {
+      if ((static_cast<unsigned char>(byte) & 0xC0) != 0x80) {
+        return false;
+      }
+    }
+
+    rest.remove_prefix(length);
+  }
+
+  return true;
+}
+
+char asciiLower(char value) noexcept {
+  return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A'))
+                                      : value;
+}
+
+std::string_view withoutRootDot(std::string_view host) noexcept {
+  if (host.ends_with('.')) {
+    host.remove_suffix(1);
+  }
+
+  return host;
+}
+
+bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
+
+bool validHost(std::string_view host) noexcept {
+  if (host.empty() || host.size() >= MAX_HOST_BYTES) {
+    return false;
+  }
+
+  constexpr std::size_t MAX_LABEL_BYTES = 63;
+  constexpr std::size_t IPV4_LABELS = 4;
+  constexpr unsigned int MAX_OCTET = 255;
+
+  const bool numeric = host.find_first_not_of("0123456789.") == host.npos;
+
+  if (numeric && std::ranges::count(host, '.') != IPV4_LABELS - 1) {
+    return false;
+  }
+
+  while (true) {
+    const auto dot = host.find('.');
+    const auto label = host.substr(0, dot);
+
+    if (label.empty() || label.size() > MAX_LABEL_BYTES ||
+        label.front() == '-' || label.back() == '-') {
+      return false;
+    }
+
+    if (numeric) {
+      if (label.size() > 3 || (label.size() > 1 && label.front() == '0')) {
+        return false;
+      }
+
+      unsigned int octet = 0;
+
+      for (const char character : label) {
+        octet = octet * 10 + static_cast<unsigned int>(character - '0');
+      }
+
+      if (octet > MAX_OCTET) {
+        return false;
+      }
+    } else {
+      for (const char character : label) {
+        const auto lower = asciiLower(character);
+
+        if (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '-') {
+          return false;
+        }
+      }
+    }
+
+    if (dot == host.npos) {
+      return true;
+    }
+
+    host.remove_prefix(dot + 1);
+  }
+}
+
+bool matchesHost(std::string_view host, std::string_view pattern,
+                 bool exact) noexcept {
+  if (host.size() < pattern.size()) {
+    return false;
+  }
+
+  const auto prefixBytes = host.size() - pattern.size();
+
+  if (prefixBytes != 0 && (exact || host[prefixBytes - 1] != '.')) {
+    return false;
+  }
+
+  return std::ranges::equal(host.substr(prefixBytes), pattern, {}, asciiLower);
+}
+
+std::string_view trim(std::string_view text) noexcept {
+  constexpr std::string_view SPACE = " \t";
+
+  const auto first = text.find_first_not_of(SPACE);
+
+  return first == text.npos
+           ? std::string_view{}
+           : text.substr(first, text.find_last_not_of(SPACE) - first + 1);
+}
+
+bool control(char character) noexcept {
+  const auto byte = static_cast<unsigned char>(character);
+
+  return byte < 0x20 || byte == 0x7F;
+}
+
+} // namespace
+
+std::expected<Ruleset::Rule, std::uint32_t>
+Ruleset::parseRule(std::string_view text, std::uint32_t line) {
+  const bool exception = text.starts_with("@@");
+
+  if (exception) {
+    text.remove_prefix(2);
+  }
+
+  const auto option = text.find('$');
+  const auto type =
+    option == text.npos ? std::string_view{} : text.substr(option);
+  auto pattern = text.substr(0, option);
+
+  if (option != text.npos && type != "$script" && type != "$image") {
+    return std::unexpected(line);
+  }
+
+  const bool host = pattern.starts_with("||");
+  bool exactHost = false;
+
+  if (host) {
+    if (!pattern.ends_with('^') || pattern.size() <= 3) {
+      return std::unexpected(line);
+    }
+
+    pattern = withoutRootDot(pattern.substr(2, pattern.size() - 3));
+
+    if (!validHost(pattern)) {
+      return std::unexpected(line);
+    }
+
+    exactHost = pattern.find_first_not_of("0123456789.") == pattern.npos;
+  } else if (pattern.size() < 2 || !pattern.starts_with('/') ||
+             pattern.find_first_of("*^|#") != pattern.npos ||
+             std::ranges::any_of(pattern, control)) {
+    return std::unexpected(line);
+  }
+
+  Rule rule{
+    std::string(pattern), line, exception, host, exactHost, type != "$image",
+    type != "$script"};
+
+  if (host) {
+    std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
+  }
+
+  return rule;
+}
+
+std::expected<Ruleset, std::uint32_t> Ruleset::parse(std::string_view text) {
+  if (text.size() > MAX_RULE_BYTES) {
+    return std::unexpected(0u);
+  }
+
+  Ruleset output;
+  std::uint32_t number = 0;
+
+  while (!text.empty()) {
+    const auto newline = text.find('\n');
+    auto line = text.substr(0, newline);
+
+    ++number;
+
+    if (newline != text.npos && line.ends_with('\r')) {
+      line.remove_suffix(1);
+    }
+
+    if (!validUtf8(line) || line.contains('\r')) {
+      return std::unexpected(number);
+    }
+
+    line = trim(line);
+
+    if (!line.empty() && !line.starts_with('!')) {
+      auto rule = parseRule(line, number);
+
+      if (!rule) {
+        return std::unexpected(number);
+      }
+
+      output.rules.push_back(std::move(*rule));
+    }
+
+    if (newline == text.npos) {
+      break;
+    }
+
+    text.remove_prefix(newline + 1);
+  }
+
+  return output;
+}
+
+Match Ruleset::matchRequest(Request request) const noexcept {
+  if (request.scheme != "http" && request.scheme != "https") {
+    return {};
+  }
+
+  if (request.resource != Resource::SCRIPT &&
+      request.resource != Resource::IMAGE) {
+    return {};
+  }
+
+  const auto host = withoutRootDot(request.host);
+  const auto path = request.path;
+
+  if (!validHost(host) || path.size() > MAX_PATH_BYTES ||
+      !path.starts_with('/') || path.contains('#') || !validUtf8(path) ||
+      std::ranges::any_of(path, control)) {
+    return {};
+  }
+
+  Match blocked;
+
+  for (const auto &rule : rules) {
+    if (request.resource == Resource::SCRIPT ? !rule.script : !rule.image) {
+      continue;
+    }
+
+    const bool matches = rule.host
+                           ? matchesHost(host, rule.pattern, rule.exactHost)
+                           : path.contains(rule.pattern);
+
+    if (!matches) {
+      continue;
+    }
+
+    if (rule.exception) {
+      return {Decision::EXCEPTION, rule.line};
+    }
+
+    if (blocked.decision == Decision::NO_MATCH) {
+      blocked = {Decision::BLOCK, rule.line};
+    }
+  }
+
+  return blocked;
+}
+
+} // namespace dromyuq
