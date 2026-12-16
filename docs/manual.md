@@ -28,8 +28,9 @@ reload while a ruleset is active.
 
 ## Rule syntax
 
-The optional profile file dromyuq-rules.txt is UTF-8 without a BOM and at most
-64 KiB. LF and CRLF are accepted, including an optional final newline. The parser
+The optional profile file dromyuq-rules.txt is UTF-8 and at most 64 KiB, including
+an optional leading UTF-8 byte order mark. LF and CRLF are accepted, including an
+optional final newline. The parser
 removes surrounding ASCII spaces and tabs. Blank lines and lines beginning with
 ! are ignored. Invalid UTF-8, NUL, a bare CR, invalid patterns, and unsupported
 options reject the complete file. Replace the file while filtering is stopped

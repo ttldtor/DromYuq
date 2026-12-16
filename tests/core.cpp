@@ -127,6 +127,36 @@ void invalidRules() {
   expect(parse("/\xC3\xA9"), Decision::BLOCK, 1, "example.test", "/\xC3\xA9");
 }
 
+void byteOrderMark() {
+  constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
+
+  const auto rules = parse("\xEF\xBB\xBF"
+                           "! UTF-8 file\r\n/promo/$script\r\n"
+                           "@@/promo/ok.js$script");
+
+  expect(rules, Decision::BLOCK, 2, "example.test", "/promo/ad.js");
+  expect(rules, Decision::EXCEPTION, 3, "example.test", "/promo/ok.js");
+  expect(parse(UTF8_BOM), Decision::NO_MATCH, 0, "example.test");
+  expect(parse("\xEF\xBB\xBF/promo/$script"), Decision::BLOCK, 1,
+         "example.test", "/promo/ad.js");
+
+  const auto invalid = Ruleset::parse("\xEF\xBB\xBF/promo/$unknown");
+  const auto utf16 = Ruleset::parse("\xFF\xFE");
+  auto atLimit = std::string(UTF8_BOM);
+
+  atLimit.resize(dromyuq::MAX_RULE_BYTES, '!');
+  check(Ruleset::parse(atLimit).has_value(),
+        "BOM counts toward the byte limit");
+  atLimit.push_back('!');
+
+  const auto oversized = Ruleset::parse(atLimit);
+
+  check(!oversized && oversized.error() == 0,
+        "BOM must not extend the byte limit");
+  check(!invalid && invalid.error() == 1, "BOM must not hide an invalid rule");
+  check(!utf16 && utf16.error() == 1, "UTF-16 is outside the rule file format");
+}
+
 void sampleCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -168,5 +198,6 @@ int main() {
   hosts();
   paths();
   invalidRules();
+  byteOrderMark();
   sampleCost();
 }

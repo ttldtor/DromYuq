@@ -14,7 +14,8 @@ starts with an empty ruleset. Add your own rules to enable blocking.
    Add-on From File** and select the Release XPI. For a test use an isolated
    profile.
 2. In **Help → Troubleshooting Information**, use **Profile Folder → Open
-   Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root.
+   Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root. A UTF-8 byte order mark
+   is optional.
 3. Restart the browser or disable and re-enable DromYuq in Add-ons Manager to
    read the file. A missing file acts as an empty ruleset. An invalid file
    leaves filtering inactive and reports the first affected line in Browser
