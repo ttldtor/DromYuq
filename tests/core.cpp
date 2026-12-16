@@ -629,11 +629,11 @@ void stylesheetExclusionFilters() {
     "-ad-manager/$~stylesheet,subdocument\n"
     "-ad-manager/$~stylesheet,~stylesheet\n"
     "-ad-manager/$stylesheet\n-ad-manager/$~image\n"
-    "admanager\nexample.test\n/ad-manager/\n-ad*manager/\n"
+    "admanager\nexample.test\n/ad-manager/\n"
     "-ad-manager/##.advert\n-ad-manager\\/\n",
     dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>(12, 2),
+  check(dispositions == std::vector<std::uint8_t>(11, 2),
         "Incompatible options and ambiguous pattern syntax must stay skipped");
   expectContext(unsupported, Decision::NO_MATCH, 0,
                 "https://site.test/vendor-ad-manager/asset", Party::THIRD);
@@ -658,6 +658,303 @@ void stylesheetExclusionFilters() {
         "Conservative ASCII path prefixes must import");
   expectContext(pathPrefixes, Decision::BLOCK, 1,
                 "https://site.test/manager/path", Party::UNKNOWN);
+}
+
+void networkAnchors() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto exact =
+    importFilters("|https://site.test/ad.js|$script", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1}),
+        "URL end anchors must import into the separate network layer");
+  expectContext(exact, Decision::BLOCK, 1, "https://site.test/AD.JS",
+                Party::UNKNOWN);
+
+  for (const auto url :
+       {"https://site.test/ad.js?query", "https://site.test/ad.jsx",
+        "https://site.test/?url=https://site.test/ad.js",
+        "http://site.test/ad.js", "https://other.test/ad.js"}) {
+    expectContext(exact, Decision::NO_MATCH, 0, url, Party::THIRD);
+  }
+
+  expectContext(exact, Decision::NO_MATCH, 0, "https://site.test/ad.js",
+                Party::THIRD, "site.test", Resource::IMAGE);
+  expect(exact, Decision::NO_MATCH, 0, "site.test", "/ad.js");
+
+  const auto prefix = importFilters("|https://site.test/ad.js", dispositions);
+
+  expectContext(prefix, Decision::BLOCK, 1, "https://site.test/ad.js?query",
+                Party::FIRST);
+  expectContext(prefix, Decision::NO_MATCH, 0,
+                "https://site.test/?url=https://site.test/ad.js", Party::THIRD);
+
+  const auto suffix = importFilters("/ad.js|", dispositions);
+
+  expectContext(suffix, Decision::BLOCK, 1, "https://site.test/dir/ad.js",
+                Party::UNKNOWN);
+  expectContext(suffix, Decision::NO_MATCH, 0, "https://site.test/ad.js?query",
+                Party::THIRD);
+}
+
+void networkSeparatorsAndGlobs() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto separators = importFilters("/banner^", dispositions);
+
+  for (const auto suffix :
+       {"", "/next", "?query", "=value", ":8080", "&key", "~"}) {
+    expectContext(separators, Decision::BLOCK, 1,
+                  std::string("https://site.test/banner") + suffix,
+                  Party::UNKNOWN);
+  }
+
+  for (const auto suffix : {"X", "0", "_", ".", "-", "%20", "%2F"}) {
+    expectContext(separators, Decision::NO_MATCH, 0,
+                  std::string("https://site.test/banner") + suffix,
+                  Party::THIRD);
+  }
+
+  const auto glob = importFilters("*/promo/*pixel.gif|$image", dispositions);
+
+  for (const auto url : {"https://site.test/promo/pixel.gif",
+                         "https://site.test/PROMO/sub/PIXEL.GIF",
+                         "https://site.test/dir/promo/123pixel.gif"}) {
+    expectContext(glob, Decision::BLOCK, 1, url, Party::UNKNOWN, "site.test",
+                  Resource::IMAGE);
+  }
+
+  for (const auto url : {"https://site.test/promo/pixel.gif?query",
+                         "https://site.test/promo/pixel.png",
+                         "https://site.test/promotional/pixel.gif"}) {
+    expectContext(glob, Decision::NO_MATCH, 0, url, Party::THIRD, "site.test",
+                  Resource::IMAGE);
+  }
+
+  const auto mixed = importFilters("/ad**^*^|", dispositions);
+
+  expectContext(mixed, Decision::BLOCK, 1, "https://site.test/ad",
+                Party::UNKNOWN);
+  expectContext(mixed, Decision::BLOCK, 1, "https://site.test/ad?x",
+                Party::UNKNOWN);
+  expectContext(mixed, Decision::BLOCK, 1, "https://site.test/ad?",
+                Party::UNKNOWN);
+  expectContext(mixed, Decision::NO_MATCH, 0, "https://site.test/absent",
+                Party::UNKNOWN);
+
+  const auto pathGlob = importFilters("-ad*manager/", dispositions);
+
+  expectContext(pathGlob, Decision::BLOCK, 1,
+                "https://site.test/vendor-ad-manager/asset", Party::UNKNOWN);
+
+  // Exercise shifts crossing every bitset-word boundary and the final word.
+  for (const auto offset : {62, 63, 64, 126, 127, 128, 254}) {
+    const auto prefix = "/" + std::string(offset - 1, 'a');
+    const auto words = importFilters(prefix + "*z|", dispositions);
+
+    check(dispositions == std::vector<std::uint8_t>({1}),
+          "Bounded word-boundary glob imports");
+    expectContext(words, Decision::BLOCK, 1, "https://site.test" + prefix + "z",
+                  Party::FIRST);
+    expectContext(words, Decision::BLOCK, 1,
+                  "https://site.test" + prefix + "123z", Party::FIRST);
+    expectContext(words, Decision::NO_MATCH, 0,
+                  "https://site.test" + prefix + "123y", Party::FIRST);
+
+    const auto eof = importFilters(prefix + "^|", dispositions);
+
+    expectContext(eof, Decision::BLOCK, 1, "https://site.test" + prefix,
+                  Party::UNKNOWN);
+  }
+}
+
+void networkAuthority() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("||ads.example.test/banner^$script", dispositions);
+
+  for (const auto host :
+       {"ads.example.test", "sub.ads.example.test", "SUB.ADS.EXAMPLE.TEST"}) {
+    expectContext(rules, Decision::BLOCK, 1,
+                  "https://" + std::string(host) + "/BANNER?x", Party::UNKNOWN,
+                  host);
+  }
+
+  for (const auto host :
+       {"badads.example.test", "ads.example.test.evil", "other.test"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  "https://" + std::string(host) + "/banner", Party::THIRD,
+                  host);
+  }
+
+  for (const auto url :
+       {"https://other.test/ads.example.test/banner",
+        "https://other.test/?url=https://ads.example.test/banner",
+        "https://ads.example.test@other.test/banner"}) {
+    expectContext(rules, Decision::NO_MATCH, 0, url, Party::THIRD,
+                  "other.test");
+  }
+
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://user:pass@ads.example.test/banner", Party::FIRST,
+                "ads.example.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://ads.example.test:8080/banner", Party::THIRD,
+                "ads.example.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://ads.example.test/bannerX", Party::THIRD,
+                "ads.example.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://ads.example.test/banner%20", Party::THIRD,
+                "ads.example.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://ads.example.test/banner",
+                Party::THIRD, "other.test");
+  expectContext(rules, Decision::NO_MATCH, 0, {}, Party::THIRD,
+                "ads.example.test");
+  expect(rules, Decision::NO_MATCH, 0, "ads.example.test", "/banner");
+
+  const auto port =
+    importFilters("||ads.example.test:8080/banner^", dispositions);
+
+  expectContext(port, Decision::BLOCK, 1,
+                "https://ads.example.test:8080/banner", Party::UNKNOWN,
+                "ads.example.test");
+  expectContext(port, Decision::NO_MATCH, 0,
+                "https://ads.example.test:8081/banner", Party::THIRD,
+                "ads.example.test");
+
+  const auto wildcardPort =
+    importFilters("||ads.example.test^*/banner^", dispositions);
+
+  expectContext(wildcardPort, Decision::BLOCK, 1,
+                "https://ads.example.test:8080/banner?x", Party::UNKNOWN,
+                "ads.example.test");
+  expectContext(wildcardPort, Decision::NO_MATCH, 0,
+                "https://ads.example.test.evil:8080/banner", Party::THIRD,
+                "ads.example.test.evil");
+  expectContext(wildcardPort, Decision::NO_MATCH, 0,
+                "https://ads.example.test:bad/banner", Party::THIRD,
+                "ads.example.test");
+
+  const auto ip = importFilters("||127.0.0.1/banner^", dispositions);
+
+  expectContext(ip, Decision::BLOCK, 1, "https://127.0.0.1/banner",
+                Party::UNKNOWN, "127.0.0.1");
+  expectContext(ip, Decision::NO_MATCH, 0, "https://sub.127.0.0.1/banner",
+                Party::THIRD, "sub.127.0.0.1");
+}
+
+void networkPriorityAndLimits() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! source\n||site.test/banner^$script,third-party\n/banner\n"
+                  "||site.test^$image\n@@*/banner*allowed|$third-party,script\n"
+                  "@@/banner^$script,third-party\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1}),
+        "Host, literal and network patterns keep physical source locations");
+  expectContext(rules, Decision::EXCEPTION, 6, "https://site.test/banner?x",
+                Party::THIRD);
+  expectContext(rules, Decision::EXCEPTION, 5,
+                "https://site.test/banner?allowed", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/banner?x",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/banner?x",
+                Party::FIRST);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/banner?x",
+                Party::THIRD, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/banner?x",
+                Party::THIRD, "site.test", Resource::SUBDOCUMENT);
+
+  const auto earlier =
+    importFilters("/banner^\n/banner\n||site.test^", dispositions);
+
+  expectContext(earlier, Decision::BLOCK, 1, "https://site.test/banner",
+                Party::UNKNOWN);
+
+  const auto frame =
+    importFilters("*/banner*|$subdocument,third-party\n"
+                  "@@||site.test/banner^$third-party,subdocument\n",
+                  dispositions);
+
+  expectContext(frame, Decision::EXCEPTION, 2, "https://site.test/banner?x",
+                Party::THIRD, "site.test", Resource::SUBDOCUMENT);
+  expectContext(frame, Decision::NO_MATCH, 0, "https://site.test/banner?x",
+                Party::FIRST, "site.test", Resource::SUBDOCUMENT);
+
+  const auto unsupported = importFilters(
+    "||host.test\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
+    "/regex.*/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
+    "/path^$script,image\n/path*$third-party,third-party\n"
+    "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(
+                          {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3}),
+        "Ambiguous grammar, unsupported options and conditionals stay skipped");
+  expectContext(unsupported, Decision::NO_MATCH, 0, "https://site.test/path",
+                Party::THIRD);
+
+  const auto legacy =
+    importHosts("||site.test/banner^\n/promo/*pixel.gif|\n", dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({2, 2}),
+        "Legacy host-only importer is unchanged");
+  check(!Ruleset::parse("||site.test/banner^") &&
+          !Ruleset::parse("/promo/*pixel.gif|"),
+        "Manual parser rejects the extended network grammar");
+  expectContext(legacy, Decision::NO_MATCH, 0, "https://site.test/banner",
+                Party::THIRD);
+
+  const auto longPattern =
+    "/" + std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES, 'a') + "^";
+  const auto tooLong = importFilters(longPattern, dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({5}),
+        "Oversized network bodies report LIMIT");
+  expectContext(tooLong, Decision::NO_MATCH, 0, "https://site.test/path",
+                Party::UNKNOWN);
+
+  std::string source;
+
+  for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/id-" + std::to_string(index) + "^\n";
+  }
+
+  const auto many = importFilters(source, dispositions);
+
+  check(dispositions.size() == 129 && dispositions[127] == 1 &&
+          dispositions[128] == 5,
+        "Network count limit is explicit");
+  expectContext(many, Decision::BLOCK, 128, "https://site.test/id-127",
+                Party::UNKNOWN);
+  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/id-128",
+                Party::UNKNOWN);
+
+  source.clear();
+
+  const auto maximum =
+    "/" + std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES - 2, 'a') + "^";
+
+  for (std::size_t index = 0; index < 16; ++index) {
+    source += maximum + '\n';
+  }
+
+  const auto states = importFilters(source, dispositions);
+
+  check(dispositions.size() == 16 && dispositions[14] == 1 &&
+          dispositions[15] == 5,
+        "Total token-state budget is independent of count and literal budgets");
+  expectContext(states, Decision::BLOCK, 1,
+                "https://site.test" + maximum.substr(0, maximum.size() - 1),
+                Party::UNKNOWN);
 }
 
 void sampleCost() {
@@ -695,6 +992,43 @@ void sampleCost() {
             << " match_ns=" << matchTime.count() / MATCHES << '\n';
 }
 
+void sampleNetworkCost() {
+  using Clock = std::chrono::steady_clock;
+
+  constexpr std::size_t BODY_BYTES = 31;
+  constexpr int MATCHES = 100;
+
+  std::string source;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    auto body = "/budget-" + std::to_string(index) + "/";
+
+    body.append(BODY_BYTES - body.size() - 1, 'x');
+    source += body + "*\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  const auto url = "https://site.test/" + std::string(16000, 'a');
+  const auto begin = Clock::now();
+
+  check(dispositions ==
+          std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
+        "Cost fixture reaches both count and state budgets");
+
+  for (int index = 0; index < MATCHES; ++index) {
+    expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN);
+  }
+
+  const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+
+  std::cout << "network_patterns=" << dromyuq::MAX_NETWORK_PATTERNS
+            << " network_states="
+            << dromyuq::MAX_NETWORK_PATTERNS * (BODY_BYTES + 1)
+            << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+            << " match_ns=" << elapsed.count() / MATCHES << '\n';
+}
+
 } // namespace
 
 int main() {
@@ -710,5 +1044,10 @@ int main() {
   subdocumentFilters();
   contextualGrammarAndLimits();
   stylesheetExclusionFilters();
+  networkAnchors();
+  networkSeparatorsAndGlobs();
+  networkAuthority();
+  networkPriorityAndLimits();
   sampleCost();
+  sampleNetworkCost();
 }

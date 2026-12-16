@@ -176,6 +176,12 @@ jobs:
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
               --filter-list "$RUNNER_TEMP/easylist.txt" --timeout 90
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
+      - name: Compare network patterns with uBlock Origin 1.77.4
+        run: |
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          npm install --prefix "$reference" --ignore-scripts --no-audit --no-fund @gorhill/ubo-core@0.1.30
+          node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$reference/node_modules/@gorhill/ubo-core/index.js"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
