@@ -15,6 +15,7 @@ const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT,
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
+const MAX_HOST_BYTES = 254;
 const MAX_FILTER_URL_BYTES = 17000;
 const ABI_VERSION = 1;
 const BLOCK = 1;
@@ -185,10 +186,10 @@ function openNative(data) {
                                   chars, u32, chars, u32, u32, i32.ptr, u32.ptr);
     const importFilters = library.declare("dromyuqImportFilters", abi, i32, ctypes.uint8_t.ptr, u32,
                                           ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
-    const matchWithContext = library.declare("dromyuqMatchWithContext", abi, i32, pointer, chars, u32,
-                                              chars, u32, chars, u32, u32, chars, u32, u32, i32.ptr,
-                                              u32.ptr);
-    return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithContext,
+    const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
+                                          chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
+                                          i32.ptr, u32.ptr);
+    return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              handle: null, imported: null, importedCount: 0, importReport: null,
              hasImportedNetworkRules: false,
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
@@ -381,18 +382,26 @@ function siteForHost(host) {
   }
 }
 
-function requestParty(host, info) {
+function loadingHost(info) {
   try {
     const principal = info.loadingPrincipal;
     const context = principal && principal.URI;
-    if (!context || (context.scheme !== "http" && context.scheme !== "https") || !context.asciiHost) {
-      return PARTY_UNKNOWN;
-    }
+    return context && (context.scheme === "http" || context.scheme === "https") ? context.asciiHost : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function requestParty(host, sourceHost) {
+  if (!sourceHost) {
+    return PARTY_UNKNOWN;
+  }
+  try {
     if (!effectiveTLD) {
       effectiveTLD = Cc["@mozilla.org/network/effective-tld-service;1"]
         .getService(Ci.nsIEffectiveTLDService);
     }
-    return siteForHost(host) === siteForHost(context.asciiHost) ? PARTY_FIRST : PARTY_THIRD;
+    return siteForHost(host) === siteForHost(sourceHost) ? PARTY_FIRST : PARTY_THIRD;
   } catch (error) {
     return PARTY_UNKNOWN;
   }
@@ -451,7 +460,7 @@ const observer = {
       const escapedPath = uri.path;
       const fragment = escapedPath.indexOf("#");
       const path = fragment < 0 ? escapedPath : escapedPath.slice(0, fragment);
-      if (host.length > 254 || path.length > 16 * 1024) {
+      if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
         return;
       }
       const ctypes = state.ctypes;
@@ -472,9 +481,12 @@ const observer = {
         const manualDecision = decision.value;
         const manualLine = line.value;
         const url = filterURL(ctypes, uri);
-        const party = requestParty(host, info);
-        result = state.matchWithContext(imported, ...request, url, url ? url.length - 1 : 0,
-                                        party, ...outputs);
+        const sourceHost = loadingHost(info);
+        const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
+          ? ctypes.char.array()(sourceHost) : null;
+        const party = requestParty(host, sourceHost);
+        result = state.matchWithSite(imported, ...request, url, url ? url.length - 1 : 0, party,
+                                     source, source ? source.length - 1 : 0, ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
@@ -560,7 +572,7 @@ function closeNative(state) {
     state.imported = null;
     state.create = null;
     state.importFilters = null;
-    state.matchWithContext = null;
+    state.matchWithSite = null;
     state.match = null;
     state.release = null;
     state.library.close();

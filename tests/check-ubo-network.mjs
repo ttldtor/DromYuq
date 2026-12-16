@@ -32,10 +32,25 @@ try {
     return { name: request.name, decision, blocked, agrees: blocked === !page[request.name].loaded };
   });
   fixture.reference = { version: "uBlock Origin 1.77.4 source tag", decisions };
+
+  const sourceFixture = matrix.source_domain_filter;
+  await engine.useLists([{ name: "DromYuq source-domain fixture", raw: sourceFixture.oracle.rules }]);
+  const sourceDecisions = sourceFixture.scenarios
+    .filter(scenario => scenario.scenario === "after-import")
+    .map(scenario => {
+      const decision = engine.matchRequest({
+        originURL: scenario.document_url,
+        url: sourceFixture.oracle.url,
+        type: "script",
+      });
+      const blocked = decision === 1;
+      return { name: scenario.document_host, decision, blocked, agrees: blocked === !scenario.page.script.loaded };
+    });
+  sourceFixture.reference = { version: fixture.reference.version, decisions: sourceDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
-  const mismatches = decisions.filter(item => !item.agrees).map(item => item.name);
+  const mismatches = [...decisions, ...sourceDecisions].filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
-  console.log(`Matched uBlock Origin network decisions for ${decisions.length} requests.`);
+  console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns and ${sourceDecisions.length} source domains.`);
 } finally {
   await StaticNetFilteringEngine.release();
 }

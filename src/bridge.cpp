@@ -175,6 +175,18 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
                                 const char *url, uint32_t urlSize,
                                 uint32_t party, int32_t *decision,
                                 uint32_t *line) noexcept {
+  return dromyuqMatchWithSite(rules, scheme, schemeSize, host, hostSize, path,
+                              pathSize, resource, url, urlSize, party, nullptr,
+                              0, decision, line);
+}
+
+int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
+                             uint32_t schemeSize, const char *host,
+                             uint32_t hostSize, const char *path,
+                             uint32_t pathSize, uint32_t resource,
+                             const char *url, uint32_t urlSize, uint32_t party,
+                             const char *sourceHost, uint32_t sourceHostSize,
+                             int32_t *decision, uint32_t *line) noexcept {
   if (decision) {
     *decision = DROMYUQ_NO_MATCH;
   }
@@ -184,8 +196,9 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
   }
 
   if (!decision || !line || !rules || !scheme || !host || !path ||
-      (!url && urlSize != 0) || schemeSize == 0 || schemeSize > 5 ||
-      hostSize == 0 || hostSize > dromyuq::MAX_HOST_BYTES || pathSize == 0 ||
+      (!url && urlSize != 0) || (!sourceHost && sourceHostSize != 0) ||
+      schemeSize == 0 || schemeSize > 5 || hostSize == 0 ||
+      hostSize > dromyuq::MAX_HOST_BYTES || pathSize == 0 ||
       pathSize > dromyuq::MAX_PATH_BYTES || party > DROMYUQ_PARTY_THIRD) {
     return DROMYUQ_INVALID;
   }
@@ -202,9 +215,12 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
   const auto fullUrl = url && urlSize <= dromyuq::MAX_URL_BYTES
                          ? std::string_view(url, urlSize)
                          : std::string_view{};
-  const auto result = rules->value.matchRequestWithContext(
+  const auto source = sourceHost && sourceHostSize <= dromyuq::MAX_HOST_BYTES
+                        ? std::string_view(sourceHost, sourceHostSize)
+                        : std::string_view{};
+  const auto result = rules->value.matchRequestWithSite(
     {{scheme, schemeSize}, {host, hostSize}, {path, pathSize}, type}, fullUrl,
-    context);
+    context, source);
 
   *line = result.line;
 
