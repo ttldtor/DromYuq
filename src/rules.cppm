@@ -126,6 +126,10 @@ public:
    * xmlhttprequest, including the frame, css and xhr aliases. Positive options
    * select types and a tilde excludes a type. With only exclusions, the base
    * set is all supported types. Unqualified rules cover script and image only.
+   * Party options accept first-party/1p and third-party/3p, including their
+   * tilde negations. Each of the two token families may occur only once,
+   * including aliases and negations. Distinct tokens union their effective
+   * sides: both sides normalize to unqualified; the same side stays restricted.
    * One domain= option may contain up to 64 ASCII DNS or IPv4 names separated
    * by pipes. A tilde excludes a domain; exclusions veto positive matches.
    * Up to 256 normalized source-domain sets are indexed. Empty entries,
@@ -133,7 +137,7 @@ public:
    * supported scope sets or entries receive ImportDisposition::LIMIT.
    * The ruleset owns all imported values. Literal URL patterns are ASCII and
    * case-insensitive, bounded to 4096 bytes each and 256 KiB combined. Their
-   * grammar and accepted resource and third-party modifiers are deliberately
+   * grammar and accepted resource and party modifiers are deliberately
    * narrower than general filter-list syntax. Conditional content is skipped.
    * Anchored/wildcard patterns have a separate 128-pattern, 256-body-byte and
    * 4096-total-state budget. A state is one body byte or an accepting position.
@@ -160,7 +164,7 @@ public:
    * @param url Full canonical escaped ASCII HTTP(S) URL, excluding fragments.
    * Empty, invalid or overlong URLs disable URL pattern matching for this call.
    * @param party Initiating document relationship. Unknown matches only rules
-   * without a third-party restriction.
+   * without a single-party restriction.
    * @return The earliest effective source line. Exceptions take priority.
    * The call retains no buffers, allocates no storage, and never mutates rules.
    */
@@ -171,7 +175,7 @@ public:
    * Match with an authoritative initiating document hostname.
    * @param request Borrowed canonical request components and resource type.
    * @param url Borrowed escaped full URL, with contextual matching limits.
-   * @param party Initiator relationship; unknown excludes third-party rules.
+   * @param party Initiator relationship; unknown excludes single-party rules.
    * @param sourceHost Borrowed ASCII source hostname, without scheme or port.
    * Empty, malformed or overlong names suppress only domain-scoped rules.
    * @return Earliest applicable source line, with exception priority.
@@ -200,6 +204,8 @@ private:
   static_assert(SUPPORTED_RESOURCES.size() <=
                 std::numeric_limits<std::uint8_t>::digits);
 
+  enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
+
   struct Rule {
     std::string pattern;
     std::uint32_t line;
@@ -207,7 +213,7 @@ private:
     bool host;
     bool exactHost;
     std::uint8_t resources;
-    bool thirdParty = false;
+    PartyRestriction party = PartyRestriction::ANY;
     bool network = false;
     bool startAnchor = false;
     bool endAnchor = false;
@@ -215,6 +221,12 @@ private:
 
     bool appliesTo(Resource resource) const noexcept {
       return (resources & resourceBit(resource)) != 0;
+    }
+
+    bool appliesToParty(Party context) const noexcept {
+      return party == PartyRestriction::ANY ||
+             (party == PartyRestriction::FIRST && context == Party::FIRST) ||
+             (party == PartyRestriction::THIRD && context == Party::THIRD);
     }
   };
 
@@ -234,8 +246,19 @@ private:
     char symbol;
   };
 
+  struct FragmentIndex {
+    std::uint32_t transition(std::uint32_t node, char symbol) const noexcept;
+    void build(const std::vector<Rule> &rules, bool firstParty);
+    Match match(std::string_view url, Resource resource,
+                Party party) const noexcept;
+
+    std::vector<FragmentNode> nodes;
+    std::vector<FragmentEdge> edges;
+  };
+
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 25 MiB plus 92 bytes per possible root, including scoped indexes.
+  // 25 MiB plus 92 bytes per possible root, including both party indexes in
+  // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
   static_assert(sizeof(FragmentNode) <= 92);
@@ -313,7 +336,6 @@ private:
   void buildSourceIndex();
   Match matchFragments(std::string_view url, Resource resource,
                        Party party) const noexcept;
-  std::uint32_t nextFragment(std::uint32_t node, char symbol) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   void addNetworkPattern(Rule rule);
   static UrlAuthority urlAuthority(std::string_view url,
@@ -326,8 +348,8 @@ private:
 
   std::vector<Rule> rules;
   std::vector<Rule> hostRules;
-  std::vector<FragmentNode> fragmentNodes;
-  std::vector<FragmentEdge> fragmentEdges;
+  FragmentIndex fragments;
+  FragmentIndex firstPartyFragments;
   std::vector<NetworkPattern> networkPatterns;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
@@ -662,6 +684,34 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
   return found == OPTIONS.end() ? std::nullopt : std::optional{found->resource};
 }
 
+struct PartyOption {
+  std::uint8_t token;
+  std::uint8_t side;
+};
+
+inline constexpr std::uint8_t FIRST_PARTY_SIDE = 1;
+inline constexpr std::uint8_t THIRD_PARTY_SIDE = 2;
+
+std::optional<PartyOption> partyOption(std::string_view option) noexcept {
+  const bool negated = option.starts_with('~');
+
+  if (negated) {
+    option.remove_prefix(1);
+  }
+
+  const bool first = option == "first-party" || option == "1p";
+  const bool third = option == "third-party" || option == "3p";
+
+  if (!first && !third) {
+    return std::nullopt;
+  }
+
+  const auto token = first ? FIRST_PARTY_SIDE : THIRD_PARTY_SIDE;
+  const auto side = first != negated ? FIRST_PARTY_SIDE : THIRD_PARTY_SIDE;
+
+  return PartyOption{token, side};
+}
+
 std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
   constexpr auto RESOURCE_TYPES = SUPPORTED_RESOURCES.size();
@@ -736,7 +786,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
   const auto separator = text.find('$');
   const auto pattern = text.substr(0, separator);
-  bool thirdParty = false;
+  std::uint8_t partyTokens = 0;
+  std::uint8_t partySides = 0;
   auto resources = DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
@@ -749,9 +800,15 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       const auto option = options.substr(0, comma);
       const bool negated = option.starts_with('~');
       const auto resource = resourceOption(negated ? option.substr(1) : option);
+      const auto party = partyOption(option);
 
-      if (option == "third-party" && !thirdParty) {
-        thirdParty = true;
+      if (party) {
+        if ((partyTokens & party->token) != 0) {
+          return std::unexpected(line);
+        }
+
+        partyTokens |= party->token;
+        partySides |= party->side;
       } else if (option.starts_with("domain=") && !scope) {
         scope = parseSourceScope(option.substr(7));
 
@@ -785,13 +842,17 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     }
   }
 
+  const auto party = partySides == FIRST_PARTY_SIDE   ? PartyRestriction::FIRST
+                     : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
+                                                      : PartyRestriction::ANY;
+
   if (pattern.starts_with("||")) {
     auto rule = parseRule(pattern, line);
 
     if (rule) {
       rule->exception = exception;
       rule->resources = resources;
-      rule->thirdParty = thirdParty;
+      rule->party = party;
 
       return rule;
     }
@@ -810,7 +871,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
             false,
             false,
             resources,
-            thirdParty};
+            party};
 
   if (syntax) {
     rule.network = true;
@@ -1379,9 +1440,8 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
         .substr(compiled.literalBegin, compiled.literalLength);
 
     // A literal run is required even when its surrounding tokens vary.
-    if (!rule.appliesTo(request.resource) ||
-        (rule.thirdParty && party != Party::THIRD) || !url.contains(literal) ||
-        !matchesNetwork(compiled, url, authority)) {
+    if (!rule.appliesTo(request.resource) || !rule.appliesToParty(party) ||
+        !url.contains(literal) || !matchesNetwork(compiled, url, authority)) {
       continue;
     }
 
@@ -1397,10 +1457,10 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
   return result;
 }
 
-std::uint32_t Ruleset::nextFragment(std::uint32_t node,
-                                    char symbol) const noexcept {
-  const auto &state = fragmentNodes[node];
-  const auto first = fragmentEdges.begin() + state.firstEdge;
+std::uint32_t Ruleset::FragmentIndex::transition(std::uint32_t node,
+                                                 char symbol) const noexcept {
+  const auto &state = nodes[node];
+  const auto first = edges.begin() + state.firstEdge;
   const auto last = first + state.edgeCount;
   const auto edge = std::lower_bound(
     first, last, symbol, [](const FragmentEdge &candidate, char value) {
@@ -1412,7 +1472,8 @@ std::uint32_t Ruleset::nextFragment(std::uint32_t node,
            : std::numeric_limits<std::uint32_t>::max();
 }
 
-void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
+void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
+                                   bool firstParty) {
   if (fragments.empty()) {
     return;
   }
@@ -1427,37 +1488,47 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
 
   static_assert(sizeof(BuildEdge) <= 12);
 
-  std::vector<BuildEdge> edges;
+  std::vector<BuildEdge> adjacency;
   std::size_t maximumNodes = 1;
 
   for (const auto &rule : fragments) {
-    maximumNodes += rule.pattern.size();
+    if ((rule.party == PartyRestriction::FIRST) == firstParty) {
+      maximumNodes += rule.pattern.size();
+    }
   }
 
-  fragmentNodes.reserve(maximumNodes);
-  edges.reserve(maximumNodes - 1);
-  fragmentNodes.emplace_back();
+  if (maximumNodes == 1) {
+    return;
+  }
+
+  nodes.reserve(maximumNodes);
+  adjacency.reserve(maximumNodes - 1);
+  nodes.emplace_back();
 
   for (const auto &rule : fragments) {
+    if ((rule.party == PartyRestriction::FIRST) != firstParty) {
+      continue;
+    }
+
     std::uint32_t node = 0;
 
     for (const char symbol : rule.pattern) {
-      auto edge = fragmentNodes[node].firstEdge;
+      auto edge = nodes[node].firstEdge;
 
-      while (edge != NO_EDGE && edges[edge].symbol != symbol) {
-        edge = edges[edge].next;
+      while (edge != NO_EDGE && adjacency[edge].symbol != symbol) {
+        edge = adjacency[edge].next;
       }
 
       if (edge == NO_EDGE) {
-        const auto child = static_cast<std::uint32_t>(fragmentNodes.size());
+        const auto child = static_cast<std::uint32_t>(nodes.size());
 
-        fragmentNodes.emplace_back();
-        edges.push_back({child, fragmentNodes[node].firstEdge, symbol});
-        fragmentNodes[node].firstEdge =
-          static_cast<std::uint32_t>(edges.size() - 1);
+        nodes.emplace_back();
+        adjacency.push_back({child, nodes[node].firstEdge, symbol});
+        nodes[node].firstEdge =
+          static_cast<std::uint32_t>(adjacency.size() - 1);
         node = child;
       } else {
-        node = edges[edge].target;
+        node = adjacency[edge].target;
       }
     }
 
@@ -1466,9 +1537,8 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
         continue;
       }
 
-      auto &line =
-        fragmentNodes[node]
-          .lines[fragmentSlot(rule.exception, resource, rule.thirdParty)];
+      auto &line = nodes[node].lines[fragmentSlot(
+        rule.exception, resource, rule.party == PartyRestriction::THIRD)];
 
       line = earlierLine(line, rule.line);
     }
@@ -1476,20 +1546,20 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
 
   // Flatten the temporary linked adjacency into sorted contiguous transitions.
   // No node owns a vector. The accepted-pattern budget bounds states and edges.
-  fragmentEdges.reserve(edges.size());
+  edges.reserve(adjacency.size());
 
-  for (auto &node : fragmentNodes) {
+  for (auto &node : nodes) {
     auto edge = node.firstEdge;
-    const auto offset = static_cast<std::uint32_t>(fragmentEdges.size());
+    const auto offset = static_cast<std::uint32_t>(edges.size());
 
     while (edge != NO_EDGE) {
-      fragmentEdges.push_back({edges[edge].target, edges[edge].symbol});
-      edge = edges[edge].next;
+      edges.push_back({adjacency[edge].target, adjacency[edge].symbol});
+      edge = adjacency[edge].next;
     }
 
     node.firstEdge = offset;
-    node.edgeCount = static_cast<std::uint32_t>(fragmentEdges.size()) - offset;
-    std::sort(fragmentEdges.begin() + offset, fragmentEdges.end(),
+    node.edgeCount = static_cast<std::uint32_t>(edges.size()) - offset;
+    std::sort(edges.begin() + offset, edges.end(),
               [](const FragmentEdge &left, const FragmentEdge &right) {
                 return left.symbol < right.symbol;
               });
@@ -1497,30 +1567,30 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
 
   std::vector<std::uint32_t> queue;
 
-  queue.reserve(fragmentNodes.size());
+  queue.reserve(nodes.size());
 
-  const auto &root = fragmentNodes.front();
+  const auto &root = nodes.front();
 
   for (std::uint32_t index = 0; index < root.edgeCount; ++index) {
-    queue.push_back(fragmentEdges[root.firstEdge + index].target);
+    queue.push_back(edges[root.firstEdge + index].target);
   }
 
   for (std::size_t pending = 0; pending < queue.size(); ++pending) {
     const auto parent = queue[pending];
-    const auto &node = fragmentNodes[parent];
+    const auto &node = nodes[parent];
 
     for (std::uint32_t index = 0; index < node.edgeCount; ++index) {
-      const auto edge = fragmentEdges[node.firstEdge + index];
+      const auto edge = edges[node.firstEdge + index];
       auto fallback = node.failure;
-      auto next = nextFragment(fallback, edge.symbol);
+      auto next = transition(fallback, edge.symbol);
 
       while (fallback != 0 && next == NO_EDGE) {
-        fallback = fragmentNodes[fallback].failure;
-        next = nextFragment(fallback, edge.symbol);
+        fallback = nodes[fallback].failure;
+        next = transition(fallback, edge.symbol);
       }
 
       const auto failure = next == NO_EDGE ? 0 : next;
-      auto &child = fragmentNodes[edge.target];
+      auto &child = nodes[edge.target];
 
       child.failure = failure;
 
@@ -1528,7 +1598,7 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
       // suffix outputs, preventing quadratic storage for overlapping patterns.
       for (std::size_t slot = 0; slot < child.lines.size(); ++slot) {
         child.lines[slot] =
-          earlierLine(child.lines[slot], fragmentNodes[failure].lines[slot]);
+          earlierLine(child.lines[slot], nodes[failure].lines[slot]);
       }
 
       queue.push_back(edge.target);
@@ -1536,9 +1606,9 @@ void Ruleset::buildFragments(const std::vector<Rule> &fragments) {
   }
 }
 
-Match Ruleset::matchFragments(std::string_view url, Resource resource,
-                              Party party) const noexcept {
-  if (fragmentNodes.empty()) {
+Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
+                                    Party party) const noexcept {
+  if (nodes.empty()) {
     return {};
   }
 
@@ -1549,16 +1619,16 @@ Match Ruleset::matchFragments(std::string_view url, Resource resource,
   std::uint32_t exception = 0;
 
   for (const char symbol : url) {
-    auto next = nextFragment(node, symbol);
+    auto next = transition(node, symbol);
 
     while (node != 0 && next == NO_EDGE) {
-      node = fragmentNodes[node].failure;
-      next = nextFragment(node, symbol);
+      node = nodes[node].failure;
+      next = transition(node, symbol);
     }
 
     node = next == NO_EDGE ? 0 : next;
 
-    const auto &lines = fragmentNodes[node].lines;
+    const auto &lines = nodes[node].lines;
 
     block = earlierLine(block, lines[fragmentSlot(false, resource, false)]);
     exception =
@@ -1576,6 +1646,23 @@ Match Ruleset::matchFragments(std::string_view url, Resource resource,
   }
 
   return block != 0 ? Match{Decision::BLOCK, block} : Match{};
+}
+
+void Ruleset::buildFragments(const std::vector<Rule> &literalRules) {
+  fragments.build(literalRules, false);
+  firstPartyFragments.build(literalRules, true);
+}
+
+Match Ruleset::matchFragments(std::string_view url, Resource resource,
+                              Party party) const noexcept {
+  const auto ordinary = fragments.match(url, resource, party);
+
+  // First-only rules use ordinary summary slots in their separate index.
+  // Dispatch, rather than a larger per-node summary, enforces their context.
+  return party == Party::FIRST
+           ? combineMatch(ordinary,
+                          firstPartyFragments.match(url, resource, party))
+           : ordinary;
 }
 
 Match Ruleset::matchImported(std::string_view host, Resource resource,
@@ -1602,8 +1689,7 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
     for (auto rule = first; rule != hostRules.end() && rule->pattern == suffix;
          ++rule) {
       if ((rule->exactHost && suffix.size() != normalized.size()) ||
-          (rule->thirdParty && party != Party::THIRD) ||
-          !rule->appliesTo(resource)) {
+          !rule->appliesToParty(party) || !rule->appliesTo(resource)) {
         continue;
       }
 
@@ -1706,9 +1792,8 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url,
   if (singletonLiteral) {
     const auto &rule = *singletonLiteral;
 
-    if (rule.appliesTo(request.resource) &&
-        (!rule.thirdParty || party == Party::THIRD) && !url.empty() &&
-        url.find(rule.pattern) != url.npos) {
+    if (rule.appliesTo(request.resource) && rule.appliesToParty(party) &&
+        !url.empty() && url.find(rule.pattern) != url.npos) {
       return {rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
               rule.line};
     }

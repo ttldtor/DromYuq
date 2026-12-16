@@ -20,8 +20,8 @@ For the party classification, the observer compares the registrable domains of
 the request and its loading principal using Pale Moon's effective TLD service.
 Subdomains of the same registrable domain are first-party. IP addresses and
 local hostnames with no registrable domain are compared as exact hosts. A
-missing or non-HTTP(S) loading context leaves the party unknown. Imported
-third-party rules require a known third-party context.
+missing or non-HTTP(S) loading context leaves the party unknown. A rule for
+only one party requires a known context.
 
 The native library is loaded by absolute path from the browser's installed,
 unpacked add-on directory. The XPI contains dromyuq.dll on Windows or
@@ -113,7 +113,7 @@ substrings can also start with an ASCII letter, digit, `-`, `_` or `.`
 when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
-Both forms can use the exception prefix `@@`, the option `$third-party`
+Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`
 and `xmlhttprequest`. The aliases `frame`, `css` and `xhr` are also accepted.
 Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
@@ -129,6 +129,13 @@ For example, `&rb=&uuid=$third-party` matches a URL containing
 `&rb=&uuid=` when a page loads it from another registrable domain.
 The same URL loaded within the same site passes this filter. See
 [uBlock Origin's third-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#3p).
+
+Use `first-party`, `1p`, `~third-party` or `~3p` for requests from the same
+site. Use `third-party`, `3p`, `~first-party` or `~1p` for a different site.
+An option for only one party requires a known loading page. The two
+distinct option names can select both parties. Repeating a name using its
+alias or negated form is ambiguous and the importer skips that line.
+[uBlock Origin's first-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#1p)
 
 The filter `/promo.js$script,domain=example.test|~shop.example.test` applies
 when the HTTP(S) page that initiated the request is on `example.test` or
