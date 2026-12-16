@@ -300,6 +300,12 @@ contains no file paths or rule contents.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
   sample. The timing sample covers preparation and repeated native matches.
+- **Release asset verification** runs `python cmake/Release.py --help` and
+  assembles two XPIs and SHA256SUMS from the downloaded browser CI artifacts.
+  The verifier checks platform, add-on version, Pale Moon version range and
+  whether the browser installed those same package bytes. Use `--tag` to
+  check the manifest version against a release tag. The output directory must
+  be new.
 
 Point the loopback test at a stock, unpacked Pale Moon x64 and a new evidence
 directory. Get the browser from the [official builds page](https://www.palemoon.org/download.shtml).
@@ -325,6 +331,16 @@ after each transition. Use --skip-ui for the automated portion alone. Browser
 console diagnostics for initialization failures are also recorded by the
 isolated test's opt-in log. The log captures loopback decisions by resource type
 and rule line. It is disabled in ordinary profiles.
+
+## Publishing
+
+Use a tag of the form `vX.Y.Z` for a stable release or `vX.Y.Z-test.N` for
+a prerelease. The tag must point to a commit on `main` and its version must
+match the CMake project version. Put stable release notes in
+`docs/releases/X.Y.Z.md` in that commit. Include applicable changes,
+tested Pale Moon versions and platforms, and instructions for updating.
+The tag workflow repeats the CI matrix before publishing the qualified
+Windows and Linux XPIs and SHA256SUMS.
 
 The HTTP log records requested fixture paths and status codes. The matrix gives
 per-resource page events, native decisions and timing observations. All test
