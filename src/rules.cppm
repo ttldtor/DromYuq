@@ -216,6 +216,8 @@ private:
   struct NetworkPattern {
     Rule rule;
     std::vector<NetworkWord> words;
+    std::uint16_t literalBegin = 0;
+    std::uint16_t literalLength = 0;
   };
 
   struct UrlAuthority {
@@ -224,10 +226,10 @@ private:
   };
 
   static_assert(sizeof(NetworkWord) <= 1040);
-  static_assert(sizeof(NetworkPattern) <= 88);
+  static_assert(sizeof(NetworkPattern) <= 96);
   // Up to 190 rounded word blocks under the 4096-state/128-pattern budgets:
   // less than 224 KiB including pattern records and serialized bodies on x64.
-  // Matching keeps at most five words (40 bytes) of mutable state on the stack.
+  // The matcher keeps up to five state words and one folded URL on the stack.
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
@@ -917,6 +919,8 @@ void Ruleset::addNetworkPattern(Rule rule) {
     (compiled.rule.pattern.size() + 1 + NETWORK_WORD_BITS - 1) /
     NETWORK_WORD_BITS);
 
+  std::size_t literalBegin = compiled.rule.domainBytes;
+
   for (std::size_t index = 0; index < compiled.rule.pattern.size(); ++index) {
     auto &word = compiled.words[index / NETWORK_WORD_BITS];
     const auto bit = std::uint64_t{1} << (index % NETWORK_WORD_BITS);
@@ -924,10 +928,21 @@ void Ruleset::addNetworkPattern(Rule rule) {
 
     if (character == '*') {
       word.stars |= bit;
+      literalBegin = index + 1;
     } else if (character == '^') {
       word.separators |= bit;
+      literalBegin = index + 1;
     } else {
       word.literals[static_cast<unsigned char>(character)] |= bit;
+
+      if (index >= literalBegin) {
+        const auto literalLength = index - literalBegin + 1;
+
+        if (literalLength > compiled.literalLength) {
+          compiled.literalBegin = static_cast<std::uint16_t>(literalBegin);
+          compiled.literalLength = static_cast<std::uint16_t>(literalLength);
+        }
+      }
     }
   }
 
@@ -979,10 +994,8 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
 
     if ((start != authority.hostBegin &&
          (rule.exactHost || url[start - 1] != '.')) ||
-        !std::ranges::equal(
-          url.substr(start, rule.domainBytes),
-          std::string_view(rule.pattern).substr(0, rule.domainBytes), {},
-          asciiLower)) {
+        url.substr(start, rule.domainBytes) !=
+          std::string_view(rule.pattern).substr(0, rule.domainBytes)) {
       return false;
     }
   }
@@ -1015,7 +1028,7 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
       return true;
     }
 
-    const auto symbol = static_cast<unsigned char>(asciiLower(url[position]));
+    const auto symbol = static_cast<unsigned char>(url[position]);
     const bool separator = networkSeparator(static_cast<char>(symbol));
 
     carry = 0;
@@ -1061,14 +1074,24 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
   }
 
   const auto authority = urlAuthority(url, request);
+  std::array<char, MAX_URL_BYTES> canonical;
+
+  std::ranges::transform(url, canonical.begin(), asciiLower);
+
+  const std::string_view normalized(canonical.data(), url.size());
   Match result;
 
   for (const auto &compiled : networkPatterns) {
     const auto &rule = compiled.rule;
+    const auto literal =
+      std::string_view(rule.pattern)
+        .substr(compiled.literalBegin, compiled.literalLength);
 
+    // A literal run is required even when its surrounding tokens vary.
     if (!rule.appliesTo(request.resource) ||
         (rule.thirdParty && party != Party::THIRD) ||
-        !matchesNetwork(compiled, url, authority)) {
+        !normalized.contains(literal) ||
+        !matchesNetwork(compiled, normalized, authority)) {
       continue;
     }
 
