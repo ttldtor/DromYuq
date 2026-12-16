@@ -24,7 +24,7 @@ jobs:
       - name: Install build tools
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check cmake==4.2.3
+          python -m pip install --disable-pip-version-check cmake==4.4.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -c "import cmake; print(cmake.CMAKE_BIN_DIR)" >> $env:GITHUB_PATH
           $archive = Join-Path $env:RUNNER_TEMP 'doxygen.zip'

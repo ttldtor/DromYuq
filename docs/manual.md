@@ -57,7 +57,7 @@ filter syntax. No external lists, update service or telemetry are included.
 ## Build and verification
 
 Use an x64 Visual Studio developer shell with the Windows SDK, Clang for Windows
-including clang-scan-deps, CMake 4.0 or later, and Ninja. Doxygen provides the docs
+including clang-scan-deps, CMake 4.4 or later, and Ninja. Doxygen provides the docs
 target. The project requires C++26 and C++ module scanning. For a CLion profile,
 choose the same x64 toolchain and Ninja Multi-Config, with the C and C++ compiler
 set to clang-cl. The Release DLL links the Microsoft C/C++ runtime statically.
