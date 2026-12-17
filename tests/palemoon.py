@@ -672,6 +672,8 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="quoted-near" data-filter="partner@ads;{other}/*literal*/">Quoted selector control</p>
 <p id="quoted-except" data-filter="sponsor's; @ads">Quoted selector exception</p>
 <p id="unrelated" class="unrelated">Unrelated content</p>
+<p id="escaped-ad" class="[@media(min-width:520px)]:px-[20px]">Escaped class</p>
+<p id="escaped-except" class="filter@slot">Escaped exception</p>
 <p id="style-action" class="style-action">Style action</p>
 <p id="style-brace" class="style-brace">Style braces</p>
 <p id="style-adguard" class="style-adguard">Style AdGuard</p>
@@ -684,7 +686,7 @@ var seen = 0;
 function snapshot() {
   var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
              "domain-except", "quoted-ad", "quoted-near", "quoted-except",
-             "unrelated", "dynamic-ad"];
+             "unrelated", "dynamic-ad", "escaped-ad", "escaped-except"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -1844,6 +1846,11 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test##.style-cascade:style(color: blue !important)\n"
         "site.dromyuq.test##.style-cascade:style(color: red !important)\n"
         "dromyuq.*##.style-entity:style(color: red)\n"
+        r"##.\[\@media\(min-width\:520px\)\]\:px-\[20px\]" "\n"
+        r"##.filter\@slot" "\n"
+        r"site.dromyuq.test#@#.filter\@slot" "\n"
+        "##.filter@slot\n"
+        r"##.unrelated\{color:red;} body" "\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'
@@ -1867,7 +1874,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "quoted-except": False, "unrelated": False, "dynamic-ad": dynamic,
                 "style-action": domain, "style-brace": domain, "style-adguard": domain,
                 "style-except": exception, "style-except-bold": domain,
-                "style-cascade": domain and not exception, "style-entity": domain}
+                "style-cascade": domain and not exception, "style-entity": domain,
+                "escaped-ad": generic, "escaped-except": generic and (exception or not domain)}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -1951,7 +1959,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "21 active rules" or imported["skipped"] != "15":
+        if imported["imported"] != "24 active rules" or imported["skipped"] != "17":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -1971,7 +1979,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "21 active rules":
+        if restored["imported"] != "24 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()

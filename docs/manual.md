@@ -344,6 +344,8 @@ can be mixed with hostnames and excluded with `~`. DromYuq uses Pale Moon's
 public suffix data to resolve the registrable domain. The browser continues
 to evaluate CSS selectors as the page changes.
 Quoted values can contain punctuation, as in `##[data-label="sponsor@partner"]`.
+CSS escapes also allow punctuation in identifiers, as in `##.filter\@slot`
+for a class named `filter@slot`.
 DromYuq still validates the selector against Pale Moon before installing the
 user stylesheet. The imported count includes hiding rules and their exceptions.
 
