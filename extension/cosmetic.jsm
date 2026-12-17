@@ -62,18 +62,22 @@ function selectorBytes(selector) {
   return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
 }
 
-function isSafeSelector(selector, simple = false) {
+function isSafeSelector(selector, simple = false, compound = false) {
   if (!selector || /[\x00-\x1F\x7F]/.test(selector)) {
     return false;
   }
   let quote = "";
   let escaped = false;
+  let attribute = false;
   for (let index = 0; index < selector.length; ++index) {
     const character = selector.charAt(index);
     // String values can contain punctuation that would change the sheet
     // structure outside a string. Keep the existing guard outside strings.
     if (!quote && ("{};@".includes(character) || (simple && ":,".includes(character)) ||
         (character === "/" && selector.charAt(index + 1) === "*"))) {
+      return false;
+    }
+    if (!quote && !escaped && compound && !attribute && " >+~|".includes(character)) {
       return false;
     }
     if (escaped) {
@@ -86,6 +90,10 @@ function isSafeSelector(selector, simple = false) {
       }
     } else if (character === '"' || character === "'") {
       quote = character;
+    } else if (character === "[") {
+      attribute = true;
+    } else if (character === "]") {
+      attribute = false;
     }
   }
   return !quote && !escaped;
@@ -154,18 +162,68 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function proceduralOperatorAt(selector, operator) {
+  let quote = "";
+  let attribute = false;
+  for (let index = 0; index < selector.length; ++index) {
+    const character = selector.charAt(index);
+    if (character === "\\") {
+      ++index;
+    } else if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === "[") {
+      attribute = true;
+    } else if (character === "]") {
+      attribute = false;
+    } else if (!attribute && character === ":" && selector.startsWith(operator, index)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function isTextSubject(fragment, subject, compound = false) {
+  return subject === subject.trim() && subject.length <= MAX_TEXT_SUBJECT_LENGTH &&
+    isSafeSelector(subject, true, compound) && isValidSelector(fragment, subject);
+}
+
 function parseTextSelector(selector, fragment) {
-  const operator = ":has-text(";
-  const separator = selector.indexOf(operator);
-  if (separator <= 0 || !selector.endsWith(")")) {
+  const textOperator = ":has-text(";
+  const relationOperator = ":has(";
+  const separator = proceduralOperatorAt(selector, textOperator);
+  if (separator <= 0) {
     return null;
   }
-  const subject = selector.slice(0, separator);
-  if (subject !== subject.trim() || subject.length > MAX_TEXT_SUBJECT_LENGTH ||
-      !isSafeSelector(subject, true) || !isValidSelector(fragment, subject)) {
+  const prefix = selector.slice(0, separator);
+  const relationAt = proceduralOperatorAt(prefix, relationOperator);
+  const nested = relationAt >= 0;
+  if (!selector.endsWith(")")) {
     return null;
   }
-  const argument = selector.slice(separator + operator.length, -1).trim();
+  const textSelector = nested ? selector.slice(0, -1).trimEnd() : selector;
+  if (!textSelector.endsWith(")")) {
+    return null;
+  }
+  const subject = nested ? prefix.slice(0, relationAt) : prefix;
+  if (!isTextSubject(fragment, subject)) {
+    return null;
+  }
+  const rule = { subject };
+  if (nested) {
+    const relative = prefix.slice(relationAt + relationOperator.length).trim();
+    const direct = relative.startsWith(">");
+    const child = direct ? relative.slice(1).trim() : relative;
+    if (!isTextSubject(fragment, child, direct)) {
+      return null;
+    }
+    rule.relation = { subject: child, direct };
+  }
+
+  const argument = textSelector.slice(separator + textOperator.length, -1).trim();
   if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) {
     return null;
   }
@@ -176,9 +234,9 @@ function parseTextSelector(selector, fragment) {
   // uBO only treats a slash-delimited needle with a nonempty body as regex.
   if (needle.startsWith("/") && needle.lastIndexOf("/") > 1) {
     const regex = parseTextRegex(needle);
-    return regex ? { subject, regex } : null;
+    return regex ? { ...rule, regex } : null;
   }
-  return { subject, needle };
+  return { ...rule, needle };
 }
 
 function parseCosmetic(text, fragment) {
@@ -192,9 +250,10 @@ function parseCosmetic(text, fragment) {
     return null;
   }
   const selector = text.slice(separator[0].length).trim();
-  const staticCandidate = !marker.includes("?") && isSafeSelector(selector);
-  if (!staticCandidate && (!selector.includes(":has-text(") ||
-      (!domains.limit && !domains.positive.length))) {
+  const hasText = selector.includes(":has-text(") &&
+    proceduralOperatorAt(selector, ":has-text(") >= 0;
+  const staticCandidate = !hasText && !marker.includes("?") && isSafeSelector(selector);
+  if (!staticCandidate && (!hasText || (!domains.limit && !domains.positive.length))) {
     return null;
   }
   const bytes = selectorBytes(selector);
@@ -247,7 +306,7 @@ function compile(lines, compileRegex) {
         if (!match) {
           continue;
         }
-        compiled = { subject: compiled.subject, match };
+        compiled = { ...compiled, match };
       }
       selector = selectors.length;
       selectorIds.set(key, selector);
@@ -369,7 +428,8 @@ function effectsForHost(host, modes) {
   const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string"));
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
-    procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length, 0);
+    procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length +
+      (rule.relation ? rule.relation.subject.length : 0), 0);
   const effects = { sheets, procedural, bytes };
   if (bytes <= MAX_CACHE_BYTES) {
     while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||

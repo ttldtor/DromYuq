@@ -1,0 +1,139 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+//
+// CI supplies the Pale Moon report and checksum-pinned uBO reference tree.
+// This executes upstream PSelector and its conditional/text tasks with a small
+// synthetic DOM adapter. It does not install the upstream browser extension.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+
+const [matrixPath, referenceRoot] = process.argv.slice(2);
+assert.ok(matrixPath && referenceRoot, "Expected matrix and pinned reference directory");
+const matrix = JSON.parse(await readFile(matrixPath, "utf8"));
+const fixture = matrix.procedural_relations;
+assert.ok(fixture && !fixture.errors.length, "Missing successful relation fixture");
+const root = resolve(referenceRoot);
+const parserPath = join(root, "js/static-filtering-parser.js");
+const taskPath = join(root, "js/contentscript-extra.js");
+const [parserSource, taskSource] = await Promise.all([
+  readFile(parserPath, "utf8"), readFile(taskPath, "utf8"),
+]);
+const { AstFilterParser } = await import(pathToFileURL(parserPath).href);
+
+function declaration(source, first, following) {
+  const start = source.indexOf(first);
+  assert.ok(start >= 0 && source.lastIndexOf(first) === start, `Ambiguous upstream marker ${first}`);
+  const end = source.indexOf(following, start + first.length);
+  assert.ok(end > start, `Missing upstream marker ${following}`);
+  return source.slice(start, end);
+}
+
+// The adapter implements just the two selector forms emitted by this fixture.
+// Unsupported forms fail the probe rather than approximating DOM selection.
+function descendants(node) {
+  return node.children.flatMap(child => [child, ...descendants(child)]);
+}
+function querySelectorAll(selector) {
+  const match = /^(?:(:scope\s*>\s*)|(?:(>\s*)))?\.([a-z][a-z-]*)$/.exec(selector);
+  assert.ok(match, `Unsupported synthetic DOM selector ${selector}`);
+  const nodes = match[1] || match[2] ? this.children : descendants(this);
+  return nodes.filter(node => node.classes.includes(match[3]));
+}
+function element(spec, changedText) {
+  assert.ok(Array.isArray(spec.classes));
+  const node = {
+    id: spec.id, classes: spec.classes,
+    children: (spec.children || []).map(child => element(child, changedText)),
+    ownText: spec.id === "changed-label" ? changedText : (spec.text || ""),
+    querySelectorAll,
+    get textContent() { return this.ownText + this.children.map(child => child.textContent).join(""); },
+  };
+  return node;
+}
+const documentNode = { children: [], classes: [], querySelectorAll };
+
+// Evaluate exact upstream declarations at runtime from the verified tree.
+// The qualified task map includes only the has/has-text operators used below.
+const upstream = [
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange ="),
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask"),
+  declaration(taskSource, "class PSelectorVoidTask extends", "class PSelectorContentTask"),
+  declaration(taskSource, "class PSelectorHasTextTask extends", "class PSelectorIfTask"),
+  declaration(taskSource, "class PSelectorIfTask extends", "class PSelectorIfNotTask"),
+  declaration(taskSource, "class PSelector {", "PSelector.prototype.operatorToTaskMap"),
+  'PSelector.prototype.operatorToTaskMap = new Map([["has", PSelectorIfTask], ["has-text", PSelectorHasTextTask]]);',
+  "PSelector;",
+].join("\n");
+const Selector = runInNewContext(upstream, { document: documentNode }, { timeout: 1000 });
+const parser = new AstFilterParser();
+const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
+  parser.parse(rule);
+  assert.ok(parser.isCosmeticFilter() && !parser.hasError(), `Pinned uBO rejected fixture filter ${rule}`);
+  const compiled = JSON.parse(parser.result.compiled);
+  assert.match(compiled.selector, /^\.(?:outer|direct|except)$/);
+  assert.ok(!compiled.action);
+  assert.equal(compiled.tasks.length, 1);
+  const [operator, condition] = compiled.tasks[0];
+  assert.equal(operator, "has");
+  assert.match(condition.selector, /^(?:>\s*)?\.label$/);
+  assert.ok(!condition.action);
+  assert.equal(condition.tasks.length, 1);
+  assert.equal(condition.tasks[0][0], "has-text");
+  assert.equal(typeof condition.tasks[0][1], "string");
+  const domains = Array.from(parser.getExtFilterDomainIterator(), domain => ({ ...domain }));
+  assert.ok(domains.length && domains.every(domain => !domain.bad));
+  return { rule, compiled, domains, exception: parser.result.exception,
+    key: JSON.stringify([compiled.selector, compiled.tasks]) };
+});
+parser.finish();
+assert.equal(rules.length, 4);
+assert.equal(rules.filter(rule => rule.exception).length, 1);
+assert.equal(rules[2].key, rules[3].key, "Exception must target the same compiled selector");
+
+function applies(rule, host) {
+  const matches = domain => host === domain.hn || host.endsWith("." + domain.hn);
+  const positives = rule.domains.filter(domain => !domain.not);
+  return !rule.domains.some(domain => domain.not && matches(domain)) &&
+    (!positives.length || positives.some(matches));
+}
+
+const rows = [];
+for (const snapshot of fixture.snapshots) {
+  const context = snapshot.oracleContext;
+  assert.equal(typeof context.host, "string");
+  assert.equal(typeof context.active, "boolean");
+  assert.equal(typeof context.changedText, "string");
+  assert.equal(context.budgetExhausted, false, "Fixture budget exhaustion needs a product-only comparison");
+  documentNode.children = fixture.oracle.elements.map(spec => element(spec, context.changedText));
+  const reference = Object.fromEntries(documentNode.children.map(node => [node.id, false]));
+  const active = context.active ? rules.filter(rule => applies(rule, context.host)) : [];
+  const exceptions = new Set(active.filter(rule => rule.exception).map(rule => rule.key));
+  for (const rule of active) {
+    if (rule.exception || exceptions.has(rule.key)) { continue; }
+    for (const node of new Selector(rule.compiled).exec(documentNode)) {
+      assert.ok(Object.hasOwn(reference, node.id), "Upstream task selected a non-subject node");
+      reference[node.id] = true;
+    }
+  }
+  rows.push({ scenario: snapshot.scenario, host: context.host, active: context.active,
+    observed: snapshot.page, reference,
+    agrees: Object.keys(reference).length === Object.keys(snapshot.page).length &&
+      Object.entries(reference).every(([name, hidden]) => snapshot.page[name] === hidden) });
+}
+assert.equal(rows.length, 8);
+const sha = source => createHash("sha256").update(source).digest("hex");
+fixture.reference = {
+  version: "uBlock Origin 1.77.4 source tag",
+  method: "upstream compiler, PSelector, conditional has task and text task on synthetic DOM",
+  scope: "Single-class descendant/direct-child DOM, hostname scope and exact exception adapters",
+  parser_sha256: sha(parserSource), task_source_sha256: sha(taskSource),
+  compiled_rules: rules, decisions: rows,
+};
+await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
+assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
+console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

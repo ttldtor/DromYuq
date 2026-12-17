@@ -56,6 +56,33 @@ function matchesText(document, element, rule, budget) {
   return match ? match(tail, budget) : false;
 }
 
+function matchesRule(document, element, rule, budget) {
+  if (!rule.relation) {
+    return matchesText(document, element, rule, budget);
+  }
+  const { direct, subject } = rule.relation;
+  const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
+  for (let child = direct ? element.firstChild : walker.nextNode(); child;
+       child = direct ? child.nextSibling : walker.nextNode()) {
+    if (--budget.nodes < 0) {
+      return null;
+    }
+    if (child.nodeType !== ELEMENT_NODE) {
+      continue;
+    }
+    if (--budget.selectors < 0) {
+      return null;
+    }
+    if (child.matches(subject)) {
+      const match = matchesText(document, child, rule, budget);
+      if (match !== false) {
+        return match;
+      }
+    }
+  }
+  return false;
+}
+
 function collect(document, rules) {
   const hidden = new Set();
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
@@ -75,7 +102,7 @@ function collect(document, rules) {
       if (!node.matches(rule.subject)) {
         continue;
       }
-      const match = matchesText(document, node, rule, budget);
+      const match = matchesRule(document, node, rule, budget);
       if (match === null) {
         return null;
       }
