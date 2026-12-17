@@ -49,7 +49,7 @@ inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized source-domain sets in one imported list.
-inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
+inline constexpr std::size_t MAX_SOURCE_SCOPES = 384;
 /// Maximum number of positive and negative domains in one domain= option.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum imported regex rules across all scopes.
@@ -246,7 +246,7 @@ public:
    * negations. Distinct tokens union their effective sides: both sides
    * normalize to unqualified; the same side stays restricted. One from= or
    * domain= option permits 64 ASCII DNS or IPv4 names separated by pipes. A
-   * tilde excludes a domain; exclusions veto positive matches. Up to 256
+   * tilde excludes a domain; exclusions veto positive matches. Up to 384
    * normalized source-domain sets are indexed. Empty entries, entity/regex
    * scopes and repeated source-domain options are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
@@ -551,7 +551,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(SourceEntry) <= 104);
+  static_assert(sizeof(SourceEntry) <= 136);
   // Keep find-based singleton scans short; long literals retain linear AC.
   static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
   static constexpr ResourceMask TYPELESS_ATOM = 1u << 15;

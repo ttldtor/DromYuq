@@ -295,7 +295,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
- * At most 64 entries per from= or domain= option and 256 normalized
+ * At most 64 entries per from= or domain= option and 384 normalized
  * source-domain sets are accepted; further supported rows receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
@@ -316,10 +316,11 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
  * is linear in URL length times the bounded number of automaton words and
- * patterns. The source-domain index adds approximately 6 MiB at its maximum
- * declared scope and name lengths, with approximately 5 MiB of temporary scope
- * metadata during import. Each selected scope reuses the bounded
- * host/literal/automaton indexes. At most 256 scoped URL scans are possible;
+ * patterns. The source-domain index payload is bounded by approximately 9.2 MiB
+ * (384 * 64 * (136 + 255) bytes), with approximately 7 MiB of temporary scope
+ * metadata during import. These estimates exclude allocator overhead and
+ * spare container capacity. Each selected scope reuses the bounded
+ * host/literal/automaton indexes. At most 384 scoped URL scans are possible;
  * positive scopes usually select only the sets indexed for the actual source
  * hostname.
  */

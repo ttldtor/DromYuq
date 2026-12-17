@@ -151,7 +151,7 @@ can scope an `@@` exception or be combined with `$third-party`.
 Use either `from=` or its alias `domain=` once per filter. Both spellings
 share the same limits and cancellation identity. Each scope accepts up to 64
 hostname entries. An imported list
-can use up to 256 distinct sets of entries. Rules with the same set share
+can use up to 384 distinct sets of entries. Rules with the same set share
 that limit. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 
