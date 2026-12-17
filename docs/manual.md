@@ -427,9 +427,11 @@ A single terminal relation such as
 `example.test#?#.card:has(.label:has-text(Sponsored))` hides the outer element
 when a descendant matches the text condition. A leading `>` narrows the
 relation to direct children and accepts a compound child selector, such as
-`> .label[data-kind="ad"]`. Selector lists, sibling-relative relations,
-pseudo-classes in the CSS parts, and other procedural chains remain
-unsupported.
+`> .label[data-kind="ad"]`. A path such as `> .header > .label` tests the
+text on the terminal element and can contain up to four direct-child steps.
+Each step in that path is a compound CSS selector. Selector lists,
+sibling-relative relations and pseudo-classes in the CSS parts of a
+text relation remain unsupported.
 
 The matcher coalesces DOM changes and uses bounded node, selector and text
 work for each document. When a pass exceeds its budget, procedural elements
