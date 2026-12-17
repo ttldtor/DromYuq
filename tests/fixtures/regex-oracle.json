@@ -1,0 +1,194 @@
+{
+  "reference": "uBlock Origin 1.77.4 source tag",
+  "cases": [
+    {
+      "name": "escaped-delimiter-and-internal-end-anchor",
+      "rules": [
+        "/\\/path(?:-id)?\\/banner[0-9]{2}\\.js(?:\\?|$)/$script,third-party"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/path/banner42.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/path-id/banner09.js?v=2",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/path-id/banner9.js?v=2",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/path/banner42.jsx",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/path/banner42.js",
+          "type": "image",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.other.test/",
+          "url": "https://assets.other.test/path/banner42.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "case-folding-default",
+      "rules": [
+        "/\\/CDN\\/ad\\d+\\.js(?:\\?|$)/$script"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/cdn/Ad12.JS",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/cdn/Adxx.JS",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "explicit-case-sensitive-regex",
+      "rules": [
+        "/\\/CDN\\/ad\\d+\\.js(?:\\?|$)/$script,match-case"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/CDN/ad12.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/cdn/ad12.js",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/CDN/AD12.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "escaped-url-remains-encoded",
+      "rules": [
+        "/\\/asset%2Ftag(?:\\?|$)/$image"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/asset%2Ftag",
+          "type": "image",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/asset/tag",
+          "type": "image",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/asset%252Ftag",
+          "type": "image",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "exception-and-source-scope",
+      "rules": [
+        "/\\/open\\/track\\w+\\.js(?:\\?|$)/$script",
+        "@@/\\/open\\/track\\w+\\.js(?:\\?|$)/$script,domain=docs.example.test"
+      ],
+      "requests": [
+        {
+          "originURL": "https://docs.example.test/",
+          "url": "https://assets.other.test/open/track73.js",
+          "type": "script",
+          "expected": 2
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/open/track73.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://docs.example.test/",
+          "url": "https://assets.other.test/open/track73.png",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "standalone-url-anchors-and-optional-port",
+      "rules": [
+        "/^https?:\\/\\/assets\\.other\\.test(?::18443)?\\/vendor\\.(?:js|css)$/"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/vendor.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/vendor.js?v=2",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test:18443/vendor.css",
+          "type": "stylesheet",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test:18444/vendor.css",
+          "type": "stylesheet",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "match-case-on-literal-pattern-is-unsupported",
+      "rules": [
+        "/case-literal.js$script,match-case"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.other.test/case-literal.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    }
+  ]
+}
