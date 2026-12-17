@@ -549,6 +549,8 @@ private:
     (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
+  enum class StrictParty : std::uint8_t { ANY, SAME_HOST, DIFFERENT_HOST };
+
   struct HostScope {
     std::vector<std::string> positive;
     std::vector<std::string> negative;
@@ -559,10 +561,15 @@ private:
   struct FilterScopes {
     std::optional<HostScope> source;
     std::optional<HostScope> destination;
+    StrictParty strictParty = StrictParty::ANY;
     bool limited = false;
 
-    bool active() const noexcept {
+    bool hasHostnameScope() const noexcept {
       return source.has_value() || destination.has_value();
+    }
+
+    bool active() const noexcept {
+      return hasHostnameScope() || strictParty != StrictParty::ANY;
     }
 
     bool operator==(const FilterScopes &) const = default;
@@ -584,6 +591,11 @@ private:
     std::vector<ScopeEntry> domains;
     ScopeMask unrestricted{};
     ScopeMask defaultsForKnownHost{};
+  };
+
+  struct StrictScopeMasks {
+    ScopeMask sameHost{};
+    ScopeMask differentHost{};
   };
   // Keep find-based singleton scans short; long literals retain linear AC.
   static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
@@ -652,6 +664,7 @@ private:
   std::vector<Ruleset> scopedRules;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
+  std::optional<StrictScopeMasks> strictScopes;
   std::uint32_t cosmeticExceptionKinds = 0;
 };
 
@@ -1283,6 +1296,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   const auto pattern = text.substr(0, separator);
   std::uint8_t partyTokens = 0;
   std::uint8_t partySides = 0;
+  std::uint8_t strictSides = 0;
   ResourceMask included = 0;
   ResourceMask excluded = 0;
   bool caseSensitive = false;
@@ -1306,6 +1320,10 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       const bool elemhide =
         resourceName == "ehide" || resourceName == "elemhide";
       const auto party = partyOption(option);
+      const auto strictSide =
+        option == "strict1p" || option == "strict-first-party" ? FIRST_PARTY_SIDE
+        : option == "strict3p" || option == "strict-third-party" ? THIRD_PARTY_SIDE
+                                                               : 0u;
 
       if (party) {
         if ((partyTokens & party->token) != 0) {
@@ -1314,6 +1332,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
         partyTokens |= party->token;
         partySides |= party->side;
+      } else if (strictSide != 0 && (strictSides & strictSide) == 0) {
+        strictSides |= static_cast<std::uint8_t>(strictSide);
       } else if (option == "match-case" && regexPattern && !caseSensitive) {
         caseSensitive = true;
       } else if (option == "important" && !exception && !important) {
@@ -1420,10 +1440,13 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   const auto action = exception ? RuleAction::EXCEPTION
                       : important ? RuleAction::IMPORTANT_BLOCK
                                   : RuleAction::BLOCK;
+  scopes.strictParty = strictSides == FIRST_PARTY_SIDE ? StrictParty::SAME_HOST
+                       : strictSides == THIRD_PARTY_SIDE ? StrictParty::DIFFERENT_HOST
+                                                        : StrictParty::ANY;
 
   if (identity && !regexPattern) {
     identity->atoms = included != 0 ? included : TYPELESS_ATOM;
-    identity->key = cancellationPattern(pattern, scopes.active());
+    identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
     if (identity->key) {
       auto &key = *identity->key;
       key.push_back('\0');
@@ -1439,6 +1462,11 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       if (denyallow) {
         key.push_back('\4');
         key += denyallowIdentity;
+      }
+
+      if (scopes.strictParty != StrictParty::ANY) {
+        key.push_back('\5');
+        key.push_back(static_cast<char>(scopes.strictParty));
       }
 
       key.push_back(static_cast<char>(party));
@@ -1476,7 +1504,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   }
 
   const bool literal = validFragment(pattern);
-  const auto syntax = pattern == "*" && scopes.active()
+  const auto syntax = pattern == "*" && scopes.hasHostnameScope()
                         ? std::optional{NetworkSyntax{pattern}}
                         : literal ? std::nullopt : networkSyntax(pattern);
 
@@ -2007,6 +2035,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     const auto index = output.scopedRules.size();
     output.sourceIndex.add(scope.scope.source, index);
     output.destinationIndex.add(scope.scope.destination, index);
+
+    if (scope.scope.strictParty != StrictParty::ANY) {
+      if (!output.strictScopes) {
+        output.strictScopes.emplace();
+      }
+
+      auto &required = scope.scope.strictParty == StrictParty::SAME_HOST
+                         ? output.strictScopes->sameHost : output.strictScopes->differentHost;
+      required[index / SCOPE_WORD_BITS] |=
+        std::uint64_t{1} << (index % SCOPE_WORD_BITS);
+    }
+
     output.scopedRules.push_back(std::move(scope.matcher));
   }
 
@@ -2848,6 +2888,22 @@ Match Ruleset::matchRequestWithSite(
 
     for (std::size_t word = 0; word < selected.size(); ++word) {
       selected[word] &= destinations[word];
+    }
+  }
+
+  if (strictScopes) {
+    const auto source = withoutRootDot(sourceHost);
+    const bool known = sourceHost.size() <= MAX_HOST_BYTES && validHost(source);
+    const bool sameHost = known && std::ranges::equal(
+      source, withoutRootDot(request.host), {}, asciiLower, asciiLower);
+
+    for (std::size_t word = 0; word < selected.size(); ++word) {
+      if (!sameHost) {
+        selected[word] &= ~strictScopes->sameHost[word];
+      }
+      if (!known || sameHost) {
+        selected[word] &= ~strictScopes->differentHost[word];
+      }
     }
   }
 

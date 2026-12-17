@@ -140,6 +140,15 @@ distinct option names can select both parties. Repeating a name using its
 alias or negated form is ambiguous and the importer skips that line.
 [uBlock Origin's first-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#1p)
 
+`strict1p` (`strict-first-party`) requires the request and its initiating page
+to have the same hostname. `strict3p` (`strict-third-party`) requires different
+hostnames. These options check exact hostnames independently of the ordinary
+party condition. For example, `/promo.js$script,1p,strict3p` can match a script
+from a sibling subdomain of the page's site. A single strict condition requires
+a known initiating hostname. Both positive strict options together set no
+strict restriction. The importer skips negated strict options.
+[uBlock Origin's strict-party syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#strict1p)
+
 The filter `/promo.js$script,domain=example.test|~shop.example.test` applies
 when the HTTP(S) page that initiated the request is on `example.test` or
 one of its subdomains, excluding `shop.example.test` and its subdomains.

@@ -253,8 +253,11 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * option gives an imported block priority over static exceptions and still
  * returns DROMYUQ_BLOCK. A tilde reverses
  * a party condition. A condition for one party requires known context. Both
- * parties together are equivalent to an unqualified rule. One from= or domain=
- * option restricts the initiating document hostname. One to= option restricts
+ * parties together are equivalent to an unqualified rule. The strict1p and
+ * strict3p options compare exact hostnames independently of the supplied party.
+ * Both together impose no strict condition. A single strict condition requires
+ * a valid source host. One from= or domain= scopes the initiating document and
+ * one to= option restricts
  * the destination hostname; if both sides are present, both must match. Their nonempty
  * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
  * optional tilde exclusions. Names match DNS label suffixes; any matching

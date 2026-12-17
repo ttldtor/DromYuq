@@ -3612,7 +3612,11 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
              anchor + "destination-source-miss^$script,to=script.dromyuq.test,from=other.test\n" +
              "/bad40/destination-literal$script,to=script.dromyuq.test\n"
              "*$script,from=app.dromyuq.test,to=wildcard.dromyuq.test\n"
-             "/bad40/denyallow.js$script,from=app.dromyuq.test,denyallow=allowed.dromyuq.test\n")
+             "/bad40/denyallow.js$script,from=app.dromyuq.test,denyallow=allowed.dromyuq.test\n"
+             "/bad40/strict-first.js$script,strict1p\n"
+             "/bad40/strict-third.js$script,strict3p\n"
+             "/bad40/site-first-strict-third.js$script,1p,strict3p\n"
+             "/bad40/ordinary-third.js$script,third-party\n")
     empty = anchor + "empty^$script\n" + anchor + "empty^$badfilter,script\n"
     row = {"scenario": "badfilter-import", "stages": [], "errors": []}
     report["badfilter_import"] = row
@@ -3645,6 +3649,11 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
             requests.append({"name": name, "image": False, "trackScriptExecutions": True,
                              "url": f"http://{host}:{port}/bad40/denyallow.js"
                                     f"?run={run}&pattern={name}"})
+        for path in ("strict-first", "strict-third", "site-first-strict-third", "ordinary-third"):
+            for label, host in (("exact", "app.dromyuq.test"), ("sibling", "script.dromyuq.test")):
+                name = f"{path}-{label}"
+                requests.append({"name": name, "image": False, "trackScriptExecutions": True,
+                                 "url": f"http://{host}:{port}/bad40/{path}.js?run={run}&pattern={name}"})
         stand.runs[run]["pattern_cases"] = requests
         return run, f"http://app.dromyuq.test:{port}/pattern-test?run={run}", requests
 
@@ -3691,10 +3700,11 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         check(browser, initial, requests, set(), "baseline")
         current = initial
         stages = (("seed", seed, "1 active rule", 0, 0, {"seed"}),
-                  ("mixed", mixed, "24 active rules", 3, 4,
+                  ("mixed", mixed, "28 active rules", 3, 4,
                    {"partial-image", "scope", "except", "priority", "destination-exact",
                     "destination-suffix", "destination-source", "destination-literal",
-                    "scoped-wildcard", "denyallow-block"}),
+                    "scoped-wildcard", "denyallow-block", "strict-first-exact",
+                    "strict-third-sibling", "site-first-strict-third-sibling"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
             source = text.encode("utf-8")
