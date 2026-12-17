@@ -325,8 +325,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
  * is linear in URL length times the bounded number of automaton words and
- * patterns. The combined hostname index payload is bounded by approximately 9.8 MiB
- * (400 * 64 * (144 + 255) bytes), with approximately 7.3 MiB of temporary scope
+ * patterns. The combined hostname index payload is bounded by approximately 10 MiB
+ * (400 * 64 * (152 + 255) bytes), with approximately 7.3 MiB of temporary scope
  * metadata during import. These estimates exclude allocator overhead and
  * spare container capacity. Each selected scope reuses the bounded
  * host/literal/automaton indexes. At most 400 scoped URL scans are possible;

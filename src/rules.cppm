@@ -581,7 +581,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(ScopeEntry) <= 144);
+  static_assert(sizeof(ScopeEntry) <= 152);
 
   struct ScopeIndex {
     void add(const std::optional<HostScope> &scope, std::size_t index);
