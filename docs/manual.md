@@ -278,7 +278,9 @@ imported list** removes the stored copy and leaves manual rules in effect.
 `example.test,~shop.example.test##.sponsored` excludes one branch of that
 domain. A matching `#@#` rule cancels hiding for the same selector in its
 scope. The browser continues to evaluate CSS selectors as the page changes.
-The imported count includes hiding rules and their exceptions.
+Quoted values can contain punctuation, as in `##[data-label="sponsor@partner"]`.
+DromYuq still validates the selector against Pale Moon before installing the
+user stylesheet. The imported count includes hiding rules and their exceptions.
 
 The add-on applies cosmetic rules to HTTP(S) documents using Pale Moon's
 user stylesheet API. Replacing or removing the imported list updates open
