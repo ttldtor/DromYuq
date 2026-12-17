@@ -109,10 +109,10 @@ dialog. For example, use the [official EasyList text file](https://easylist.to/e
 The importer accepts lists up to 8 MiB and 250,000 physical lines.
 
 Supported lines include domain-anchored rules and literal URL substrings
-beginning with `/`, `?`, `&`, `-`, `http://` or `https://`. Path-like
-substrings can also start with an ASCII letter, digit, `_` or `.` when
-they contain a slash. For example, `-ad-sidebar.$image` applies to an
-image URL containing the literal substring `-ad-sidebar.`. Matching uses
+beginning with `/`, `?`, `&`, `-`, `.`, `_` or `=`. Substrings beginning
+with an ASCII letter or digit must contain a slash. For example,
+`-ad-sidebar.$image` applies to an image URL containing `-ad-sidebar.`,
+and `=336x280,` matches that substring in a resource URL. Matching uses
 the escaped URL, including its query string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 interpreted as regular expressions during list import.
 Both forms can use the exception prefix `@@`, a party condition,
@@ -169,7 +169,7 @@ explicit `from=`, `domain=` or `to=` scope. For example,
 subdomains. The pattern uses the same network pattern and state limits as
 other wildcards. Entity and regex destination entries are skipped.
 One rule accepts up to 64 combined entries across source and destination. The
-list accepts up to 384 distinct combinations; rules with the same combination
+list accepts up to 400 distinct combinations; rules with the same combination
 share one group. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 [uBlock Origin's destination-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#to)
@@ -238,8 +238,14 @@ beginning with a hyphen can use these operators without a slash. For example,
 
 Domain-anchored URL patterns with a fixed suffix after the hostname use a
 hostname index. These patterns can have one final `^` separator and a trailing
-`|` URL anchor. They accept up to 4,096 rules and 256 KiB of pattern text per
-list. Other extended URL patterns accept up to 192 rules and 4,096 matching
+`|` URL anchor. A dotted literal such as `||example.test` starts at a hostname
+label boundary and can match the start of a longer hostname, such as
+`sub.example.test-other.net`, in a lowercase blocking rule without options.
+With an option such as `$image`, uBlock Origin 1.77.4 treats the complete
+hostname as it would `||example.test^$image`.
+Fixed patterns and dotted hostname prefixes share a limit of 4,096 rules
+and 256 KiB of pattern text per list. Other extended URL patterns accept up to
+192 rules and 4,096 matching
 states. Both groups accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 

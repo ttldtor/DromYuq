@@ -3363,7 +3363,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         output.write('\nuser_pref("network.proxy.type", 0);\n'
                      'user_pref("network.dns.disableIPv6", true);\n'
                      'user_pref("network.dns.localDomains", '
-                     '"script.dromyuq.test,sub.script.dromyuq.test,otherscript.dromyuq.test");\n')
+                     '"script.dromyuq.test,sub.script.dromyuq.test,otherscript.dromyuq.test,'
+                     'prefix.dromyuq.test,sub.prefix.dromyuq.test,prefix.dromyuq.test-suffix.test,'
+                     'nearprefix.dromyuq.test,plainprefix.dromyuq.test-suffix.test");\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
@@ -3410,6 +3412,18 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("dash-wild-empty", base + "/vendor-promobeacon.js" + query("dash-wild-empty"), False, True),
             ("dash-wild-child", base + "/vendor-promo/child/beacon.js" + query("dash-wild-child"), False, True),
             ("dash-wild-near", base + "/vendor-promo/child/beacon.png" + query("dash-wild-near"), False, False),
+            ("dot-image", base + "/banner.120X600.png" + query("dot-image"), True, True),
+            ("dot-script", base + "/banner.120X600.png" + query("dot-script"), False, False),
+            ("underscore-hit", base + "/a_728x90_b.js" + query("underscore-hit"), False, True),
+            ("underscore-near", base + "/a_728x90-b.js" + query("underscore-near"), False, False),
+            ("equals-hit", base + "/asset.js" + query("equals-hit") + "&size=336x280,1", False, True),
+            ("equals-near", base + "/asset.js" + query("equals-near") + "&size=336x280_1", False, False),
+            ("prefix-host", f"http://prefix.dromyuq.test:{port}/img" + query("prefix-host"), True, True),
+            ("prefix-subdomain", f"http://sub.prefix.dromyuq.test:{port}/img" + query("prefix-subdomain"), True, True),
+            ("prefix-extension", f"http://prefix.dromyuq.test-suffix.test:{port}/img" + query("prefix-extension"), True, False),
+            ("plain-prefix-extension", f"http://plainprefix.dromyuq.test-suffix.test:{port}/img" + query("plain-prefix-extension"), True, True),
+            ("prefix-near-host", f"http://nearprefix.dromyuq.test:{port}/img" + query("prefix-near-host"), True, False),
+            ("prefix-in-query", base + "/img" + query("prefix-in-query") + "&text=prefix.dromyuq.test", True, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked}
                 for name, url, image, blocked in paths]
@@ -3428,7 +3442,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              f"@@||script.dromyuq.test:{port}/capacity-exception^$script\n"
              "-ad-sidebar.$image\n-ad.jpg.pagespeed.$image\n"
              "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n"
-             "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n")
+             "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n"
+             ".120x600.$image\n_728x90_$script\n=336x280,\n"
+             "||prefix.dromyuq.test$image\n||plainprefix.dromyuq.test\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -3473,7 +3489,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 15} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 20} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:

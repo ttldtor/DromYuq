@@ -872,6 +872,32 @@ void hyphenLedUrlFragments() {
                 "site.test", Resource::STYLESHEET);
 }
 
+void punctuationLedUrlFragments() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    ".120x600.$image\n_728x90_$script\n=336x280,\n@@?safe=336x280,$script\n"
+    ".php?ad=$script\n...\n_1\nexample.test\n_728x90*\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 2, 2, 2, 2}),
+        "Literal punctuation prefixes preserve the other grammar checks");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.120X600.png",
+                Party::UNKNOWN, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.120X600.png",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a_728x90_b.js",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a_728x90-b.js", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 3,
+                "https://site.test/b.js?size=336x280,1", Party::UNKNOWN);
+  expectContext(rules, Decision::EXCEPTION, 4,
+                "https://site.test/b.js?safe=336x280,1", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 5, "https://site.test/x.php?ad=1",
+                Party::UNKNOWN);
+}
+
 void stylesheetAndXhrFilters() {
   using dromyuq::Party;
 
@@ -1420,7 +1446,7 @@ void networkPriorityAndLimits() {
                 Party::FIRST, "site.test", Resource::SUBDOCUMENT);
 
   const auto unsupported = importFilters(
-    "||host.test\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
+    "||host.test|\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
     "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
@@ -2333,6 +2359,52 @@ void partyLiteralPriorityAndBudget() {
                 Party::UNKNOWN);
 }
 
+void literalHostPrefixes() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||prefix.test\n||192.0.2.$script\n||full.test^$script\n"
+    "@@||prefix.test$image,domain=page.test\n"
+    "||cancel.test$image\n||cancel.test^$image,badfilter\n"
+    "||typed-prefix.test$image\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 1}),
+        "Dotted hostname prefixes share cancellation and ordering");
+
+  for (const auto host : {"prefix.test", "prefix.test-suffix.test",
+                         "sub.prefix.test.more.test", "prefix.test."}) {
+    expectContext(rules, Decision::BLOCK, 1,
+                  "https://" + std::string(host) + ":8443/picture.png",
+                  Party::THIRD, host, Resource::IMAGE);
+  }
+  expectContext(rules, Decision::NO_MATCH, 0, "https://nearprefix.test/ad.png",
+                Party::THIRD, "nearprefix.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://other.test/?url=https://prefix.test/ad.png",
+                Party::THIRD, "other.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://prefix.test@other.test/ad.png", Party::THIRD,
+                "other.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 7, "https://sub.typed-prefix.test/ad.png",
+                Party::THIRD, "sub.typed-prefix.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://typed-prefix.test/ad.png",
+                Party::THIRD, "typed-prefix.test", Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://typed-prefix.test-extension.test/ad.png", Party::THIRD,
+                "typed-prefix.test-extension.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 2, "https://192.0.2.42/ad.js",
+                Party::THIRD, "192.0.2.42");
+  expectContext(rules, Decision::BLOCK, 2, "https://sub.192.0.2.test/ad.js",
+                Party::THIRD, "sub.192.0.2.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://full.test.more.test/ad.js",
+                Party::THIRD, "full.test.more.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel.test/ad.png",
+                Party::THIRD, "cancel.test", Resource::IMAGE);
+  expectSite(rules, Decision::EXCEPTION, 4, "https://prefix.test/ad.png",
+             Party::THIRD, "page.test", "prefix.test", Resource::IMAGE);
+}
+
 void fixedHostSemantics() {
   using dromyuq::Party;
 
@@ -2612,6 +2684,113 @@ void fixedHostCoverageAndBudgets() {
         "Fixed patterns retain the existing per-body byte cap");
   expectContext(tooLong, Decision::NO_MATCH, 0, "https://long.test/path",
                 Party::UNKNOWN, "long.test");
+}
+
+void keyedNetworkPriority() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||ads.test/*banner^$script,important\n"
+    "||sub.ads.test/*banner^$script,important\n"
+    "@@*/allow*mark^$script\n"
+    "@@||ads.test/*allow*mark^$script\n"
+    "||sub.ads.test/*allow*mark^$script\n"
+    "||sub.ads.test/*scoped^$script,domain=page.test\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>(6, 1),
+        "Keyed and unkeyed patterns keep the same admission path");
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://sub.ads.test/x/banner?hit", Party::THIRD,
+                "sub.ads.test");
+  expectContext(rules, Decision::EXCEPTION, 3,
+                "https://sub.ads.test/allow/x/mark?hit", Party::THIRD,
+                "sub.ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://nearads.test/x/banner?hit", Party::THIRD,
+                "nearads.test");
+  expectSite(rules, Decision::BLOCK, 6, "https://sub.ads.test/x/scoped?hit",
+             Party::THIRD, "page.test", "sub.ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://sub.ads.test/x/scoped?hit",
+             Party::THIRD, "other.test", "sub.ads.test");
+}
+
+void sampleKeyedNetworkCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr int MATCHES = 10;
+  constexpr std::size_t PATH_BYTES = 16000;
+  constexpr std::string_view HOST = "h0.t";
+  const auto url = "https://" + std::string(HOST) + "/" +
+                   std::string(PATH_BYTES, 'x') + "tailx";
+
+  for (const bool sharedHost : {false, true}) {
+    std::string source;
+    for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+      const auto key = sharedHost ? std::string(HOST)
+                                  : "h" + std::to_string(index) + ".t";
+      source += "||" + key + "/*tail^$script\n";
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
+          "Hostname automaton fixture reaches the shared pattern count cap");
+    const auto begin = Clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                    HOST);
+    }
+    const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+    std::cout << "keyed_network_patterns=" << dromyuq::MAX_NETWORK_PATTERNS
+              << " shared_host=" << sharedHost << " url_bytes=" << url.size()
+              << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
+void sampleHostPrefixCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr int MATCHES = 10;
+  constexpr std::size_t PATTERN_BYTES = 63;
+
+  std::string pattern;
+  std::string host;
+  for (std::size_t bytes = 1; bytes < PATTERN_BYTES; bytes += 2) {
+    pattern += "a.";
+  }
+  pattern += 'z';
+  for (std::size_t bytes = 1; bytes + 1 < dromyuq::MAX_HOST_BYTES; bytes += 2) {
+    host += "a.";
+  }
+  host += 'a';
+  const auto url = "https://" + host + "/asset.js";
+
+  for (const bool scoped : {false, true}) {
+    std::string source;
+    for (std::size_t index = 0; index < dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+      source += "||" + pattern;
+      if (scoped) {
+        source += "$domain=~excluded" +
+                  std::to_string(index % dromyuq::MAX_SOURCE_SCOPES) + ".test";
+      }
+      source += '\n';
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
+          "Hostname prefix cost fixture reaches the shared fixed-host rule cap");
+    const auto begin = Clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectSite(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                 "origin.test", host);
+    }
+    const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+    std::cout << "hostname_prefix_rules=" << dromyuq::MAX_FIXED_HOST_RULES
+              << " scoped=" << scoped << " host_bytes=" << host.size()
+              << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
 }
 
 void sampleFixedHostCost() {
@@ -4277,6 +4456,7 @@ int main() {
   importedIndex();
   contextualFilters();
   hyphenLedUrlFragments();
+  punctuationLedUrlFragments();
   regexImportFilters();
   regexMatchCase();
   contextualPriority();
@@ -4302,7 +4482,9 @@ int main() {
   strictPartyFilters();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();
+  literalHostPrefixes();
   fixedHostSemantics();
+  keyedNetworkPriority();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
@@ -4329,5 +4511,7 @@ int main() {
   sampleNetworkCandidateCost();
   sampleSourceCost();
   sampleFixedHostCost();
+  sampleHostPrefixCost();
+  sampleKeyedNetworkCost();
   samplePopupCost();
 }
