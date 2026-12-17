@@ -172,7 +172,7 @@ jobs:
           name=$(basename "${packages[0]}")
           cp "${packages[0]}" "dist/${name%-Release.xpi}-linux-x64.xpi"
       - name: Test filter list diagnostics
-        run: python3 -B -m unittest discover -s tests -p test_filter_list_diagnostics.py
+        run: python3 -B -m unittest discover -s tests -p test_palemoon_harness.py
       - name: Check release XPI in Pale Moon
         run: |
           archive="$RUNNER_TEMP/palemoon.tar.xz"

@@ -41,7 +41,7 @@ inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 /// Maximum body length of one anchored or wildcard network pattern.
 inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 /// Maximum number of patterns in the bounded network automaton layer.
-inline constexpr std::size_t MAX_NETWORK_PATTERNS = 128;
+inline constexpr std::size_t MAX_NETWORK_PATTERNS = 192;
 /// Sum of network token and accepting states, independent of literal indexing.
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
@@ -254,13 +254,14 @@ public:
    * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
    * resource and party modifiers are deliberately narrower than general
    * filter-list syntax. Conditional content is skipped. Anchored/wildcard
-   * patterns have a separate 128-pattern, 256-body-byte and 4096-total-state
+   * patterns have a separate 192-pattern, 256-body-byte and 4096-total-state
    * budget. A state is one body byte or an accepting position. Pipes anchor the
    * URL ends; double pipes require a complete hostname and boundary within the
    * real authority. A caret consumes a separator or EOF; a star consumes any
-   * byte sequence. Unsupported grammar is never widened. Automata add less than
-   * approximately 224 KiB on x64 and use bounded, allocation-free bitset
-   * matching without regex backtracking. Compatible fixed hostname-anchored
+   * byte sequence. Unsupported grammar is never widened. Automata have less
+   * than 280 KiB of live payload on x64, excluding allocator metadata and spare
+   * container capacity, and use bounded, allocation-free bitset matching
+   * without regex backtracking. Compatible fixed hostname-anchored
    * patterns without stars or internal carets use a separate host index. Its
    * 4096-rule/256-KiB body budget is global across scopes; each body keeps the
    * existing 256-byte limit. The nonnegated, valueless badfilter modifier
@@ -525,8 +526,10 @@ private:
 
   static_assert(sizeof(NetworkWord) <= 1040);
   static_assert(sizeof(NetworkPattern) <= 96);
-  // Up to 190 rounded word blocks under the 4096-state/128-pattern budgets:
-  // less than 224 KiB including pattern records and serialized bodies on x64.
+  // Sum ceil(states/64) <= floor((4096 + 63*192)/64) = 253 word blocks.
+  // Live payload <= 253*1040 + 192*96 + 4096 = 285648 bytes on x64,
+  // excluding allocator metadata and spare container capacity. Offline trials
+  // use their separate count cap while retaining the same shared state cap.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;

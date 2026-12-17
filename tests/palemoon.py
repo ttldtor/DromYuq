@@ -1233,18 +1233,24 @@ class Browser:
             return "macOS close request sent"
 
         # Send an EWMH close request only to a window owned by this process.
+        close_error = ""
         for _ in range(25):
             if self.process.poll() is not None:
                 return ""
-            scan = subprocess.run(["wmctrl", "-lp"], capture_output=True,
-                                  text=True, check=True, timeout=2)
-            for entry in scan.stdout.splitlines():
-                window, _, pid, *_ = entry.split(maxsplit=4)
-                if pid == str(self.process.pid):
-                    subprocess.run(["wmctrl", "-ic", window], check=True, timeout=2)
-                    return window
+            try:
+                scan = subprocess.run(["wmctrl", "-lp"], capture_output=True,
+                                      text=True, check=True, timeout=2)
+                for entry in scan.stdout.splitlines():
+                    window, _, pid, *_ = entry.split(maxsplit=4)
+                    if pid == str(self.process.pid):
+                        subprocess.run(["wmctrl", "-ic", window], check=True, timeout=2)
+                        return window
+                close_error = ""
+            except subprocess.CalledProcessError as error:
+                # The window manager can fail a request while updating its window list.
+                close_error = str(error)
             time.sleep(0.2)
-        return "Window not found"
+        return close_error or "Window not found"
 
 
 def create_profile(base, name):
