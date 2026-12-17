@@ -1290,6 +1290,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   std::size_t scopeEntries = 0;
   std::string sourceIdentity;
   std::string destinationIdentity;
+  std::string denyallowIdentity;
+  std::optional<HostScope> denyallow;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
@@ -1334,6 +1336,20 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                                            identity ? &destinationIdentity : nullptr);
 
         if (!scopes.destination) {
+          return std::unexpected(line);
+        }
+      } else if (!denyallow && option.starts_with("denyallow=")) {
+        const auto hosts = option.substr(10);
+
+        if (hosts.contains('~')) {
+          return std::unexpected(line);
+        }
+
+        denyallow = parseHostScope(hosts, scopeEntries,
+                                   scopes.limited,
+                                   identity ? &denyallowIdentity : nullptr);
+
+        if (!denyallow) {
           return std::unexpected(line);
         }
       } else if (resource || elemhide) {
@@ -1381,6 +1397,23 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     }
   }
 
+  if (denyallow) {
+    if (!scopes.source) {
+      return std::unexpected(line);
+    }
+
+    if (!scopes.destination) {
+      scopes.destination.emplace();
+    }
+
+    auto &negative = scopes.destination->negative;
+
+    negative.insert(negative.end(), denyallow->positive.begin(),
+                    denyallow->positive.end());
+    std::ranges::sort(negative);
+    negative.erase(std::unique(negative.begin(), negative.end()), negative.end());
+  }
+
   const auto party = partySides == FIRST_PARTY_SIDE   ? PartyRestriction::FIRST
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
                                                       : PartyRestriction::ANY;
@@ -1396,11 +1429,16 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       key.push_back('\0');
       key += sourceIdentity;
 
-      if (scopes.destination) {
+      if (!destinationIdentity.empty()) {
         // Host scope text uses only DNS characters, pipes and nulls.
         // Separate the two roles without changing existing source-only keys.
         key.push_back('\3');
         key += destinationIdentity;
+      }
+
+      if (denyallow) {
+        key.push_back('\4');
+        key += denyallowIdentity;
       }
 
       key.push_back(static_cast<char>(party));
