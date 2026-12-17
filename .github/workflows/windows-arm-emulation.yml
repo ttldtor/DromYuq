@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   emulated:
@@ -19,16 +20,26 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 2d710d630688e7b043bcca7126ccf0fe2151d163
+          ref: cc08cd8f65aad4c40d19c4b7447d4a59f814b98e
           persist-credentials: false
-      - name: Verify the runner, browser and release package
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: diagnostic
+          persist-credentials: false
+      - name: Use the diagnostic browser harness
         shell: pwsh
+        run: |
+          Copy-Item -LiteralPath 'diagnostic/tests/palemoon.py' -Destination 'tests/palemoon.py'
+      - name: Verify the runner, browser and candidate package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected an ARM64 Windows runner.' }
 
           function Download($url, $destination, $expected) {
-            curl.exe --fail --location --retry 3 $url --output $destination
+            curl.exe --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 --retry-max-time 180 $url --output $destination
             if ($LASTEXITCODE) { throw "Download failed: $url" }
             if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $expected) {
               throw "Unexpected download digest: $destination"
@@ -38,7 +49,18 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'palemoon-35.1.0.win64.7z'
           $package = Join-Path $env:RUNNER_TEMP 'DromYuq-0.1.0-windows-x64.xpi'
           Download 'https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.7z' $archive '6bfeca92dc4f0077e822609e276ac1c9040169b946df9285cf18e5a2f61a7c6a'
-          Download 'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0/DromYuq-0.1.0-windows-x64.xpi' $package 'ed1f00c7f3cf43cdc5171a6f65c9e5cc89a0f04a8e1c71b6061547bbc3f2a195'
+          $candidateRoot = Join-Path $env:RUNNER_TEMP 'candidate'
+          gh run download 50033664333 --repo ttldtor/DromYuq --name release-assets --dir $candidateRoot
+          if ($LASTEXITCODE) { throw 'Could not download the qualified CI artifact.' }
+          $candidatePackage = Join-Path $candidateRoot 'DromYuq-0.1.0-windows-x64.xpi'
+          if (!(Test-Path -LiteralPath $candidatePackage -PathType Leaf)) {
+            throw 'The verified candidate archive has no Windows x64 XPI.'
+          }
+          Copy-Item -LiteralPath $candidatePackage -Destination $package
+          if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne
+              'ACC8FA31BACA995C06E67B0CC0B1116F1BE899292377E95AAA78556A6D38A33E') {
+            throw 'Unexpected qualified candidate digest.'
+          }
           $browserRoot = Join-Path $env:RUNNER_TEMP 'browser'
           New-Item -ItemType Directory -Path $browserRoot | Out-Null
           if (Get-Command 7z.exe -ErrorAction SilentlyContinue) {
@@ -59,7 +81,7 @@ jobs:
           "PALEMOON_BROWSER=$($browser[0].FullName)" >> $env:GITHUB_ENV
           "DROMYUQ_PACKAGE=$package" >> $env:GITHUB_ENV
           'Verified ARM64 Windows host and AMD64 browser executable.'
-      - name: Exercise the released x64 XPI under emulation
+      - name: Exercise the qualified x64 candidate under emulation
         shell: pwsh
         run: |
           python tests/palemoon.py --browser $env:PALEMOON_BROWSER --xpi $env:DROMYUQ_PACKAGE `

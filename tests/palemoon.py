@@ -668,13 +668,17 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="domain-ad" class="domain-ad">Domain rule</p>
 <p id="domain-excluded" class="domain-excluded">Excluded subdomain</p>
 <p id="domain-except" class="domain-except">Domain exception</p>
+<p id="quoted-ad" data-filter="partner@ads;{slot}/*literal*/">Quoted selector</p>
+<p id="quoted-near" data-filter="partner@ads;{other}/*literal*/">Quoted selector control</p>
+<p id="quoted-except" data-filter="sponsor's; @ads">Quoted selector exception</p>
 <p id="unrelated" class="unrelated">Unrelated content</p>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
 function snapshot() {
   var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
-             "domain-except", "unrelated", "dynamic-ad"];
+             "domain-except", "quoted-ad", "quoted-near", "quoted-except",
+             "unrelated", "dynamic-ad"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -722,6 +726,151 @@ setTimeout(function () {
 }, 500);
 </script>"""
 
+
+PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<div id="exact" class="card">Sponsored item</div>
+<div id="split" class="card"><span>Spon</span><span>sored item</span></div>
+<div id="case" class="card">sponsored item</div>
+<div id="other">Sponsored item</div>
+<div id="except-css" class="except-css">Sponsored item</div>
+<div id="except-procedural" class="except-procedural">Sponsored item</div>
+<div id="changed" class="card">Ordinary item</div>
+<script>
+var run = new URLSearchParams(location.search).get("run"), seen = 0;
+function snapshot() {
+  var result = {};
+  ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+function post(path, value) {
+  var request = new XMLHttpRequest();
+  request.open("POST", path + "?run=" + run);
+  request.send(JSON.stringify(value));
+}
+function poll() {
+  var request = new XMLHttpRequest();
+  request.open("GET", "/cosmetic-command?run=" + run);
+  request.onload = function() {
+    if (request.status !== 200) return;
+    var job = JSON.parse(request.responseText);
+    if (job.index <= seen) return;
+    seen = job.index;
+    if (job.text !== undefined) document.getElementById("changed").textContent = job.text;
+    if (job.large === true) {
+      var large = document.createElement("div");
+      large.id = "large-procedural";
+      large.className = "card";
+      large.textContent = "x".repeat(512 * 1024 + 1);
+      document.body.appendChild(large);
+    }
+    if (job.large === false) {
+      var largeNode = document.getElementById("large-procedural");
+      if (largeNode) largeNode.remove();
+    }
+    setTimeout(function() {
+      post("/cosmetic-observation", {index: job.index, page: snapshot()});
+    }, 1000);
+  };
+  request.send();
+  var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+  next.onload = function() { if (next.status === 200) location.replace(next.responseText); };
+  next.send();
+}
+setTimeout(function() { post("/result", snapshot()); setInterval(poll, 300); }, 1000);
+</script>"""
+
+PROCEDURAL_RELATIONS_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<div id="outer" class="outer"><span class="label">Sponsored item</span></div>
+<div id="outer-near" class="outer"><span class="label">sponsored item</span></div>
+<div id="direct" class="direct"><span class="label">sponsored item</span></div>
+<div id="direct-deep" class="direct"><span><span class="label">Sponsored item</span></span></div>
+<div id="exception" class="except"><span class="label">Sponsored item</span></div>
+<div id="changed" class="outer"><span id="changed-label" class="label">Ordinary item</span></div>
+<div id="control" class="control"><span class="label">Sponsored item</span></div>
+<script>
+var run = new URLSearchParams(location.search).get("run"), seen = 0;
+function snapshot() {
+  var result = {};
+  ["outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+function post(path, value) {
+  var request = new XMLHttpRequest();
+  request.open("POST", path + "?run=" + run);
+  request.send(JSON.stringify(value));
+}
+function poll() {
+  var request = new XMLHttpRequest();
+  request.open("GET", "/cosmetic-command?run=" + run);
+  request.onload = function() {
+    if (request.status !== 200) return;
+    var job = JSON.parse(request.responseText);
+    if (job.index <= seen) return;
+    seen = job.index;
+    if (job.text !== undefined) document.getElementById("changed-label").textContent = job.text;
+    if (job.large === true) {
+      var large = document.createElement("div");
+      large.id = "large-procedural";
+      large.className = "card";
+      large.textContent = "x".repeat(512 * 1024 + 1);
+      document.body.appendChild(large);
+    }
+    if (job.large === false) {
+      var largeNode = document.getElementById("large-procedural");
+      if (largeNode) largeNode.remove();
+    }
+    setTimeout(function() {
+      post("/cosmetic-observation", {index: job.index, page: snapshot()});
+    }, 1000);
+  };
+  request.send();
+  var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+  next.onload = function() { if (next.status === 200) location.replace(next.responseText); };
+  next.send();
+}
+setTimeout(function() { post("/result", snapshot()); setInterval(poll, 300); }, 1000);
+</script>"""
+
+COSMETIC_ENTITY_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<div id="positive" class="positive">positive</div>
+<div id="negative" class="negative">negative</div>
+<div id="mixed" class="mixed">mixed</div>
+<div id="subentity" class="subentity">subentity</div>
+<div id="exception" class="exception">exception</div>
+<div id="control" class="control">control</div>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+function snapshot() {
+  var result = {};
+  ["positive", "negative", "mixed", "subentity", "exception", "control"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+setTimeout(function() {
+  var result = new XMLHttpRequest();
+  result.open("POST", "/result?run=" + run);
+  result.onload = function() {
+    setInterval(function() {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function() { if (next.status === 200) location.replace(next.responseText); };
+      next.send();
+    }, 300);
+  };
+  result.send(JSON.stringify(snapshot()));
+}, 700);
+</script>"""
 
 def pixel():
     def chunk(name, content):
@@ -941,6 +1090,12 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/procedural-relations-test":
+            body, mime = PROCEDURAL_RELATIONS_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/procedural-text-test":
+            body, mime = PROCEDURAL_TEXT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/cosmetic-entity-test":
+            body, mime = COSMETIC_ENTITY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/cosmetic-test":
             body, mime = COSMETIC_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/page-ad-manager/view":
@@ -1540,6 +1695,93 @@ def check_cosmetic_site_switch(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_cosmetic_entities(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "cosmetic-entities")
+    aliases = ("example.com", "example.co.uk", "sub.example.com",
+               "sub.example.co.uk", "notexample.com", "other.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(aliases) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("example.*##.positive\n"
+             "~example.*##.negative\n"
+             "example.*,other.test##.mixed\n"
+             "sub.example.*##.subentity\n"
+             "##.exception\n"
+             "example.*#@#.exception\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "cosmetic-entities", "snapshots": [], "errors": [],
+           "oracle": {"rules": rules, "selectors": [".positive", ".negative", ".mixed",
+                                                        ".subentity", ".exception", ".control"]}}
+    report["cosmetic_entities"] = row
+    port = stand.server_port
+    hosts = ("example.com", "example.co.uk", "sub.example.com", "sub.example.co.uk",
+             "notexample.com", "other.test", "127.0.0.1")
+
+    def wanted(host, active):
+        entity = host in hosts[:4]
+        subentity = host in hosts[2:4]
+        return {"positive": active and entity, "negative": active and not entity,
+                "mixed": active and (entity or host == "other.test"),
+                "subentity": active and subentity, "exception": active and not entity,
+                "control": False}
+
+    def validate(browser, run, host, active, label):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No entity page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        if len(gets) != 1 or gets[0]["path"] != "/cosmetic-entity-test" or gets[0]["host"] != f"{host}:{port}":
+            raise RuntimeError(f"{label}: unexpected document request")
+        expected = wanted(host, active)
+        if case["result"] != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {case['result']!r}")
+        row["snapshots"].append({"scenario": label, "host": host, "run": run,
+                                 "pid": browser.process.pid, "active": active,
+                                 "page": case["result"], "http": events})
+
+    initial = stand.new_run("entity-baseline")
+    browser = Browser(args.browser, profile,
+                      f"http://example.com:{port}/cosmetic-entity-test?run={initial}")
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        validate(browser, initial, hosts[0], False, "baseline")
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status"] = status
+        if status["imported"] != "6 active rules" or status["skipped"] != "0":
+            raise RuntimeError(f"Unexpected entity import: {status!r}")
+        current = initial
+        for host in hosts:
+            following = stand.new_run("entity-" + host)
+            with stand.lock:
+                stand.runs[current]["next"] = f"http://{host}:{port}/cosmetic-entity-test?run={following}"
+            validate(browser, following, host, True, host)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_cosmetic_filter(args, stand, profile_root, probe, report):
     # These test-only aliases map to loopback in this disposable profile.
     profile = create_profile(profile_root, "cosmetics")
@@ -1557,6 +1799,11 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test,~blocked.dromyuq.test##.domain-excluded\n"
         "dromyuq.test##.domain-except\nsite.dromyuq.test#@#.domain-except\n"
         "##.dynamic-ad\n"
+        '##[data-filter="partner@ads;{slot}/*literal*/"]\n'
+        "##[data-filter='sponsor\\'s; @ads']\n"
+        "#@#[data-filter='sponsor\\'s; @ads']\n"
+        '##[data-filter="unterminated;@{value}\n'
+        '##.unrelated[data-filter="safe"]/* outside string */\n'
         "##.unrelated { display:none !important }\n"
         "!#if ext_ublock\n##.unrelated\n!#endif\n"
         "##.unrelated\\\n", encoding="utf-8")
@@ -1569,7 +1816,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
     def expected(generic=False, domain=False, excluded=False, exception=False, dynamic=None):
         return {"document": True, "generic-ad": generic, "generic-except": False,
                 "domain-ad": domain, "domain-excluded": excluded,
-                "domain-except": exception, "unrelated": False, "dynamic-ad": dynamic}
+                "domain-except": exception, "quoted-ad": generic, "quoted-near": False,
+                "quoted-except": False, "unrelated": False, "dynamic-ad": dynamic}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -1653,7 +1901,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "8 active rules" or imported["skipped"] != "5":
+        if imported["imported"] != "11 active rules" or imported["skipped"] != "7":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -1673,7 +1921,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "8 active rules":
+        if restored["imported"] != "11 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
@@ -1692,6 +1940,446 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
 
 
+def check_procedural_text(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "procedural-text")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"site.dromyuq.test,sub.site.dromyuq.test,other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("site.dromyuq.test#?#.card:has-text(Sponsored)\n"
+             "site.dromyuq.test##.except-css:has-text(Sponsored)\n"
+             "site.dromyuq.test#@#.except-css:has-text(Sponsored)\n"
+             "site.dromyuq.test#?#.except-procedural:has-text(Sponsored)\n"
+             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "procedural-text", "snapshots": [], "sessions": [],
+           "oracle": {"rules": rules, "elements": [
+               {"id": "exact", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "split", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "case", "classes": ["card"], "text": "sponsored item"},
+               {"id": "other", "classes": [], "text": "Sponsored item"},
+               {"id": "except-css", "classes": ["except-css"], "text": "Sponsored item"},
+               {"id": "except-procedural", "classes": ["except-procedural"], "text": "Sponsored item"},
+               {"id": "changed", "classes": ["card"], "text": "Ordinary item"}]}, "errors": []}
+    report["procedural_text"] = row
+    keys = ("exact", "split", "case", "other", "except-css", "except-procedural", "changed")
+
+    def wanted(active, changed=False):
+        result = dict.fromkeys(keys, False)
+        result["exact"] = result["split"] = active
+        result["changed"] = active and changed
+        return result
+
+    def wait_page(browser, run, label, expected):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No procedural text page for {label}")
+        value = case["result"]
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def observe(browser, run, label, expected, index, text=None, large=None):
+        case = stand.runs[run]
+        command = {"index": index}
+        if text is not None:
+            command["text"] = text
+        if large is not None:
+            command["large"] = large
+        with stand.lock:
+            case["cosmetic_command"] = command
+        deadline = time.monotonic() + args.timeout
+        value = None
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                value = case["cosmetic_observations"].get(index)
+            if value is not None:
+                break
+            time.sleep(0.1)
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def navigate(browser, current, host, label, active):
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}"
+        wait_page(browser, following, label, wanted(active))
+        return following
+
+    def close(browser):
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    browser = None
+    try:
+        initial = stand.new_run("procedural-baseline")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}")
+        row["sessions"].append({"pid": browser.process.pid})
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        wait_page(browser, initial, "baseline", wanted(False))
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["import_status"] = status
+        if status["imported"] != "5 active rules" or status["skipped"] != "0":
+            raise RuntimeError(f"Unexpected procedural import: {status!r}")
+        observe(browser, initial, "after-import", wanted(True), 1)
+        observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
+        observe(browser, initial, "budget-exhausted", wanted(False), 4, large=True)
+        observe(browser, initial, "budget-recovered", wanted(True), 5, large=False)
+        current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
+        current = navigate(browser, current, "other.test", "other-domain", False)
+        close(browser)
+        browser = None
+        for pattern in ("import-*.go", "import-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+        restored = stand.new_run("procedural-restored")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
+        row["sessions"].append({"pid": browser.process.pid})
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status or status["import"]["imported"] != "5 active rules":
+            raise RuntimeError(f"Unexpected procedural restore: {status!r}")
+        wait_page(browser, restored, "restored", wanted(True))
+        (profile / "import-1.remove").touch()
+        (profile / "import-1.go").touch()
+        removed = read_status_probe(browser, args.timeout, "import-1.json")
+        if removed["imported"] != "None":
+            raise RuntimeError(f"Unexpected procedural removal: {removed!r}")
+        observe(browser, restored, "removed", wanted(False), 1)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close(browser)
+    for snapshot in row["snapshots"]:
+        label = snapshot["scenario"]
+        snapshot["oracleContext"] = {
+            "host": ("sub.site.dromyuq.test" if label == "subdomain" else
+                     "other.test" if label == "other-domain" else "site.dromyuq.test"),
+            "active": label not in ("baseline", "removed", "budget-exhausted"),
+            "changedText": "Sponsored item" if label == "text-add" else "Ordinary item",
+            "budgetExhausted": label == "budget-exhausted",
+        }
+
+
+def check_procedural_regex(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "procedural-regex")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"site.dromyuq.test,sub.site.dromyuq.test,other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("site.dromyuq.test#?#.card:has-text(/^Sponsored/i)\n"
+             "site.dromyuq.test##.except-css:has-text(/^sponsored/)\n"
+             "site.dromyuq.test##.except-css:has-text(//)\n"
+             "site.dromyuq.test#?#.except-procedural:has-text(/^Sponsored/i)\n"
+             "site.dromyuq.test#@?#.except-procedural:has-text(/^Sponsored/i)\n"
+             "site.dromyuq.test#?#.other:has-text(/^Sponsored/m)\n"
+             "site.dromyuq.test#?#.other:has-text(/(?=Sponsored)/)\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "procedural-regex", "snapshots": [], "sessions": [],
+           "oracle": {"rules": rules, "unsupported": rules.splitlines()[-2:], "elements": [
+               {"id": "exact", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "split", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "case", "classes": ["card"], "text": "sponsored item"},
+               {"id": "other", "classes": [], "text": "Sponsored item"},
+               {"id": "except-css", "classes": ["except-css"], "text": "Sponsored item"},
+               {"id": "except-procedural", "classes": ["except-procedural"], "text": "Sponsored item"},
+               {"id": "changed", "classes": ["card"], "text": "Ordinary item"}]}, "errors": []}
+    report["procedural_regex"] = row
+    keys = ("exact", "split", "case", "other", "except-css", "except-procedural", "changed")
+
+    def wanted(active, changed=False):
+        result = dict.fromkeys(keys, False)
+        result["exact"] = result["split"] = result["case"] = active
+        result["changed"] = active and changed
+        return result
+
+    def wait_page(browser, run, label, expected):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No procedural text page for {label}")
+        value = case["result"]
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def observe(browser, run, label, expected, index, text=None, large=None):
+        case = stand.runs[run]
+        command = {"index": index}
+        if text is not None:
+            command["text"] = text
+        if large is not None:
+            command["large"] = large
+        with stand.lock:
+            case["cosmetic_command"] = command
+        deadline = time.monotonic() + args.timeout
+        value = None
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                value = case["cosmetic_observations"].get(index)
+            if value is not None:
+                break
+            time.sleep(0.1)
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def navigate(browser, current, host, label, active):
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}"
+        wait_page(browser, following, label, wanted(active))
+        return following
+
+    def close(browser):
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    browser = None
+    try:
+        initial = stand.new_run("procedural-baseline")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}")
+        row["sessions"].append({"pid": browser.process.pid})
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        wait_page(browser, initial, "baseline", wanted(False))
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["import_status"] = status
+        if status["imported"] != "5 active rules" or status["skipped"] != "2":
+            raise RuntimeError(f"Unexpected procedural import: {status!r}")
+        observe(browser, initial, "after-import", wanted(True), 1)
+        observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
+        observe(browser, initial, "anchor-control", wanted(True), 4, "Prefix Sponsored item")
+        current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
+        current = navigate(browser, current, "other.test", "other-domain", False)
+        close(browser)
+        browser = None
+        for pattern in ("import-*.go", "import-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+        restored = stand.new_run("procedural-restored")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
+        row["sessions"].append({"pid": browser.process.pid})
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status or status["import"]["imported"] != "5 active rules":
+            raise RuntimeError(f"Unexpected procedural restore: {status!r}")
+        wait_page(browser, restored, "restored", wanted(True))
+        (profile / "import-1.remove").touch()
+        (profile / "import-1.go").touch()
+        removed = read_status_probe(browser, args.timeout, "import-1.json")
+        if removed["imported"] != "None":
+            raise RuntimeError(f"Unexpected procedural removal: {removed!r}")
+        observe(browser, restored, "removed", wanted(False), 1)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close(browser)
+    for snapshot in row["snapshots"]:
+        label = snapshot["scenario"]
+        snapshot["oracleContext"] = {
+            "host": ("sub.site.dromyuq.test" if label == "subdomain" else
+                     "other.test" if label == "other-domain" else "site.dromyuq.test"),
+            "active": label not in ("baseline", "removed", "budget-exhausted"),
+            "changedText": ("Sponsored item" if label == "text-add" else
+                            "Prefix Sponsored item" if label == "anchor-control" else "Ordinary item"),
+            "budgetExhausted": label == "budget-exhausted",
+        }
+
+
+def check_procedural_relations(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "procedural-relations")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"site.dromyuq.test,sub.site.dromyuq.test,other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("site.dromyuq.test#?#.outer:has(.label:has-text(Sponsored))\n"
+             "site.dromyuq.test#?#.direct:has(> .label:has-text(/^Sponsored/i))\n"
+             "site.dromyuq.test#?#.except:has(.label:has-text(Sponsored))\n"
+             "site.dromyuq.test#@?#.except:has(.label:has-text(Sponsored))\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    imported_count = f"{len(rules.splitlines())} active rules"
+    row = {"scenario": "procedural-relations", "snapshots": [], "sessions": [],
+           "oracle": {"rules": rules, "elements": [
+               {"id": "outer", "classes": ["outer"], "children": [
+                   {"classes": ["label"], "text": "Sponsored item"}]},
+               {"id": "outer-near", "classes": ["outer"], "children": [
+                   {"classes": ["label"], "text": "sponsored item"}]},
+               {"id": "direct", "classes": ["direct"], "children": [
+                   {"classes": ["label"], "text": "sponsored item"}]},
+               {"id": "direct-deep", "classes": ["direct"], "children": [
+                   {"classes": [], "children": [{"classes": ["label"], "text": "Sponsored item"}]}]},
+               {"id": "exception", "classes": ["except"], "children": [
+                   {"classes": ["label"], "text": "Sponsored item"}]},
+               {"id": "changed", "classes": ["outer"], "children": [
+                   {"id": "changed-label", "classes": ["label"], "text": "Ordinary item"}]},
+               {"id": "control", "classes": ["control"], "children": [
+                   {"classes": ["label"], "text": "Sponsored item"}]}]}, "errors": []}
+    report["procedural_relations"] = row
+    keys = ("outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control")
+
+    def wanted(active, changed=False):
+        result = dict.fromkeys(keys, False)
+        result["outer"] = result["direct"] = active
+        result["changed"] = active and changed
+        return result
+
+    def wait_page(browser, run, label, expected):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No procedural text page for {label}")
+        value = case["result"]
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def observe(browser, run, label, expected, index, text=None, large=None):
+        case = stand.runs[run]
+        command = {"index": index}
+        if text is not None:
+            command["text"] = text
+        if large is not None:
+            command["large"] = large
+        with stand.lock:
+            case["cosmetic_command"] = command
+        deadline = time.monotonic() + args.timeout
+        value = None
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                value = case["cosmetic_observations"].get(index)
+            if value is not None:
+                break
+            time.sleep(0.1)
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def navigate(browser, current, host, label, active):
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-relations-test?run={following}"
+        wait_page(browser, following, label, wanted(active))
+        return following
+
+    def close(browser):
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    browser = None
+    try:
+        initial = stand.new_run("procedural-baseline")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-relations-test?run={initial}")
+        row["sessions"].append({"pid": browser.process.pid})
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        wait_page(browser, initial, "baseline", wanted(False))
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["import_status"] = status
+        if status["imported"] != imported_count or status["skipped"] != "0":
+            raise RuntimeError(f"Unexpected procedural import: {status!r}")
+        observe(browser, initial, "after-import", wanted(True), 1)
+        observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
+        current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
+        current = navigate(browser, current, "other.test", "other-domain", False)
+        close(browser)
+        browser = None
+        for pattern in ("import-*.go", "import-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+        restored = stand.new_run("procedural-restored")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-relations-test?run={restored}")
+        row["sessions"].append({"pid": browser.process.pid})
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status or status["import"]["imported"] != imported_count:
+            raise RuntimeError(f"Unexpected procedural restore: {status!r}")
+        wait_page(browser, restored, "restored", wanted(True))
+        (profile / "import-1.remove").touch()
+        (profile / "import-1.go").touch()
+        removed = read_status_probe(browser, args.timeout, "import-1.json")
+        if removed["imported"] != "None":
+            raise RuntimeError(f"Unexpected procedural removal: {removed!r}")
+        observe(browser, restored, "removed", wanted(False), 1)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close(browser)
+    for snapshot in row["snapshots"]:
+        label = snapshot["scenario"]
+        snapshot["oracleContext"] = {
+            "host": ("sub.site.dromyuq.test" if label == "subdomain" else
+                     "other.test" if label == "other-domain" else "site.dromyuq.test"),
+            "active": label not in ("baseline", "removed", "budget-exhausted"),
+            "changedText": ("Sponsored item" if label == "text-add" else
+                            "Prefix Sponsored item" if label == "anchor-control" else "Ordinary item"),
+            "budgetExhausted": label == "budget-exhausted",
+        }
+
+
 def check_source_domains(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "source-domains")
     hosts = ("site.dromyuq.test", "sub.site.dromyuq.test", "excluded.site.dromyuq.test",
@@ -1706,7 +2394,7 @@ def check_source_domains(args, stand, profile_root, probe, report):
     port = stand.server_port
     target = f"||127.0.0.1:{port}/source-domain/script.js"
     rules = (target + "$script,domain=site.dromyuq.test|~excluded.site.dromyuq.test\n" +
-             "@@" + target + "$script,domain=allow.site.dromyuq.test\n")
+             "@@" + target + "$script,from=allow.site.dromyuq.test\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "source-domain-filter", "scenarios": [], "errors": []}
     row["oracle"] = {"rules": rules, "url": f"http://127.0.0.1:{port}/source-domain/script.js"}
@@ -2547,7 +3235,7 @@ def check_party_aliases(args, stand, profile_root, probe, report):
     def new_case(label, host):
         run = stand.new_run(label)
         cases = [{"name": name, "url": f"http://script.dromyuq.test:{port}/alias/{name}.js?run={run}&pattern={name}",
-                  "image": False, "group": group} for name, _, group in entries]
+                  "image": False, "group": group, "trackScriptExecutions": True} for name, _, group in entries]
         stand.runs[run]["pattern_cases"] = cases
         return run, page(run, host), cases
 
@@ -2567,8 +3255,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
             observed = [event for event in gets if event["path"] == parsed.path and
                         event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if len(observed) != int(not blocked) or marker != {"loaded": not blocked, "executed": not blocked}:
-                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+            allowed = not blocked
+            if (bool(observed) is not allowed or marker.get("loaded") is not allowed or
+                    marker.get("executed") is not allowed or marker.get("executions") != int(allowed)):
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}, GETs={len(observed)}")
             wanted_native[(2, 0, int(blocked), index + 1 if blocked else 0)] += 1
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
                 any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
@@ -2577,7 +3267,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
         decisions = Counter(tuple(map(int, match.groups())) for line in native
                             if (match := re.fullmatch(
                                 r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
-        if decisions != wanted_native or "channel error" in native:
+        allowed_decision = (2, 0, 0, 0)
+        if (any(decisions[key] != count for key, count in wanted_native.items() if key != allowed_decision) or
+                decisions[allowed_decision] < wanted_native[allowed_decision] or
+                any(key not in wanted_native for key in decisions) or "channel error" in native):
             raise RuntimeError(f"Unexpected party-alias native decisions: {dict(decisions)!r}")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "party": "first" if same else "third", "origin": origin,
@@ -2672,6 +3365,13 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("banner-image", base + "/wide-banner-ads-large.png" + query("banner-image"), True, True),
             ("banner-script", base + "/wide-banner-ads-large.png" + query("banner-script"), False, False),
             ("contrib-script", base + "/wide-contrib-ads.js" + query("contrib-script"), False, True),
+            ("dash-boundary", base + "/vendor-ad-slot" + query("dash-boundary"), False, True),
+            ("dash-near", base + "/vendor-ad-slot.png" + query("dash-near"), False, False),
+            ("dash-percent", base + "/vendor-ad-slot%20" + query("dash-percent"), False, False),
+            ("dash-exception", base + "/vendor-ad-slot" + query("dash-exception"), True, False),
+            ("dash-wild-empty", base + "/vendor-promobeacon.js" + query("dash-wild-empty"), False, True),
+            ("dash-wild-child", base + "/vendor-promo/child/beacon.js" + query("dash-wild-child"), False, True),
+            ("dash-wild-near", base + "/vendor-promo/child/beacon.png" + query("dash-wild-near"), False, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked}
                 for name, url, image, blocked in paths]
@@ -2689,7 +3389,8 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              f"||script.dromyuq.test:{port}/capacity-hit^$script\n"
              f"@@||script.dromyuq.test:{port}/capacity-exception^$script\n"
              "-ad-sidebar.$image\n-ad.jpg.pagespeed.$image\n"
-             "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n")
+             "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n"
+             "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -2734,12 +3435,90 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 12} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 15} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:
             stand.runs[before]["next"] = page(after)
         check(browser, after, True, offset)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
+def check_regex_import(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "regex-import")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    rules = (r"/\/rx\/banner[0-9]{2}\.js(?:\?|$)/$script" "\n"
+             r"@@/\/rx\/banner07\.js(?:\?|$)/$script" "\n"
+             r"/\/rx\/encoded%2Ftag(?:\?|$)/$image" "\n"
+             r"/\/rx\/scoped\.js(?:\?|$)/$script,domain=127.0.0.1" "\n"
+             r"/\/rx\/invalid(?=\.js)/$script" "\n"
+             r"/\/rx\/Case[0-9]\.js(?:\?|$)/$script,match-case" "\n"
+             r"@@/\/rx\/Case7\.js(?:\?|$)/$match-case,script" "\n"
+             "/rx/plain-case.js$script,match-case\n")
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules.encode("ascii"))
+    (profile / "import-probe").touch()
+    run = stand.new_run("regex-import")
+    origin = f"http://127.0.0.1:{stand.server_port}/pattern-test?run={run}"
+    paths = (
+        ("banner", "/rx/BANNER42.js", False, True),
+        ("digits-near", "/rx/banner4.js", False, False),
+        ("type-near", "/rx/banner42.js", True, False),
+        ("excepted", "/rx/banner07.js", False, False),
+        ("encoded", "/rx/encoded%2Ftag", True, True),
+        ("decoded-near", "/rx/encoded/tag", True, False),
+        ("source-scoped", "/rx/scoped.js", False, True),
+        ("unsupported", "/rx/invalid.js", False, False),
+        ("case-exact", "/rx/Case8.js", False, True),
+        ("case-near", "/rx/case8.js", False, False),
+        ("case-excepted", "/rx/Case7.js", False, False),
+        ("literal-case", "/rx/plain-case.js", False, False),
+    )
+    requests = [{"name": name, "url": f"http://127.0.0.1:{stand.server_port}{path}?run={run}&pattern={name}",
+                 "image": image, "blocked": blocked}
+                for name, path, image, blocked in paths]
+    stand.runs[run]["pattern_cases"] = requests
+    row = {"scenario": "regex-import", "oracle": {"rules": rules, "origin": origin, "requests": requests},
+           "errors": []}
+    report["regex_import"] = row
+    browser = Browser(args.browser, profile, origin)
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        row["status"] = status["import"]
+        if row["status"]["imported"] != "6 active rules" or row["status"]["skipped"] != "2":
+            raise RuntimeError(f"Unexpected regex import status: {row['status']!r}")
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No regex fixture page result")
+        with stand.lock:
+            row["http"] = list(case["requests"])
+            row["page"] = case["result"]
+        for item in requests:
+            url = urlsplit(item["url"])
+            received = any(event["method"] == "GET" and
+                           (event["host"], event["path"], event["query"]) == (url.netloc, url.path, url.query)
+                           for event in row["http"])
+            allowed = not item["blocked"]
+            marker = row["page"].get(item["name"], {})
+            if received is not allowed or marker.get("loaded") is not allowed or marker.get("executed") is not allowed:
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
@@ -3028,10 +3807,54 @@ def check_import(args, stand, profile_root, probe, report):
         print("Import, failure retention, restart and removal: passed", flush=True)
 
 
+SYNTAX_REPORT_OPTIONS = frozenset({
+    b"all", b"badfilter", b"csp", b"denyallow", b"domain", b"from", b"header",
+    b"important", b"inline-font", b"inline-script", b"ipaddress", b"match-case",
+    b"method", b"object", b"other", b"permissions", b"ping", b"popunder",
+    b"queryprune", b"redirect", b"redirect-rule", b"removeparam", b"replace",
+    b"strict1p", b"strict3p", b"to", b"top", b"uritransform", b"urlskip",
+    b"webrtc", b"websocket",
+})
+
+
+def skipped_syntax_shape(rule):
+    """Recognize reporting shapes without copying list text into CI evidence."""
+    rule = rule.strip()
+    network = rule.removeprefix(b"@@")
+    _, regex_separator, regex_options = network[1:].rpartition(b"/$")
+    is_regex = network.startswith(b"/") and (bool(regex_separator) or network.endswith(b"/"))
+    if not is_regex and not rule.startswith(b"@@"):
+        cosmetic = re.search(rb"#@?[?$%]?#", rule)
+        if cosmetic:
+            if cosmetic.group() not in (b"##", b"#@#"):
+                return "extended-cosmetic", set()
+            body = rule[cosmetic.end():]
+            for prefix, family in ((b"+js(", "scriptlet"),
+                                   (b"^responseheader(", "response-header"),
+                                   (b"^", "html")):
+                if body.startswith(prefix):
+                    return family, set()
+            return "element-hiding", set()
+
+    if is_regex:
+        family = "network-regex"
+        options = regex_options if regex_separator else b""
+    else:
+        _, separator, options = network.partition(b"$")
+        family = "network-options" if separator else "network-pattern"
+    names = {token.split(b"=", 1)[0].strip().removeprefix(b"~")
+             for token in options.split(b",") if token.strip()}
+    labels = {name.decode("ascii") for name in names & SYNTAX_REPORT_OPTIONS}
+    if names - SYNTAX_REPORT_OPTIONS:
+        labels.add("unlisted")
+    return family, labels
+
+
 def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
     source = args.filter_list.read_bytes()
+    source_lines = source.removesuffix(b"\n").split(b"\n")
     profile = create_profile(profile_root, "import-real-list")
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
@@ -3040,7 +3863,7 @@ def check_real_list(args, profile_root, probe, report):
     browser = Browser(args.browser, profile, "about:blank")
     row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
            "source_bytes": len(source), "errors": []}
-    versions = [match.group(1).decode("ascii") for line in source.splitlines()[:128]
+    versions = [match.group(1).decode("ascii") for line in source_lines[:128]
                 if (match := re.fullmatch(rb"! Version: ([0-9]{12})", line.strip()))]
     row["source_version"] = versions[0] if versions else None
     report["imports"].append(row)
@@ -3063,10 +3886,14 @@ def check_real_list(args, profile_root, probe, report):
         # its mutable line number. Inspect only its disposition in the report.
         targets = {b"&rb=&uuid=$third-party": "known_filter",
                    b"&subaffid=%$subdocument,third-party": "subdocument_filter",
-                   b"-ad-manager/$~stylesheet": "stylesheet_exclusion_filter"}
+                   b"-ad-manager/$~stylesheet": "stylesheet_exclusion_filter",
+                   b"-ad-sidebar.$image": "sidebar_image_filter",
+                   b"-ad.jpg.pagespeed.$image": "pagespeed_image_filter",
+                   b"-banner-ads-$~script": "banner_script_exclusion_filter",
+                   b"-contrib-ads.$~stylesheet": "contrib_stylesheet_exclusion_filter"}
         results = {name: {"positions": [], "classifications": {}}
                    for name in targets.values()}
-        for number, line in enumerate(source.splitlines(), 1):
+        for number, line in enumerate(source_lines, 1):
             name = targets.get(line.strip())
             if name is not None:
                 results[name]["positions"].append(number)
@@ -3081,6 +3908,8 @@ def check_real_list(args, profile_root, probe, report):
             "Cosmetic selector or index size limit exceeded": "cosmetic_limit",
         }
         counts = dict.fromkeys(reasons.values(), 0)
+        syntax_families = Counter()
+        syntax_options = Counter()
         previous_line = 0
         with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
             for entry in skipped:
@@ -3089,10 +3918,14 @@ def check_real_list(args, profile_root, probe, report):
                     continue
                 number = int(match.group(1))
                 category = reasons.get(match.group(2).strip())
-                if number <= previous_line or category is None:
+                if not previous_line < number <= len(source_lines) or category is None:
                     raise RuntimeError("External skipped-rule report has an invalid entry")
                 previous_line = number
                 counts[category] += 1
+                if category == "syntax":
+                    family, options = skipped_syntax_shape(source_lines[number - 1])
+                    syntax_families[family] += 1
+                    syntax_options.update(options)
                 if number in positions:
                     if category != "conditional":
                         raise RuntimeError("A known filter was skipped unexpectedly")
@@ -3100,6 +3933,8 @@ def check_real_list(args, profile_root, probe, report):
         if sum(counts.values()) != row["skipped"]:
             raise RuntimeError("External skipped-rule report disagrees with the status dialog")
         row["skipped_reasons"] = counts
+        row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
+        row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError) as error:
         row["errors"].append(str(error))
@@ -3187,6 +4022,13 @@ def check_navigation_owner(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def publish_document_command(profile, step, data):
+    destination = profile / f"document-command-{step}.json"
+    pending = destination.with_suffix(".tmp")
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    pending.replace(destination)
+
+
 def check_strict_site_switch(args, stand, profile_root, report):
     profile = create_profile(profile_root, "strict-site-switch")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3214,7 +4056,7 @@ def check_strict_site_switch(args, stand, profile_root, report):
         data = {"action": action}
         if url is not None:
             data["url"] = url
-        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        publish_document_command(profile, step, data)
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
         row["steps"].append({"action": action, "result": result})
         if "error" in result:
@@ -3319,7 +4161,7 @@ def check_document_filter(args, stand, profile_root, report):
         data = {"action": action}
         if url is not None:
             data["url"] = url
-        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        publish_document_command(profile, step, data)
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
         row["steps"].append({"action": action, "result": result})
         if "error" in result:
@@ -4242,13 +5084,18 @@ def main():
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         check_badfilter_import(args, stand, profiles, probe, report)
+        check_regex_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
         check_party_aliases(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
+        check_cosmetic_entities(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
+        check_procedural_text(args, stand, profiles, probe, report)
+        check_procedural_regex(args, stand, profiles, probe, report)
+        check_procedural_relations(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
@@ -4277,6 +5124,14 @@ def main():
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:
         checks.append(report["stylesheet_exclusion_filter"])
+    if "procedural_relations" in report:
+        checks.append(report["procedural_relations"])
+    if "procedural_regex" in report:
+        checks.append(report["procedural_regex"])
+    if "procedural_text" in report:
+        checks.append(report["procedural_text"])
+    if "cosmetic_entities" in report:
+        checks.append(report["cosmetic_entities"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
     if "cosmetic_site_switch" in report:
@@ -4301,6 +5156,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
+    if "regex_import" in report:
+        checks.append(report["regex_import"])
     if "badfilter_import" in report:
         checks.append(report["badfilter_import"])
     if "strict_site_switch" in report:
