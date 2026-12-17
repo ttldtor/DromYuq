@@ -76,7 +76,9 @@ inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
+/// Maximum normalized hostname entries accepted in one extended source scope.
 inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
+/// Additional distinct hostname memberships available to extended source scopes.
 inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
