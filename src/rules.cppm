@@ -2206,13 +2206,22 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
   for (const auto &compiled : networkPatterns) {
     const auto &rule = compiled.rule;
+    if (!rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
+      continue;
+    }
+
     const auto literal =
       std::string_view(rule.pattern)
         .substr(compiled.literalBegin, compiled.literalLength);
+    // When the required run reaches the right anchor, it must end at URL EOF.
+    const bool anchoredSuffix =
+      rule.endAnchor &&
+      static_cast<std::size_t>(compiled.literalBegin) + literal.size() ==
+        rule.pattern.size();
+    const bool hasLiteral =
+      anchoredSuffix ? url.ends_with(literal) : url.contains(literal);
 
-    // A literal run is required even when its surrounding tokens vary.
-    if (!rule.appliesTo(request.resource) || !rule.appliesToParty(party) ||
-        !url.contains(literal) || !matchesNetwork(compiled, url, authority)) {
+    if (!hasLiteral || !matchesNetwork(compiled, url, authority)) {
       continue;
     }
 

@@ -3889,8 +3889,14 @@ void sampleNetworkCandidateCost() {
               << " match_ns=" << elapsed.count() / MATCHES << '\n';
   };
 
-  const auto urlEndingWith = [&](std::string_view tail) {
-    auto url = std::string(ORIGIN) + prefixes;
+  const auto urlEndingWith = [&](std::string_view tail,
+                                 bool includePrefixes = true) {
+    auto url = std::string(ORIGIN);
+    if (includePrefixes) {
+      url += prefixes;
+    } else {
+      url += '/';
+    }
     check(url.size() + tail.size() <= dromyuq::MAX_URL_BYTES,
           "The network cost fixture fits the URL budget");
     url.append(dromyuq::MAX_URL_BYTES - url.size() - tail.size(), 'x');
@@ -3901,6 +3907,8 @@ void sampleNetworkCandidateCost() {
 
   sample("missing-literal", urlEndingWith("/other.js"), Decision::NO_MATCH, 0);
   sample("all-candidates-late-miss", urlEndingWith(std::string(SUFFIX) + "?x"),
+         Decision::NO_MATCH, 0);
+  sample("all-candidates-prefix-miss", urlEndingWith(SUFFIX, false),
          Decision::NO_MATCH, 0);
   sample("all-candidates-late-exception", urlEndingWith(SUFFIX),
          Decision::EXCEPTION, dromyuq::MAX_NETWORK_PATTERNS);
