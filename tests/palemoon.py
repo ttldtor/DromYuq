@@ -3602,7 +3602,7 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
 
     def new_page(label):
         run = stand.new_run(label)
-        requests = [{"name": name, "image": image,
+        requests = [{"name": name, "image": image, "trackScriptExecutions": not image,
                      "url": f"http://script.dromyuq.test:{port}/bad40/{path}?run={run}&pattern={name}"}
                     for name, path, image in specs]
         stand.runs[run]["pattern_cases"] = requests
@@ -3623,8 +3623,11 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
             found = [event for event in gets if event["path"] == parsed.path and
                      event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if len(found) != int(allowed) or marker.get("loaded") is not allowed or marker.get("executed") is not allowed:
-                raise RuntimeError(f"{label}/{item['name']}: unexpected GET or execution {marker!r}")
+            if (bool(found) is not allowed or marker.get("loaded") is not allowed or
+                    marker.get("executed") is not allowed or
+                    (item["image"] and len(found) != int(allowed)) or
+                    (item["trackScriptExecutions"] and marker.get("executions") != int(allowed))):
+                raise RuntimeError(f"{label}/{item['name']}: unexpected GET or execution {marker!r}, GETs={len(found)}")
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
                 any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
             raise RuntimeError(f"{label}: unexpected HTTP response")
