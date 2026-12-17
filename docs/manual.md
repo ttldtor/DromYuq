@@ -306,6 +306,20 @@ The dialog reads a snapshot from the bootstrap script and receives updates
 after a reload or when the add-on is disabled or re-enabled. The status
 contains no file paths or rule contents.
 
+### Cosmetic filtering exceptions by document URL
+
+An imported network exception with `$generichide` suppresses generic
+hiding for the matching document. `$specifichide` suppresses site-scoped
+hiding and `$elemhide` suppresses both. Their aliases are `ghide`,
+`shide`, and `ehide`. Each embedded document uses its own URL for matching.
+
+~~~text
+@@||example.test/article^$generichide
+@@||example.test/account^$elemhide
+~~~
+
+[Static cosmetic filtering exceptions in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#generichide)
+
 ## Dynamic rules and site switches
 
 Save `dromyuq-dynamic-rules.txt` as UTF-8 alongside the manual rules file in

@@ -60,7 +60,9 @@ enum class Resource {
   POPUP,
   MEDIA,
   DOCUMENT,
-  FONT
+  FONT,
+  GENERICHIDE,
+  SPECIFICHIDE
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
@@ -71,13 +73,19 @@ inline constexpr std::array ALL_HTTP_RESOURCES{
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::POPUP,
-  Resource::MEDIA,      Resource::DOCUMENT,       Resource::FONT};
+  Resource::SCRIPT,      Resource::IMAGE,          Resource::SUBDOCUMENT,
+  Resource::STYLESHEET,  Resource::XMLHTTPREQUEST, Resource::POPUP,
+  Resource::MEDIA,       Resource::DOCUMENT,       Resource::FONT,
+  Resource::GENERICHIDE, Resource::SPECIFICHIDE};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
                                                  Resource::DOCUMENT};
+
+/// Non-HTTP matching contexts with lazily allocated literal summaries.
+inline constexpr std::array EXPLICIT_RESOURCES{
+  Resource::POPUP, Resource::DOCUMENT, Resource::GENERICHIDE,
+  Resource::SPECIFICHIDE};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
@@ -88,7 +96,7 @@ enum class Party { UNKNOWN, FIRST, THIRD };
 /// Classification of one physical line from an imported filter list.
 enum class ImportDisposition : std::uint8_t {
   IGNORED = 0,     ///< Blank line, comment, or known list header.
-  IMPORTED = 1,    ///< Supported network rule compiled into the ruleset.
+  IMPORTED = 1,    ///< Supported rule compiled into the ruleset.
   UNSUPPORTED = 2, ///< Unsupported pattern or option.
   DIRECTIVE = 3,   ///< Directive or line within a conditional section.
   INVALID = 4,     ///< Invalid UTF-8, NUL, or a bare carriage return.
@@ -154,7 +162,11 @@ public:
    * cover script, image, media and font. Popup/document matching requires an
    * explicit positive navigation option. Other positive types may be combined
    * with navigation. Negated navigation and positive navigation mixed with
-   * negated HTTP type options are unsupported. Party options accept
+   * negated HTTP type options are unsupported. Cosmetic exceptions require @@
+   * and accept ghide/generichide, shide/specifichide and ehide/elemhide for
+   * both synthetic contexts. Negated cosmetic options, overlapping aliases and
+   * network/navigation mixtures are unsupported. Ordinary HTTP types never
+   * match cosmetic exceptions. Party options accept
    * first-party/1p and third-party/3p, including their tilde negations. Each of
    * the two token families may occur only once, including aliases and
    * negations. Distinct tokens union their effective sides: both sides
@@ -182,6 +194,15 @@ public:
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
                 std::uint32_t &lines);
+
+  /**
+   * Report cosmetic exception kinds adopted by this immutable ruleset.
+   * @return Bit 0 for generic hiding, bit 1 for specific hiding, or zero.
+   * Scope and pattern budgets are applied before a kind is recorded.
+   */
+  std::uint32_t cosmeticExceptions() const noexcept {
+    return cosmeticExceptionKinds;
+  }
 
   /**
    * Match without allocation or mutation. Invalid context fails open.
@@ -251,9 +272,18 @@ private:
   static_assert(std::ranges::contains(ALL_HTTP_RESOURCES, Resource::MEDIA));
   static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES, Resource::DOCUMENT));
   static_assert(std::ranges::contains(ALL_HTTP_RESOURCES, Resource::FONT));
+  static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES,
+                                       Resource::GENERICHIDE));
+  static_assert(!std::ranges::contains(ALL_HTTP_RESOURCES,
+                                       Resource::SPECIFICHIDE));
   static constexpr ResourceMask NAVIGATION_RESOURCE_MASK =
     (1u << static_cast<unsigned>(Resource::POPUP)) |
     (1u << static_cast<unsigned>(Resource::DOCUMENT));
+  static constexpr ResourceMask COSMETIC_RESOURCE_MASK =
+    (1u << static_cast<unsigned>(Resource::GENERICHIDE)) |
+    (1u << static_cast<unsigned>(Resource::SPECIFICHIDE));
+  static constexpr ResourceMask EXPLICIT_RESOURCE_MASK =
+    NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK;
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
 
@@ -298,11 +328,11 @@ private:
   };
 
   struct FragmentIndex {
-    static constexpr auto NO_NAVIGATION_OUTPUT =
+    static constexpr auto NO_EXPLICIT_OUTPUT =
       std::numeric_limits<std::uint32_t>::max();
-    // Per navigation type: block/exception and unrestricted/third-party.
-    using NavigationSummary =
-      std::array<std::uint32_t, 4 * NAVIGATION_RESOURCES.size()>;
+    // Per non-HTTP context: block/exception and unrestricted/third-party.
+    using ExplicitSummary =
+      std::array<std::uint32_t, 4 * EXPLICIT_RESOURCES.size()>;
 
     std::uint32_t transition(std::uint32_t node, char symbol) const noexcept;
     void build(const std::vector<Rule> &rules, bool firstParty);
@@ -311,20 +341,20 @@ private:
 
     std::vector<FragmentNode> nodes;
     std::vector<FragmentEdge> edges;
-    std::vector<std::uint32_t> navigationOutputs;
-    std::vector<NavigationSummary> navigationSummaries;
+    std::vector<std::uint32_t> explicitOutputs;
+    std::vector<ExplicitSummary> explicitSummaries;
   };
-  static_assert(sizeof(FragmentIndex::NavigationSummary) == 32);
+  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 33 MiB plus 124 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
-  // Navigation payload reserves four bytes per state and 32 per navigation
+  // Explicit payload reserves four bytes per state and 64 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 514 roots give
-  // 4 * (262144 + 514) + 32 * floor(262144 / 3) = 3,846,824 payload bytes.
+  // 4 * (262144 + 514) + 64 * floor(262144 / 3) = 6,643,016 payload bytes.
   static_assert(sizeof(FragmentNode) <= 124);
   static_assert(sizeof(FragmentEdge) <= 8);
 
@@ -425,6 +455,7 @@ private:
   std::vector<Ruleset> scopedRules;
   std::vector<SourceEntry> sourceIndex;
   ScopeMask negativeOnlyScopes{};
+  std::uint32_t cosmeticExceptionKinds = 0;
 };
 
 } // namespace dromyuq
@@ -752,7 +783,11 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Option{"media", Resource::MEDIA},
     Option{"document", Resource::DOCUMENT},
     Option{"doc", Resource::DOCUMENT},
-    Option{"font", Resource::FONT}};
+    Option{"font", Resource::FONT},
+    Option{"ghide", Resource::GENERICHIDE},
+    Option{"generichide", Resource::GENERICHIDE},
+    Option{"shide", Resource::SPECIFICHIDE},
+    Option{"specifichide", Resource::SPECIFICHIDE}};
 
   const auto found = std::ranges::find(OPTIONS, option, &Option::name);
 
@@ -876,7 +911,10 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
       const bool negated = option.starts_with('~');
-      const auto resource = resourceOption(negated ? option.substr(1) : option);
+      const auto resourceName = negated ? option.substr(1) : option;
+      const auto resource = resourceOption(resourceName);
+      const bool elemhide =
+        resourceName == "ehide" || resourceName == "elemhide";
       const auto party = partyOption(option);
 
       if (party) {
@@ -892,18 +930,19 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
         if (!scope) {
           return std::unexpected(line);
         }
-      } else if (resource) {
-        if (negated &&
-            (resourceBit(*resource) & NAVIGATION_RESOURCE_MASK) != 0) {
+      } else if (resource || elemhide) {
+        const auto bits =
+          elemhide ? COSMETIC_RESOURCE_MASK : resourceBit(*resource);
+
+        if (negated && (bits & EXPLICIT_RESOURCE_MASK) != 0) {
           return std::unexpected(line);
         }
 
         auto &types = negated ? excluded : included;
-        const auto bit = resourceBit(*resource);
-        if (((included | excluded) & bit) != 0) {
+        if (((included | excluded) & bits) != 0) {
           return std::unexpected(line);
         }
-        types |= bit;
+        types |= bits;
       } else {
         return std::unexpected(line);
       }
@@ -917,6 +956,13 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
     // Navigation/negative-HTTP mixtures require separate qualification.
     if ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0) {
+      return std::unexpected(line);
+    }
+
+    // Cosmetic exceptions are synthetic contexts, never network type unions.
+    if ((included & COSMETIC_RESOURCE_MASK) != 0 &&
+        (!exception || excluded != 0 ||
+         (included & ~COSMETIC_RESOURCE_MASK) != 0)) {
       return std::unexpected(line);
     }
 
@@ -1199,6 +1245,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             matcher = &found->matcher;
             literals = &found->fragments;
           }
+        }
+
+        if (matcher) {
+          output.cosmeticExceptionKinds |=
+            (rule->appliesTo(Resource::GENERICHIDE) ? 1u : 0u) |
+            (rule->appliesTo(Resource::SPECIFICHIDE) ? 2u : 0u);
         }
 
         if (!matcher) {
@@ -1691,12 +1743,12 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
 
   std::vector<BuildEdge> adjacency;
   std::size_t maximumNodes = 1;
-  std::size_t navigationRuleCount = 0;
+  std::size_t explicitRuleCount = 0;
 
   for (const auto &rule : fragments) {
     if ((rule.party == PartyRestriction::FIRST) == firstParty) {
       maximumNodes += rule.pattern.size();
-      navigationRuleCount += (rule.resources & NAVIGATION_RESOURCE_MASK) != 0;
+      explicitRuleCount += (rule.resources & EXPLICIT_RESOURCE_MASK) != 0;
     }
   }
 
@@ -1708,10 +1760,10 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
   adjacency.reserve(maximumNodes - 1);
   nodes.emplace_back();
 
-  if (navigationRuleCount != 0) {
-    navigationOutputs.reserve(maximumNodes);
-    navigationSummaries.reserve(navigationRuleCount);
-    navigationOutputs.push_back(NO_NAVIGATION_OUTPUT);
+  if (explicitRuleCount != 0) {
+    explicitOutputs.reserve(maximumNodes);
+    explicitSummaries.reserve(explicitRuleCount);
+    explicitOutputs.push_back(NO_EXPLICIT_OUTPUT);
   }
 
   for (const auto &rule : fragments) {
@@ -1733,8 +1785,8 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
 
         nodes.emplace_back();
 
-        if (navigationRuleCount != 0) {
-          navigationOutputs.push_back(NO_NAVIGATION_OUTPUT);
+        if (explicitRuleCount != 0) {
+          explicitOutputs.push_back(NO_EXPLICIT_OUTPUT);
         }
 
         adjacency.push_back({child, nodes[node].firstEdge, symbol});
@@ -1757,22 +1809,22 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
       line = earlierLine(line, rule.line);
     }
 
-    if ((rule.resources & NAVIGATION_RESOURCE_MASK) != 0) {
-      auto &output = navigationOutputs[node];
+    if ((rule.resources & EXPLICIT_RESOURCE_MASK) != 0) {
+      auto &output = explicitOutputs[node];
 
-      if (output == NO_NAVIGATION_OUTPUT) {
-        output = static_cast<std::uint32_t>(navigationSummaries.size());
-        navigationSummaries.push_back({});
+      if (output == NO_EXPLICIT_OUTPUT) {
+        output = static_cast<std::uint32_t>(explicitSummaries.size());
+        explicitSummaries.push_back({});
       }
 
-      for (std::size_t kind = 0; kind < NAVIGATION_RESOURCES.size(); ++kind) {
-        if (!rule.appliesTo(NAVIGATION_RESOURCES[kind])) {
+      for (std::size_t kind = 0; kind < EXPLICIT_RESOURCES.size(); ++kind) {
+        if (!rule.appliesTo(EXPLICIT_RESOURCES[kind])) {
           continue;
         }
 
         const auto slot = kind * 4 + (rule.exception ? 2u : 0u) +
                           (rule.party == PartyRestriction::THIRD ? 1u : 0u);
-        auto &line = navigationSummaries[output][slot];
+        auto &line = explicitSummaries[output][slot];
 
         line = earlierLine(line, rule.line);
       }
@@ -1836,20 +1888,20 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
           earlierLine(child.lines[slot], nodes[failure].lines[slot]);
       }
 
-      if (navigationRuleCount != 0) {
-        auto &output = navigationOutputs[edge.target];
-        const auto inherited = navigationOutputs[failure];
+      if (explicitRuleCount != 0) {
+        auto &output = explicitOutputs[edge.target];
+        const auto inherited = explicitOutputs[failure];
 
         // A terminal owns one record. Other nodes share already-finalized
-        // failure summaries, without dense per-state navigation line arrays.
-        if (output == NO_NAVIGATION_OUTPUT) {
+        // failure summaries, without dense per-state non-HTTP line arrays.
+        if (output == NO_EXPLICIT_OUTPUT) {
           output = inherited;
-        } else if (inherited != NO_NAVIGATION_OUTPUT) {
-          for (std::size_t slot = 0; slot < navigationSummaries[output].size();
+        } else if (inherited != NO_EXPLICIT_OUTPUT) {
+          for (std::size_t slot = 0; slot < explicitSummaries[output].size();
                ++slot) {
-            navigationSummaries[output][slot] =
-              earlierLine(navigationSummaries[output][slot],
-                          navigationSummaries[inherited][slot]);
+            explicitSummaries[output][slot] =
+              earlierLine(explicitSummaries[output][slot],
+                          explicitSummaries[inherited][slot]);
           }
         }
       }
@@ -1861,12 +1913,12 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
 
 Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
                                     Party party) const noexcept {
-  const auto navigationKind =
-    static_cast<std::size_t>(std::ranges::find(NAVIGATION_RESOURCES, resource) -
-                             NAVIGATION_RESOURCES.begin());
-  const bool navigation = navigationKind < NAVIGATION_RESOURCES.size();
+  const auto explicitKind =
+    static_cast<std::size_t>(std::ranges::find(EXPLICIT_RESOURCES, resource) -
+                             EXPLICIT_RESOURCES.begin());
+  const bool explicitContext = explicitKind < EXPLICIT_RESOURCES.size();
 
-  if (nodes.empty() || (navigation && navigationOutputs.empty())) {
+  if (nodes.empty() || (explicitContext && explicitOutputs.empty())) {
     return {};
   }
 
@@ -1876,9 +1928,9 @@ Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
   std::uint32_t block = 0;
   std::uint32_t exception = 0;
   const auto blockSlot =
-    navigation ? navigationKind * 4 : fragmentSlot(false, resource, false);
+    explicitContext ? explicitKind * 4 : fragmentSlot(false, resource, false);
   const auto exceptionSlot =
-    navigation ? blockSlot + 2 : fragmentSlot(true, resource, false);
+    explicitContext ? blockSlot + 2 : fragmentSlot(true, resource, false);
 
   for (const char symbol : url) {
     auto next = transition(node, symbol);
@@ -1892,14 +1944,14 @@ Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
 
     const std::uint32_t *lines;
 
-    if (navigation) {
-      const auto output = navigationOutputs[node];
+    if (explicitContext) {
+      const auto output = explicitOutputs[node];
 
-      if (output == NO_NAVIGATION_OUTPUT) {
+      if (output == NO_EXPLICIT_OUTPUT) {
         continue;
       }
 
-      lines = navigationSummaries[output].data();
+      lines = explicitSummaries[output].data();
     } else {
       lines = nodes[node].lines.data();
     }

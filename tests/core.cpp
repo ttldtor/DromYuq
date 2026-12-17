@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <expected>
 #include <iostream>
+#include <ranges>
 #include <source_location>
 #include <span>
 #include <string>
@@ -2963,6 +2964,241 @@ void fontUnionsAndLegacy() {
                 Party::UNKNOWN, "site.test", Resource::FONT);
 }
 
+void cosmeticExceptionFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "! synthetic cosmetic contexts\n"
+    "@@||generic.test^$ghide\n@@||specific.test^$specifichide\n"
+    "@@/generic-literal$generichide\n@@/specific-literal$shide\n"
+    "@@||fixed.test/generic^$ghide\n@@||fixed.test/specific^$shide\n"
+    "@@*/generic-network*|$ghide\n@@*/specific-network*|$shide\n"
+    "@@/both-literal$ehide\n@@/both-other$elemhide\n"
+    "@@/scoped-single$ghide,1p,domain=owner.test|~blocked.owner.test\n"
+    "@@/scoped-third$shide,3p,domain=general.test\n"
+    "@@/third-other$ghide,3p,domain=general.test\n"
+    "@@/scoped-first$elemhide,1p,domain=first.test\n"
+    "@@/first-other$ghide,1p,domain=first.test\n"
+    "@@||scoped.test^$ehide,3p,domain=scoped-owner.test\n"
+    "@@||scoped-fixed.test/path^$ghide,domain=scoped-owner.test\n"
+    "@@*/scoped-net*|$shide,domain=scoped-owner.test\n",
+    dispositions);
+
+  check(dispositions.front() == 0 &&
+          std::ranges::all_of(dispositions | std::views::drop(1),
+                              [](auto value) { return value == 1; }) &&
+          dispositions.size() == 19 && rules.cosmeticExceptions() == 3,
+        "Cosmetic exceptions retain imported disposition across all indexes");
+
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool generic = resource == Resource::GENERICHIDE;
+    const bool specific = resource == Resource::SPECIFICHIDE;
+    const bool cosmetic = generic || specific;
+    const auto genericDecision =
+      generic ? Decision::EXCEPTION : Decision::NO_MATCH;
+    const auto specificDecision =
+      specific ? Decision::EXCEPTION : Decision::NO_MATCH;
+    const auto bothDecision =
+      cosmetic ? Decision::EXCEPTION : Decision::NO_MATCH;
+
+    expectContext(rules, genericDecision, generic ? 2 : 0, {}, Party::UNKNOWN,
+                  "generic.test", resource);
+    expectContext(rules, specificDecision, specific ? 3 : 0, {}, Party::UNKNOWN,
+                  "specific.test", resource);
+    expectContext(rules, genericDecision, generic ? 4 : 0,
+                  "https://site.test/GENERIC-LITERAL", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, specificDecision, specific ? 5 : 0,
+                  "https://site.test/SPECIFIC-LITERAL", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, genericDecision, generic ? 6 : 0,
+                  "https://fixed.test/GENERIC?x", Party::UNKNOWN, "fixed.test",
+                  resource);
+    expectContext(rules, specificDecision, specific ? 7 : 0,
+                  "https://fixed.test/SPECIFIC", Party::UNKNOWN, "fixed.test",
+                  resource);
+    expectContext(rules, genericDecision, generic ? 8 : 0,
+                  "https://site.test/GENERIC-NETWORK", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, specificDecision, specific ? 9 : 0,
+                  "https://site.test/SPECIFIC-NETWORK", Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(rules, bothDecision, cosmetic ? 10 : 0,
+                  "https://site.test/BOTH-LITERAL", Party::UNKNOWN, "site.test",
+                  resource);
+    expectContext(rules, bothDecision, cosmetic ? 11 : 0,
+                  "https://site.test/BOTH-OTHER", Party::UNKNOWN, "site.test",
+                  resource);
+  }
+
+  expectSite(rules, Decision::EXCEPTION, 12, "https://site.test/scoped-single",
+             Party::FIRST, "sub.owner.test", "site.test",
+             Resource::GENERICHIDE);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::UNKNOWN, "owner.test", "site.test", Resource::GENERICHIDE);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-single",
+             Party::FIRST, "blocked.owner.test", "site.test",
+             Resource::GENERICHIDE);
+  expectSite(rules, Decision::EXCEPTION, 13, "https://site.test/scoped-third",
+             Party::THIRD, "general.test", "site.test", Resource::SPECIFICHIDE);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-third",
+             Party::FIRST, "general.test", "site.test", Resource::SPECIFICHIDE);
+
+  for (const auto resource : {Resource::GENERICHIDE, Resource::SPECIFICHIDE}) {
+    expectSite(rules, Decision::EXCEPTION, 15, "https://site.test/scoped-first",
+               Party::FIRST, "first.test", "site.test", resource);
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped-first",
+               Party::UNKNOWN, "first.test", "site.test", resource);
+    expectSite(rules, Decision::EXCEPTION, 17, {}, Party::THIRD,
+               "scoped-owner.test", "scoped.test", resource);
+    expectSite(rules, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+               "scoped-owner.test", "scoped.test", resource);
+    expectContext(rules, Decision::NO_MATCH, 0, {}, Party::THIRD, "scoped.test",
+                  resource);
+  }
+
+  expectSite(rules, Decision::EXCEPTION, 18, "https://scoped-fixed.test/path",
+             Party::UNKNOWN, "scoped-owner.test", "scoped-fixed.test",
+             Resource::GENERICHIDE);
+  expectSite(rules, Decision::EXCEPTION, 19, "https://site.test/scoped-net",
+             Party::UNKNOWN, "scoped-owner.test", "site.test",
+             Resource::SPECIFICHIDE);
+
+  const auto priority =
+    importFilters("@@*/priority*allowed|$ghide\n@@||site.test/priority^$ghide\n"
+                  "@@/priority?allowed$ghide\n",
+                  dispositions);
+  expectContext(priority, Decision::EXCEPTION, 1,
+                "https://site.test/priority?allowed", Party::UNKNOWN,
+                "site.test", Resource::GENERICHIDE);
+
+  // A terminal reached through failure links must keep both synthetic kinds.
+  const auto inherited = importFilters(
+    "@@/end$ghide\n@@abc/end$shide\nabc/end-more$script\n", dispositions);
+  expectContext(inherited, Decision::EXCEPTION, 1, "https://site.test/abc/end",
+                Party::UNKNOWN, "site.test", Resource::GENERICHIDE);
+  expectContext(inherited, Decision::EXCEPTION, 2, "https://site.test/abc/end",
+                Party::UNKNOWN, "site.test", Resource::SPECIFICHIDE);
+}
+
+void cosmeticExceptionGrammar() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  for (const auto option : {"ghide", "generichide", "shide", "specifichide",
+                            "ehide", "elemhide", "ghide,shide"}) {
+    const auto rules =
+      importFilters("@@||site.test^$" + std::string(option), dispositions);
+    const std::string_view name = option;
+    const auto expected = name == "ghide" || name == "generichide"    ? 1u
+                          : name == "shide" || name == "specifichide" ? 2u
+                                                                      : 3u;
+    check(dispositions == std::vector<std::uint8_t>{1} &&
+            rules.cosmeticExceptions() == expected,
+          "Cosmetic aliases report precise adopted kinds");
+  }
+
+  const auto invalid = importFilters(
+    "||site.test^$ghide\n@@/bad$~ghide\n@@/bad$~shide\n@@/bad$~elemhide\n"
+    "@@/bad$ghide,script\n@@/bad$font,shide\n@@/bad$ehide,popup\n"
+    "@@/bad$doc,ghide\n@@/bad$ghide,~image\n@@/bad$ghide,generichide\n"
+    "@@/bad$specifichide,shide\n@@/bad$ehide,ghide\n@@/bad$elemhide,ehide\n"
+    "@@/bad$gh\n@@/bad$sh\n!#if disabled\n@@/bad$elemhide\n!#endif\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+                                                   2, 2, 2, 2, 2, 3, 3, 3}) &&
+          invalid.cosmeticExceptions() == 0,
+        "Rejected cosmetic clauses and conditionals report no kinds");
+
+  const auto ordinary = importFilters(
+    "||site.test^\n/default-path\n||fixed.test/path^\n*/default-network*|\n"
+    "/negative$~script\n@@/http-exception$script\n",
+    dispositions);
+  check(ordinary.cosmeticExceptions() == 0,
+        "Ordinary filters have no cosmetic exception work");
+  for (const auto resource : {Resource::GENERICHIDE, Resource::SPECIFICHIDE}) {
+    expectContext(ordinary, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                  "site.test", resource);
+    expectContext(ordinary, Decision::NO_MATCH, 0,
+                  "https://other.test/default-path", Party::UNKNOWN,
+                  "other.test", resource);
+    expectContext(ordinary, Decision::NO_MATCH, 0, "https://fixed.test/path",
+                  Party::UNKNOWN, "fixed.test", resource);
+    expectContext(ordinary, Decision::NO_MATCH, 0,
+                  "https://other.test/default-network", Party::UNKNOWN,
+                  "other.test", resource);
+    expectContext(ordinary, Decision::NO_MATCH, 0,
+                  "https://other.test/negative", Party::UNKNOWN, "other.test",
+                  resource);
+    expectContext(ordinary, Decision::NO_MATCH, 0,
+                  "https://other.test/http-exception", Party::UNKNOWN,
+                  "other.test", resource);
+  }
+
+  const auto legacy =
+    importHosts("@@||site.test^$ehide\n||site.test^", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 1}) &&
+          legacy.cosmeticExceptions() == 0,
+        "Legacy import retains its original grammar");
+  const auto cosmetic = importFilters("@@||site.test^$elemhide", dispositions);
+  for (const auto resource : {Resource::GENERICHIDE, Resource::SPECIFICHIDE}) {
+    expect(cosmetic, Decision::NO_MATCH, 0, "site.test", "/", resource);
+    expectContext(legacy, Decision::NO_MATCH, 0, {}, Party::UNKNOWN,
+                  "site.test", resource);
+  }
+  check(!Ruleset::parse("@@||site.test^$ghide"),
+        "Strict manual grammar rejects cosmetic options");
+  check(parse("||site.test^").cosmeticExceptions() == 0,
+        "Manual rules have no cosmetic kinds");
+}
+
+void cosmeticExceptionBudgets() {
+  std::vector<std::uint8_t> dispositions;
+  std::string source;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source += "||ad.test^$domain=scope" + std::to_string(index) + ".test\n";
+  }
+
+  source += "@@||ad.test^$ghide,domain=overflow.test\n"
+            "@@||ad.test^$shide,domain=scope0.test\n";
+  const auto scopes = importFilters(source, dispositions);
+  check(dispositions[256] == 5 && dispositions[257] == 1 &&
+          scopes.cosmeticExceptions() == 2,
+        "Only adopted source scopes contribute cosmetic kind bits");
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "*/network-" + std::to_string(index) + "*|$script\n";
+  }
+  source += "@@*/cosmetic-net*|$shide\n";
+  const auto network = importFilters(source, dispositions);
+  check(dispositions.back() == 5 && network.cosmeticExceptions() == 0,
+        "A skipped network pattern never contributes cosmetic kind bits");
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+    source += "||fixed.test/file" + std::to_string(index) + "^$script\n";
+  }
+  source += "@@||fixed.test/cosmetic^$ghide\n";
+  const auto fixed = importFilters(source, dispositions);
+  check(dispositions.back() == 5 && fixed.cosmeticExceptions() == 0,
+        "A skipped fixed-host pattern never contributes cosmetic kind bits");
+
+  source.clear();
+  const std::string literal =
+    "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  for (std::size_t index = 0;
+       index < dromyuq::MAX_FRAGMENT_INDEX_BYTES / literal.size(); ++index) {
+    source += literal + "$script\n";
+  }
+  source += "@@/cosmetic-literal$ehide\n";
+  const auto fragments = importFilters(source, dispositions);
+  check(dispositions.back() == 5 && fragments.cosmeticExceptions() == 0,
+        "A skipped literal never contributes cosmetic kind bits");
+}
+
 void samplePopupCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -3149,6 +3385,9 @@ int main() {
   documentDefaultsAndGrammar();
   fontFilters();
   fontUnionsAndLegacy();
+  cosmeticExceptionFilters();
+  cosmeticExceptionGrammar();
+  cosmeticExceptionBudgets();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();
