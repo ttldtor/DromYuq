@@ -302,7 +302,7 @@ CSS selector with combinators and attributes. Text can be unquoted or
 quoted. A quoted empty string matches every element selected by the subject.
 Use `example.test#?#.card:has-text(/^Sponsored/i)` for a regular-expression
 argument. The native matcher uses the ASCII syntax documented under
-[regular expressions](#regular-expressions). This form is case-sensitive
+the Regular expressions section. This form is case-sensitive
 by default and accepts only the `i` flag. Its input must be ASCII text with
 at most 17,000 bytes. Selector lists, pseudo-classes in the subject, and
 chained procedural operators remain unsupported.
