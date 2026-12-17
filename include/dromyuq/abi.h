@@ -231,7 +231,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * An asterisk matches any run of bytes, including an empty run. After removing
  * anchors and leading asterisks, ordinary URL patterns require the same safe
  * initial forms as literals. Slash-delimited ASCII regex forms support a
- * bounded subset of regular expressions. Other metacharacters, bare words and
+ * bounded subset of regular expressions, including explicitly popup-only
+ * regex rules. Other metacharacters, bare words and
  * extended filters are skipped. Fixed domain-anchored URL patterns use a
  * separate index for up to 4096 rules and 256 KiB of pattern text per list.
  * These patterns contain no wildcard and have at most one caret, at the end of
