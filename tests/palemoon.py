@@ -3258,6 +3258,13 @@ def check_navigation_owner(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def publish_document_command(profile, step, data):
+    destination = profile / f"document-command-{step}.json"
+    pending = destination.with_suffix(".tmp")
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    pending.replace(destination)
+
+
 def check_strict_site_switch(args, stand, profile_root, report):
     profile = create_profile(profile_root, "strict-site-switch")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3285,7 +3292,7 @@ def check_strict_site_switch(args, stand, profile_root, report):
         data = {"action": action}
         if url is not None:
             data["url"] = url
-        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        publish_document_command(profile, step, data)
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
         row["steps"].append({"action": action, "result": result})
         if "error" in result:
@@ -3390,7 +3397,7 @@ def check_document_filter(args, stand, profile_root, report):
         data = {"action": action}
         if url is not None:
             data["url"] = url
-        (profile / f"document-command-{step}.json").write_text(json.dumps(data), encoding="utf-8")
+        publish_document_command(profile, step, data)
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
         row["steps"].append({"action": action, "result": result})
         if "error" in result:
