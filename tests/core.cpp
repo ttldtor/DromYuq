@@ -500,6 +500,15 @@ void regexImportFilters() {
   check(exception.decision == Decision::EXCEPTION,
         "A known exception remains effective when regex matching exhausts its "
         "budget");
+
+  const auto priority = importFilters(
+    expensiveRules + "@@/asset$script\n/asset$script,important\n", dispositions);
+  const auto important = priority.matchRequestWithContext(
+    {"https", "site.test", "/asset", Resource::SCRIPT}, longUrl, Party::UNKNOWN);
+
+  check(important.decision == Decision::BLOCK && important.line == 66 &&
+          important.important,
+        "A proven important block cannot be overturned by untested regex exceptions");
 }
 
 void regexMatchCase() {
@@ -3557,6 +3566,59 @@ void badfilterAtoms() {
   }
 }
 
+void importantFilters() {
+  using dromyuq::Party;
+  constexpr std::string_view URL = "https://ads.test/page/spot.js";
+  constexpr std::array MATCHERS{
+    "||ads.test^",
+    "||ads.test/page/spot.js",
+    "|https://ads.test/*/spot.js|",
+    "/spot.js",
+    "/spot[.]js/",
+  };
+  std::vector<std::uint8_t> dispositions;
+
+  for (const auto *pattern : MATCHERS) {
+    const std::string rule = std::string(pattern) + "$script";
+    const auto rules = importFilters(
+      rule + "\n@@" + rule + "\n" + rule + ",important\n" +
+        rule + ",important\n", dispositions);
+
+    check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1}),
+          "Every network index imports important blocks and ordinary exceptions");
+    expectContext(rules, Decision::BLOCK, 3, URL, Party::THIRD, "ads.test");
+    expectContext(rules, Decision::NO_MATCH, 0, URL, Party::THIRD, "ads.test",
+                  Resource::IMAGE);
+  }
+
+  const auto priority = importFilters(
+    "/page/spot.js$script\n@@/page/spot.js$script\n"
+    "/spot.js$script,important\n"
+    "/tab$document\n@@/tab$document\n/tab$document,important\n",
+    dispositions);
+  expectContext(priority, Decision::BLOCK, 3, URL, Party::THIRD, "ads.test");
+  expectContext(priority, Decision::BLOCK, 6, "https://ads.test/tab",
+                Party::FIRST, "ads.test", Resource::DOCUMENT);
+
+  const auto scoped = importFilters(
+    "||ads.test^$script\n@@||ads.test^$script\n"
+    "/spot.js$script,important,third-party,domain=owner.test\n", dispositions);
+  expectSite(scoped, Decision::BLOCK, 3, URL, Party::THIRD, "owner.test", "ads.test");
+  expectSite(scoped, Decision::EXCEPTION, 2, URL, Party::FIRST, "owner.test", "ads.test");
+  expectSite(scoped, Decision::EXCEPTION, 2, URL, Party::THIRD, "other.test", "ads.test");
+
+  const auto canceled = importFilters(
+    "/first$script,important\n/first$script,badfilter\n"
+    "/second$script,important\n/second$badfilter,important,script\n"
+    "/third$script\n/third$important,badfilter,script\n"
+    "@@/bad$script,important\n/bad$script,~important\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 8, 7, 8, 1, 8, 2, 2}),
+        "Cancellation distinguishes important from ordinary rules");
+  expectContext(canceled, Decision::BLOCK, 1, "https://ads.test/first", Party::THIRD);
+  expectContext(canceled, Decision::NO_MATCH, 0, "https://ads.test/second", Party::THIRD);
+  expectContext(canceled, Decision::BLOCK, 5, "https://ads.test/third", Party::THIRD);
+}
+
 void badfilterIdentity() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -4027,6 +4089,7 @@ int main() {
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();
   badfilterAtoms();
+  importantFilters();
   badfilterIdentity();
   badfilterGrammarAndLines();
   badfilterBudgets();

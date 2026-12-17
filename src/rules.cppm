@@ -181,6 +181,7 @@ struct NetworkPatternLimitTrial {
 struct Match {
   Decision decision = Decision::NO_MATCH; ///< Effective decision.
   std::uint32_t line = 0; ///< One-based rule line, or zero when unmatched.
+  bool important = false; ///< A static block that overrides static exceptions.
 };
 
 /// Canonical URI components borrowed for a single call.
@@ -392,7 +393,6 @@ private:
     (1u << static_cast<unsigned>(Resource::FONT));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
-
     for (const auto resource : ALL_HTTP_RESOURCES) {
       mask |= 1u << static_cast<unsigned>(resource);
     }
@@ -428,11 +428,12 @@ private:
     NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK;
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
+  enum class RuleAction : std::uint8_t { BLOCK, EXCEPTION, IMPORTANT_BLOCK };
 
   struct Rule {
     std::string pattern;
     std::uint32_t line;
-    bool exception;
+    RuleAction action;
     bool host;
     bool exactHost;
     bool regex = false;
@@ -442,6 +443,15 @@ private:
     bool startAnchor = false;
     bool endAnchor = false;
     std::uint16_t domainBytes = 0;
+
+    bool isException() const noexcept {
+      return action == RuleAction::EXCEPTION;
+    }
+
+    Match asMatch() const noexcept {
+      return {isException() ? Decision::EXCEPTION : Decision::BLOCK, line,
+              action == RuleAction::IMPORTANT_BLOCK};
+    }
 
     bool appliesTo(Resource resource) const noexcept {
       return (resources & resourceBit(resource)) != 0;
@@ -941,6 +951,11 @@ bool validRequest(Request request) noexcept {
          validUtf8(request.path) && !std::ranges::any_of(request.path, control);
 }
 
+// Set the spare high bit on ordinary blocks so a minimum over a block slot
+// chooses an important block first and the earlier line within a priority.
+constexpr std::uint32_t ORDINARY_BLOCK_BIT = std::uint32_t{1} << 31;
+static_assert(MAX_IMPORT_LINES < ORDINARY_BLOCK_BIT);
+
 std::uint32_t earlierLine(std::uint32_t first, std::uint32_t second) noexcept {
   return first == 0 ? second : second == 0 ? first : std::min(first, second);
 }
@@ -952,6 +967,10 @@ Match combineMatch(Match first, Match second) noexcept {
 
   if (second.decision == Decision::NO_MATCH) {
     return first;
+  }
+
+  if (first.important != second.important) {
+    return first.important ? first : second;
   }
 
   if (first.decision != second.decision) {
@@ -1202,8 +1221,9 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
                          : type == "$image" ? resourceBit(Resource::IMAGE)
                                             : LEGACY_DEFAULT_RESOURCES;
 
+  const auto action = exception ? RuleAction::EXCEPTION : RuleAction::BLOCK;
   Rule rule{
-    std::string(pattern), line, exception, host, exactHost, false, resources};
+    std::string(pattern), line, action, host, exactHost, false, resources};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -1245,6 +1265,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   ResourceMask included = 0;
   ResourceMask excluded = 0;
   bool caseSensitive = false;
+  bool important = false;
   std::string domainIdentity;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
@@ -1270,6 +1291,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
         partySides |= party->side;
       } else if (option == "match-case" && regexPattern && !caseSensitive) {
         caseSensitive = true;
+      } else if (option == "important" && !exception && !important) {
+        important = true;
       } else if (option == "badfilter" && !regexPattern && identity &&
                  !identity->badfilter) {
         identity->badfilter = true;
@@ -1329,6 +1352,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   const auto party = partySides == FIRST_PARTY_SIDE   ? PartyRestriction::FIRST
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
                                                       : PartyRestriction::ANY;
+  const auto action = exception ? RuleAction::EXCEPTION
+                      : important ? RuleAction::IMPORTANT_BLOCK
+                                  : RuleAction::BLOCK;
 
   if (identity && !regexPattern) {
     identity->atoms = included != 0 ? included : TYPELESS_ATOM;
@@ -1338,7 +1364,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       key.push_back('\0');
       key += domainIdentity;
       key.push_back(static_cast<char>(party));
-      key.push_back(exception ? '\1' : '\0');
+      key.push_back(static_cast<char>(action));
       key.push_back(static_cast<char>(excluded & 0xFFu));
       key.push_back(static_cast<char>(excluded >> 8));
     }
@@ -1350,7 +1376,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     }
     Rule rule{std::string(pattern.substr(1, regexEnd - 1)),
               line,
-              exception,
+              action,
               false,
               false,
               true,
@@ -1363,7 +1389,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     auto rule = parseRule(pattern, line);
 
     if (rule) {
-      rule->exception = exception;
+      rule->action = action;
       rule->resources = resources;
       rule->party = party;
 
@@ -1380,7 +1406,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
   Rule rule{std::string(literal ? pattern : syntax->body),
             line,
-            exception,
+            action,
             false,
             false,
             false,
@@ -2165,9 +2191,7 @@ Match Ruleset::matchFixedHostRules(std::string_view url, Request request,
         continue;
       }
 
-      result = combineMatch(
-        result,
-        {rule->exception ? Decision::EXCEPTION : Decision::BLOCK, rule->line});
+      result = combineMatch(result, rule->asMatch());
     }
 
     const auto dot = suffix.find('.');
@@ -2283,7 +2307,10 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
   for (const auto &compiled : networkPatterns) {
     const auto &rule = compiled.rule;
-    if (!rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
+
+    if ((result.decision == Decision::EXCEPTION &&
+         rule.action != RuleAction::IMPORTANT_BLOCK) ||
+        !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
       continue;
     }
 
@@ -2302,12 +2329,12 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
       continue;
     }
 
-    result = combineMatch(
-      result,
-      {rule.exception ? Decision::EXCEPTION : Decision::BLOCK, rule.line});
+    result = combineMatch(result, rule.asMatch());
 
-    if (result.decision == Decision::EXCEPTION) {
-      return result;
+    // Patterns are appended in source order. The first matching important
+    // block also wins ties with any later important block in this index.
+    if (result.important) {
+      break;
     }
   }
 
@@ -2402,15 +2429,18 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
       }
     }
 
+    const auto summaryLine = rule.action == RuleAction::BLOCK
+                               ? rule.line | ORDINARY_BLOCK_BIT : rule.line;
+
     for (const auto resource : ALL_HTTP_RESOURCES) {
       if (!rule.appliesTo(resource)) {
         continue;
       }
 
       auto &line = nodes[node].lines[fragmentSlot(
-        rule.exception, resource, rule.party == PartyRestriction::THIRD)];
+        rule.isException(), resource, rule.party == PartyRestriction::THIRD)];
 
-      line = earlierLine(line, rule.line);
+      line = earlierLine(line, summaryLine);
     }
 
     if ((rule.resources & EXPLICIT_RESOURCE_MASK) != 0) {
@@ -2426,11 +2456,11 @@ void Ruleset::FragmentIndex::build(const std::vector<Rule> &fragments,
           continue;
         }
 
-        const auto slot = kind * 4 + (rule.exception ? 2u : 0u) +
+        const auto slot = kind * 4 + (rule.isException() ? 2u : 0u) +
                           (rule.party == PartyRestriction::THIRD ? 1u : 0u);
         auto &line = explicitSummaries[output][slot];
 
-        line = earlierLine(line, rule.line);
+        line = earlierLine(line, summaryLine);
       }
     }
   }
@@ -2569,11 +2599,16 @@ Match Ruleset::FragmentIndex::match(std::string_view url, Resource resource,
     }
   }
 
+  if (block != 0 && (block & ORDINARY_BLOCK_BIT) == 0) {
+    return {Decision::BLOCK, block, true};
+  }
+
   if (exception != 0) {
     return {Decision::EXCEPTION, exception};
   }
 
-  return block != 0 ? Match{Decision::BLOCK, block} : Match{};
+  return block != 0 ? Match{Decision::BLOCK, block & ~ORDINARY_BLOCK_BIT}
+                    : Match{};
 }
 
 void Ruleset::buildFragments(const std::vector<Rule> &literalRules) {
@@ -2607,8 +2642,7 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
 
   const std::string_view normalized(canonical.data(), host.size());
   auto suffix = normalized;
-  Match blocked;
-  Match excepted;
+  Match result;
 
   while (true) {
     auto first =
@@ -2621,12 +2655,7 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
         continue;
       }
 
-      auto &match = rule->exception ? excepted : blocked;
-
-      if (match.line == 0 || rule->line < match.line) {
-        match = {rule->exception ? Decision::EXCEPTION : Decision::BLOCK,
-                 rule->line};
-      }
+      result = combineMatch(result, rule->asMatch());
     }
 
     const auto dot = suffix.find('.');
@@ -2638,7 +2667,7 @@ Match Ruleset::matchImported(std::string_view host, Resource resource,
     suffix.remove_prefix(dot + 1);
   }
 
-  return excepted.line != 0 ? excepted : blocked;
+  return result;
 }
 
 Match Ruleset::matchRequest(Request request) const noexcept {
@@ -2701,7 +2730,7 @@ Match Ruleset::matchRequestWithSite(
         continue;
       }
       if (normalized.empty()) {
-        exhausted = exhausted || item.rule.exception;
+        exhausted = exhausted || item.rule.isException();
         continue;
       }
       const auto outcome = item.program.match(url, budget);
@@ -2710,16 +2739,14 @@ Match Ruleset::matchRequestWithSite(
         break;
       }
       if (outcome == regex::Result::MATCH) {
-        result = combineMatch(
-          result, {item.rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
-                   item.rule.line});
+        result = combineMatch(result, item.rule.asMatch());
       }
     }
   };
   matchRegex(*this);
 
   if (scopedRules.empty()) {
-    return exhausted && result.decision != Decision::EXCEPTION
+    return exhausted && result.decision != Decision::EXCEPTION && !result.important
              ? Match{Decision::INDETERMINATE, 0}
              : result;
   }
@@ -2740,7 +2767,7 @@ Match Ruleset::matchRequestWithSite(
     }
   }
 
-  if (exhausted && result.decision != Decision::EXCEPTION) {
+  if (exhausted && result.decision != Decision::EXCEPTION && !result.important) {
     return {Decision::INDETERMINATE, 0};
   }
 
@@ -2754,8 +2781,7 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url,
 
     if (rule.appliesTo(request.resource) && rule.appliesToParty(party) &&
         !url.empty() && url.find(rule.pattern) != url.npos) {
-      return {rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
-              rule.line};
+      return rule.asMatch();
     }
 
     return {};
@@ -2796,7 +2822,7 @@ Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
       continue;
     }
 
-    if (rule.exception) {
+    if (rule.isException()) {
       return {Decision::EXCEPTION, rule.line};
     }
 

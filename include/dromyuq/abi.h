@@ -249,7 +249,9 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * navigation resource options are unsupported. Accepted cosmetic exception
  * lines retain IMPORTED disposition 1 and never affect HTTP requests. Rules
  * without a resource option apply to scripts, images, media and fonts.
- * Prefixing a pattern with two at-signs creates an exception. A tilde reverses
+ * Prefixing a pattern with two at-signs creates an exception. The important
+ * option gives an imported block priority over static exceptions and still
+ * returns DROMYUQ_BLOCK. A tilde reverses
  * a party condition. A condition for one party requires known context. Both
  * parties together are equivalent to an unqualified rule. One from= or domain=
  * option restricts the initiating document hostname. Its nonempty
