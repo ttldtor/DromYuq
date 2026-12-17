@@ -404,6 +404,104 @@ void contextualFilters() {
   expect(rules, Decision::NO_MATCH, 0, "images.test", "/", Resource::IMAGE);
 }
 
+void regexImportFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/ad[0-9]+\.js(?:\?|$)/$script,third-party
+@@/ad42\.js(?:\?|$)/$script,domain=example.test
+/path/asset$script
+/unsupported(?=x)/$script
+/abc/$script,badfilter
+/abc/$script,match-case
+)",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2, 2, 2}),
+        "Regex imports preserve scope and reject unsupported syntax");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/ad12.js?x",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/ad12.js?x",
+                Party::FIRST);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/ad42.js",
+             Party::THIRD, "example.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/adxx.js",
+                Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/path/asset",
+                Party::UNKNOWN);
+
+  const auto missingUrl = importFilters(
+    "||site.test^$script\n@@/ad[0-9]+/$script,domain=example.test\n",
+    dispositions);
+  const dromyuq::Request request{"https", "site.test", "/asset",
+                                 Resource::SCRIPT};
+  const auto absent = missingUrl.matchRequestWithSite(
+    request, {}, Party::UNKNOWN, "example.test");
+  check(absent.decision == Decision::INDETERMINATE && absent.line == 0,
+        "An unavailable URL cannot bypass an eligible regex exception");
+  const auto oversized = missingUrl.matchRequestWithSite(
+    request, std::string(dromyuq::MAX_URL_BYTES + 1, 'a'), Party::UNKNOWN,
+    "example.test");
+  check(oversized.decision == Decision::INDETERMINATE && oversized.line == 0,
+        "An oversized URL cannot bypass an eligible regex exception");
+  const auto unrelated =
+    missingUrl.matchRequestWithSite(request, {}, Party::UNKNOWN, "other.test");
+  check(unrelated.decision == Decision::BLOCK && unrelated.line == 1,
+        "An unselected scope retains ordinary host matching");
+  const auto onlyBlock =
+    importFilters("||site.test^$script\n/ad[0-9]+/$script\n", dispositions);
+  const auto fallback =
+    onlyBlock.matchRequestWithContext(request, {}, Party::UNKNOWN);
+  check(fallback.decision == Decision::BLOCK && fallback.line == 1,
+        "An unavailable URL preserves matching when regex rules only block");
+
+  std::string mixedScopes;
+  for (std::size_t index = 0; index < dromyuq::MAX_REGEX_RULES; ++index) {
+    mixedScopes += index % 2 == 0
+                     ? "/bounded[0-9]+/$script\n"
+                     : "/bounded[0-9]+/$script,domain=example.test\n";
+  }
+  mixedScopes += "/over[0-9]+/$script,domain=example.test\n";
+  importFilters(mixedScopes, dispositions);
+  check(dispositions.size() == dromyuq::MAX_REGEX_RULES + 1 &&
+          std::ranges::count(dispositions, 1) == dromyuq::MAX_REGEX_RULES &&
+          dispositions.back() == 5,
+        "Regex rule limit is shared by global and scoped rules");
+
+  std::string largePrograms;
+  for (std::size_t index = 0; index < 32; ++index) {
+    largePrograms += index % 2 == 0 ? "/a{200}/$script\n"
+                                    : "/a{200}/$script,domain=example.test\n";
+  }
+  importFilters(largePrograms, dispositions);
+  check(dispositions.size() == 32 && dispositions.front() == 1 &&
+          std::ranges::count(dispositions, 5) > 0,
+        "Regex compiled-state limit is shared by global and scoped rules");
+
+  std::string expensiveRules;
+  for (std::size_t index = 0; index < 64; ++index) {
+    expensiveRules += "/(a|aa)*z/$script\n";
+  }
+  const auto costly =
+    importFilters(expensiveRules + "/asset$script\n", dispositions);
+  const auto longUrl = "https://site.test/asset" + std::string(16000, 'a');
+  const auto exhausted = costly.matchRequestWithContext(
+    {"https", "site.test", "/asset", Resource::SCRIPT}, longUrl,
+    Party::UNKNOWN);
+  check(exhausted.decision == Decision::INDETERMINATE && exhausted.line == 0,
+        "An incomplete regex scan cannot apply a static block");
+
+  const auto allowed =
+    importFilters(expensiveRules + "@@/asset$script\n", dispositions);
+  const auto exception = allowed.matchRequestWithContext(
+    {"https", "site.test", "/asset", Resource::SCRIPT}, longUrl,
+    Party::UNKNOWN);
+  check(exception.decision == Decision::EXCEPTION,
+        "A known exception remains effective when regex matching exhausts its "
+        "budget");
+}
+
 void contextualPriority() {
   using dromyuq::Party;
 
@@ -538,7 +636,7 @@ void subdocumentFilters() {
 void contextualGrammarAndLimits() {
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
-    "token\n/promo/\n/ad[0-9]/\n||bad.test^$third-party,third-party\n"
+    "token\n/promo(?=x)/\n/ad(?<=x)/\n||bad.test^$third-party,third-party\n"
     "/x.js$script,unknown-type\n&x=$~unknown-party\n&&?\n"
     "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
     dispositions);
@@ -667,7 +765,7 @@ void stylesheetExclusionFilters() {
     "-ad-manager/$~stylesheet,subdocument,\n"
     "-ad-manager/$~stylesheet,~stylesheet\n"
     "-ad-manager/$~\n"
-    "admanager\nexample.test\n/ad-manager/\n"
+    "admanager\nexample.test\n/ad-manager(?=x)/\n"
     "-ad-manager/##.advert\n-ad-manager\\/\n",
     dispositions);
 
@@ -1158,7 +1256,7 @@ void networkPriorityAndLimits() {
 
   const auto unsupported = importFilters(
     "||host.test\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
-    "/regex.*/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
+    "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
     dispositions);
@@ -3608,6 +3706,7 @@ int main() {
   importedIndex();
   contextualFilters();
   hyphenLedUrlFragments();
+  regexImportFilters();
   contextualPriority();
   subdocumentFilters();
   contextualGrammarAndLimits();

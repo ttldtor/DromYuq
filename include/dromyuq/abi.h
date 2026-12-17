@@ -40,7 +40,9 @@ enum DromYuqResult {
   DROMYUQ_EXCEPTION = 2, /**< Allow by exception. */
   DROMYUQ_INVALID = -1,  /**< Invalid argument or size. */
   DROMYUQ_BAD_RULE = -2, /**< Invalid ruleset line. */
-  DROMYUQ_INTERNAL = -3  /**< Native exception or allocation failure. */
+  DROMYUQ_INTERNAL = -3, /**< Native exception or allocation failure. */
+  DROMYUQ_INDETERMINATE =
+    -4 /**< Contextual regex matching exhausted its budget. */
 };
 
 /** Values used in the uint32_t resource field. */
@@ -163,54 +165,54 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * letter, digit, underscore, period, hyphen or percent, or matches URL end.
  * An asterisk matches any run of bytes, including an empty run. After removing
  * anchors and leading asterisks, ordinary URL patterns require the same safe
- * initial forms as literals. Slash-delimited regex forms, other metacharacters,
- * bare words and extended filters are skipped.
- * Fixed domain-anchored URL patterns use a separate index for up to 4096 rules
- * and 256 KiB of pattern text per list. These patterns contain no wildcard and
- * have at most one caret, at the end of the body. Scoped rules share the same
- * budget. Other extended patterns keep their separate wildcard budgets.
- * Options accept first-party and third-party conditions, the 1p and 3p aliases,
- * and combinations of script, image, subdocument,
- * stylesheet, xmlhttprequest, media, font and explicit popup/document,
- * including frame, css, xhr and doc aliases. A tilde excludes an ordinary
- * resource type. With only exclusions, the base set is all ordinary HTTP types,
- * excluding popup and document. Navigation requires a positive popup or
- * document/doc option, which may be mixed with other positive types. The two
- * navigation types are distinct. Negated navigation and positive navigation
- * mixed with negated HTTP type options are unsupported. Cosmetic exceptions
- * accept ghide/generichide, shide/specifichide and ehide/elemhide for both
- * kinds. They require two leading at-signs and match only GENERICHIDE and
- * SPECIFICHIDE synthetic contexts. Party and domain options remain available.
- * Negations, overlapping aliases and mixtures with network or navigation
- * resource options are unsupported. Accepted cosmetic exception lines retain
- * IMPORTED disposition 1 and never affect HTTP requests. Rules without a
- * resource option apply to scripts, images, media and fonts. Prefixing a
- * pattern with two at-signs creates an exception. A tilde reverses a party
- * condition. A condition for one party requires known context. Both parties
- * together are equivalent to an unqualified rule. One domain= option restricts
- * the initiating document hostname. Its nonempty pipe-separated entries are
- * ASCII DNS names or exact IPv4 addresses, with optional tilde exclusions.
- * Names match DNS label suffixes; any matching exclusion vetoes the scope.
- * Entries are case-insensitive. Empty entries, schemes, ports, Unicode, regex
- * and entity domains, and repeated domain= options are unsupported. Scoped
- * rules require dromyuqMatchWithSite and a valid source host; existing matching
- * functions apply only unscoped rules.
- * The nonnegated, valueless badfilter option may occur only once. It
- * cancels equal compiled atoms before building indexes,
- * regardless of source order. Explicit types cancel independently; typeless
- * rules, action realms, party conditions and negative-type units are distinct.
- * Signed domain entries are sorted with duplicate multiplicity preserved for
- * cancellation identity. Existing matcher domain normalization is unchanged.
- * Supported ASCII patterns follow pinned uBO 1.77.4 normalization and are
- * bounded to 1024 normalized bytes for cancellation; unsupported control shapes
- * are skipped. Scoped just-origin HTTP(S) prefix controls are unsupported;
- * ordinary rules retain their matching behavior and cannot be canceled.
- * The temporary table holds at most 4096 distinct identities and
- * 1 MiB of serialized keys, plus container overhead and per-line temporaries.
- * Excess controls receive LIMIT and have no effect. Controls do not consume
- * runtime index budgets. Fully canceled rows receive CANCELLED; partial
- * survivors keep IMPORTED and their original physical line. Accepted controls
- * receive BADFILTER and never become runtime exceptions or blocking rules.
+ * initial forms as literals. Slash-delimited ASCII regex forms support a
+ * bounded subset of regular expressions. Other metacharacters, bare words and
+ * extended filters are skipped. Fixed domain-anchored URL patterns use a
+ * separate index for up to 4096 rules and 256 KiB of pattern text per list.
+ * These patterns contain no wildcard and have at most one caret, at the end of
+ * the body. Scoped rules share the same budget. Other extended patterns keep
+ * their separate wildcard budgets. Options accept first-party and third-party
+ * conditions, the 1p and 3p aliases, and combinations of script, image,
+ * subdocument, stylesheet, xmlhttprequest, media, font and explicit
+ * popup/document, including frame, css, xhr and doc aliases. A tilde excludes
+ * an ordinary resource type. With only exclusions, the base set is all ordinary
+ * HTTP types, excluding popup and document. Navigation requires a positive
+ * popup or document/doc option, which may be mixed with other positive types.
+ * The two navigation types are distinct. Negated navigation and positive
+ * navigation mixed with negated HTTP type options are unsupported. Cosmetic
+ * exceptions accept ghide/generichide, shide/specifichide and ehide/elemhide
+ * for both kinds. They require two leading at-signs and match only GENERICHIDE
+ * and SPECIFICHIDE synthetic contexts. Party and domain options remain
+ * available. Negations, overlapping aliases and mixtures with network or
+ * navigation resource options are unsupported. Accepted cosmetic exception
+ * lines retain IMPORTED disposition 1 and never affect HTTP requests. Rules
+ * without a resource option apply to scripts, images, media and fonts.
+ * Prefixing a pattern with two at-signs creates an exception. A tilde reverses
+ * a party condition. A condition for one party requires known context. Both
+ * parties together are equivalent to an unqualified rule. One domain= option
+ * restricts the initiating document hostname. Its nonempty pipe-separated
+ * entries are ASCII DNS names or exact IPv4 addresses, with optional tilde
+ * exclusions. Names match DNS label suffixes; any matching exclusion vetoes the
+ * scope. Entries are case-insensitive. Empty entries, schemes, ports, Unicode,
+ * regex and entity domains, and repeated domain= options are unsupported.
+ * Scoped rules require dromyuqMatchWithSite and a valid source host; existing
+ * matching functions apply only unscoped rules. The nonnegated, valueless
+ * badfilter option may occur only once. It cancels equal compiled atoms before
+ * building indexes, regardless of source order. Explicit types cancel
+ * independently; typeless rules, action realms, party conditions and
+ * negative-type units are distinct. Signed domain entries are sorted with
+ * duplicate multiplicity preserved for cancellation identity. Existing matcher
+ * domain normalization is unchanged. Supported ASCII patterns follow pinned
+ * uBO 1.77.4 normalization and are bounded to 1024 normalized bytes for
+ * cancellation; unsupported control shapes are skipped. Scoped just-origin
+ * HTTP(S) prefix controls are unsupported; ordinary rules retain their matching
+ * behavior and cannot be canceled. The temporary table holds at most 4096
+ * distinct identities and 1 MiB of serialized keys, plus container overhead and
+ * per-line temporaries. Excess controls receive LIMIT and have no effect.
+ * Controls do not consume runtime index budgets. Fully canceled rows receive
+ * CANCELLED; partial survivors keep IMPORTED and their original physical line.
+ * Accepted controls receive BADFILTER and never become runtime exceptions or
+ * blocking rules.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
  * @param size Input bytes excluding a terminator, at most 8388608.
  * @param dispositions Writable byte array with capacity for each physical

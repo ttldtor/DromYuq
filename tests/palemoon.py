@@ -2756,6 +2756,77 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_regex_import(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "regex-import")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    rules = (r"/\/rx\/banner[0-9]{2}\.js(?:\?|$)/$script" "\n"
+             r"@@/\/rx\/banner07\.js(?:\?|$)/$script" "\n"
+             r"/\/rx\/encoded%2Ftag(?:\?|$)/$image" "\n"
+             r"/\/rx\/scoped\.js(?:\?|$)/$script,domain=127.0.0.1" "\n"
+             r"/\/rx\/invalid(?=\.js)/$script" "\n")
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules.encode("ascii"))
+    (profile / "import-probe").touch()
+    run = stand.new_run("regex-import")
+    origin = f"http://127.0.0.1:{stand.server_port}/pattern-test?run={run}"
+    paths = (
+        ("banner", "/rx/BANNER42.js", False, True),
+        ("digits-near", "/rx/banner4.js", False, False),
+        ("type-near", "/rx/banner42.js", True, False),
+        ("excepted", "/rx/banner07.js", False, False),
+        ("encoded", "/rx/encoded%2Ftag", True, True),
+        ("decoded-near", "/rx/encoded/tag", True, False),
+        ("source-scoped", "/rx/scoped.js", False, True),
+        ("unsupported", "/rx/invalid.js", False, False),
+    )
+    requests = [{"name": name, "url": f"http://127.0.0.1:{stand.server_port}{path}?run={run}&pattern={name}",
+                 "image": image, "blocked": blocked}
+                for name, path, image, blocked in paths]
+    stand.runs[run]["pattern_cases"] = requests
+    row = {"scenario": "regex-import", "oracle": {"rules": rules, "origin": origin, "requests": requests},
+           "errors": []}
+    report["regex_import"] = row
+    browser = Browser(args.browser, profile, origin)
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        row["status"] = status["import"]
+        if row["status"]["imported"] != "4 active rules" or row["status"]["skipped"] != "1":
+            raise RuntimeError(f"Unexpected regex import status: {row['status']!r}")
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No regex fixture page result")
+        with stand.lock:
+            row["http"] = list(case["requests"])
+            row["page"] = case["result"]
+        for item in requests:
+            url = urlsplit(item["url"])
+            received = any(event["method"] == "GET" and
+                           (event["host"], event["path"], event["query"]) == (url.netloc, url.path, url.query)
+                           for event in row["http"])
+            allowed = not item["blocked"]
+            marker = row["page"].get(item["name"], {})
+            if received is not allowed or marker.get("loaded") is not allowed or marker.get("executed") is not allowed:
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_badfilter_import(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "badfilter-import")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -4249,6 +4320,7 @@ def main():
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
         check_badfilter_import(args, stand, profiles, probe, report)
+        check_regex_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
@@ -4308,6 +4380,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
+    if "regex_import" in report:
+        checks.append(report["regex_import"])
     if "badfilter_import" in report:
         checks.append(report["badfilter_import"])
     if "strict_site_switch" in report:

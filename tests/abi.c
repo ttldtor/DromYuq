@@ -1216,6 +1216,38 @@ static int importContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int regexUnavailableUrlContract(void) {
+  const char source[] =
+    "||127.0.0.1^$script\n@@/ad[0-9]+/$script,domain=example.test\n";
+  const char allowed[] = "||127.0.0.1^$script\n@@||127.0.0.1^$script\n"
+                         "@@/ad[0-9]+/$script,domain=example.test\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[3] = {0};
+  uint32_t lines = 0;
+  uint32_t line = 99;
+  int32_t decision = 99;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 3,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(lines == 2 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, &line) == DROMYUQ_INDETERMINATE);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  rules = NULL;
+  CHECK(dromyuqImportFilters(allowed, sizeof(allowed) - 1, dispositions, 3,
+                             &rules, &lines) == DROMYUQ_OK);
+  decision = 99;
+  line = 99;
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 int main(void) {
   DromYuqRules *first = NULL;
   DromYuqRules *second = NULL;
@@ -1232,6 +1264,7 @@ int main(void) {
   CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
   CHECK(badfilterContract() == EXIT_SUCCESS);
+  CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);
