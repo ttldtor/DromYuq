@@ -103,9 +103,9 @@ jobs:
           $packages = @(Get-ChildItem 'dist/DromYuq-*-windows-x64.xpi')
           if ($packages.Count -ne 1) { throw 'Expected one Windows Release XPI.' }
           $previous = Join-Path $env:RUNNER_TEMP 'DromYuq-0.1.0-windows-x64.xpi'
-          curl.exe --fail --location --retry 3 'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0-test.1/DromYuq-0.1.0-windows-x64.xpi' --output $previous
+          curl.exe --fail --location --retry 3 'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0/DromYuq-0.1.0-windows-x64.xpi' --output $previous
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash -LiteralPath $previous).Hash -ne 'defd727ba5e213867c29f29445e530b1f941a2bc327e15ff28be4646b2c13c4a') {
+          if ((Get-FileHash -LiteralPath $previous).Hash -ne 'ed1f00c7f3cf43cdc5171a6f65c9e5cc89a0f04a8e1c71b6061547bbc3f2a195') {
             throw 'Upgrade baseline SHA-256 mismatch.'
           }
           $profiles = Join-Path $env:RUNNER_TEMP 'palemoon-profiles'
@@ -187,9 +187,9 @@ jobs:
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
           previous="$RUNNER_TEMP/DromYuq-0.1.0-linux-x64.xpi"
           curl --fail --location --retry 3 \
-            'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0-test.1/DromYuq-0.1.0-linux-x64.xpi' \
+            'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0/DromYuq-0.1.0-linux-x64.xpi' \
             --output "$previous"
-          echo "6bd7e9afc783ae5b249e90b513497cdc5ea8164d15d54b0fd7b511458e5d2657  $previous" | sha256sum --check
+          echo "32a0f21915e301a47ddbdd424277b81a5ae4709c3413f456e318fe6a9666e801  $previous" | sha256sum --check
           # This current upstream list is an integration input, never a package asset.
           curl --fail --location --retry 3 --max-filesize 8388608 \
             'https://easylist.to/easylist/easylist.txt' --output "$RUNNER_TEMP/easylist.txt"
