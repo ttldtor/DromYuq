@@ -1587,6 +1587,132 @@ void sourceDomains() {
              Party::UNKNOWN, "sub.127.0.0.1");
 }
 
+void destinationDomains() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/banner.js$script,to=ads.test|~safe.ads.test\n"
+    "||ads.test/fixed.js$script,to=ads.test\n"
+    "/ip.js$script,to=127.0.0.1\n"
+    "/negative.js$script,to=~ads.test\n"
+    "/source.js$script,to=ads.test,from=page.test\n"
+    "/source-reordered.js$from=page.test,script,to=ads.test\n"
+    "@@/source-exception.js$from=page.test,to=ads.test,script\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 1, 1}),
+        "Destination and source hostname scopes import with supported patterns");
+
+  for (const auto host : {"ads.test", "sub.ads.test"}) {
+    expectContext(rules, Decision::BLOCK, 1,
+                  "https://" + std::string(host) + "/banner.js",
+                  Party::UNKNOWN, host);
+  }
+
+  for (const auto host : {"safe.ads.test", "sub.safe.ads.test", "badads.test",
+                          "ads.test.evil", "other.test"}) {
+    expectContext(rules, Decision::NO_MATCH, 0,
+                  "https://" + std::string(host) + "/banner.js",
+                  Party::UNKNOWN, host);
+  }
+
+  expectContext(rules, Decision::BLOCK, 2, "https://ads.test/fixed.js",
+                Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://sub.ads.test/fixed.js", Party::UNKNOWN,
+                "sub.ads.test");
+
+  expectContext(rules, Decision::BLOCK, 3, "https://127.0.0.1/ip.js",
+                Party::UNKNOWN, "127.0.0.1");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://127.0.0.11/ip.js",
+                Party::UNKNOWN, "127.0.0.11");
+
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://ads.test/negative.js", Party::UNKNOWN, "ads.test");
+  expectContext(rules, Decision::BLOCK, 4,
+                "https://other.test/negative.js", Party::UNKNOWN,
+                "other.test");
+
+  expectSite(rules, Decision::BLOCK, 5, "https://ads.test/source.js",
+             Party::THIRD, "page.test", "ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.test/source.js",
+             Party::THIRD, "other.test", "ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.test/source.js",
+             Party::THIRD, {}, "ads.test");
+  expectSite(rules, Decision::BLOCK, 6,
+             "https://ads.test/source-reordered.js", Party::THIRD,
+             "sub.page.test", "ads.test");
+  expectSite(rules, Decision::EXCEPTION, 7,
+             "https://ads.test/source-exception.js", Party::THIRD,
+             "page.test", "ads.test");
+
+  std::string domains;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+    domains += (index ? "|" : "") + std::string("to") +
+               std::to_string(index) + ".test";
+  }
+
+  const auto maximum = importFilters(
+    "/maximum.js$script,to=" + domains + "\n" +
+      "/overflow.js$script,to=" + domains + "|extra.test\n" +
+      "/combined.js$script,to=" + domains + ",from=page.test",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 5, 5}),
+        "The existing per-rule hostname entry budget also bounds to= groups");
+  expectContext(maximum, Decision::BLOCK, 1, "https://to63.test/maximum.js",
+                Party::UNKNOWN, "to63.test");
+  expectContext(maximum, Decision::NO_MATCH, 0,
+                "https://extra.test/overflow.js", Party::UNKNOWN,
+                "extra.test");
+
+  const auto cancellations = importFilters(
+    "/same.js$script,to=ads.test,from=page.test\n"
+    "/same.js$badfilter,from=PAGE.test,to=ADS.test,script\n"
+    "/role.js$script,to=ads.test,from=page.test\n"
+    "/role.js$badfilter,to=page.test,from=ads.test,script\n"
+    "/source.js$script,to=ads.test,from=page.test\n"
+    "/source.js$badfilter,to=ads.test,from=other.test,script\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({7, 8, 1, 8, 1, 8}),
+        "badfilter identity canonicalizes each hostname role independently");
+  expectSite(cancellations, Decision::NO_MATCH, 0,
+             "https://ads.test/same.js", Party::THIRD, "page.test",
+             "ads.test");
+  expectSite(cancellations, Decision::BLOCK, 3,
+             "https://ads.test/role.js", Party::THIRD, "page.test",
+             "ads.test");
+  expectSite(cancellations, Decision::BLOCK, 5,
+             "https://ads.test/source.js", Party::THIRD, "page.test",
+             "ads.test");
+
+  std::string groupFilters;
+  for (std::size_t index = 0; index <= dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    const auto suffix = std::to_string(index) + ".test";
+
+    groupFilters += "/boundary.js$script,from=source" + suffix + ",to=target" + suffix + '\n';
+  }
+
+  const auto groups = importFilters(groupFilters, dispositions);
+  check(dispositions.size() == dromyuq::MAX_SOURCE_SCOPES + 1 &&
+          dispositions.back() == 5,
+        "Combined scopes use the existing group cap");
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    const auto suffix = std::to_string(index) + ".test";
+    const auto source = "source" + suffix;
+    const auto host = "target" + suffix;
+    const auto url = "https://" + host + "/boundary.js";
+
+    expectSite(groups, Decision::BLOCK, index + 1, url, Party::THIRD, source, host);
+    expectSite(groups, Decision::NO_MATCH, 0, url, Party::THIRD,
+               "source" + std::to_string(index + 1) + ".test", host);
+  }
+}
+
 void sourcePriority() {
   using dromyuq::Party;
 
@@ -4064,6 +4190,7 @@ int main() {
   networkAuthority();
   networkPriorityAndLimits();
   sourceDomains();
+  destinationDomains();
   sourcePriority();
   sourceGrammarAndLimits();
   sharedSourceBudgets();

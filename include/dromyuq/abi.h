@@ -254,13 +254,14 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * returns DROMYUQ_BLOCK. A tilde reverses
  * a party condition. A condition for one party requires known context. Both
  * parties together are equivalent to an unqualified rule. One from= or domain=
- * option restricts the initiating document hostname. Its nonempty
+ * option restricts the initiating document hostname. One to= option restricts
+ * the destination hostname; if both sides are present, both must match. Their nonempty
  * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
  * optional tilde exclusions. Names match DNS label suffixes; any matching
  * exclusion vetoes the scope. Entries are case-insensitive. Empty entries,
  * schemes, ports, Unicode, regex and entity domains, and repeated source-domain
- * options are unsupported. Scoped rules require dromyuqMatchWithSite and a
- * valid source host; existing matching functions apply only unscoped rules. The
+ * options are unsupported. Source-scoped rules require dromyuqMatchWithSite and a
+ * valid source host. Destination-only rules also use dromyuqMatchWithContext. The
  * nonnegated, valueless badfilter option may occur only once. It cancels equal
  * compiled atoms before building indexes, regardless of source order. Explicit
  * types cancel independently; typeless rules, action realms, party conditions
@@ -297,8 +298,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
- * At most 64 entries per from= or domain= option and 384 normalized
- * source-domain sets are accepted; further supported rows receive
+ * At most 64 combined source and destination entries per rule and 384 normalized
+ * hostname scope groups are accepted; further supported rows receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
  * across unscoped and scoped rules. Conditional sections and include directives
@@ -318,7 +319,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
  * is linear in URL length times the bounded number of automaton words and
- * patterns. The source-domain index payload is bounded by approximately 9.2 MiB
+ * patterns. The combined hostname index payload is bounded by approximately 9.2 MiB
  * (384 * 64 * (136 + 255) bytes), with approximately 7 MiB of temporary scope
  * metadata during import. These estimates exclude allocator overhead and
  * spare container capacity. Each selected scope reuses the bounded
@@ -413,17 +414,17 @@ DROMYUQ_API int32_t dromyuqMatchWithContext(
  * @param sourceHost Borrowed authoritative ASCII source hostname, without
  * scheme, path or port. Null is allowed only with sourceHostSize 0.
  * @param sourceHostSize Source hostname length in bytes. Empty, malformed or
- * lengths above 254 mean unknown source: only domain-scoped rules are
+ * lengths above 254 mean unknown source: only rules scoped to a source host are
  * suppressed. Lengths above 254 are not read. A trailing DNS root dot is
  * normalized. This value never changes the explicitly supplied party.
  * @param decision Required writable effective decision; cleared on error.
  * @param line Required writable earliest effective physical line; cleared on
- * error. Exceptions have priority over blocking rules across all scopes.
+ * error. Important blocks precede exceptions, which precede ordinary blocks.
  * @return DROMYUQ_OK on success or DROMYUQ_INVALID for invalid required
  * pointers, URI sizes, party values or a null sourceHost with nonzero size.
  * All nonnull output fields are cleared even when another argument is invalid.
  * No buffers are retained and no storage is allocated during matching.
- * Existing matching entry points do not apply domain-scoped rules.
+ * The legacy dromyuqMatch entry point applies only unscoped rules.
  */
 DROMYUQ_API int32_t dromyuqMatchWithSite(
   const DromYuqRules *rules, const char *scheme, uint32_t schemeSize,

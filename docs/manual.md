@@ -149,11 +149,18 @@ only excluded domains applies to other known source hosts. When the source
 host is unavailable, the matcher skips rules with `domain=`. The same option
 can scope an `@@` exception or be combined with `$third-party`.
 Use either `from=` or its alias `domain=` once per filter. Both spellings
-share the same limits and cancellation identity. Each scope accepts up to 64
-hostname entries. An imported list
-can use up to 384 distinct sets of entries. Rules with the same set share
-that limit. The skipped-rule report identifies lines outside these limits.
+share the same limits and cancellation identity. An imported rule can also
+use `to=` to restrict the request hostname. For example,
+`/promo.js$script,from=example.test,to=ads.test|~safe.ads.test` needs both
+the source and destination to match. A destination-only rule can match when
+the initiator is unknown. Hostname suffixes match at DNS label boundaries and
+IPv4 entries are exact. Use a supported URL pattern with `to=`. A bare `*`
+pattern and entity or regex destination entries are skipped.
+One rule accepts up to 64 combined entries across source and destination. The
+list accepts up to 384 distinct combinations; rules with the same combination
+share one group. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
+[uBlock Origin's destination-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#to)
 
 The filter `&subaffid=%$subdocument,third-party` matches a frame URL
 containing `&subaffid=%` when the parent document belongs to a different
@@ -270,7 +277,8 @@ can use up to 1,024 bytes. The temporary cancellation table allows up to
 4,096 distinct keys with 1 MiB of combined key data. For example, when a rule
 uses `$script,image`, an otherwise matching directive with
 `$script,badfilter` cancels the script part and leaves the image part active.
-Use the same action and scope as the target rule. Include `important` when
+Use the same action and source and destination scopes as the target rule.
+Include `important` when
 cancelling an important block. A directive beginning with `@@` cancels a matching
 exception. Manual rules and dynamic rules are
 configured independently.
