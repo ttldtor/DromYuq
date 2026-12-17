@@ -687,6 +687,11 @@ COSMETIC_PAGE = """<!doctype html>
 <div id="nested-control" class="nested-card"><div><div class="child"><i class="hit"></i></div></div></div>
 <div id="nested-except"><div class="child"><i class="hit"></i></div></div>
 <div id="nested-deep"><div class="a"><div class="b"><div class="c"><i class="hit"></i></div></div></div></div>
+<div id="unicode-split" class="unicode-card"><span>Sponsor</span><span>isé</span></div>
+<div id="unicode-ascii" class="unicode-card">Anzeige — Werbung</div>
+<div id="unicode-near" class="unicode-card">sponsorisé</div>
+<div id="unicode-except">Sponsorisé</div>
+<div id="unicode-parent"><span class="label">広告</span></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
@@ -694,7 +699,8 @@ function snapshot() {
   var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
              "domain-except", "quoted-ad", "quoted-near", "quoted-except",
              "unrelated", "dynamic-ad", "escaped-ad", "escaped-except", "nested-target",
-             "nested-control", "nested-except", "nested-dynamic", "nested-deep"];
+             "nested-control", "nested-except", "nested-dynamic", "nested-deep",
+             "unicode-split", "unicode-ascii", "unicode-near", "unicode-except", "unicode-parent"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -1856,6 +1862,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
+    too_many_alternatives = "|".join(["広告"] * 33)
     (profile / "import-1.txt").write_text(
         "##.generic-ad\n##.generic-except\n#@#.generic-except\n"
         "dromyuq.test##.domain-ad\n"
@@ -1896,6 +1903,13 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test###nested-deep:has(.a:has(.b:has(.c:has(> .hit))))\n"
         "##.unrelated:has(.child:has(.hit))\n"
         "dromyuq.test##.unrelated:has(.a:has(.b:has(.c:has(.d:has(.e)))))\n"
+        "dromyuq.test#?#.unicode-card:has-text(/Sponsorisé|Anzeige/)\n"
+        "dromyuq.test##div#unicode-except:has-text(/Sponsorisé|Anzeige/)\n"
+        "site.dromyuq.test#@#div#unicode-except:has-text(/Sponsorisé|Anzeige/)\n"
+        "dromyuq.test#?#div#unicode-parent:has(.label:has-text(/広告|Sponsored/))\n"
+        "dromyuq.test#?#.unrelated:has-text(/Sponsorisé|Anzeige/i)\n"
+        "dromyuq.test#?#.unrelated:has-text(/Sponsorisé.*広告/)\n"
+        f"dromyuq.test#?#.unrelated:has-text(/{too_many_alternatives}/)\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'
@@ -1925,7 +1939,9 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "remove-initial": domain or after_remove, "remove-brace": domain or after_remove,
                 "remove-except": exception, "remove-dynamic": not after_remove,
                 "nested-target": domain, "nested-control": False, "nested-except": exception,
-                "nested-dynamic": domain if dynamic is not None else None, "nested-deep": domain}
+                "nested-dynamic": domain if dynamic is not None else None, "nested-deep": domain,
+                "unicode-split": domain, "unicode-ascii": domain, "unicode-near": False,
+                "unicode-except": exception, "unicode-parent": domain}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -2011,7 +2027,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "33 active rules" or imported["skipped"] != "21":
+        if imported["imported"] != "37 active rules" or imported["skipped"] != "24":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -2020,6 +2036,9 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         overwhelmed["nested-target"] = False
         overwhelmed["nested-dynamic"] = False
         overwhelmed["nested-deep"] = False
+        overwhelmed["unicode-split"] = False
+        overwhelmed["unicode-ascii"] = False
+        overwhelmed["unicode-parent"] = False
         observe(browser, current, "remove-budget-exhausted", "site.dromyuq.test",
                 overwhelmed, 2, removal_budget=True)
         observe(browser, current, "remove-budget-recovered", "site.dromyuq.test",
@@ -2040,7 +2059,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "33 active rules":
+        if restored["imported"] != "37 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()

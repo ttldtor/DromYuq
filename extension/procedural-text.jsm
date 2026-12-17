@@ -22,13 +22,14 @@ const MAX_REGEX_OPERATIONS = 1000000;
 const sessions = new WeakMap();
 
 function matchesText(document, element, rule, budget) {
-  const { match, needle, minimum } = rule;
-  if (minimum === 0 || (minimum === undefined && !match && !needle)) {
+  const { match, needle, minimum, alternatives } = rule;
+  if (minimum === 0 || (minimum === undefined && !match && !needle && !alternatives)) {
     return true;
   }
   const walker = document.createTreeWalker(element, SHOW_ALL, null, false);
   let remaining = minimum;
   let tail = "";
+  const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - 1;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
       return null;
@@ -56,11 +57,20 @@ function matchesText(document, element, rule, budget) {
       continue;
     }
     const text = tail + node.data;
-    if (text.includes(needle)) {
+    if (alternatives) {
+      // Charge for each literal search, including the carried boundary text.
+      budget.text -= (alternatives.values.length - 1) * text.length + tail.length;
+      if (budget.text < 0) {
+        return null;
+      }
+      if (alternatives.values.some(value => text.includes(value))) {
+        return true;
+      }
+    } else if (text.includes(needle)) {
       return true;
     }
     // Preserve matches spanning adjacent text nodes without retaining the subtree.
-    tail = needle.length > 1 ? text.slice(1 - needle.length) : "";
+    tail = tailLength > 0 ? text.slice(-tailLength) : "";
   }
   return match ? match(tail, budget) : false;
 }
