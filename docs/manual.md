@@ -351,6 +351,33 @@ The add-on applies cosmetic rules to HTTP(S) documents using Pale Moon's
 user stylesheet API. Replacing or removing the imported list updates open
 documents too. The blocked-request counter measures network cancellation.
 
+### Declarative cosmetic styles
+
+Use a hostname or entity scope and a selector supported by Pale Moon.
+These three rules apply the same declaration.
+
+~~~text
+example.test##.banner-gap:style(height: 0 !important)
+example.test##.banner-gap { height: 0 !important; }
+example.test#$#.banner-gap { height: 0 !important; }
+~~~
+
+`shop.example.test#@#.banner-gap:style(height: 0 !important)` cancels that
+action on the shop subdomain. An action exception matches the same selector
+and normalized declarations. A matching plain hiding exception cancels
+only the hiding rule. For declarations with equal cascade priority,
+matching style rules follow list order. Removing the imported list removes
+its styles from open pages.
+
+DromYuq checks every declaration with Pale Moon. It skips rules containing
+invalid declarations, comments, CSS escapes in declarations, custom
+properties, resource URLs, or external bindings. Within declarations it
+accepts math functions such as `calc()`, `min()`, `max()`, and `clamp()`,
+color functions such as `rgb()` and `hsl()` and their alpha variants,
+and CSS transform functions such as `translate()` or `rotate()`.
+Style actions currently require native CSS selectors. Procedural style
+actions and DOM removal are planned.
+
 ### Procedural text hiding
 
 `example.test#?#.card:has-text(Sponsored)` hides a matching element when its
