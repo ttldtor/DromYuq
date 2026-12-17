@@ -179,12 +179,23 @@ try {
   }
   websockets.reference = { version: fixture.reference.version, decisions: websocketDecisions };
 
+  const scopedRequests = matrix.scoped_request_types;
+  const scopedDecisions = [];
+  for (const { host, oracle, requested } of scopedRequests.scenarios) {
+    await engine.useLists([{ name: host, raw: oracle.rules }]);
+    for (const { name, url } of oracle.requests) {
+      const decision = engine.matchRequest({ originURL: oracle.origin, url, type: "xmlhttprequest" });
+      scopedDecisions.push({ name: host + "/" + name, decision, agrees: (decision === 1) === !requested.includes(name) });
+    }
+  }
+  scopedRequests.reference = { version: fixture.reference.version, decisions: scopedDecisions };
+
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   matrix.scheme_fragments_oracle = await checkReferenceCases(engine, "scheme-fragments", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
-    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions]
+    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
