@@ -106,7 +106,7 @@ function matchesRelation(document, element, relation, rule, budget) {
   return false;
 }
 
-function collect(document, rules, hasRemoval) {
+function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
@@ -119,7 +119,7 @@ function collect(document, rules, hasRemoval) {
     if (node.nodeType !== ELEMENT_NODE) {
       continue;
     }
-    for (const rule of rules) {
+    for (const rule of session.rules) {
       if (--budget.selectors < 0) {
         return null;
       }
@@ -130,16 +130,35 @@ function collect(document, rules, hasRemoval) {
       if (match === null) {
         return null;
       }
-      if (match) {
-        if (rule.remove) {
-          removed.add(node);
-          hidden.delete(node);
+      if (!match) {
+        continue;
+      }
+      if (rule.remove) {
+        removed.add(node);
+        hidden.delete(node);
+        if (!session.hasSiblings) {
           break;
         }
-        hidden.add(node);
-        if (!hasRemoval) {
-          break;
+        continue;
+      }
+      let target = node;
+      if (rule.sibling) {
+        target = node.nextElementSibling;
+        if (!target) {
+          continue;
         }
+        if (--budget.selectors < 0) {
+          return null;
+        }
+        if (!target.matches(rule.sibling)) {
+          continue;
+        }
+      }
+      if (!removed.has(target)) {
+        hidden.add(target);
+      }
+      if (!session.hasRemoval && !session.hasSiblings) {
+        break;
       }
     }
   }
@@ -194,7 +213,7 @@ function schedule(reference, session) {
       }
       try {
         // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
-        const effects = collect(document, session.rules, session.hasRemoval);
+        const effects = collect(document, session);
         setHidden(session, effects ? effects.hidden : new Set());
         if (effects) {
           for (const node of effects.removed) {
@@ -227,6 +246,7 @@ function start(document, rules) {
     const session = {
       rules, attribute, marked: new Set(), pending: false,
       hasRemoval: rules.some(rule => rule.remove),
+      hasSiblings: rules.some(rule => rule.sibling),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {

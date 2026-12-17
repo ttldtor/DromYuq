@@ -696,6 +696,14 @@ COSMETIC_PAGE = """<!doctype html>
 <div id="chain-control" class="text-chain"><div class="section" data-marker="a>b"><span><i class="label">Sponsored</i></span></div></div>
 <div id="chain-except"><div class="section"><i class="label">Sponsored</i></div></div>
 <table id="chain-deep"><tbody><tr><td><a>Sponsored</a></td></tr></tbody></table>
+<h2 id="sibling-source" class="sibling-source">Sponsored + partner</h2>
+<ul id="sibling-target" class="sibling-items"><li>Adjacent</li></ul>
+<h2 class="sibling-source">Sponsored + partner</h2><div>Between</div>
+<ul id="sibling-far" class="sibling-items"><li>Non-adjacent</li></ul>
+<h2 id="sibling-except-source" class="sibling-except-source">Sponsored + partner</h2>
+<ul id="sibling-except" class="sibling-items"><li>Exception</li></ul>
+<h2 class="sibling-source">Sponsored + partner</h2>
+<ul id="sibling-removed" class="sibling-items"><li>Removed</li></ul>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
@@ -705,7 +713,9 @@ function snapshot() {
              "unrelated", "dynamic-ad", "escaped-ad", "escaped-except", "nested-target",
              "nested-control", "nested-except", "nested-dynamic", "nested-deep",
              "unicode-split", "unicode-ascii", "unicode-near", "unicode-except", "unicode-parent",
-             "chain-target", "chain-control", "chain-except", "chain-deep"];
+             "chain-target", "chain-control", "chain-except", "chain-deep",
+             "sibling-source", "sibling-target", "sibling-far", "sibling-except",
+             "sibling-except-source", "sibling-dynamic"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -718,7 +728,7 @@ function snapshot() {
     result[id] = getComputedStyle(document.getElementById(id)).color === "rgb(255, 0, 0)";
   });
   result["style-except-bold"] = getComputedStyle(document.getElementById("style-except")).fontWeight === "700";
-  ["remove-initial", "remove-brace", "remove-except", "remove-dynamic"].forEach(function (id) {
+  ["remove-initial", "remove-brace", "remove-except", "remove-dynamic", "sibling-removed"].forEach(function (id) {
     result[id] = document.getElementById(id) === null;
   });
   return result;
@@ -752,6 +762,10 @@ function poll() {
           nested.className = "nested-card";
           nested.innerHTML = '<div class="child"><i class="hit"></i></div>';
           document.body.appendChild(nested);
+          var siblings = document.createElement("section");
+          siblings.innerHTML = '<h2 class="sibling-source">Sponsored + partner</h2>' +
+            '<ul id="sibling-dynamic" class="sibling-items"><li>Added</li></ul>';
+          document.body.appendChild(siblings);
         }
         if (job.removalBudget === true) {
           var candidate = document.createElement("p");
@@ -1930,6 +1944,12 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "site.dromyuq.test#@#div#chain-except:has(> .section > .label:has-text(Sponsored))\n"
         "dromyuq.test#?#table#chain-deep:has(> tbody > tr > td > a:has-text(Sponsored))\n"
         "dromyuq.test#?#.unrelated:has(> div > div > div > div > div:has-text(Sponsored))\n"
+        "dromyuq.test#?#.sibling-except-source:has-text(Sponsored + partner)\n"
+        "dromyuq.test##ul#sibling-removed:remove()\n"
+        "dromyuq.test#?#.sibling-source:has-text(Sponsored + partner) + ul.sibling-items\n"
+        "dromyuq.test#?#.sibling-except-source:has-text(Sponsored + partner) + ul.sibling-items\n"
+        "site.dromyuq.test#@?#.sibling-except-source:has-text(Sponsored + partner) + ul.sibling-items\n"
+        "dromyuq.test#?#.sibling-source:has-text(Sponsored + partner) ~ ul.sibling-items\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'
@@ -1963,7 +1983,11 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "unicode-split": domain, "unicode-ascii": domain, "unicode-near": False,
                 "unicode-except": exception, "unicode-parent": domain,
                 "chain-target": domain, "chain-control": False,
-                "chain-except": exception, "chain-deep": domain}
+                "chain-except": exception, "chain-deep": domain,
+                "sibling-source": False, "sibling-target": domain, "sibling-far": False,
+                "sibling-except": exception, "sibling-except-source": domain,
+                "sibling-dynamic": domain if dynamic is not None else None,
+                "sibling-removed": domain or after_remove}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -2042,7 +2066,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "41 active rules" or imported["skipped"] != "25":
+        if imported["imported"] != "46 active rules" or imported["skipped"] != "26":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -2056,6 +2080,9 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         overwhelmed["unicode-parent"] = False
         overwhelmed["chain-target"] = False
         overwhelmed["chain-deep"] = False
+        overwhelmed["sibling-target"] = False
+        overwhelmed["sibling-dynamic"] = False
+        overwhelmed["sibling-except-source"] = False
         observe(browser, current, "remove-budget-exhausted", "site.dromyuq.test",
                 overwhelmed, 2, removal_budget=True)
         observe(browser, current, "remove-budget-recovered", "site.dromyuq.test",
@@ -2076,7 +2103,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "41 active rules":
+        if restored["imported"] != "46 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()

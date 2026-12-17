@@ -249,10 +249,13 @@ function parseTextSelector(selector, fragment, operator, separator) {
   const prefix = selector.slice(0, separator);
   const relationAt = selectorTokenAt(prefix, HAS_OPERATOR);
   const nested = relationAt >= 0;
-  if (!selector.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
+  const suffix = selector.slice(separator);
+  const siblingAt = !nested && operator === TEXT_OPERATOR ? selectorTokenAt(suffix, "+", true) : -1;
+  const predicate = siblingAt < 0 ? selector : selector.slice(0, separator + siblingAt).trimEnd();
+  if (!predicate.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
     return null;
   }
-  const textSelector = nested ? selector.slice(0, -1).trimEnd() : selector;
+  const textSelector = nested ? predicate.slice(0, -1).trimEnd() : predicate;
   if (!textSelector.endsWith(")")) {
     return null;
   }
@@ -261,6 +264,13 @@ function parseTextSelector(selector, fragment, operator, separator) {
     return null;
   }
   const rule = { subject };
+  if (siblingAt >= 0) {
+    const sibling = suffix.slice(siblingAt + 1).trim();
+    if (!isTextSubject(fragment, sibling, true)) {
+      return null;
+    }
+    rule.sibling = sibling;
+  }
   if (nested) {
     const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
     const relation = parseTextRelation(fragment, relative);
@@ -611,7 +621,7 @@ function effectsForHost(host, modes) {
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
-      sum += rule.subject.length + (rule.needle || "").length;
+      sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
       if (rule.alternatives) {
         sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }
