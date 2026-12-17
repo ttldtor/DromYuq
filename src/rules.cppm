@@ -188,11 +188,11 @@ public:
    * first-party/1p and third-party/3p, including their tilde negations. Each of
    * the two token families may occur only once, including aliases and
    * negations. Distinct tokens union their effective sides: both sides
-   * normalize to unqualified; the same side stays restricted. One domain=
-   * option may contain up to 64 ASCII DNS or IPv4 names separated by pipes. A
+   * normalize to unqualified; the same side stays restricted. One from= or
+   * domain= option permits 64 ASCII DNS or IPv4 names separated by pipes. A
    * tilde excludes a domain; exclusions veto positive matches. Up to 256
    * normalized source-domain sets are indexed. Empty entries, entity/regex
-   * scopes and repeated domain= options are unsupported. Excess supported scope
+   * scopes and repeated source-domain options are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
    * imported values. Literal URL patterns are ASCII and case-insensitive,
    * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
@@ -1149,8 +1149,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       } else if (option == "badfilter" && !regexPattern && identity &&
                  !identity->badfilter) {
         identity->badfilter = true;
-      } else if (option.starts_with("domain=") && !scope) {
-        scope = parseSourceScope(option.substr(7),
+      } else if (!scope && (option.starts_with("domain=") ||
+                            option.starts_with("from="))) {
+        scope = parseSourceScope(option.substr(option.find('=') + 1),
                                  identity ? &domainIdentity : nullptr);
 
         if (!scope) {

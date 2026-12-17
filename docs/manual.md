@@ -147,7 +147,9 @@ alternatives, and any excluded domain takes precedence. A list containing
 only excluded domains applies to other known source hosts. When the source
 host is unavailable, the matcher skips rules with `domain=`. The same option
 can scope an `@@` exception or be combined with `$third-party`.
-Each `domain=` option accepts up to 64 hostname entries. An imported list
+Use either `from=` or its alias `domain=` once per filter. Both spellings
+share the same limits and cancellation identity. Each scope accepts up to 64
+hostname entries. An imported list
 can use up to 256 distinct sets of entries. Rules with the same set share
 that limit. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)

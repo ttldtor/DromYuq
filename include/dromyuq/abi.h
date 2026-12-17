@@ -189,12 +189,12 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * without a resource option apply to scripts, images, media and fonts.
  * Prefixing a pattern with two at-signs creates an exception. A tilde reverses
  * a party condition. A condition for one party requires known context. Both
- * parties together are equivalent to an unqualified rule. One domain= option
+ * parties together are equivalent to an unqualified rule. One from= or domain= option
  * restricts the initiating document hostname. Its nonempty pipe-separated
  * entries are ASCII DNS names or exact IPv4 addresses, with optional tilde
  * exclusions. Names match DNS label suffixes; any matching exclusion vetoes the
  * scope. Entries are case-insensitive. Empty entries, schemes, ports, Unicode,
- * regex and entity domains, and repeated domain= options are unsupported.
+ * regex and entity domains, and repeated source-domain options are unsupported.
  * Scoped rules require dromyuqMatchWithSite and a valid source host; existing
  * matching functions apply only unscoped rules. The nonnegated, valueless
  * badfilter option may occur only once. It cancels equal compiled atoms before
@@ -233,7 +233,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
- * At most 64 entries per domain= option and 256 normalized source-domain sets
+ * At most 64 entries per from= or domain= option and 256 normalized source-domain sets
  * are accepted; further supported rows receive DROMYUQ_IMPORT_LIMIT. Reordered
  * or repeated entries in an accepted option share the same normalized scope.
  * Literal and automaton budgets are global across unscoped and scoped rules.
