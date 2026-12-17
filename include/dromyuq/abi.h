@@ -320,7 +320,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * such literals allocate no sparse output payload.
  * HTTP trie nodes remain at most 124 bytes; explicit/type mixes share trie
  * states instead of duplicating their
- * pattern. Network automata use less than 715 KiB of live payload on x64,
+ * pattern. Network automata use less than 790 KiB of live payload on x64,
  * excluding allocator metadata and spare container capacity. Hostname-indexed
  * automata are limited across the complete destination suffix chain and all
  * hostname scopes. Matching

@@ -3365,7 +3365,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
                      'user_pref("network.dns.localDomains", '
                      '"script.dromyuq.test,sub.script.dromyuq.test,otherscript.dromyuq.test,'
                      'prefix.dromyuq.test,sub.prefix.dromyuq.test,prefix.dromyuq.test-suffix.test,'
-                     'nearprefix.dromyuq.test,plainprefix.dromyuq.test-suffix.test");\n')
+                     'nearprefix.dromyuq.test,plainprefix.dromyuq.test-suffix.test,'
+                     'label.edge.dromyuq.test,label.other.label.edge.dromyuq.test,'
+                     'nearlabel.edge.dromyuq.test");\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
@@ -3424,6 +3426,11 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("plain-prefix-extension", f"http://plainprefix.dromyuq.test-suffix.test:{port}/img" + query("plain-prefix-extension"), True, True),
             ("prefix-near-host", f"http://nearprefix.dromyuq.test:{port}/img" + query("prefix-near-host"), True, False),
             ("prefix-in-query", base + "/img" + query("prefix-in-query") + "&text=prefix.dromyuq.test", True, False),
+            ("label-repeat", f"http://label.other.label.edge.dromyuq.test:{port}/slot/a.js" + query("label-repeat"), False, True),
+            ("label-query", f"http://label.edge.dromyuq.test:{port}/asset.js" + query("label-query") + "&target=/slot/a.js", False, True),
+            ("label-near", f"http://nearlabel.edge.dromyuq.test:{port}/slot/a.js" + query("label-near"), False, False),
+            ("label-path", base + "/label.edge.dromyuq.test/slot/a.js" + query("label-path"), False, False),
+            ("label-exception", f"http://label.edge.dromyuq.test:{port}/slot/allow.js" + query("label-exception"), False, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked}
                 for name, url, image, blocked in paths]
@@ -3444,7 +3451,8 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n"
              "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n"
              ".120x600.$image\n_728x90_$script\n=336x280,\n"
-             "||prefix.dromyuq.test$image\n||plainprefix.dromyuq.test\n")
+             "||prefix.dromyuq.test$image\n||plainprefix.dromyuq.test\n"
+             "||label.edge.*/slot/$script\n@@||label.edge.*/slot/allow.js$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -3489,7 +3497,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 20} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 22} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:
