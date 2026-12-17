@@ -114,14 +114,29 @@ try {
         hostDecision, decision, blocked, agrees: blocked === !scenario.page[request.name].loaded };
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
+
+  const badfilterCases = JSON.parse(await readFile(new URL("./fixtures/badfilter-oracle.json", import.meta.url), "utf8"));
+  assert.equal(badfilterCases.reference, fixture.reference.version);
+  const badfilterDecisions = [];
+  for (const test of badfilterCases.cases) {
+    await engine.useLists([{ name: `DromYuq badfilter ${test.name}`, raw: test.rules.join("\n") + "\n" }]);
+    for (const [index, request] of test.requests.entries()) {
+      const { expected, ...query } = request;
+      const decision = engine.matchRequest(query);
+      badfilterDecisions.push({ name: test.name, request: index, expected, decision, agrees: decision === expected });
+    }
+  }
+  matrix.badfilter_oracle = { version: fixture.reference.version, decisions: badfilterDecisions };
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
     ...dynamicDecisions, ...urlDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
+  assert.deepEqual(badfilterDecisions.filter(item => !item.agrees), [], "Unexpected uBlock Origin badfilter behavior");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
   console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party cases and ${dynamicDecisions.length} dynamic requests.`);
   console.log(`Matched uBlock Origin network decisions for ${urlDecisions.length} dynamic URL requests.`);
+  console.log(`Matched uBlock Origin decisions for ${badfilterCases.cases.length} badfilter cases (${badfilterDecisions.length} requests).`);
 } finally {
   await StaticNetFilteringEngine.release();
 }
