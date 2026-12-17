@@ -736,11 +736,20 @@ PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="except-css" class="except-css">Sponsored item</div>
 <div id="except-procedural" class="except-procedural">Sponsored item</div>
 <div id="changed" class="card">Ordinary item</div>
+<div id="min-equal" class="minimum"><span>A</span><span>&#128522;</span></div>
+<div id="min-short" class="minimum">AB</div>
+<div id="min-zero" class="min-zero"></div>
+<div id="min-except" class="min-except">ABC</div>
+<div id="min-changed" class="min-change">Ordinary item</div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
 function snapshot() {
   var result = {};
-  ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"].forEach(function(id) {
+  var ids = ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"];
+  if (new URLSearchParams(location.search).has("min")) {
+    ids = ids.concat(["min-equal", "min-short", "min-zero", "min-except", "min-changed"]);
+  }
+  ids.forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -759,7 +768,10 @@ function poll() {
     var job = JSON.parse(request.responseText);
     if (job.index <= seen) return;
     seen = job.index;
-    if (job.text !== undefined) document.getElementById("changed").textContent = job.text;
+    if (job.text !== undefined) {
+      document.getElementById("changed").textContent = job.text;
+      document.getElementById("min-changed").textContent = job.text;
+    }
     if (job.large === true) {
       var large = document.createElement("div");
       large.id = "large-procedural";
@@ -1954,24 +1966,44 @@ def check_procedural_text(args, stand, profile_root, probe, report):
              "site.dromyuq.test##.except-css:has-text(Sponsored)\n"
              "site.dromyuq.test#@#.except-css:has-text(Sponsored)\n"
              "site.dromyuq.test#?#.except-procedural:has-text(Sponsored)\n"
-             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n")
+             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n"
+             "site.dromyuq.test#?#.minimum:min-text-length(3)\n"
+             "site.dromyuq.test##.min-change:min-text-length(14)\n"
+             "site.dromyuq.test##.min-zero:min-text-length(0)\n"
+             "site.dromyuq.test#?#.min-except:min-text-length(3)\n"
+             "site.dromyuq.test#@?#.min-except:min-text-length(03)\n")
+    invalid = ["site.dromyuq.test#?#.minimum:min-text-length(-1)",
+               "site.dromyuq.test#?#.minimum:min-text-length(2147483647)"]
+    unsupported = invalid + [
+        "site.dromyuq.test#?#.card:has-text(Sponsored):min-text-length(3)",
+        "site.dromyuq.test#?#.card:min-text-length(3):has-text(Sponsored)",
+        "site.dromyuq.test#?#.card:has(.minimum:min-text-length(3))",
+    ]
+    rules += "\n".join(unsupported) + "\n"
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "procedural-text", "snapshots": [], "sessions": [],
-           "oracle": {"rules": rules, "elements": [
+           "oracle": {"rules": rules, "unsupported": unsupported,
+                      "invalid": invalid, "elements": [
                {"id": "exact", "classes": ["card"], "text": "Sponsored item"},
                {"id": "split", "classes": ["card"], "text": "Sponsored item"},
                {"id": "case", "classes": ["card"], "text": "sponsored item"},
                {"id": "other", "classes": [], "text": "Sponsored item"},
                {"id": "except-css", "classes": ["except-css"], "text": "Sponsored item"},
                {"id": "except-procedural", "classes": ["except-procedural"], "text": "Sponsored item"},
-               {"id": "changed", "classes": ["card"], "text": "Ordinary item"}]}, "errors": []}
+               {"id": "changed", "classes": ["card"], "text": "Ordinary item"},
+               {"id": "min-equal", "classes": ["minimum"], "text": "A\U0001f60a"},
+               {"id": "min-short", "classes": ["minimum"], "text": "AB"},
+               {"id": "min-zero", "classes": ["min-zero"], "text": ""},
+               {"id": "min-except", "classes": ["min-except"], "text": "ABC"},
+               {"id": "min-changed", "classes": ["min-change"], "text": "Ordinary item"}]}, "errors": []}
     report["procedural_text"] = row
-    keys = ("exact", "split", "case", "other", "except-css", "except-procedural", "changed")
+    keys = tuple(element["id"] for element in row["oracle"]["elements"])
 
     def wanted(active, changed=False):
         result = dict.fromkeys(keys, False)
-        result["exact"] = result["split"] = active
-        result["changed"] = active and changed
+        for key in ("exact", "split", "min-equal", "min-zero"):
+            result[key] = active
+        result["changed"] = result["min-changed"] = active and changed
         return result
 
     def wait_page(browser, run, label, expected):
@@ -2009,7 +2041,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
     def navigate(browser, current, host, label, active):
         following = stand.new_run(label)
         with stand.lock:
-            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}"
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}&min=1"
         wait_page(browser, following, label, wanted(active))
         return following
 
@@ -2029,7 +2061,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
     try:
         initial = stand.new_run("procedural-baseline")
         browser = Browser(args.browser, profile,
-                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}")
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}&min=1")
         row["sessions"].append({"pid": browser.process.pid})
         ready = read_status_probe(browser, args.timeout)
         if "error" in ready:
@@ -2038,7 +2070,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         status = read_status_probe(browser, args.timeout, "import-1.json")
         row["import_status"] = status
-        if status["imported"] != "5 active rules" or status["skipped"] != "0":
+        if status["imported"] != "10 active rules" or status["skipped"] != str(len(unsupported)):
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
@@ -2056,10 +2088,10 @@ def check_procedural_text(args, stand, profile_root, probe, report):
         (profile / "status-probe.json").unlink()
         restored = stand.new_run("procedural-restored")
         browser = Browser(args.browser, profile,
-                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}&min=1")
         row["sessions"].append({"pid": browser.process.pid})
         status = read_status_probe(browser, args.timeout)
-        if "error" in status or status["import"]["imported"] != "5 active rules":
+        if "error" in status or status["import"]["imported"] != "10 active rules":
             raise RuntimeError(f"Unexpected procedural restore: {status!r}")
         wait_page(browser, restored, "restored", wanted(True))
         (profile / "import-1.remove").touch()
@@ -3845,6 +3877,18 @@ def skipped_syntax_shape(rule):
     return family, labels
 
 
+def diagnose_network_limits(executable, source, physical_lines, browser_limits, timeout):
+    result = subprocess.run([executable, "--stdin"], input=source, capture_output=True,
+                            timeout=timeout, check=True)
+    diagnostics = json.loads(result.stdout)
+    if diagnostics["lines"] != physical_lines:
+        raise RuntimeError("Native diagnostic line count differs from the browser input")
+    reasons = {entry["line"]: entry["reason"] for entry in diagnostics["limits"]}
+    if len(reasons) != len(diagnostics["limits"]) or set(reasons) != browser_limits:
+        raise RuntimeError("Native capacity-limited lines differ from the browser report")
+    return dict(sorted(Counter(reasons.values()).items()))
+
+
 def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
@@ -3905,6 +3949,7 @@ def check_real_list(args, profile_root, probe, report):
         counts = dict.fromkeys(reasons.values(), 0)
         syntax_families = Counter()
         syntax_options = Counter()
+        browser_limits = set()
         previous_line = 0
         with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
             for entry in skipped:
@@ -3921,6 +3966,8 @@ def check_real_list(args, profile_root, probe, report):
                     family, options = skipped_syntax_shape(source_lines[number - 1])
                     syntax_families[family] += 1
                     syntax_options.update(options)
+                elif category == "network_limit":
+                    browser_limits.add(number)
                 if number in positions:
                     if category != "conditional":
                         raise RuntimeError("A known filter was skipped unexpectedly")
@@ -3930,8 +3977,11 @@ def check_real_list(args, profile_root, probe, report):
         row["skipped_reasons"] = counts
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
+        if args.import_diagnostics is not None:
+            row["network_limits_by_reason"] = diagnose_network_limits(
+                args.import_diagnostics, source, len(source_lines), browser_limits, args.timeout)
         row.update(results)
-    except (OSError, RuntimeError, KeyError, ValueError) as error:
+    except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
         row["errors"].append(str(error))
     finally:
         try:
@@ -5035,6 +5085,8 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--filter-list", type=Path,
                         help="optional local UTF-8 filter list for an additional import check")
+    parser.add_argument("--import-diagnostics", type=Path,
+                        help="native import_diagnostics executable to reconcile filter-list capacity skips")
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
@@ -5050,6 +5102,10 @@ def main():
         parser.error("browser and XPI must exist; evidence directory must be new")
     if args.filter_list is not None and not args.filter_list.is_file():
         parser.error("filter-list must name an existing file")
+    if args.import_diagnostics is not None:
+        args.import_diagnostics = args.import_diagnostics.resolve()
+        if args.filter_list is None or not args.import_diagnostics.is_file():
+            parser.error("import-diagnostics requires a filter list and an existing diagnostic executable")
     if args.upgrade_from is not None:
         args.upgrade_from = args.upgrade_from.resolve()
         if not args.upgrade_from.is_file():

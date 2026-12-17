@@ -12,6 +12,9 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
+const TEXT_OPERATOR = ":has-text(";
+const MIN_LENGTH_OPERATOR = ":min-text-length(";
+const TEXT_LENGTH_UPPER_BOUND = 0x7FFFFFFF;
 const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
 const MAX_DOMAINS = 64;
 const MAX_SHEET_URI_BYTES = 96 * 1024;
@@ -191,17 +194,15 @@ function isTextSubject(fragment, subject, compound = false) {
     isSafeSelector(subject, true, compound) && isValidSelector(fragment, subject);
 }
 
-function parseTextSelector(selector, fragment) {
-  const textOperator = ":has-text(";
+function parseTextSelector(selector, fragment, operator, separator) {
   const relationOperator = ":has(";
-  const separator = proceduralOperatorAt(selector, textOperator);
   if (separator <= 0) {
     return null;
   }
   const prefix = selector.slice(0, separator);
   const relationAt = proceduralOperatorAt(prefix, relationOperator);
   const nested = relationAt >= 0;
-  if (!selector.endsWith(")")) {
+  if (!selector.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
     return null;
   }
   const textSelector = nested ? selector.slice(0, -1).trimEnd() : selector;
@@ -223,9 +224,14 @@ function parseTextSelector(selector, fragment) {
     rule.relation = { subject: child, direct };
   }
 
-  const argument = textSelector.slice(separator + textOperator.length, -1).trim();
+  const argument = textSelector.slice(separator + operator.length, -1).trim();
   if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) {
     return null;
+  }
+  if (operator === MIN_LENGTH_OPERATOR) {
+    const minimum = Number(argument);
+    return /^\d+$/.test(argument) && minimum < TEXT_LENGTH_UPPER_BOUND ?
+      { ...rule, minimum } : null;
   }
   const needle = parseTextArgument(argument);
   if (needle === null) {
@@ -250,10 +256,13 @@ function parseCosmetic(text, fragment) {
     return null;
   }
   const selector = text.slice(separator[0].length).trim();
-  const hasText = selector.includes(":has-text(") &&
-    proceduralOperatorAt(selector, ":has-text(") >= 0;
-  const staticCandidate = !hasText && !marker.includes("?") && isSafeSelector(selector);
-  if (!staticCandidate && (!hasText || (!domains.limit && !domains.positive.length))) {
+  const textAt = selector.includes(TEXT_OPERATOR) ? proceduralOperatorAt(selector, TEXT_OPERATOR) : -1;
+  const lengthAt = selector.includes(MIN_LENGTH_OPERATOR) ?
+    proceduralOperatorAt(selector, MIN_LENGTH_OPERATOR) : -1;
+  const useLength = lengthAt >= 0 && (textAt < 0 || lengthAt < textAt);
+  const position = useLength ? lengthAt : textAt;
+  const staticCandidate = position < 0 && !marker.includes("?") && isSafeSelector(selector);
+  if (!staticCandidate && (position < 0 || (!domains.limit && !domains.positive.length))) {
     return null;
   }
   const bytes = selectorBytes(selector);
@@ -267,7 +276,8 @@ function parseCosmetic(text, fragment) {
   if (!domains.positive.length) {
     return null;
   }
-  const procedural = parseTextSelector(selector, fragment);
+  const procedural = parseTextSelector(
+    selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position);
   return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 

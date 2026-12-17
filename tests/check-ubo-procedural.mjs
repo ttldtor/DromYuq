@@ -36,14 +36,15 @@ function declaration(source, first, following) {
 }
 
 // Read these exact declarations from the verified upstream tree at CI runtime.
-// Only the self-contained text task and its two dependencies enter the VM.
+// Only the self-contained text tasks and their two dependencies enter the VM.
 const upstream = [
   declaration(taskSource, "const regexFromString =", "const triggerDOMChange ="),
   declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask"),
   declaration(taskSource, "class PSelectorHasTextTask extends", "class PSelectorIfTask"),
-  "PSelectorHasTextTask;",
+  declaration(taskSource, "class PSelectorMinTextLengthTask extends", "class PSelectorOthersTask"),
+  'new Map([["has-text", PSelectorHasTextTask], ["min-text-length", PSelectorMinTextLengthTask]]);',
 ].join("\n");
-const TextTask = runInNewContext(upstream, Object.create(null), { timeout: 1000 });
+const textTasks = runInNewContext(upstream, Object.create(null), { timeout: 1000 });
 const parser = new AstFilterParser();
 
 function compiledRule(rule) {
@@ -54,8 +55,9 @@ function compiledRule(rule) {
   const compiled = JSON.parse(parser.result.compiled);
   assert.match(compiled.selector, /^\.[a-z][a-z-]*$/);
   assert.equal(compiled.tasks.length, 1);
-  assert.equal(compiled.tasks[0][0], "has-text");
-  assert.equal(typeof compiled.tasks[0][1], "string");
+  const [operator, argument] = compiled.tasks[0];
+  assert.ok(textTasks.has(operator));
+  assert.equal(typeof argument, operator === "has-text" ? "string" : "number");
   assert.ok(!compiled.action, "Fixture requires the default hiding action");
   const domains = Array.from(parser.getExtFilterDomainIterator(), item => ({ ...item }));
   assert.ok(domains.length && domains.every(item => !item.bad));
@@ -77,8 +79,15 @@ const input = fixture.oracle.rules.trim().split("\n");
 const excluded = new Set(fixture.oracle.unsupported || []);
 assert.ok(Array.from(excluded).every(rule => input.includes(rule)));
 const rules = input.filter(rule => !excluded.has(rule)).map(compiledRule);
-assert.equal(rules.length, 5);
-assert.equal(excluded.size, fixtureName === "procedural_regex" ? 2 : 0);
+assert.equal(rules.length, fixtureName === "procedural_text" ? 10 : 5);
+assert.equal(excluded.size, fixtureName === "procedural_regex" ? 2 : 5);
+const invalid = fixture.oracle.invalid || [];
+for (const rule of invalid) {
+  assert.ok(excluded.has(rule));
+  parser.parse(rule);
+  assert.ok(parser.hasError() || typeof parser.result.compiled !== "string",
+    `Pinned uBO accepted an invalid minimum-length threshold: ${rule}`);
+}
 const separators = ["##", "#?#", "#@#", "#@?#"];
 const syntax = separators.map(separator => compiledRule(
   `site.dromyuq.test${separator}.card:has-text(Sponsored)`));
@@ -104,14 +113,16 @@ for (const snapshot of fixture.snapshots) {
     assert.equal(typeof element.id, "string");
     assert.ok(Array.isArray(element.classes));
     const node = {
-      textContent: element.id === "changed" ? context.changedText : element.text,
+      textContent: ["changed", "min-changed"].includes(element.id) ? context.changedText : element.text,
     };
     hidden[element.id] = active.some(rule => {
       if (rule.exception || exceptions.has(rule.key) || !element.classes.includes(rule.selector.slice(1))) {
         return false;
       }
       const output = [];
-      new TextTask(rule.tasks[0]).transpose(node, output);
+      const task = rule.tasks[0];
+      const TextTask = textTasks.get(task[0]);
+      new TextTask(task).transpose(node, output);
       return output.includes(node);
     });
   }
@@ -123,7 +134,7 @@ for (const snapshot of fixture.snapshots) {
 parser.finish();
 fixture.reference = {
   version: "uBlock Origin 1.77.4 source tag",
-  method: "upstream compiler and has-text task probe with synthetic textContent nodes",
+  method: "upstream compiler and procedural text task probe with synthetic textContent nodes",
   scope: "Fixture hostname/class selection and exception application use explicit adapters",
   parser_sha256: createHash("sha256").update(parserSource).digest("hex"),
   task_source_sha256: createHash("sha256").update(taskSource).digest("hex"),

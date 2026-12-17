@@ -206,7 +206,8 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --filter-list "$RUNNER_TEMP/easylist.txt" --upgrade-from "$3" --timeout 90
+              --filter-list "$RUNNER_TEMP/easylist.txt" --import-diagnostics "$PWD/build/Release/import_diagnostics" \
+              --upgrade-from "$3" --timeout 90
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi "$previous"
       - name: Compare network patterns with uBlock Origin 1.77.4
         run: |
