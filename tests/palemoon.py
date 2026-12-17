@@ -410,9 +410,11 @@ script("scriptNegativeControl", "negative-data");
 PATTERN_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
-var cases = CASES;
-function send(name, loaded, image) {
-  results[name] = {loaded: loaded, executed: image ? loaded : marks[name] === run};
+var cases = CASES, scriptExecutions = Object.create(null);
+function send(item, loaded) {
+  var name = item.name;
+  results[name] = {loaded: loaded, executed: item.image ? loaded : marks[name] === run};
+  if (item.trackScriptExecutions) results[name].executions = scriptExecutions[name] || 0;
   if (Object.keys(results).length !== cases.length) return;
   var request = new XMLHttpRequest();
   request.open("POST", "/result?run=" + run);
@@ -425,8 +427,8 @@ function send(name, loaded, image) {
 }
 cases.forEach(function (item) {
   var node = document.createElement(item.image ? "img" : "script");
-  node.onload = function () { send(item.name, true, item.image); };
-  node.onerror = function () { send(item.name, false, item.image); };
+  node.onload = function () { send(item, true); };
+  node.onerror = function () { send(item, false); };
   node.src = item.url; document.head.appendChild(node);
 });
 </script>"""
@@ -926,9 +928,14 @@ class Handler(BaseHTTPRequestHandler):
             if item is None:
                 self.send(404)
                 return
-            name = item["name"]
-            body = pixel() if item["image"] else f"marks[{json.dumps(name)}] = {json.dumps(run)};".encode("ascii")
-            mime = "image/png" if item["image"] else "application/javascript"
+            name = json.dumps(item["name"])
+            if item["image"]:
+                body, mime = pixel(), "image/png"
+            else:
+                script = f"marks[{name}] = {json.dumps(run)};"
+                if item.get("trackScriptExecutions"):
+                    script += f"scriptExecutions[{name}] = (scriptExecutions[{name}] || 0) + 1;"
+                body, mime = script.encode("ascii"), "application/javascript"
         elif path == "/party-test":
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
@@ -2775,12 +2782,13 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
                   ("mixed", mixed, "3 active rules", 3, 4, {"partial-image", "scope", "except"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
-            (profile / f"import-{index}.txt").write_text(text, encoding="utf-8")
+            source = text.encode("utf-8")
+            (profile / f"import-{index}.txt").write_bytes(source)
             (profile / f"import-{index}.go").touch()
             status = read_status_probe(browser, args.timeout, f"import-{index}.json")
             if status["imported"] != active or status["skipped"] != "0":
                 raise RuntimeError(f"{label}: unexpected import status: {status!r}")
-            if (profile / "dromyuq-imported-filters.txt").read_bytes() != text.encode("utf-8"):
+            if (profile / "dromyuq-imported-filters.txt").read_bytes() != source:
                 raise RuntimeError(f"{label}: active import was not replaced")
             report_text = None
             if directives:
@@ -3456,7 +3464,8 @@ def check_dynamic_url_rules(args, stand, profile_root, probe, report):
     def new_case(host):
         run = stand.new_run("dynamic-url-rules")
         requests = [{"name": name, "url": f"{url}?run={run}&pattern={name}", "image": image,
-                     "baselineBlocked": baseline, "childBlocked": child, "parentBlocked": parent}
+                     "baselineBlocked": baseline, "childBlocked": child, "parentBlocked": parent,
+                     "trackScriptExecutions": not image}
                     for name, url, image, baseline, child, parent in specs]
         stand.runs[run]["pattern_cases"] = requests
         return run, f"http://{host}:{port}/pattern-test?run={run}", requests
@@ -3476,9 +3485,12 @@ def check_dynamic_url_rules(args, stand, profile_root, probe, report):
             observed = [event for event in gets if event["path"] == parsed.path and
                         event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if (len(observed) != int(not blocked) or marker.get("loaded") is not (not blocked) or
-                    marker.get("executed") is not (not blocked)):
-                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+            allowed = not blocked
+            # A permitted transfer may be retried. The script must execute once.
+            if (bool(observed) is not allowed or marker.get("loaded") is not allowed or
+                    marker.get("executed") is not allowed or
+                    (item["trackScriptExecutions"] and marker.get("executions") != int(allowed))):
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution: {marker!r}, GETs={len(observed)}")
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
                 any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
             raise RuntimeError("Unexpected dynamic URL rules HTTP response")
