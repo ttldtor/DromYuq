@@ -49,7 +49,7 @@ inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
-inline constexpr std::size_t MAX_SOURCE_SCOPES = 384;
+inline constexpr std::size_t MAX_SOURCE_SCOPES = 400;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum imported regex rules across all scopes.
@@ -248,7 +248,7 @@ public:
    * normalize to unqualified; the same side stays restricted. One from= or
    * domain= option scopes the source and one to= option scopes the destination.
    * A rule has up to 64 combined ASCII DNS or IPv4 entries separated by pipes.
-   * A tilde excludes an entry. Up to 384 normalized scope groups are indexed.
+   * A tilde excludes an entry. Up to 400 normalized scope groups are indexed.
    * Empty entries, entity/regex scopes and repeated hostname scope options
    * are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
@@ -581,7 +581,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(ScopeEntry) <= 136);
+  static_assert(sizeof(ScopeEntry) <= 144);
 
   struct ScopeIndex {
     void add(const std::optional<HostScope> &scope, std::size_t index);

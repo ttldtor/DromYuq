@@ -304,7 +304,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
  * A bare star pattern requires a hostname scope and uses the network budget.
- * At most 64 combined source and destination entries per rule and 384 normalized
+ * At most 64 combined source and destination entries per rule and 400 normalized
  * hostname scope groups are accepted; further supported rows receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
@@ -325,11 +325,11 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
  * is linear in URL length times the bounded number of automaton words and
- * patterns. The combined hostname index payload is bounded by approximately 9.2 MiB
- * (384 * 64 * (136 + 255) bytes), with approximately 7 MiB of temporary scope
+ * patterns. The combined hostname index payload is bounded by approximately 9.8 MiB
+ * (400 * 64 * (144 + 255) bytes), with approximately 7.3 MiB of temporary scope
  * metadata during import. These estimates exclude allocator overhead and
  * spare container capacity. Each selected scope reuses the bounded
- * host/literal/automaton indexes. At most 384 scoped URL scans are possible;
+ * host/literal/automaton indexes. At most 400 scoped URL scans are possible;
  * positive scopes usually select only the sets indexed for the actual source
  * hostname.
  */

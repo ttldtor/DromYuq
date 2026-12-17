@@ -169,7 +169,7 @@ explicit `from=`, `domain=` or `to=` scope. For example,
 subdomains. The pattern uses the same network pattern and state limits as
 other wildcards. Entity and regex destination entries are skipped.
 One rule accepts up to 64 combined entries across source and destination. The
-list accepts up to 384 distinct combinations; rules with the same combination
+list accepts up to 400 distinct combinations; rules with the same combination
 share one group. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 [uBlock Origin's destination-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#to)
