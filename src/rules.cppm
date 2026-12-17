@@ -48,9 +48,9 @@ inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
-/// Maximum number of normalized source-domain sets in one imported list.
+/// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 384;
-/// Maximum number of positive and negative domains in one domain= option.
+/// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
@@ -132,8 +132,8 @@ enum class ImportLimitReason : std::uint8_t {
   NETWORK_STATES,   ///< Shared generic network automaton states are exhausted.
   FIXED_HOST_COUNT, ///< Shared fixed hostname rule count is exhausted.
   FIXED_HOST_BYTES, ///< Shared fixed hostname pattern bytes are exhausted.
-  SCOPE_ENTRIES,    ///< The rule has too many source-domain entries.
-  SCOPE_SETS,       ///< The list has too many distinct source-domain sets.
+  SCOPE_ENTRIES,    ///< The rule has too many hostname scope entries.
+  SCOPE_SETS,       ///< The list has too many distinct hostname scope groups.
   REGEX_COMPILE,    ///< Regex compiler rejected a construction limit.
   REGEX_COUNT,      ///< Shared compiled regex count is exhausted.
   REGEX_STATES,     ///< Shared compiled regex state budget is exhausted.
@@ -246,10 +246,11 @@ public:
    * the two token families may occur only once, including aliases and
    * negations. Distinct tokens union their effective sides: both sides
    * normalize to unqualified; the same side stays restricted. One from= or
-   * domain= option permits 64 ASCII DNS or IPv4 names separated by pipes. A
-   * tilde excludes a domain; exclusions veto positive matches. Up to 384
-   * normalized source-domain sets are indexed. Empty entries, entity/regex
-   * scopes and repeated source-domain options are unsupported. Excess scope
+   * domain= option scopes the source and one to= option scopes the destination.
+   * A rule has up to 64 combined ASCII DNS or IPv4 entries separated by pipes.
+   * A tilde excludes an entry. Up to 384 normalized scope groups are indexed.
+   * Empty entries, entity/regex scopes and repeated hostname scope options
+   * are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
    * imported values. Literal URL patterns are ASCII and case-insensitive,
    * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
@@ -373,8 +374,9 @@ public:
    * @param url Borrowed escaped full URL, with contextual matching limits.
    * @param party Initiator relationship; unknown excludes single-party rules.
    * @param sourceHost Borrowed ASCII source hostname, without scheme or port.
-   * Empty, malformed or overlong names suppress only domain-scoped rules.
-   * @return Earliest applicable source line, with exception priority.
+   * Empty, malformed or overlong names suppress only source-scoped rules.
+   * Destination scopes match request.host and do not require a source host.
+   * @return Earliest applicable source line within the winning action priority.
    * Positive scope domains match DNS suffixes; any negative match vetoes the
    * scope. IPv4 entries are exact. Matching allocates no storage, retains no
    * buffers and mutates no state. All pattern budgets are shared by scopes.
@@ -547,21 +549,42 @@ private:
     (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
-  struct SourceScope {
+  struct HostScope {
     std::vector<std::string> positive;
     std::vector<std::string> negative;
-    bool limited = false;
 
-    bool operator==(const SourceScope &) const = default;
+    bool operator==(const HostScope &) const = default;
   };
 
-  struct SourceEntry {
+  struct FilterScopes {
+    std::optional<HostScope> source;
+    std::optional<HostScope> destination;
+    bool limited = false;
+
+    bool active() const noexcept {
+      return source.has_value() || destination.has_value();
+    }
+
+    bool operator==(const FilterScopes &) const = default;
+  };
+
+  struct ScopeEntry {
     std::string domain;
     ScopeMask positive{};
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(SourceEntry) <= 136);
+  static_assert(sizeof(ScopeEntry) <= 136);
+
+  struct ScopeIndex {
+    void add(const std::optional<HostScope> &scope, std::size_t index);
+    void finish();
+    ScopeMask select(std::string_view host) const noexcept;
+
+    std::vector<ScopeEntry> domains;
+    ScopeMask unrestricted{};
+    ScopeMask defaultsForKnownHost{};
+  };
   // Keep find-based singleton scans short; long literals retain linear AC.
   static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
   static constexpr ResourceMask TYPELESS_ATOM = 1u << 15;
@@ -578,11 +601,12 @@ private:
                                                       std::uint32_t line);
   static std::expected<Rule, std::uint32_t>
   parseFilterRule(std::string_view text, std::uint32_t line,
-                  std::optional<SourceScope> &scope,
+                  FilterScopes &scopes,
                   CancellationIdentity *identity = nullptr,
                   bool *matchCase = nullptr);
-  static std::optional<SourceScope>
-  parseSourceScope(std::string_view value, std::string *identity = nullptr);
+  static std::optional<HostScope>
+  parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
+                 std::string *identity);
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended,
@@ -595,9 +619,6 @@ private:
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url,
                          Party party) const noexcept;
-  ScopeMask sourceScopes(std::string_view sourceHost) const noexcept;
-  void addSourceScope(const SourceScope &scope, std::size_t index);
-  void buildSourceIndex();
   Match matchFragments(std::string_view url, Resource resource,
                        Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
@@ -629,8 +650,8 @@ private:
   std::vector<Rule> fixedHostRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
-  std::vector<SourceEntry> sourceIndex;
-  ScopeMask negativeOnlyScopes{};
+  ScopeIndex sourceIndex;
+  ScopeIndex destinationIndex;
   std::uint32_t cosmeticExceptionKinds = 0;
 };
 
@@ -1234,7 +1255,7 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 
 std::expected<Ruleset::Rule, std::uint32_t>
 Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
-                         std::optional<SourceScope> &scope,
+                         FilterScopes &scopes,
                          CancellationIdentity *identity, bool *matchCase) {
   const bool exception = text.starts_with("@@");
 
@@ -1266,7 +1287,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   ResourceMask excluded = 0;
   bool caseSensitive = false;
   bool important = false;
-  std::string domainIdentity;
+  std::size_t scopeEntries = 0;
+  std::string sourceIdentity;
+  std::string destinationIdentity;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
@@ -1296,12 +1319,21 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       } else if (option == "badfilter" && !regexPattern && identity &&
                  !identity->badfilter) {
         identity->badfilter = true;
-      } else if (!scope && (option.starts_with("domain=") ||
-                            option.starts_with("from="))) {
-        scope = parseSourceScope(option.substr(option.find('=') + 1),
-                                 identity ? &domainIdentity : nullptr);
+      } else if (!scopes.source && (option.starts_with("domain=") ||
+                                    option.starts_with("from="))) {
+        scopes.source = parseHostScope(option.substr(option.find('=') + 1),
+                                       scopeEntries, scopes.limited,
+                                       identity ? &sourceIdentity : nullptr);
 
-        if (!scope) {
+        if (!scopes.source) {
+          return std::unexpected(line);
+        }
+      } else if (!scopes.destination && option.starts_with("to=")) {
+        scopes.destination = parseHostScope(option.substr(3), scopeEntries,
+                                           scopes.limited,
+                                           identity ? &destinationIdentity : nullptr);
+
+        if (!scopes.destination) {
           return std::unexpected(line);
         }
       } else if (resource || elemhide) {
@@ -1358,11 +1390,19 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
   if (identity && !regexPattern) {
     identity->atoms = included != 0 ? included : TYPELESS_ATOM;
-    identity->key = cancellationPattern(pattern, scope.has_value());
+    identity->key = cancellationPattern(pattern, scopes.active());
     if (identity->key) {
       auto &key = *identity->key;
       key.push_back('\0');
-      key += domainIdentity;
+      key += sourceIdentity;
+
+      if (scopes.destination) {
+        // Host scope text uses only DNS characters, pipes and nulls.
+        // Separate the two roles without changing existing source-only keys.
+        key.push_back('\3');
+        key += destinationIdentity;
+      }
+
       key.push_back(static_cast<char>(party));
       key.push_back(static_cast<char>(action));
       key.push_back(static_cast<char>(excluded & 0xFFu));
@@ -1428,10 +1468,11 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   return rule;
 }
 
-std::optional<Ruleset::SourceScope>
-Ruleset::parseSourceScope(std::string_view value, std::string *identity) {
-  SourceScope scope;
-  std::size_t count = 0;
+std::optional<Ruleset::HostScope>
+Ruleset::parseHostScope(std::string_view value, std::size_t &entries,
+                        bool &limited, std::string *identity) {
+  HostScope scope;
+
 
   while (true) {
     const auto pipe = value.find('|');
@@ -1446,8 +1487,8 @@ Ruleset::parseSourceScope(std::string_view value, std::string *identity) {
       return std::nullopt;
     }
 
-    if (++count > MAX_SOURCE_DOMAINS) {
-      scope.limited = true;
+    if (++entries > MAX_SOURCE_DOMAINS) {
+      limited = true;
     } else {
       auto normalized = std::string(domain);
 
@@ -1648,7 +1689,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
 
       CancellationIdentity identity;
-      std::optional<SourceScope> scope;
+      FilterScopes scope;
       const auto rule =
         parseFilterRule(line.text, line.number, scope, &identity);
       if (!identity.badfilter) {
@@ -1663,9 +1704,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             ? rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES
             : !rule->host && rule->pattern.size() > MAX_FRAGMENT_BYTES;
         const auto found = cancellations.find(*identity.key);
-        if ((scope && scope->limited) || tooLong) {
+        if (scope.limited || tooLong) {
           disposition = ImportDisposition::LIMIT;
-          limitReason = scope && scope->limited
+          limitReason = scope.limited
                           ? ImportLimitReason::SCOPE_ENTRIES
                         : rule->network ? ImportLimitReason::PATTERN_BYTES
                                         : ImportLimitReason::LITERAL_BYTES;
@@ -1694,7 +1735,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   struct ScopeBuilder {
-    SourceScope scope;
+    FilterScopes scope;
     Ruleset matcher;
     std::vector<Rule> fragments;
   };
@@ -1719,7 +1760,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     auto limitReason = ImportLimitReason::NONE;
 
     if (classified.candidate) {
-      std::optional<SourceScope> scope;
+      FilterScopes scope;
       CancellationIdentity identity;
       const bool identify =
         !cancellations.empty() || line.contains("badfilter");
@@ -1755,8 +1796,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           }
         }
       }
-      if (rule && !identity.badfilter && identity.key &&
-          (!scope || !scope->limited)) {
+      if (rule && !identity.badfilter && identity.key && !scope.limited) {
         const auto found = cancellations.find(*identity.key);
         if (found != cancellations.end()) {
           if (identity.atoms == TYPELESS_ATOM) {
@@ -1795,10 +1835,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
-      } else if ((scope && scope->limited) || networkLimited || fixedLimited ||
+      } else if (scope.limited || networkLimited || fixedLimited ||
                  literalLimited) {
         disposition = ImportDisposition::LIMIT;
-        if (scope && scope->limited) {
+        if (scope.limited) {
           limitReason = ImportLimitReason::SCOPE_ENTRIES;
         } else if (networkLimited) {
           if (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES) {
@@ -1841,14 +1881,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         auto *matcher = &output;
         auto *literals = &fragments;
 
-        if (scope) {
+        if (scope.active()) {
           auto found =
             std::ranges::find_if(scopes, [&](const ScopeBuilder &candidate) {
-              return candidate.scope == *scope;
+              return candidate.scope == scope;
             });
 
           if (found == scopes.end() && scopes.size() < MAX_SOURCE_SCOPES) {
-            scopes.push_back({std::move(*scope), {}, {}});
+            scopes.push_back({std::move(scope), {}, {}});
             found = scopes.end() - 1;
           }
 
@@ -1924,11 +1964,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       scope.matcher.buildFragments(scope.fragments);
     }
 
-    output.addSourceScope(scope.scope, output.scopedRules.size());
+    const auto index = output.scopedRules.size();
+    output.sourceIndex.add(scope.scope.source, index);
+    output.destinationIndex.add(scope.scope.destination, index);
     output.scopedRules.push_back(std::move(scope.matcher));
   }
 
-  output.buildSourceIndex();
+  output.sourceIndex.finish();
+  output.destinationIndex.finish();
   lines = number;
 
   if (capacity) {
@@ -1940,75 +1983,82 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   return output;
 }
 
-void Ruleset::addSourceScope(const SourceScope &scope, std::size_t index) {
+void Ruleset::ScopeIndex::add(const std::optional<HostScope> &scope,
+                             std::size_t index) {
   const auto word = index / SCOPE_WORD_BITS;
   const auto bit = std::uint64_t{1} << (index % SCOPE_WORD_BITS);
 
-  if (scope.positive.empty()) {
-    negativeOnlyScopes[word] |= bit;
+  if (!scope) {
+    unrestricted[word] |= bit;
+    defaultsForKnownHost[word] |= bit;
+
+    return;
+  }
+
+  if (scope->positive.empty()) {
+    defaultsForKnownHost[word] |= bit;
   }
 
   for (const bool negative : {false, true}) {
-    for (const auto &domain : negative ? scope.negative : scope.positive) {
-      SourceEntry entry{domain, {}, {}};
+    for (const auto &domain : negative ? scope->negative : scope->positive) {
+      ScopeEntry entry{domain, {}, {}};
 
       (negative ? entry.negative : entry.positive)[word] = bit;
-      sourceIndex.push_back(std::move(entry));
+      domains.push_back(std::move(entry));
     }
   }
 }
 
-void Ruleset::buildSourceIndex() {
-  std::ranges::sort(sourceIndex, {}, &SourceEntry::domain);
+void Ruleset::ScopeIndex::finish() {
+  std::ranges::sort(domains, {}, &ScopeEntry::domain);
 
   std::size_t written = 0;
 
-  for (auto &entry : sourceIndex) {
-    if (written != 0 && sourceIndex[written - 1].domain == entry.domain) {
-      auto &previous = sourceIndex[written - 1];
+  for (auto &entry : domains) {
+    if (written != 0 && domains[written - 1].domain == entry.domain) {
+      auto &previous = domains[written - 1];
 
       for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
         previous.positive[word] |= entry.positive[word];
         previous.negative[word] |= entry.negative[word];
       }
     } else {
-      if (&entry != &sourceIndex[written]) {
-        sourceIndex[written] = std::move(entry);
+      if (&entry != &domains[written]) {
+        domains[written] = std::move(entry);
       }
 
       ++written;
     }
   }
 
-  sourceIndex.resize(written);
+  domains.resize(written);
 }
 
 Ruleset::ScopeMask
-Ruleset::sourceScopes(std::string_view sourceHost) const noexcept {
-  if (sourceHost.empty() || sourceHost.size() > MAX_HOST_BYTES) {
-    return {};
+Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
+  if (domains.empty() || host.empty() || host.size() > MAX_HOST_BYTES) {
+    return unrestricted;
   }
 
-  sourceHost = withoutRootDot(sourceHost);
+  host = withoutRootDot(host);
 
-  if (!validHost(sourceHost)) {
-    return {};
+  if (!validHost(host)) {
+    return unrestricted;
   }
 
   std::array<char, MAX_HOST_BYTES> canonical;
+  std::ranges::transform(host, canonical.begin(), asciiLower);
 
-  std::ranges::transform(sourceHost, canonical.begin(), asciiLower);
-
-  const std::string_view normalized(canonical.data(), sourceHost.size());
+  const std::string_view normalized(canonical.data(), host.size());
   auto suffix = normalized;
-  auto included = negativeOnlyScopes;
+  auto included = defaultsForKnownHost;
   ScopeMask excluded{};
 
   while (true) {
     const auto entry =
-      std::ranges::lower_bound(sourceIndex, suffix, {}, &SourceEntry::domain);
+      std::ranges::lower_bound(domains, suffix, {}, &ScopeEntry::domain);
 
-    if (entry != sourceIndex.end() && entry->domain == suffix &&
+    if (entry != domains.end() && entry->domain == suffix &&
         (suffix.size() == normalized.size() ||
          suffix.find_first_not_of("0123456789.") != suffix.npos)) {
       for (std::size_t word = 0; word < SCOPE_WORDS; ++word) {
@@ -2751,7 +2801,15 @@ Match Ruleset::matchRequestWithSite(
              : result;
   }
 
-  const auto selected = sourceScopes(sourceHost);
+  auto selected = sourceIndex.select(sourceHost);
+
+  if (!destinationIndex.domains.empty()) {
+    const auto destinations = destinationIndex.select(request.host);
+
+    for (std::size_t word = 0; word < selected.size(); ++word) {
+      selected[word] &= destinations[word];
+    }
+  }
 
   for (std::size_t word = 0; word < selected.size(); ++word) {
     auto pending = selected[word];

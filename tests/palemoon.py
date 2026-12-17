@@ -2431,7 +2431,7 @@ def check_source_domains(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     port = stand.server_port
     target = f"||127.0.0.1:{port}/source-domain/script.js"
-    rules = (target + "$script,domain=site.dromyuq.test|~excluded.site.dromyuq.test\n" +
+    rules = (target + "$script,to=127.0.0.1,domain=site.dromyuq.test|~excluded.site.dromyuq.test\n" +
              "@@" + target + "$script,from=allow.site.dromyuq.test\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "source-domain-filter", "scenarios": [], "errors": []}
@@ -3602,7 +3602,14 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
              anchor + "party-miss^$script,important,third-party\n@@" + anchor + "party-miss^$script\n" +
              anchor + "type-miss^$image,important\n@@" + anchor + "type-miss^$script\n" +
              anchor + "manual-allow^$script,important\n" +
-             anchor + "dynamic-allow^$script,important\n")
+             anchor + "dynamic-allow^$script,important\n" +
+             anchor + "destination-exact^$script,to=script.dromyuq.test\n" +
+             anchor + "destination-suffix^$script,to=dromyuq.test\n" +
+             anchor + "destination-negative^$script,to=~script.dromyuq.test\n" +
+             anchor + "destination-excluded^$script,to=dromyuq.test|~script.dromyuq.test\n" +
+             anchor + "destination-source^$script,to=script.dromyuq.test,from=app.dromyuq.test\n" +
+             anchor + "destination-source-miss^$script,to=script.dromyuq.test,from=other.test\n" +
+             "/bad40/destination-literal$script,to=script.dromyuq.test\n")
     empty = anchor + "empty^$script\n" + anchor + "empty^$badfilter,script\n"
     row = {"scenario": "badfilter-import", "stages": [], "errors": []}
     report["badfilter_import"] = row
@@ -3613,7 +3620,14 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
              ("priority", "priority", False), ("ordinary", "ordinary", False),
              ("source-miss", "source-miss", False), ("party-miss", "party-miss", False),
              ("type-miss", "type-miss", False), ("manual-allow", "manual-allow", False),
-             ("dynamic-allow", "dynamic-allow", False))
+             ("dynamic-allow", "dynamic-allow", False),
+             ("destination-exact", "destination-exact", False),
+             ("destination-suffix", "destination-suffix", False),
+             ("destination-negative", "destination-negative", False),
+             ("destination-excluded", "destination-excluded", False),
+             ("destination-source", "destination-source", False),
+             ("destination-source-miss", "destination-source-miss", False),
+             ("destination-literal", "destination-literal", False))
 
     def new_page(label):
         run = stand.new_run(label)
@@ -3666,7 +3680,9 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         check(browser, initial, requests, set(), "baseline")
         current = initial
         stages = (("seed", seed, "1 active rule", 0, 0, {"seed"}),
-                  ("mixed", mixed, "15 active rules", 3, 4, {"partial-image", "scope", "except", "priority"}),
+                  ("mixed", mixed, "22 active rules", 3, 4,
+                   {"partial-image", "scope", "except", "priority", "destination-exact",
+                    "destination-suffix", "destination-source", "destination-literal"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
             source = text.encode("utf-8")
