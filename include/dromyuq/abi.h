@@ -262,6 +262,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * schemes, ports, Unicode, regex and entity domains, and repeated source-domain
  * options are unsupported. Source-scoped rules require dromyuqMatchWithSite and a
  * valid source host. Destination-only rules also use dromyuqMatchWithContext. The
+ * denyallow= option exempts destination hostnames, requires from= or domain=,
+ * and takes unnegated entries under the same scope limit. The
  * nonnegated, valueless badfilter option may occur only once. It cancels equal
  * compiled atoms before building indexes, regardless of source order. Explicit
  * types cancel independently; typeless rules, action realms, party conditions

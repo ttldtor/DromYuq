@@ -1713,6 +1713,39 @@ void destinationDomains() {
   }
 }
 
+void denyallowScopes() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/banner.js$script,from=page.test,denyallow=ads.test\n"
+    "/mixed.js$script,to=other.test|ads.test,denyallow=ads.test,domain=page.test\n"
+    "/missing.js$script,denyallow=ads.test\n"
+    "/invalid.js$script,from=page.test,denyallow=~ads.test\n"
+    "/cancel.js$script,from=page.test,denyallow=ads.test\n"
+    "/cancel.js$badfilter,denyallow=ADS.test,domain=PAGE.test,script\n"
+    "/identity.js$script,from=page.test,denyallow=ads.test\n"
+    "/identity.js$script,badfilter,from=page.test,to=~ads.test\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 2, 2, 7, 8, 1, 8}),
+        "denyallow requires a source and retains its own cancellation identity");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.test/banner.js",
+             Party::THIRD, "page.test", "ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://sub.ads.test/banner.js",
+             Party::THIRD, "page.test", "sub.ads.test");
+  expectSite(rules, Decision::BLOCK, 1, "https://other.test/banner.js",
+             Party::THIRD, "page.test", "other.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://other.test/banner.js",
+             Party::THIRD, "other.test", "other.test");
+  expectSite(rules, Decision::BLOCK, 2, "https://other.test/mixed.js",
+             Party::THIRD, "page.test", "other.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.test/mixed.js",
+             Party::THIRD, "page.test", "ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://external.test/mixed.js",
+             Party::THIRD, "page.test", "external.test");
+  expectSite(rules, Decision::BLOCK, 7, "https://other.test/identity.js",
+             Party::THIRD, "page.test", "other.test");
+}
+
 void scopedWildcards() {
   using dromyuq::Party;
 
@@ -4217,6 +4250,7 @@ int main() {
   networkPriorityAndLimits();
   sourceDomains();
   destinationDomains();
+  denyallowScopes();
   scopedWildcards();
   sourcePriority();
   sourceGrammarAndLimits();

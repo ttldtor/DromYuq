@@ -165,6 +165,15 @@ share one group. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 [uBlock Origin's destination-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#to)
 
+`denyallow=` exempts destination hostnames from a rule with `from=` or `domain=`.
+For example, `*$script,from=example.test,denyallow=cdn.example.test` blocks
+scripts requested by `example.test` except from `cdn.example.test` or its
+subdomains. The entries are unnegated ASCII hostnames or exact IPv4 addresses.
+With `to=`, the destination must satisfy that condition and also stay outside
+the `denyallow=` set. Both options share the per-rule scope budget and remain
+distinct for `$badfilter` matching.
+[uBlock Origin's denyallow syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#denyallow)
+
 The filter `&subaffid=%$subdocument,third-party` matches a frame URL
 containing `&subaffid=%` when the parent document belongs to a different
 registrable domain. For example, an escaped query value like

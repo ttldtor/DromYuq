@@ -3579,7 +3579,8 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         output.write('\nuser_pref("network.proxy.type", 0);\n'
                      'user_pref("network.dns.disableIPv6", true);\n'
                      'user_pref("network.dns.localDomains", '
-                     '"app.dromyuq.test,script.dromyuq.test,wildcard.dromyuq.test");\n')
+                     '"app.dromyuq.test,script.dromyuq.test,wildcard.dromyuq.test,'
+                     'allowed.dromyuq.test");\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
@@ -3610,7 +3611,8 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
              anchor + "destination-source^$script,to=script.dromyuq.test,from=app.dromyuq.test\n" +
              anchor + "destination-source-miss^$script,to=script.dromyuq.test,from=other.test\n" +
              "/bad40/destination-literal$script,to=script.dromyuq.test\n"
-             "*$script,from=app.dromyuq.test,to=wildcard.dromyuq.test\n")
+             "*$script,from=app.dromyuq.test,to=wildcard.dromyuq.test\n"
+             "/bad40/denyallow.js$script,from=app.dromyuq.test,denyallow=allowed.dromyuq.test\n")
     empty = anchor + "empty^$script\n" + anchor + "empty^$badfilter,script\n"
     row = {"scenario": "badfilter-import", "stages": [], "errors": []}
     report["badfilter_import"] = row
@@ -3638,6 +3640,11 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         requests.append({"name": "scoped-wildcard", "image": False, "trackScriptExecutions": True,
                          "url": f"http://wildcard.dromyuq.test:{port}/bad40/wildcard"
                                 f"?run={run}&pattern=scoped-wildcard"})
+        for name, host in (("denyallow-block", "script.dromyuq.test"),
+                           ("denyallow-pass", "allowed.dromyuq.test")):
+            requests.append({"name": name, "image": False, "trackScriptExecutions": True,
+                             "url": f"http://{host}:{port}/bad40/denyallow.js"
+                                    f"?run={run}&pattern={name}"})
         stand.runs[run]["pattern_cases"] = requests
         return run, f"http://app.dromyuq.test:{port}/pattern-test?run={run}", requests
 
@@ -3684,10 +3691,10 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         check(browser, initial, requests, set(), "baseline")
         current = initial
         stages = (("seed", seed, "1 active rule", 0, 0, {"seed"}),
-                  ("mixed", mixed, "23 active rules", 3, 4,
+                  ("mixed", mixed, "24 active rules", 3, 4,
                    {"partial-image", "scope", "except", "priority", "destination-exact",
                     "destination-suffix", "destination-source", "destination-literal",
-                    "scoped-wildcard"}),
+                    "scoped-wildcard", "denyallow-block"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
             source = text.encode("utf-8")
