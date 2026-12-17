@@ -64,7 +64,8 @@ enum DromYuqResource {
     8, /**< Explicit top-level HTTP(S) document, contextual only. */
   DROMYUQ_FONT = 9,         /**< HTTP remote font request, contextual only. */
   DROMYUQ_GENERICHIDE = 10, /**< Synthetic generic-hiding exception lookup. */
-  DROMYUQ_SPECIFICHIDE = 11 /**< Synthetic specific-hiding exception lookup. */
+  DROMYUQ_SPECIFICHIDE = 11, /**< Synthetic specific-hiding exception lookup. */
+  DROMYUQ_OBJECT = 12        /**< Embedded object or its subrequest, contextual only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -235,8 +236,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * the body. Scoped rules share the same budget. Other extended patterns keep
  * their separate wildcard budgets. Options accept first-party and third-party
  * conditions, the 1p and 3p aliases, and combinations of script, image,
- * subdocument, stylesheet, xmlhttprequest, media, font and explicit
- * popup/document, including frame, css, xhr and doc aliases. A tilde excludes
+ * subdocument, stylesheet, xmlhttprequest, media, font, object and explicit
+ * popup/document, including frame, css, xhr, object-subrequest and doc aliases. A tilde excludes
  * an ordinary resource type. With only exclusions, the base set is all ordinary
  * HTTP types, excluding popup and document. Navigation requires a positive
  * popup or document/doc option, which may be mixed with other positive types.
@@ -248,7 +249,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * available. Negations, overlapping aliases and mixtures with network or
  * navigation resource options are unsupported. Accepted cosmetic exception
  * lines retain IMPORTED disposition 1 and never affect HTTP requests. Rules
- * without a resource option apply to scripts, images, media and fonts.
+ * without a resource option apply to scripts, images, media, fonts and objects.
  * Prefixing a pattern with two at-signs creates an exception. The important
  * option gives an imported block priority over static exceptions and still
  * returns DROMYUQ_BLOCK. A tilde reverses
@@ -352,7 +353,7 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR, popup, media, document, font and synthetic
+ * contextual-only frame, CSS, XHR, popup, media, document, font, object and synthetic
  * cosmetic types, pass through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
