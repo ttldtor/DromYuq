@@ -81,9 +81,8 @@ function isSafeSelector(selector, simple = false, compound = false) {
   let attribute = false;
   for (let index = 0; index < selector.length; ++index) {
     const character = selector.charAt(index);
-    // String values can contain punctuation that would change the sheet
-    // structure outside a string. Keep the existing guard outside strings.
-    if (!quote && ("{};@".includes(character) || (simple && ":,".includes(character)) ||
+    // Quoted and escaped punctuation cannot delimit the surrounding rule.
+    if (!quote && !escaped && ("{};@".includes(character) || (simple && ":,".includes(character)) ||
         (character === "/" && selector.charAt(index + 1) === "*"))) {
       return false;
     }
