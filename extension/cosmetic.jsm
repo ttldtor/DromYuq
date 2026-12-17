@@ -174,6 +174,18 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseUnicodeAlternatives({ pattern, ignoreCase }) {
+  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(pattern)) {
+    return null;
+  }
+  const values = pattern.split("|");
+  if (values.some(value => !value)) {
+    return null;
+  }
+  const longest = Math.max(...values.map(value => value.length));
+  return { alternatives: { values, longest } };
+}
+
 function selectorTokenAt(selector, operator, topLevel = false) {
   let quote = "";
   let attribute = false;
@@ -257,7 +269,11 @@ function parseTextSelector(selector, fragment, operator, separator) {
   // uBO only treats a slash-delimited needle with a nonempty body as regex.
   if (needle.startsWith("/") && needle.lastIndexOf("/") > 1) {
     const regex = parseTextRegex(needle);
-    return regex ? { ...rule, regex } : null;
+    if (!regex) {
+      return null;
+    }
+    const predicate = /[^\x00-\x7F]/.test(regex.pattern) ? parseUnicodeAlternatives(regex) : { regex };
+    return predicate ? { ...rule, ...predicate } : null;
   }
   return { ...rule, needle };
 }
@@ -579,6 +595,9 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length;
+      if (rule.alternatives) {
+        sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
+      }
       for (let relation = rule.relation; relation; relation = relation.relation) {
         sum += relation.subject.length;
       }
