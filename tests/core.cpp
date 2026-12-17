@@ -2686,6 +2686,68 @@ void fixedHostCoverageAndBudgets() {
                 Party::UNKNOWN, "long.test");
 }
 
+void keyedNetworkPriority() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||ads.test/*banner^$script,important\n"
+    "||sub.ads.test/*banner^$script,important\n"
+    "@@*/allow*mark^$script\n"
+    "@@||ads.test/*allow*mark^$script\n"
+    "||sub.ads.test/*allow*mark^$script\n"
+    "||sub.ads.test/*scoped^$script,domain=page.test\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>(6, 1),
+        "Keyed and unkeyed patterns keep the same admission path");
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://sub.ads.test/x/banner?hit", Party::THIRD,
+                "sub.ads.test");
+  expectContext(rules, Decision::EXCEPTION, 3,
+                "https://sub.ads.test/allow/x/mark?hit", Party::THIRD,
+                "sub.ads.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://nearads.test/x/banner?hit", Party::THIRD,
+                "nearads.test");
+  expectSite(rules, Decision::BLOCK, 6, "https://sub.ads.test/x/scoped?hit",
+             Party::THIRD, "page.test", "sub.ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://sub.ads.test/x/scoped?hit",
+             Party::THIRD, "other.test", "sub.ads.test");
+}
+
+void sampleKeyedNetworkCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr int MATCHES = 10;
+  constexpr std::size_t PATH_BYTES = 16000;
+  constexpr std::string_view HOST = "h0.t";
+  const auto url = "https://" + std::string(HOST) + "/" +
+                   std::string(PATH_BYTES, 'x') + "tailx";
+
+  for (const bool sharedHost : {false, true}) {
+    std::string source;
+    for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+      const auto key = sharedHost ? std::string(HOST)
+                                  : "h" + std::to_string(index) + ".t";
+      source += "||" + key + "/*tail^$script\n";
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
+          "Hostname automaton fixture reaches the shared pattern count cap");
+    const auto begin = Clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                    HOST);
+    }
+    const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+    std::cout << "keyed_network_patterns=" << dromyuq::MAX_NETWORK_PATTERNS
+              << " shared_host=" << sharedHost << " url_bytes=" << url.size()
+              << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
 void sampleHostPrefixCost() {
   using Clock = std::chrono::steady_clock;
   constexpr int MATCHES = 10;
@@ -4422,6 +4484,7 @@ int main() {
   partyLiteralPriorityAndBudget();
   literalHostPrefixes();
   fixedHostSemantics();
+  keyedNetworkPriority();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
@@ -4449,5 +4512,6 @@ int main() {
   sampleSourceCost();
   sampleFixedHostCost();
   sampleHostPrefixCost();
+  sampleKeyedNetworkCost();
   samplePopupCost();
 }

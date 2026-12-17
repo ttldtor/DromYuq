@@ -640,7 +640,7 @@ private:
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
-  void sortFixedHostRules();
+  void sortHostnameRules();
   Match matchFixedHostRules(std::string_view url, Request request,
                             Party party) const noexcept;
   void addNetworkPattern(Rule rule);
@@ -2059,14 +2059,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
-  output.sortFixedHostRules();
+  output.sortHostnameRules();
   output.buildFragments(fragments);
 
   output.scopedRules.reserve(scopes.size());
 
   for (auto &scope : scopes) {
     std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
-    scope.matcher.sortFixedHostRules();
+    scope.matcher.sortHostnameRules();
 
     if (scope.fragments.size() == 1 &&
         scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
@@ -2225,7 +2225,7 @@ std::string_view Ruleset::fixedHostKey(const Rule &rule) noexcept {
   return std::string_view(rule.pattern).substr(0, rule.domainBytes);
 }
 
-void Ruleset::sortFixedHostRules() {
+void Ruleset::sortHostnameRules() {
   const auto byHostKey = [](const Rule &left, const Rule &right) {
     const auto leftHost = fixedHostKey(left);
     const auto rightHost = fixedHostKey(right);
@@ -2235,6 +2235,9 @@ void Ruleset::sortFixedHostRules() {
   };
   std::ranges::sort(fixedHostRules, byHostKey);
   std::ranges::sort(hostPrefixRules, byHostKey);
+  std::ranges::sort(networkPatterns, {}, [](const NetworkPattern &compiled) {
+    return std::pair{fixedHostKey(compiled.rule), compiled.rule.line};
+  });
 }
 
 void Ruleset::addNetworkPattern(Rule rule) {
@@ -2498,39 +2501,66 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
   }
 
   const auto authority = urlAuthority(url, request);
-  Match result;
+  const auto matchRange = [&](std::span<const NetworkPattern> candidates) {
+    Match result;
 
-  for (const auto &compiled : networkPatterns) {
-    const auto &rule = compiled.rule;
+    for (const auto &compiled : candidates) {
+      const auto &rule = compiled.rule;
 
-    if ((result.decision == Decision::EXCEPTION &&
-         rule.action != RuleAction::IMPORTANT_BLOCK) ||
-        !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
-      continue;
+      if ((result.decision == Decision::EXCEPTION &&
+           rule.action != RuleAction::IMPORTANT_BLOCK) ||
+          !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
+        continue;
+      }
+
+      const auto literal = std::string_view(rule.pattern).substr(
+        compiled.literalBegin, compiled.literalLength);
+      // When the required run reaches the right anchor, it must end at URL EOF.
+      const bool anchoredSuffix =
+        rule.endAnchor &&
+        static_cast<std::size_t>(compiled.literalBegin) + literal.size() ==
+          rule.pattern.size();
+      const bool hasLiteral =
+        anchoredSuffix ? url.ends_with(literal) : url.contains(literal);
+
+      if (!hasLiteral || !matchesNetwork(compiled, url, authority)) {
+        continue;
+      }
+
+      result = combineMatch(result, rule.asMatch());
+
+      // Each hostname range is ordered by physical source line.
+      if (result.important) {
+        break;
+      }
     }
 
-    const auto literal =
-      std::string_view(rule.pattern)
-        .substr(compiled.literalBegin, compiled.literalLength);
-    // When the required run reaches the right anchor, it must end at URL EOF.
-    const bool anchoredSuffix =
-      rule.endAnchor &&
-      static_cast<std::size_t>(compiled.literalBegin) + literal.size() ==
-        rule.pattern.size();
-    const bool hasLiteral =
-      anchoredSuffix ? url.ends_with(literal) : url.contains(literal);
+    return result;
+  };
+  const std::span<const NetworkPattern> patterns(networkPatterns);
+  const auto firstHostname = std::ranges::partition_point(
+    patterns, [](const NetworkPattern &compiled) {
+      return compiled.rule.domainBytes == 0;
+    });
+  auto result = matchRange({patterns.begin(), firstHostname});
 
-    if (!hasLiteral || !matchesNetwork(compiled, url, authority)) {
-      continue;
-    }
+  if (firstHostname == patterns.end() || authority.hostEnd == 0) {
+    return result;
+  }
 
-    result = combineMatch(result, rule.asMatch());
+  auto suffix = url.substr(authority.hostBegin, authority.hostEnd - authority.hostBegin);
+  while (!suffix.empty()) {
+    const auto candidates = std::ranges::equal_range(
+      firstHostname, patterns.end(), suffix, {},
+      [](const NetworkPattern &compiled) { return fixedHostKey(compiled.rule); });
+    result = combineMatch(result, matchRange({candidates.begin(), candidates.end()}));
+    const auto dot = suffix.find('.');
 
-    // Patterns are appended in source order. The first matching important
-    // block also wins ties with any later important block in this index.
-    if (result.important) {
+    if (dot == suffix.npos) {
       break;
     }
+
+    suffix.remove_prefix(dot + 1);
   }
 
   return result;
