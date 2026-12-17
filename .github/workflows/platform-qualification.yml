@@ -3,6 +3,8 @@
 
 name: Qualify additional Pale Moon platforms
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     paths:
@@ -89,6 +91,25 @@ jobs:
           mkdir dist
           name=$(basename "${packages[0]}")
           cp "${packages[0]}" "dist/${name%-Release.xpi}-$TARGET.xpi"
+      - name: Inspect packaged native runtime dependencies
+        run: |
+          shopt -s nullglob
+          if [[ $RUNNER_OS == macOS ]]; then
+            libraries=(build/Release/libdromyuq.dylib)
+            (("${#libraries[@]}" == 1))
+            library="${libraries[0]}"
+            otool -L "$library" | tee "$RUNNER_TEMP/native-linkage.txt"
+            otool -l "$library" >> "$RUNNER_TEMP/native-linkage.txt"
+            otool -L "$library" | awk '
+              NR > 2 && $1 !~ "^(/usr/lib/|/System/Library/)" { print; invalid=1 }
+              END { exit invalid }
+            '
+          else
+            libraries=(build/Release/libdromyuq.so)
+            (("${#libraries[@]}" == 1))
+            readelf -d "${libraries[0]}" | tee "$RUNNER_TEMP/native-linkage.txt"
+            if grep -Eq '\((RPATH|RUNPATH)\)' "$RUNNER_TEMP/native-linkage.txt"; then exit 1; fi
+          fi
       - name: Fetch and verify the Pale Moon build
         env:
           BROWSER_FILE: ${{ matrix.browser_file }}
@@ -142,7 +163,7 @@ jobs:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
           from xml.etree import ElementTree
           from zipfile import ZipFile
@@ -152,13 +173,18 @@ jobs:
           (package,) = Path("dist").glob("*.xpi")
           with ZipFile(package) as archive:
               manifest = ElementTree.fromstring(archive.read("install.rdf"))
+              native = "libdromyuq.dylib" if os.environ["RUNNER_OS"] == "macOS" else "libdromyuq.so"
+              installed = {name: hashlib.sha256(archive.read(name)).hexdigest()
+                           for name in ("install.rdf", "bootstrap.js", native)}
           platform = os.environ["EXPECTED_PLATFORM"]
           install_target = manifest.findtext(".//{http://www.mozilla.org/2004/em-rdf#}targetPlatform")
           loaded = next(row for row in report["status_dialogs"] if row["scenario"] == "loaded-rules")
           actual = loaded["dialog"]["platform"]
           if (report["browser"]["machine"] != os.environ["EXPECTED_MACHINE"] or
                   report["browser"]["Version"] != "35.1.0" or install_target != platform or
-                  actual != platform or loaded["errors"] or not loaded["graceful_exit"]):
+                  actual != platform or loaded["errors"] or not loaded["graceful_exit"] or
+                  loaded["installed"]["files"] != installed or
+                  report["xpi_sha256"] != hashlib.sha256(package.read_bytes()).hexdigest()):
               raise SystemExit(f"Unexpected manifest/browser platform: {install_target=}, {actual=}")
           print(f"Installed and tested in Pale Moon 35.1.0 on {platform}")
           PY
@@ -166,7 +192,9 @@ jobs:
         if: always()
         with:
           name: palemoon-${{ matrix.target }}-evidence
-          path: ${{ runner.temp }}/palemoon-evidence/
+          path: |
+            ${{ runner.temp }}/palemoon-evidence/
+            ${{ runner.temp }}/native-linkage.txt
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

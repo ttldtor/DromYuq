@@ -1103,6 +1103,21 @@ def stage(profile, package, slot="dromyuq-test"):
     shutil.copyfile(package, incoming / package.name)
 
 
+def package_parts(path):
+    with zipfile.ZipFile(path) as package:
+        native = [name for name in package.namelist() if name.split("/")[-1] == NATIVE_ENTRY]
+        if len(native) != 1:
+            raise RuntimeError(f"Expected one native library in {path.name}")
+        return {name: hashlib.sha256(package.read(name)).hexdigest()
+                for name in ("install.rdf", "bootstrap.js", native[0])}
+
+def installed_parts(profile, expected):
+    installed = profile / "extensions" / ADDON
+    actual = {name: sha(installed / name) for name in expected}
+    if actual != expected:
+        raise RuntimeError("Installed extension contents differ from the selected package")
+    return {"path": str(installed), "files": actual}
+
 def diagnostic_lines(profile):
     path = profile / "dromyuq-diagnostics.log"
     return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
@@ -1282,6 +1297,8 @@ def check_status_dialogs(args, profile_root, report):
                 errors.append(result["error"])
                 errors.extend(result.get("scriptErrors", []))
             else:
+                if name == "loaded-rules":
+                    row["installed"] = installed_parts(profile, package_parts(xpi))
                 actual = [status_values(entry) for entry in result["snapshots"]]
                 if actual != expected:
                     errors.append(f"Expected {expected!r}, got {actual!r}")
@@ -3991,21 +4008,6 @@ def check_upgrade(args, stand, profile_root, probe, report):
            "stages": [], "errors": []}
     report["upgrade"] = row
 
-    def package_parts(path):
-        with zipfile.ZipFile(path) as package:
-            native = [name for name in package.namelist() if name.split("/")[-1] == NATIVE_ENTRY]
-            if len(native) != 1:
-                raise RuntimeError(f"Expected one native library in {path.name}")
-            return {name: hashlib.sha256(package.read(name)).hexdigest()
-                    for name in ("install.rdf", "bootstrap.js", native[0])}
-
-    def installed_parts(expected):
-        installed = profile / "extensions" / ADDON
-        actual = {name: sha(installed / name) for name in expected}
-        if actual != expected:
-            raise RuntimeError("Installed extension contents differ from the selected package")
-        return {"path": str(installed), "files": actual}
-
     def run_stage(name, package, status_probe):
         stage(profile, package, "upgrade-" + name)
         if status_probe:
@@ -4028,7 +4030,7 @@ def check_upgrade(args, stand, profile_root, probe, report):
             evidence = {"scenarios": []}
             check_run(stand, run, browser, offset, ({"ad"}, True), evidence, args.timeout)
             item["http"] = evidence["scenarios"][0]
-            item["installed"] = installed_parts(package_parts(package))
+            item["installed"] = installed_parts(profile, package_parts(package))
             if rules.read_bytes() != original:
                 raise RuntimeError("Manual rules changed during upgrade")
             item["manual_rules_sha256"] = sha(rules)
