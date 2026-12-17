@@ -3600,6 +3600,12 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("label-near", f"http://nearlabel.edge.dromyuq.test:{port}/slot/a.js" + query("label-near"), False, False),
             ("label-path", base + "/label.edge.dromyuq.test/slot/a.js" + query("label-path"), False, False),
             ("label-exception", f"http://label.edge.dromyuq.test:{port}/slot/allow.js" + query("label-exception"), False, False),
+            ("scheme-wild-host", base + "/wild-scope/hit.js" + query("scheme-wild-host"), False, True),
+            ("scheme-wild-query", base + "/asset.js" + query("scheme-wild-query") +
+             f"&text=https://script.dromyuq.test:{port}/wild-scope/hit.js", False, True),
+            ("scheme-wild-near", base + "/wild-scopes/hit.js" + query("scheme-wild-near"), False, False),
+            ("scheme-wild-type", base + "/wild-scope/hit.js" + query("scheme-wild-type"), True, False),
+            ("scheme-wild-exception", base + "/wild-scope/allow.js" + query("scheme-wild-exception"), False, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked,
                  "trackScriptExecutions": not image}
@@ -3623,7 +3629,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              ".120x600.$image\n_728x90_$script\n=336x280,\n"
              "||prefix.dromyuq.test$image\n||plainprefix.dromyuq.test\n"
              "||label.edge.*/slot/$script\n@@||label.edge.*/slot/allow.js$script\n" +
-             f"://script.dromyuq.test:{port}/scheme-fragment?$script\n")
+             f"://script.dromyuq.test:{port}/scheme-fragment?$script\n"
+             "://script.*.test:*/wild-scope/*$script\n"
+             "@@://script.*.test:*/wild-scope/allow.js$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -3671,7 +3679,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 23} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 25} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:

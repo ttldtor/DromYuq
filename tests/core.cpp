@@ -2822,6 +2822,72 @@ void firstLabelWildcards() {
                 "cas.test");
 }
 
+void schemeWildcardIndex() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("://assets.*.test:*/promo/*$script,third-party\n"
+                                   "@@://assets.*.test:*/promo/allowed^$script,from=owner.test\n"
+                                   "://assets.*.test:*/promo/allowed^$script,important,from=force.test\n"
+                                   "://cancel.*/promo/*$script\n"
+                                   "://cancel.*/promo/*$script,badfilter\n"
+                                   "/scoped-fragment$script,from=owner.test\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8, 1}),
+        "Indexed rules share source groups with literals and honor badfilter");
+
+  constexpr std::string_view DIRECT = "https://assets.eu.test:8080/promo/allowed.js";
+  constexpr std::string_view ALLOWED = "https://assets.eu.test:8080/promo/allowed";
+  constexpr std::string_view QUERY = "https://site.test/?a=https://not-assets.eu.test:8080/promo/"
+                                     "&b=HTTPS://ASSETS.EU.TEST:8080/PROMO/file.js";
+  expectContext(rules, Decision::BLOCK, 1, DIRECT, Party::THIRD, "assets.eu.test");
+  expectContext(rules, Decision::NO_MATCH, 0, DIRECT, Party::FIRST, "assets.eu.test");
+  expectContext(rules, Decision::NO_MATCH, 0, DIRECT, Party::THIRD, "assets.eu.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 1, QUERY, Party::THIRD);
+  auto late = std::string("https://site.test/?a=");
+  late.append(dromyuq::MAX_URL_BYTES - late.size() - ALLOWED.size(), 'x');
+  late += ALLOWED;
+  expectContext(rules, Decision::BLOCK, 1, late, Party::THIRD);
+  expectSite(rules, Decision::EXCEPTION, 2, ALLOWED, Party::THIRD, "owner.test", "assets.eu.test");
+  expectSite(rules, Decision::BLOCK, 3, ALLOWED, Party::THIRD, "force.test", "assets.eu.test");
+  expectSite(rules, Decision::BLOCK, 6, "https://site.test/scoped-fragment", Party::THIRD, "owner.test", "site.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel.test/promo/ad.js", Party::THIRD, "cancel.test");
+
+  std::string source;
+  for (std::size_t index = 0; index <= dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+    source += "://seed-" + std::to_string(index) + "*/a\n";
+  }
+  source += "/unkeyed*guard^\n";
+  const auto limited = importFilters(source, dispositions);
+  check(dispositions.size() == dromyuq::MAX_SCHEME_WILDCARD_PATTERNS + 2 &&
+          dispositions[dromyuq::MAX_SCHEME_WILDCARD_PATTERNS] == 5 && dispositions.back() == 1,
+        "Exhausting the scheme wildcard budget leaves generic admission available");
+  expectContext(limited, Decision::BLOCK, dispositions.size(), "https://site.test/unkeyed/guard?", Party::THIRD);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/open" + std::to_string(index) + "*guard^\n";
+  }
+  source += "/over*guard^\n://seed*/a\n";
+  const auto independent = importFilters(source, dispositions);
+  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5 && dispositions.back() == 1,
+        "Exhausting generic admission leaves room for scheme-delimiter wildcard rules");
+  expectContext(independent, Decision::BLOCK, dispositions.size(), "https://seed.test/a", Party::THIRD, "seed.test");
+
+  constexpr std::size_t STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  constexpr std::size_t FITTING = dromyuq::MAX_SCHEME_WILDCARD_STATES / STATES_PER_RULE;
+  source.clear();
+  for (std::size_t index = 0; index <= FITTING; ++index) {
+    auto pattern = "://long-" + std::to_string(index) + "*/";
+    pattern.resize(STATES_PER_RULE - 1, 'a');
+    source += pattern + "\n";
+  }
+  auto expected = std::vector<std::uint8_t>(FITTING, 1);
+  expected.push_back(5);
+  static_cast<void>(importFilters(source, dispositions));
+  check(dispositions == expected, "The scheme-delimiter state cap applies before the count cap");
+}
+
 void keyedNetworkPriority() {
   using dromyuq::Party;
 
@@ -4502,6 +4568,46 @@ void sampleNetworkCost() {
             << " match_ns=" << elapsed.count() / MATCHES << '\n';
 }
 
+void sampleSchemeWildcardCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr std::size_t MATCHES = 20;
+  constexpr std::string_view ORIGIN = "https://site.test/?";
+  constexpr std::string_view SUFFIX = "*/ad^";
+
+  // Both spellings have the same state charge and use the same matcher. Only the indexed spelling starts with ://.
+  for (const std::string_view prefix : {"://", "x//"}) {
+    std::string source;
+    std::string dense(ORIGIN);
+    for (std::size_t index = 0; index < dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+      auto key = std::string(prefix);
+      key += static_cast<char>('a' + index / 26);
+      key += static_cast<char>('a' + index % 26);
+      key += "0";
+      source += key + std::string(SUFFIX) + "\n";
+      dense += key;
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_SCHEME_WILDCARD_PATTERNS, 1),
+          "The scheme cost fixture fits both wildcard budgets");
+    const auto sample = [&](std::string url, std::string_view shape, std::size_t size) {
+      url.resize(size, 'z');
+      const auto begin = Clock::now();
+      for (std::size_t index = 0; index < MATCHES; ++index) {
+        expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::THIRD);
+      }
+      const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+      std::cout << "scheme_wildcard_cost=" << (prefix == "://" ? "indexed" : "generic") << " shape=" << shape
+                << " url_bytes=" << size << " match_ns=" << elapsed.count() / MATCHES << '\n';
+    };
+
+    sample(std::string(ORIGIN), "missing-keys", 128);
+    sample(std::string(ORIGIN), "missing-keys", dromyuq::MAX_URL_BYTES);
+    sample(std::move(dense), "all-keys", dromyuq::MAX_URL_BYTES);
+  }
+}
+
 void sampleNetworkCandidateCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -4624,6 +4730,7 @@ int main() {
   fixedHostSemantics();
   keyedNetworkPriority();
   firstLabelWildcards();
+  schemeWildcardIndex();
   anchoredNetworkBudgets();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
@@ -4649,6 +4756,7 @@ int main() {
   sampleCost();
   sampleNetworkCost();
   sampleNetworkCandidateCost();
+  sampleSchemeWildcardCost();
   sampleSourceCost();
   sampleFixedHostCost();
   sampleHostPrefixCost();
