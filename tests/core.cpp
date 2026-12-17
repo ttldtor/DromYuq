@@ -1688,6 +1688,29 @@ void destinationDomains() {
   expectSite(cancellations, Decision::BLOCK, 5,
              "https://ads.test/source.js", Party::THIRD, "page.test",
              "ads.test");
+
+  std::string groupFilters;
+  for (std::size_t index = 0; index <= dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    const auto suffix = std::to_string(index) + ".test";
+
+    groupFilters += "/boundary.js$script,from=source" + suffix + ",to=target" + suffix + '\n';
+  }
+
+  const auto groups = importFilters(groupFilters, dispositions);
+  check(dispositions.size() == dromyuq::MAX_SOURCE_SCOPES + 1 &&
+          dispositions.back() == 5,
+        "Combined scopes use the existing group cap");
+
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    const auto suffix = std::to_string(index) + ".test";
+    const auto source = "source" + suffix;
+    const auto host = "target" + suffix;
+    const auto url = "https://" + host + "/boundary.js";
+
+    expectSite(groups, Decision::BLOCK, index + 1, url, Party::THIRD, source, host);
+    expectSite(groups, Decision::NO_MATCH, 0, url, Party::THIRD,
+               "source" + std::to_string(index + 1) + ".test", host);
+  }
 }
 
 void sourcePriority() {
