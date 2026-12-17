@@ -354,6 +354,21 @@ ctest --test-dir $build -C Release --output-on-failure --no-tests=error
 cmake --build $build --config Release --target package_xpi docs
 ~~~
 
+#### Windows on Arm emulation
+
+The Windows on Arm emulation workflow uses a Windows 11 ARM64 runner with
+the AMD64 Pale Moon 35.1.0 executable and the matching Windows x64 XPI.
+Supply a successful CI run from a push to main that contains this workflow,
+and the Windows x64 digest from that run's `release-assets/SHA256SUMS`.
+The workflow checks the digest and uses the
+browser test harness from the candidate's commit. Its evidence records
+the host, browser and package, plus browser and HTTP outcomes. The
+automated run skips the two manual UI transitions.
+
+~~~powershell
+gh workflow run windows-arm-emulation.yml -f ci_run_id=RUN_ID -f windows_x64_sha256=SHA256
+~~~
+
 ### Linux
 
 Use a native x64 or ARM64 toolchain with CMake 4.4 or newer, Clang and
@@ -551,7 +566,11 @@ those rules. Reload the file to apply the policy to new requests.
   the matrix. The capacity measurement shows how many candidates rejected
   by the pattern count had enough states available at their rejection
   point. Later admissions can compete for the same states, so this is a
-  measurement of headroom under the current limits.
+  measurement of headroom under the current limits. Offline replays for
+  pattern counts of 192 and 256 report exact native admission totals and
+  remaining network count, network state and source-scope rejections.
+  The replay results use the same list bytes and leave the browser import
+  at its production limits.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. The Windows and Linux
   x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)

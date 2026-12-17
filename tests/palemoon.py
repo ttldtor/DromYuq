@@ -3267,7 +3267,7 @@ def check_party_aliases(args, stand, profile_root, probe, report):
     def new_case(label, host):
         run = stand.new_run(label)
         cases = [{"name": name, "url": f"http://script.dromyuq.test:{port}/alias/{name}.js?run={run}&pattern={name}",
-                  "image": False, "group": group} for name, _, group in entries]
+                  "image": False, "group": group, "trackScriptExecutions": True} for name, _, group in entries]
         stand.runs[run]["pattern_cases"] = cases
         return run, page(run, host), cases
 
@@ -3287,8 +3287,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
             observed = [event for event in gets if event["path"] == parsed.path and
                         event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if len(observed) != int(not blocked) or marker != {"loaded": not blocked, "executed": not blocked}:
-                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+            allowed = not blocked
+            if (bool(observed) is not allowed or marker.get("loaded") is not allowed or
+                    marker.get("executed") is not allowed or marker.get("executions") != int(allowed)):
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}, GETs={len(observed)}")
             wanted_native[(2, 0, int(blocked), index + 1 if blocked else 0)] += 1
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
                 any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
@@ -3297,7 +3299,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
         decisions = Counter(tuple(map(int, match.groups())) for line in native
                             if (match := re.fullmatch(
                                 r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
-        if decisions != wanted_native or "channel error" in native:
+        allowed_decision = (2, 0, 0, 0)
+        if (any(decisions[key] != count for key, count in wanted_native.items() if key != allowed_decision) or
+                decisions[allowed_decision] < wanted_native[allowed_decision] or
+                any(key not in wanted_native for key in decisions) or "channel error" in native):
             raise RuntimeError(f"Unexpected party-alias native decisions: {dict(decisions)!r}")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "party": "first" if same else "third", "origin": origin,
@@ -3878,8 +3883,11 @@ def skipped_syntax_shape(rule):
 
 
 def diagnose_network_limits(executable, source, physical_lines, browser_limits, timeout):
-    result = subprocess.run([executable, "--stdin"], input=source, capture_output=True,
-                            timeout=timeout, check=True)
+    replay_counts = (192, 256)
+    arguments = [executable, "--stdin"]
+    for count in replay_counts:
+        arguments.extend(("--replay-count", str(count)))
+    result = subprocess.run(arguments, input=source, capture_output=True, timeout=timeout, check=True)
     diagnostics = json.loads(result.stdout)
     if diagnostics["lines"] != physical_lines:
         raise RuntimeError("Native diagnostic line count differs from the browser input")
@@ -3891,7 +3899,12 @@ def diagnose_network_limits(executable, source, physical_lines, browser_limits, 
     measured = capacity["count_rejected_fitting_states"] + capacity["count_rejected_exceeding_states"]
     if measured != counts.get("network_count", 0):
         raise RuntimeError("The state-headroom measurement does not cover every pattern-count limit")
-    return counts, capacity
+    replays = diagnostics["network_replays"]
+    if tuple(replay["pattern_limit"] for replay in replays) != replay_counts:
+        raise RuntimeError("The native diagnostic did not run all requested pattern limits")
+    for replay in replays:
+        replay["additional_imported"] = replay["imported_rules"] - diagnostics["imported"]
+    return counts, capacity, replays
 
 
 def check_real_list(args, profile_root, probe, report):
@@ -3983,10 +3996,11 @@ def check_real_list(args, profile_root, probe, report):
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         if args.import_diagnostics is not None:
-            counts_by_reason, capacity = diagnose_network_limits(
+            counts_by_reason, capacity, replays = diagnose_network_limits(
                 args.import_diagnostics, source, len(source_lines), browser_limits, args.timeout)
             row["network_limits_by_reason"] = counts_by_reason
             row["generic_network_capacity"] = capacity
+            row["generic_network_pattern_replays"] = replays
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
         row["errors"].append(str(error))

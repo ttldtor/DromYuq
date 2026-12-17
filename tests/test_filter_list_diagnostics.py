@@ -40,14 +40,18 @@ class FilterListDiagnosticsTest(unittest.TestCase):
     def test_limit_reconciliation_preserves_source_bytes(self):
         source = b"! header\r\n/resource^\n"
         capacity = {"count_rejected_fitting_states": 1, "count_rejected_exceeding_states": 0}
-        output = {"lines": 2, "limits": [{"line": 2, "reason": "network_count"}],
-                  "network_capacity": capacity}
+        replays = [{"pattern_limit": 192, "imported_rules": 1},
+                   {"pattern_limit": 256, "imported_rules": 1}]
+        output = {"lines": 2, "imported": 0, "limits": [{"line": 2, "reason": "network_count"}],
+                  "network_capacity": capacity, "network_replays": replays}
         with patch("palemoon.subprocess.run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(output).encode())) as run:
             self.assertEqual(diagnose_network_limits("probe", source, 2, {2}, 10),
-                             ({"network_count": 1}, capacity))
-        run.assert_called_once_with(["probe", "--stdin"], input=source, capture_output=True,
-                                    timeout=10, check=True)
+                             ({"network_count": 1}, capacity,
+                              [dict(replay, additional_imported=1) for replay in replays]))
+        run.assert_called_once_with(["probe", "--stdin", "--replay-count", "192",
+                                     "--replay-count", "256"], input=source,
+                                    capture_output=True, timeout=10, check=True)
 
     def test_limit_reconciliation_rejects_mismatched_and_duplicate_lines(self):
         entry = {"line": 2, "reason": "network_count"}

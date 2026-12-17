@@ -1279,6 +1279,16 @@ void importLimitDiagnostics() {
   check(
     !rejected && lines == 0 && capacity.admittedPatterns == admitted,
     "An invalid diagnostic buffer preserves the previous capacity snapshot");
+
+  const auto largerCount =
+    static_cast<std::uint32_t>(dromyuq::MAX_NETWORK_PATTERNS + 1);
+  const auto replay = Ruleset::measureNetworkPatternLimit(rules, largerCount);
+  check(
+    replay && replay->capacity.admittedPatterns == largerCount &&
+      replay->importedRules == largerCount && replay->limitedRules == 0,
+    "An offline replay can fit an extra pattern under the existing state cap");
+  check(!Ruleset::measureNetworkPatternLimit(rules, 0),
+        "The offline replay rejects an invalid pattern limit");
 }
 
 void networkAuthority() {
@@ -3833,6 +3843,14 @@ void sampleNetworkCost() {
           capacity.countRejectedExceedingStates == 1 &&
           capacity.maximumRemainingStatesAtCountLimit == 0,
         "Cost fixture reaches both count and state budgets");
+
+  const auto replay = Ruleset::measureNetworkPatternLimit(
+    source, static_cast<std::uint32_t>(dromyuq::MAX_NETWORK_PATTERNS + 1));
+  check(
+    replay &&
+      replay->capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS &&
+      replay->countLimited == 0 && replay->stateLimited == 1,
+    "Replaying an expanded count still rejects candidates over the state cap");
 
   const auto url = "https://site.test/" + std::string(16000, 'a');
   const auto begin = Clock::now();
