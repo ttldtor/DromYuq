@@ -24,9 +24,10 @@ missing or non-HTTP(S) loading context leaves the party unknown. A rule for
 only one party requires a known context.
 
 The native library is loaded by absolute path from the browser's installed,
-unpacked add-on directory. The XPI contains dromyuq.dll on Windows or
-libdromyuq.so on Linux at its root. A flat archive is compatible with the
-Pale Moon 35.1.0 package extractor on both platforms. Startup checks the ABI before
+unpacked add-on directory. The XPI contains `dromyuq.dll` on Windows,
+`libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root. CI
+verifies the flat archive layout and installed files in Pale Moon 35.1.0.
+Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
 the library. Native code uses no callbacks, timers, workers or browser APIs.
@@ -310,10 +311,10 @@ cmake --build $build --config Release --target package_xpi docs
 
 ### Linux
 
-Use a native x64 toolchain with CMake 4.4 or newer, Clang and clang-scan-deps,
-Ninja and a C++ standard library with std::expected. On Ubuntu 24.04 the CI
-build uses clang-20, clang-tools-20 and g++-14. The released Linux library
-uses GNU libc and libstdc++ from the host.
+Use a native x64 or ARM64 toolchain with CMake 4.4 or newer, Clang and
+clang-scan-deps, Ninja and a C++ standard library with `std::expected`. On
+Ubuntu 24.04 the CI builds use clang-20, clang-tools-20 and g++-14. The Linux
+library uses GNU libc and libstdc++ from the host.
 
 ~~~sh
 cmake -S . -B ../dromyuq-build -G 'Ninja Multi-Config' \
@@ -325,9 +326,26 @@ ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=erro
 cmake --build ../dromyuq-build --config Release --target package_xpi
 ~~~
 
-Packaging uses Python 3.10+ and creates an XPI with file entries only.
-On either platform the XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
-documentation starts at docs/html/index.html in the same directory.
+### macOS
+
+Use a native Intel or Apple silicon toolchain with an Xcode SDK, LLVM Clang
+22 with clang-scan-deps, CMake 4.4 or newer and Ninja. CI uses Homebrew's
+`llvm@22` on macOS 15 and builds one architecture per XPI.
+
+~~~sh
+llvm="$(brew --prefix llvm@22)/bin"
+cmake -S . -B ../dromyuq-build -G 'Ninja Multi-Config' \
+  -DCMAKE_C_COMPILER="$llvm/clang" -DCMAKE_CXX_COMPILER="$llvm/clang++" \
+  -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$llvm/clang-scan-deps" -DBUILD_TESTING=ON
+cmake --build ../dromyuq-build --config Release
+ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=error
+cmake --build ../dromyuq-build --config Release --target package_xpi
+~~~
+
+Packaging uses Python 3.10+ and creates a flat XPI. The local package is
+`DromYuq-0.1.0-Release.xpi` in the build directory. CI adds a platform suffix.
+The generated documentation starts at `docs/html/index.html` in the build
+directory.
 
 ## Filtering status
 
@@ -455,8 +473,9 @@ those rules. Reload the file to apply the policy to new requests.
 
 ## Developer tools
 
-- **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
-  EWMH-compatible window manager on Linux.
+- **Pale Moon loopback test** runs with Python 3.10+. It uses Windows
+  PowerShell on Windows, wmctrl and an EWMH-compatible window manager on
+  Linux, and the system `osascript` on macOS.
   It creates separate browser profiles, stages the XPI for the browser to unpack,
   verifies HTTP requests, page execution and the status dialog, and closes
   its own browser processes. A test-only add-on opens the installed status
@@ -481,23 +500,26 @@ those rules. Reload the file to apply the policy to new requests.
   of an option is diagnostic and does not identify the cause of the skip.
   Rule excerpts stay in the disposable profile.
   Pass --upgrade-from with an earlier XPI for the same platform to check
-  installation of the candidate in the same profile. Both CI jobs pin the
-  SHA-256 of their [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
-  baseline and record filtering before and after the replacement. The import
+  installation of the candidate in the same profile. The Windows and Linux
+  x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
+  and record filtering before and after the replacement. The Linux ARM64 and
+  macOS jobs test fresh installation. The import
   checks separately verify that imported filters are restored after restart.
   Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
   sample. The timing sample covers preparation and repeated native matches.
 - **Release asset verification** runs `python cmake/Release.py --help` and
-  assembles two XPIs and SHA256SUMS from the downloaded browser CI artifacts.
-  The verifier checks platform, add-on version, Pale Moon version range and
-  whether the browser installed those same package bytes. Use `--tag` to
+  assembles all five XPIs and `SHA256SUMS` from the browser CI artifacts.
+  The verifier checks platform, browser ABI, add-on version and Pale Moon
+  version range, and compares the XPI contents with the installed files. Use `--tag` to
   check the manifest version against a release tag. The output directory must
   be new.
 
-Point the loopback test at a stock, unpacked Pale Moon x64 and a new evidence
-directory. Get the browser from the [official builds page](https://www.palemoon.org/download.shtml).
+Point the loopback test at a Pale Moon executable matching the XPI and a
+new evidence directory. Use the [official browser packages](https://www.palemoon.org/download.shtml)
+or the endorsed Linux ARM64 build listed under
+[contributed builds](https://www.palemoon.org/contributed-builds.shtml).
 
 ~~~powershell
 python .\tests\palemoon.py --help
@@ -506,12 +528,13 @@ $xpi = Join-Path $build 'DromYuq-0.1.0-Release.xpi'
 python .\tests\palemoon.py --browser $browser --xpi $xpi --profiles (Join-Path $build 'profiles') --evidence (Join-Path $build 'evidence')
 ~~~
 
-For Linux, pass the unpacked palemoon executable to --browser and use the Linux
-XPI. CI runs both packaged XPIs against checksum-verified Pale Moon builds, with
-Xvfb and Openbox on Linux. Both jobs run the automated scenarios with --skip-ui
-and retain the browser matrix and HTTP log under palemoon-windows-evidence and
-palemoon-linux-evidence. Run without --skip-ui in your desktop session to
-exercise the live transitions.
+For Linux, pass the unpacked `palemoon` executable to `--browser`. For
+macOS, pass the executable under the application bundle's `Contents/MacOS`
+directory. CI runs the five XPIs in checksum-verified Pale Moon 35.1.0 builds,
+with Xvfb and Openbox on Linux. Each job runs automated scenarios with
+`--skip-ui` and retains the browser matrix and HTTP log in its evidence
+artifact. Run without `--skip-ui` in your desktop session to exercise
+the live transitions.
 
 At the live checkpoints in the indicated browser process, open Add-ons Manager
 in another tab and disable, then re-enable DromYuq when prompted. Keep the
@@ -529,7 +552,8 @@ match the CMake project version. Put stable release notes in
 `docs/releases/X.Y.Z.md` in that commit. Include applicable changes,
 tested Pale Moon versions and platforms, and instructions for updating.
 The tag workflow repeats the CI matrix before publishing the qualified
-Windows and Linux XPIs and SHA256SUMS.
+Windows x64, Linux x64, Linux ARM64, macOS Intel and macOS ARM64 XPIs with
+`SHA256SUMS`.
 
 The HTTP log records requested fixture paths and status codes. The matrix gives
 per-resource page events, native decisions and timing observations. All test
