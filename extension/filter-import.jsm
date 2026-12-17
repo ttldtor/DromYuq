@@ -15,12 +15,15 @@ const LF = 10;
 const IMPORTED = 1;
 const UNSUPPORTED = 2;
 const COSMETIC_LIMIT = 6;
+const CANCELLED = 7;
+const BADFILTER = 8;
 const REASONS = [
   "", "", "Unsupported rule syntax or options",
   "Conditional block or preprocessing directive",
   "Invalid UTF-8, NUL or line ending",
   "URL pattern or index size limit exceeded",
-  "Cosmetic selector or index size limit exceeded"
+  "Cosmetic selector or index size limit exceeded",
+  "Cancelled by badfilter"
 ];
 const PREVIEW_COUNT = 4;
 const MAX_EXCERPT_BYTES = 96;
@@ -76,16 +79,23 @@ function makeReport(bytes, dispositions, lines) {
   const outcomes = new Uint8Array(lines);
   let accepted = 0;
   let skipped = 0;
+  let cancelled = 0;
+  let controls = 0;
   for (let index = 0; index < lines; ++index) {
     const code = dispositions[index];
     outcomes[index] = code;
     if (code === IMPORTED) {
       ++accepted;
+    } else if (code === CANCELLED) {
+      ++cancelled;
+    } else if (code === BADFILTER) {
+      ++controls;
     } else if (code !== 0) {
       ++skipped;
     }
   }
-  return { bytes: Uint8Array.from(bytes), outcomes, accepted, skipped };
+  return { bytes: Uint8Array.from(bytes), outcomes, accepted, skipped, cancelled, controls,
+           hasFindings: Boolean(skipped || cancelled || controls) };
 }
 
 function* cosmeticCandidates(bytes, dispositions, lines) {
@@ -143,19 +153,20 @@ function compile(engine, bytes) {
   }
 }
 
-function* skippedRules(report) {
+function* reportedRules(report, includeCancelled = false) {
   const { bytes, outcomes } = report;
   let start = 0;
   for (let index = 0; index < outcomes.length; ++index) {
     const newline = bytes.indexOf(LF, start);
     const end = newline < 0 ? bytes.length : newline;
     const code = outcomes[index];
-    if (code > IMPORTED) {
+    if ((code > IMPORTED && code <= COSMETIC_LIMIT) || (includeCancelled && code === CANCELLED)) {
       const excerptEnd = Math.min(end, start + MAX_EXCERPT_BYTES);
       const excerpt = String.fromCharCode.apply(null, bytes.subarray(start, excerptEnd))
         .replace(/\r$/, "").replace(/[^\x20-\x7E]/g, "?");
       const suffix = excerptEnd < end ? "..." : "";
-      yield "Line " + (index + 1) + ": " + REASONS[code] + " | " + excerpt + suffix;
+      const prefix = code === CANCELLED ? "Cancelled line " : "Line ";
+      yield prefix + (index + 1) + ": " + REASONS[code] + " | " + excerpt + suffix;
     }
     start = end + 1;
   }
@@ -166,7 +177,7 @@ function preview(report) {
     return "";
   }
   const examples = [];
-  for (const row of skippedRules(report)) {
+  for (const row of reportedRules(report)) {
     examples.push(row);
     if (examples.length === PREVIEW_COUNT) {
       break;
@@ -205,11 +216,15 @@ function saveReport(file, report) {
       }
     }
 
-    const ignored = report.outcomes.length - report.accepted - report.skipped;
-    write("Compatible: " + report.accepted + "\nSkipped: " + report.skipped +
-          "\nIgnored: " + ignored + "\n\n");
+    const { outcomes, accepted, skipped, cancelled, controls } = report;
+    const ignored = outcomes.length - accepted - skipped - cancelled - controls;
+    write("Compatible: " + accepted + "\nSkipped: " + skipped + "\nIgnored: " + ignored + "\n");
+    if (cancelled || controls) {
+      write("Cancelled by badfilter: " + cancelled + "\nBadfilter directives: " + controls + "\n");
+    }
+    write("\n");
     let chunk = "";
-    for (const row of skippedRules(report)) {
+    for (const row of reportedRules(report, true)) {
       chunk += row + "\n";
       if (chunk.length >= REPORT_CHUNK_BYTES) {
         write(chunk);

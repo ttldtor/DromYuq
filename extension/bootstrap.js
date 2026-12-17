@@ -97,7 +97,11 @@ function publishStatus(rules, detail = "") {
     dynamicRules: engine ? engine.dynamicRules : "Not loaded",
     dynamicDetail: engine ? engine.dynamicDetail : "",
     importedCount: engine ? engine.importedCount : 0,
+    hasImportedList: Boolean(engine && engine.imported),
     importSkipped: report ? report.skipped : null,
+    importCancelled: report ? report.cancelled : 0,
+    importControls: report ? report.controls : 0,
+    canSaveImportReport: Boolean(report && report.hasFindings),
     importDetail: engine ? engine.importDetail : "",
     importPreview: report ? report.preview : ""
   };
@@ -376,7 +380,7 @@ function loadImport(state, file, persist) {
     const bytes = listTools.read(file);
     candidate = listTools.compile(state, bytes);
     state.importReport = candidate.report;
-    if (!candidate.report.accepted) {
+    if (!candidate.report.accepted && !candidate.report.controls) {
       state.importDetail = state.imported ? "No compatible rules. Previous import kept."
                                            : "No compatible rules.";
       return;
@@ -438,7 +442,7 @@ function removeImport() {
     state.imported = null;
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
-  state.cosmeticExceptionTypes = 0;
+    state.cosmeticExceptionTypes = 0;
     state.importReport = null;
     state.release(previous);
     state.importDetail = "Imported list removed.";
@@ -452,7 +456,7 @@ function removeImport() {
 }
 
 function saveImportReport(file) {
-  if (!engine || !engine.importReport || !engine.importReport.skipped) {
+  if (!engine || !engine.importReport || !engine.importReport.hasFindings) {
     return;
   }
 
@@ -461,9 +465,9 @@ function saveImportReport(file) {
       throw new Error("Cannot replace a rules file.");
     }
     listTools.saveReport(file, engine.importReport);
-    engine.importDetail = "Skipped-rule report saved.";
+    engine.importDetail = "Import report saved.";
   } catch (error) {
-    engine.importDetail = "Could not save the skipped-rule report.";
+    engine.importDetail = "Could not save the import report.";
   }
   publishStatus(status.rules, status.detail);
 }

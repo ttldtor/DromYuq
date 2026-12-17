@@ -23,7 +23,7 @@ reported 5,189 skipped lines in [CI on main after DRYQ-26](https://github.com/tt
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, and remote fonts. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, and source-domain restrictions with `domain=`. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, and remote fonts. Imported `$badfilter` directives cancel matching supported network rules. |
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Selector exceptions use the same selector as the hiding rule. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |

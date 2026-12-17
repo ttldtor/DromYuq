@@ -9,6 +9,7 @@ module;
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,6 +50,10 @@ inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
 /// Maximum number of positive and negative domains in one domain= option.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
+/// Maximum distinct temporary badfilter identities during extended import.
+inline constexpr std::size_t MAX_BADFILTER_IDENTITIES = 4096;
+/// Maximum serialized key payload in the temporary cancellation table.
+inline constexpr std::size_t MAX_BADFILTER_KEY_BYTES = 1024 * 1024;
 
 /// Resources recognized by the matcher.
 enum class Resource {
@@ -100,7 +105,9 @@ enum class ImportDisposition : std::uint8_t {
   UNSUPPORTED = 2, ///< Unsupported pattern or option.
   DIRECTIVE = 3,   ///< Directive or line within a conditional section.
   INVALID = 4,     ///< Invalid UTF-8, NUL, or a bare carriage return.
-  LIMIT = 5        ///< Supported pattern exceeds an index or automaton budget.
+  LIMIT = 5,       ///< Supported pattern exceeds an index or automaton budget.
+  CANCELLED = 7,   ///< All supported atoms were canceled before compilation.
+  BADFILTER = 8 ///< Accepted compile-time cancellation, never a runtime rule.
 };
 
 /// Effective outcome and source location.
@@ -189,7 +196,14 @@ public:
    * matching without regex backtracking. Compatible fixed hostname-anchored
    * patterns without stars or internal carets use a separate host index. Its
    * 4096-rule/256-KiB body budget is global across scopes; each body keeps the
-   * existing 256-byte limit.
+   * existing 256-byte limit. The nonnegated, valueless badfilter modifier
+   * cancels equal compiled atoms before index budgets, independent of order.
+   * Partial type survivors keep their source line and IMPORTED disposition;
+   * full cancellations use CANCELLED, controls use BADFILTER. A temporary
+   * 4096-key/1-MiB payload table preserves action, party, negative-type and
+   * pre-dedup source-domain identity. Cancellation excludes scoped just-origin
+   * HTTP(S) prefixes and normalized patterns over 1024 bytes. No cancellation
+   * metadata is retained by the matcher.
    */
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
@@ -409,13 +423,24 @@ private:
   static_assert(sizeof(SourceEntry) <= 104);
   // Keep find-based singleton scans short; long literals retain linear AC.
   static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
+  static constexpr ResourceMask TYPELESS_ATOM = 1u << 15;
+  static_assert(SUPPORTED_RESOURCES.size() <
+                std::numeric_limits<ResourceMask>::digits);
+
+  struct CancellationIdentity {
+    std::optional<std::string> key;
+    ResourceMask atoms = TYPELESS_ATOM;
+    bool badfilter = false;
+  };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
   static std::expected<Rule, std::uint32_t>
   parseFilterRule(std::string_view text, std::uint32_t line,
-                  std::optional<SourceScope> &scope);
-  static std::optional<SourceScope> parseSourceScope(std::string_view value);
+                  std::optional<SourceScope> &scope,
+                  CancellationIdentity *identity = nullptr);
+  static std::optional<SourceScope>
+  parseSourceScope(std::string_view value, std::string *identity = nullptr);
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended);
@@ -602,6 +627,162 @@ std::string_view trim(std::string_view text) noexcept {
   return first == text.npos
            ? std::string_view{}
            : text.substr(first, text.find_last_not_of(SPACE) - first + 1);
+}
+
+struct ImportLine {
+  std::string_view text;
+  std::uint32_t number;
+  ImportDisposition disposition = ImportDisposition::IGNORED;
+  bool candidate = false;
+};
+
+ImportLine nextImportLine(std::string_view &text, std::uint32_t &number,
+                          std::uint32_t &conditionalDepth) noexcept {
+  constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
+  const auto newline = text.find('\n');
+  auto line = text.substr(0, newline);
+  ++number;
+
+  if (number == 1 && line.starts_with(UTF8_BOM)) {
+    line.remove_prefix(UTF8_BOM.size());
+  }
+
+  if (newline != text.npos && line.ends_with('\r')) {
+    line.remove_suffix(1);
+  }
+
+  const bool valid = validUtf8(line) && !line.contains('\r');
+  line = trim(line);
+  ImportLine result{line, number};
+
+  // An invalid condition must still hide the following conditional content.
+  if (line.starts_with("!#if")) {
+    ++conditionalDepth;
+    result.disposition = ImportDisposition::DIRECTIVE;
+  } else if (valid && line == "!#endif") {
+    if (conditionalDepth != 0) {
+      --conditionalDepth;
+    }
+
+    result.disposition = ImportDisposition::DIRECTIVE;
+  } else if (conditionalDepth != 0 || line.starts_with("!#")) {
+    result.disposition = ImportDisposition::DIRECTIVE;
+  } else {
+    result.candidate = valid && !line.empty() && !line.starts_with('!') &&
+                       line != "[Adblock Plus 2.0]" &&
+                       line != "[Adblock Plus]" && line != "[Adblock]";
+  }
+
+  if (!valid) {
+    result.disposition = ImportDisposition::INVALID;
+  }
+
+  text = newline == text.npos ? std::string_view{} : text.substr(newline + 1);
+  return result;
+}
+
+bool tokenCharacter(char character) noexcept {
+  return character == '%' || digit(character) ||
+         (asciiLower(character) >= 'a' && asciiLower(character) <= 'z');
+}
+
+// Reproduce the pinned parser's ASCII pattern normalization, not glob
+// equivalence. Serialized identity must retain otherwise redundant units.
+std::optional<std::string> cancellationPattern(std::string_view pattern,
+                                               bool scoped) {
+  constexpr std::size_t UBO_PATTERN_BYTES = 1024;
+  constexpr std::size_t MIN_TRAILING_TOKEN = 7;
+  constexpr unsigned HOST_ANCHOR = 4;
+  constexpr unsigned LEFT_ANCHOR = 2;
+  constexpr unsigned RIGHT_ANCHOR = 1;
+  const bool wildcard = pattern.contains('*');
+  const bool hostname = pattern.starts_with("||") && pattern.ends_with('^') &&
+                        !wildcard && pattern.size() > 3 &&
+                        validHost(pattern.substr(2, pattern.size() - 3)) &&
+                        tokenCharacter(pattern[pattern.size() - 2]) &&
+                        std::ranges::none_of(pattern, [](char character) {
+                          return character >= 'A' && character <= 'Z';
+                        });
+  unsigned anchor = 0;
+
+  if (hostname) {
+    pattern = pattern.substr(2, pattern.size() - 3);
+  } else {
+    if (pattern.starts_with("||")) {
+      pattern.remove_prefix(2);
+      anchor =
+        !pattern.empty() && tokenCharacter(pattern.front()) ? HOST_ANCHOR : 0u;
+    } else if (pattern.starts_with('|')) {
+      pattern.remove_prefix(1);
+      anchor =
+        !pattern.empty() && tokenCharacter(pattern.front()) ? LEFT_ANCHOR : 0u;
+    }
+
+    if (pattern.ends_with('|')) {
+      if (pattern.size() > 1 && pattern[pattern.size() - 2] != '*') {
+        anchor |= RIGHT_ANCHOR;
+      }
+
+      pattern.remove_suffix(1);
+    }
+
+    const auto leading = pattern.find_first_not_of('*');
+    if (wildcard && leading != pattern.npos &&
+        !tokenCharacter(pattern[leading])) {
+      pattern.remove_prefix(leading);
+    }
+
+    auto trailing = pattern.find_last_not_of('*');
+    if (trailing != pattern.npos && trailing > 0 && pattern[trailing] == '^' &&
+        pattern[trailing - 1] == '*') {
+      pattern = pattern.substr(0, trailing);
+    }
+
+    trailing = pattern.find_last_not_of('*');
+    const auto stars =
+      trailing == pattern.npos ? 0 : pattern.size() - trailing - 1;
+    if (wildcard && stars != 0) {
+      std::size_t tokenRun = 0;
+      for (auto position = trailing + 1;
+           position != 0 && tokenCharacter(pattern[position - 1]); --position) {
+        ++tokenRun;
+      }
+
+      const auto removed =
+        !tokenCharacter(pattern[trailing]) || tokenRun >= MIN_TRAILING_TOKEN
+          ? stars
+          : stars - 1;
+      if (removed != 0) {
+        const auto end = pattern.size() - removed;
+        const bool preserveRegexBoundary =
+          pattern.front() == '/' && end != 0 && pattern[end - 1] == '/';
+        pattern.remove_suffix(removed - (preserveRegexBoundary ? 1u : 0u));
+      }
+    }
+  }
+
+  if (pattern.empty() || pattern.size() > UBO_PATTERN_BYTES) {
+    return std::nullopt;
+  }
+
+  std::string normalized(pattern);
+  std::ranges::transform(normalized, normalized.begin(), asciiLower);
+
+  // uBO splits just-origin domain lists into independent atoms. Their identity
+  // requires a separate compiler path, not the whole-scope key used here.
+  if (scoped && !hostname && anchor == LEFT_ANCHOR &&
+      (normalized == "http:" || normalized == "https:" ||
+       normalized == "http*:" || normalized == "http://" ||
+       normalized == "https://" || normalized == "http*://")) {
+    return std::nullopt;
+  }
+
+  std::string result;
+  result.push_back(hostname ? 'H' : 'P');
+  result.push_back(static_cast<char>(anchor));
+  result += normalized;
+
+  return result;
 }
 
 bool control(char character) noexcept {
@@ -889,7 +1070,8 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 
 std::expected<Ruleset::Rule, std::uint32_t>
 Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
-                         std::optional<SourceScope> &scope) {
+                         std::optional<SourceScope> &scope,
+                         CancellationIdentity *identity) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -900,12 +1082,13 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   const auto pattern = text.substr(0, separator);
   std::uint8_t partyTokens = 0;
   std::uint8_t partySides = 0;
+  ResourceMask included = 0;
+  ResourceMask excluded = 0;
+  std::string domainIdentity;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
   if (separator != text.npos) {
     auto options = text.substr(separator + 1);
-    ResourceMask included = 0;
-    ResourceMask excluded = 0;
 
     while (true) {
       const auto comma = options.find(',');
@@ -924,8 +1107,11 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
         partyTokens |= party->token;
         partySides |= party->side;
+      } else if (option == "badfilter" && identity && !identity->badfilter) {
+        identity->badfilter = true;
       } else if (option.starts_with("domain=") && !scope) {
-        scope = parseSourceScope(option.substr(7));
+        scope = parseSourceScope(option.substr(7),
+                                 identity ? &domainIdentity : nullptr);
 
         if (!scope) {
           return std::unexpected(line);
@@ -979,6 +1165,20 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
                                                       : PartyRestriction::ANY;
 
+  if (identity) {
+    identity->atoms = included != 0 ? included : TYPELESS_ATOM;
+    identity->key = cancellationPattern(pattern, scope.has_value());
+    if (identity->key) {
+      auto &key = *identity->key;
+      key.push_back('\0');
+      key += domainIdentity;
+      key.push_back(static_cast<char>(party));
+      key.push_back(exception ? '\1' : '\0');
+      key.push_back(static_cast<char>(excluded & 0xFFu));
+      key.push_back(static_cast<char>(excluded >> 8));
+    }
+  }
+
   if (pattern.starts_with("||")) {
     auto rule = parseRule(pattern, line);
 
@@ -1022,7 +1222,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 }
 
 std::optional<Ruleset::SourceScope>
-Ruleset::parseSourceScope(std::string_view value) {
+Ruleset::parseSourceScope(std::string_view value, std::string *identity) {
   SourceScope scope;
   std::size_t count = 0;
 
@@ -1058,6 +1258,15 @@ Ruleset::parseSourceScope(std::string_view value) {
 
   for (auto *domains : {&scope.positive, &scope.negative}) {
     std::ranges::sort(*domains);
+    if (identity) {
+      for (const auto &domain : *domains) {
+        *identity += domain;
+        identity->push_back('|');
+      }
+
+      identity->push_back('\0');
+    }
+
     domains->erase(std::unique(domains->begin(), domains->end()),
                    domains->end());
   }
@@ -1145,10 +1354,56 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     return std::unexpected(0u);
   }
 
-  constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
-
   Ruleset output;
   std::vector<Rule> fragments;
+  std::map<std::string, ResourceMask> cancellations;
+  std::size_t cancellationBytes = 0;
+
+  if (extended) {
+    auto remaining = text;
+    std::uint32_t controlLine = 0;
+    std::uint32_t controlDepth = 0;
+
+    while (!remaining.empty()) {
+      const auto line = nextImportLine(remaining, controlLine, controlDepth);
+      if (!line.candidate || !line.text.contains("badfilter")) {
+        continue;
+      }
+
+      CancellationIdentity identity;
+      std::optional<SourceScope> scope;
+      const auto rule =
+        parseFilterRule(line.text, line.number, scope, &identity);
+      if (!identity.badfilter) {
+        continue;
+      }
+
+      auto disposition = ImportDisposition::UNSUPPORTED;
+      if (rule && identity.key) {
+        const bool tooLong =
+          rule->network
+            ? rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES
+            : !rule->host && rule->pattern.size() > MAX_FRAGMENT_BYTES;
+        const auto found = cancellations.find(*identity.key);
+        if ((scope && scope->limited) || tooLong) {
+          disposition = ImportDisposition::LIMIT;
+        } else if (found != cancellations.end()) {
+          found->second |= identity.atoms;
+          disposition = ImportDisposition::BADFILTER;
+        } else if (cancellations.size() == MAX_BADFILTER_IDENTITIES ||
+                   identity.key->size() >
+                     MAX_BADFILTER_KEY_BYTES - cancellationBytes) {
+          disposition = ImportDisposition::LIMIT;
+        } else {
+          cancellationBytes += identity.key->size();
+          cancellations.emplace(std::move(*identity.key), identity.atoms);
+          disposition = ImportDisposition::BADFILTER;
+        }
+      }
+
+      dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
+    }
+  }
 
   struct ScopeBuilder {
     SourceScope scope;
@@ -1166,44 +1421,31 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::uint32_t conditionalDepth = 0;
 
   while (!text.empty()) {
-    const auto newline = text.find('\n');
-    auto line = text.substr(0, newline);
+    const auto classified = nextImportLine(text, number, conditionalDepth);
+    const auto line = classified.text;
+    auto disposition = classified.disposition;
 
-    ++number;
-
-    if (number == 1 && line.starts_with(UTF8_BOM)) {
-      line.remove_prefix(UTF8_BOM.size());
-    }
-
-    if (newline != text.npos && line.ends_with('\r')) {
-      line.remove_suffix(1);
-    }
-
-    const bool valid = validUtf8(line) && !line.contains('\r');
-
-    line = trim(line);
-
-    auto disposition = ImportDisposition::IGNORED;
-
-    // Track conditional boundaries even when the directive itself has bad
-    // bytes. Otherwise an invalid condition could expose its following rules.
-    if (line.starts_with("!#if")) {
-      ++conditionalDepth;
-      disposition = ImportDisposition::DIRECTIVE;
-    } else if (valid && line == "!#endif") {
-      if (conditionalDepth != 0) {
-        --conditionalDepth;
-      }
-
-      disposition = ImportDisposition::DIRECTIVE;
-    } else if (conditionalDepth != 0 || line.starts_with("!#")) {
-      disposition = ImportDisposition::DIRECTIVE;
-    } else if (valid && !line.empty() && !line.starts_with('!') &&
-               line != "[Adblock Plus 2.0]" && line != "[Adblock Plus]" &&
-               line != "[Adblock]") {
+    if (classified.candidate) {
       std::optional<SourceScope> scope;
-      auto rule = extended ? parseFilterRule(line, number, scope)
+      CancellationIdentity identity;
+      const bool identify =
+        !cancellations.empty() || line.contains("badfilter");
+      auto rule = extended ? parseFilterRule(line, number, scope,
+                                             identify ? &identity : nullptr)
                            : parseRule(line, number);
+      if (rule && !identity.badfilter && identity.key &&
+          (!scope || !scope->limited)) {
+        const auto found = cancellations.find(*identity.key);
+        if (found != cancellations.end()) {
+          if (identity.atoms == TYPELESS_ATOM) {
+            if ((found->second & TYPELESS_ATOM) != 0) {
+              rule->resources = 0;
+            }
+          } else {
+            rule->resources &= static_cast<ResourceMask>(~found->second);
+          }
+        }
+      }
       const bool fixed = rule && isFixedHostRule(*rule);
       const bool networkLimited =
         rule && rule->network &&
@@ -1221,6 +1463,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
       if (!rule || (!extended && !rule->host)) {
         disposition = ImportDisposition::UNSUPPORTED;
+      } else if (identity.badfilter) {
+        disposition = static_cast<ImportDisposition>(dispositions[number - 1]);
+      } else if (rule->resources == 0) {
+        disposition = ImportDisposition::CANCELLED;
       } else if ((scope && scope->limited) || networkLimited || fixedLimited ||
                  literalLimited) {
         disposition = ImportDisposition::LIMIT;
@@ -1276,17 +1522,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
     }
 
-    if (!valid) {
-      disposition = ImportDisposition::INVALID;
-    }
-
     dispositions[number - 1] = static_cast<std::uint8_t>(disposition);
-
-    if (newline == text.npos) {
-      break;
-    }
-
-    text.remove_prefix(newline + 1);
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);

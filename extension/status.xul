@@ -46,9 +46,10 @@
   <hbox>
     <button id="import-list" label="Import list…" disabled="true"/>
     <button id="remove-import" label="Remove imported list" disabled="true"/>
-    <button id="save-import-report" label="Save skipped rules…" disabled="true"/>
+    <button id="save-import-report" label="Save import report…" disabled="true"/>
   </hbox>
   <description id="import-detail" hidden="true"/>
+  <description id="import-outcomes" hidden="true"/>
   <description id="import-note" hidden="true">Skipped exceptions can affect blocking.</description>
   <html:textarea id="import-preview" aria-label="Skipped rules preview" hidden="hidden"
                  readonly="readonly" rows="4" style="font: inherit; resize: none;"/>

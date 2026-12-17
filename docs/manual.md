@@ -214,15 +214,36 @@ apply domain-anchored rules when the full escaped URL is unavailable.
 Unsupported options, regexes, procedural cosmetics, scriptlets, includes
 and rules inside conditional blocks are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
-count and a preview. **Save skipped rules** writes all skipped line numbers
-with reasons and short excerpts. Skipped exceptions can change which requests
-are blocked compared with uBlock Origin.
+count and a preview. **Save import report** writes skipped and cancelled line
+numbers with reasons and short excerpts. Skipped exceptions can change which
+requests are blocked compared with uBlock Origin.
+
+### Cancelling filters with badfilter
+
+`$badfilter` cancels matching compiled rules in the imported list, regardless
+of line order. It supports the ASCII hostname, literal and anchored or
+wildcard patterns described above. Cancellation directives with regex
+patterns or scheme-only origin scopes are skipped. The normalised pattern
+can use up to 1,024 bytes. The temporary cancellation table allows up to
+4,096 distinct keys with 1 MiB of combined key data. For example, when a rule
+uses `$script,image`, an otherwise matching directive with
+`$script,badfilter` cancels the script part and leaves the image part active.
+Use the same action and scope as the target rule. A directive beginning with
+`@@` cancels a matching exception. Manual rules and dynamic rules are
+configured independently.
+
+The import report counts recognised directives and wholly cancelled source
+lines separately from skipped lines. A partly cancelled line is active if
+any compiled type remains. A valid import containing recognised directives
+can have zero active rules. Unsupported directives are reported and have
+no effect.
 
 An accepted import replaces the previous imported list and leaves the manual
 file intact. DromYuq stores a copy in its profile and restores it at startup.
 Manual and imported network rules both apply. An exception in either ruleset
-overrides a network block. An unreadable or oversized list, a list with no
-compatible rules or a failed save leaves the previous import active. **Remove
+overrides a network block. An unreadable or oversized list, a list with
+neither an active rule nor a recognised badfilter directive, or a failed
+save leaves the previous import active. **Remove
 imported list** removes the stored copy and leaves manual rules in effect.
 
 ### CSS element hiding

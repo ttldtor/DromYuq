@@ -39,6 +39,75 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int badfilterContract(void) {
+  const char source[] =
+    "||127.0.0.1^$script,image\n||127.0.0.1^$script,badfilter\n"
+    "@@/typed-exception$script\n@@/typed-exception$badfilter,script\n"
+    "/typed-exception$script\n@@/cosmetic$ehide\n"
+    "@@/cosmetic$generichide,badfilter\n/typeless\n"
+    "/typeless$script,badfilter\n/unmatched$badfilter\n";
+  const uint8_t expected[] = {1, 8, 7, 8, 1, 1, 8, 1, 8, 8};
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[10] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_IMPORT_CANCELLED == 7 && DROMYUQ_IMPORT_BADFILTER == 8 &&
+        dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 9,
+                             &rules, &lines) == DROMYUQ_INVALID);
+  CHECK(!rules && lines == 0 && dispositions[0] == 99);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 10,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 10 &&
+        memcmp(dispositions, expected, sizeof(expected)) == 0 &&
+        dromyuqCosmeticExceptions(rules) == 2);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/typed-exception",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchContext(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/typeless",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 8);
+  CHECK(matchContext(rules, DROMYUQ_GENERICHIDE, "http://127.0.0.1/cosmetic",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_SPECIFICHIDE, "http://127.0.0.1/cosmetic",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 6);
+  CHECK(match(rules, DROMYUQ_IMAGE, "/", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char allCancelled[] =
+    "@@||127.0.0.1^$elemhide\n@@||127.0.0.1^$elemhide,badfilter";
+  CHECK(dromyuqImportFilters(allCancelled, sizeof(allCancelled) - 1,
+                             dispositions, 2, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 2 && dispositions[0] == DROMYUQ_IMPORT_CANCELLED &&
+        dispositions[1] == DROMYUQ_IMPORT_BADFILTER &&
+        dromyuqCosmeticExceptions(rules) == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char legacy[] = "||127.0.0.1^$script,badfilter";
+  CHECK(dromyuqImportHosts(legacy, sizeof(legacy) - 1, dispositions, 1, &rules,
+                           &lines) == DROMYUQ_OK);
+  CHECK(rules && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(legacy, sizeof(legacy) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+  return EXIT_SUCCESS;
+}
+
 static int cosmeticContract(void) {
   const char source[] =
     "! synthetic cosmetic contexts\n@@/generic$ghide\n@@/specific$shide\n"
@@ -1162,6 +1231,7 @@ int main(void) {
   CHECK(documentContract() == EXIT_SUCCESS);
   CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
+  CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

@@ -1,0 +1,155 @@
+{
+  "reference": "uBlock Origin 1.77.4 source tag",
+  "cases": [
+    {
+      "name": "control-before-duplicate-rules",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$script,badfilter",
+        "||assets.example.test/badfilter-fixture.js^$script",
+        "||assets.example.test/badfilter-fixture.js^$script"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "control-after-rule",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$script",
+        "||assets.example.test/badfilter-fixture.js^$badfilter,script"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "partial-type-cancellation",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$image,script",
+        "||assets.example.test/badfilter-fixture.js^$script,badfilter"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "image",
+          "expected": 1
+        }
+      ]
+    },
+    {
+      "name": "typeless-rule-is-distinct",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^",
+        "||assets.example.test/badfilter-fixture.js^$script,badfilter"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "image",
+          "expected": 1
+        }
+      ]
+    },
+    {
+      "name": "exception-cancellation-exposes-block",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^",
+        "@@||assets.example.test/badfilter-fixture.js^$script",
+        "@@||assets.example.test/badfilter-fixture.js^$script,badfilter"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 1
+        }
+      ]
+    },
+    {
+      "name": "block-control-preserves-exception",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^",
+        "@@||assets.example.test/badfilter-fixture.js^$script",
+        "||assets.example.test/badfilter-fixture.js^$script,badfilter"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 2
+        }
+      ]
+    },
+    {
+      "name": "normalized-domain-order",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$script,domain=app.example.test|other.test",
+        "||assets.example.test/badfilter-fixture.js^$domain=other.test|app.example.test,badfilter,script"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
+      "name": "domain-multiplicity-is-distinct",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$script,domain=app.example.test|app.example.test",
+        "||assets.example.test/badfilter-fixture.js^$script,domain=app.example.test,badfilter"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 1
+        }
+      ]
+    },
+    {
+      "name": "unknown-control-has-no-effect",
+      "rules": [
+        "||assets.example.test/badfilter-fixture.js^$script",
+        "||assets.example.test/badfilter-fixture.js^$script,badfilter,unsupported-fixture-option"
+      ],
+      "requests": [
+        {
+          "originURL": "https://app.example.test/",
+          "url": "https://assets.example.test/badfilter-fixture.js",
+          "type": "script",
+          "expected": 1
+        }
+      ]
+    }
+  ]
+}
