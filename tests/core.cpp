@@ -3969,6 +3969,25 @@ void objectFilters() {
                 Resource::OBJECT);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel-object", Party::THIRD, "site.test",
                 Resource::OBJECT);
+
+  std::string fullGeneric;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    fullGeneric += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  const auto prioritized =
+    importFilters("/priority*marker^$object,important\n" + fullGeneric + "/priority*marker^$important\n", dispositions);
+  expectContext(prioritized, Decision::BLOCK, 1, "https://site.test/priority/marker", Party::THIRD, "site.test",
+                Resource::OBJECT);
+
+  auto fullIndex = "/object-front*asset$object\n" + fullGeneric;
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    fullIndex += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  static_cast<void>(importFilters(fullIndex, dispositions));
+  auto expected =
+    std::vector<std::uint8_t>(1 + dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS, 1);
+  expected.front() = 5;
+  check(dispositions == expected, "New object options leave previous wildcard admissions available");
 }
 
 void cosmeticExceptionFilters() {

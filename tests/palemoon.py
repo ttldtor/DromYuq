@@ -2922,11 +2922,11 @@ def check_object_resource(args, stand, profile_root, report):
                 raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(actual)}")
             if label == "object-with-exception" and any(
                     witness not in native for witness in
-                    ("match type=12 status=0 decision=1 line=1", "match type=12 status=0 decision=2 line=2")):
+                    ("match type=5 status=0 decision=1 line=1", "match type=5 status=0 decision=2 line=2")):
                 raise RuntimeError("Object block or typed exception did not reach the native matcher")
             if label == "negated-object" and any(
                     witness not in native for witness in
-                    ("match type=2 status=0 decision=1 line=1", "match type=3 status=0 decision=1 line=1")):
+                    ("match type=3 status=0 decision=1 line=1", "match type=7 status=0 decision=1 line=1")):
                 raise RuntimeError("Negated object rule did not block both control resource types")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))

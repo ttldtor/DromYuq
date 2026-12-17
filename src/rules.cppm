@@ -720,11 +720,11 @@ private:
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
-  static std::expected<Rule, std::uint32_t>
-  parseFilterRule(std::string_view text, std::uint32_t line,
-                  FilterScopes &scopes,
-                  CancellationIdentity *identity = nullptr,
-                  bool *matchCase = nullptr);
+  static std::expected<Rule, std::uint32_t> parseFilterRule(std::string_view text, std::uint32_t line,
+                                                            FilterScopes &scopes,
+                                                            CancellationIdentity *identity = nullptr,
+                                                            bool *matchCase = nullptr,
+                                                            bool *requiresObjectType = nullptr);
   static std::optional<HostScope>
   parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
                  std::string *identity);
@@ -745,7 +745,7 @@ private:
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
-  void sortHostnameRules();
+  void sortNetworkRules();
   Match matchFixedHostRules(std::string_view url, Request request,
                             Party party) const noexcept;
   void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner);
@@ -1430,10 +1430,10 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
   return rule;
 }
 
-std::expected<Ruleset::Rule, std::uint32_t>
-Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
-                         FilterScopes &scopes,
-                         CancellationIdentity *identity, bool *matchCase) {
+std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
+                                                                     FilterScopes &scopes,
+                                                                     CancellationIdentity *identity, bool *matchCase,
+                                                                     bool *requiresObjectType) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -1604,6 +1604,10 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
         return std::unexpected(line);
       }
     }
+  }
+
+  if (requiresObjectType) {
+    *requiresObjectType = ((included | excluded) & resourceBit(Resource::OBJECT)) != 0;
   }
 
   if (denyallow) {
@@ -2017,11 +2021,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
-  std::uint32_t number = 0;
-  std::uint32_t conditionalDepth = 0;
+  std::vector<ImportLine> objectOptions;
 
-  while (!text.empty()) {
-    const auto classified = nextImportLine(text, number, conditionalDepth);
+  const auto admit = [&](ImportLine classified, bool deferObjectOptions) {
+    const auto number = classified.number;
     const auto line = classified.text;
     auto disposition = classified.disposition;
     auto limitReason = ImportLimitReason::NONE;
@@ -2032,10 +2035,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool identify =
         !cancellations.empty() || line.contains("badfilter");
       bool matchCase = false;
+      bool requiresObjectType = false;
       auto rule =
-        extended ? parseFilterRule(line, number, scope,
-                                   identify ? &identity : nullptr, &matchCase)
+        extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &requiresObjectType)
                  : parseRule(line, number);
+      // Preserve the existing admission order and capacities for syntax that predates object options.
+      if (rule && requiresObjectType && deferObjectOptions) {
+        objectOptions.push_back(classified);
+        return;
+      }
+
       std::optional<regex::Program> regexProgram;
       auto regexLimit = ImportLimitReason::NONE;
       const bool regexSyntax = rule && rule->regex;
@@ -2265,18 +2274,27 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     if (!limitReasons.empty()) {
       limitReasons[number - 1] = limitReason;
     }
+  };
+
+  std::uint32_t number = 0;
+  std::uint32_t conditionalDepth = 0;
+  while (!text.empty()) {
+    admit(nextImportLine(text, number, conditionalDepth), true);
+  }
+  for (const auto &line : objectOptions) {
+    admit(line, false);
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
-  output.sortHostnameRules();
+  output.sortNetworkRules();
   output.buildFragments(fragments);
 
   output.scopedRules.reserve(scopes.size());
 
   for (auto &scope : scopes) {
     std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
-    scope.matcher.sortHostnameRules();
+    scope.matcher.sortNetworkRules();
 
     if (scope.fragments.size() == 1 && scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
         scope.matcher.hostRules.empty() && scope.matcher.fixedHostRules.empty() &&
@@ -2479,7 +2497,7 @@ std::string_view Ruleset::fixedHostKey(const Rule &rule) noexcept {
   return std::string_view(rule.pattern).substr(0, rule.domainBytes);
 }
 
-void Ruleset::sortHostnameRules() {
+void Ruleset::sortNetworkRules() {
   const auto byHostKey = [](const Rule &left, const Rule &right) {
     const auto leftHost = fixedHostKey(left);
     const auto rightHost = fixedHostKey(right);
@@ -2492,6 +2510,12 @@ void Ruleset::sortHostnameRules() {
   std::ranges::sort(networkPatterns, {}, [](const NetworkPattern &compiled) {
     return std::pair{fixedHostKey(compiled.rule), compiled.rule.line};
   });
+  const auto sourceLine = [](const auto &compiled) {
+    return compiled.rule.line;
+  };
+  std::ranges::sort(labelNetworkPatterns, {}, sourceLine);
+  std::ranges::sort(indexedWildcards, {}, sourceLine);
+  std::ranges::sort(regexRules, {}, sourceLine);
 }
 
 void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner) {

@@ -787,7 +787,8 @@ const observer = {
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-          (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/") || path.startsWith("/font-resource/"))) {
+          (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/") ||
+           path.startsWith("/font-resource/") || path.startsWith("/object-resource/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }
