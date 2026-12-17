@@ -334,6 +334,10 @@ document's procedural hiding effects.
 
 ## Build and verification
 
+CMake builds the flat XPI archive with the `package_xpi` target. This target
+can run when a Python interpreter is unavailable. Python remains a test and
+release-verification dependency.
+
 ### Windows
 
 Use an x64 Visual Studio developer shell with the Windows SDK, Clang for Windows

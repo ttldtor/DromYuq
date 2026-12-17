@@ -163,6 +163,7 @@ jobs:
           ctest --test-dir build -C Debug --output-on-failure --no-tests=error
           cmake --build build --config Release
           ctest --test-dir build -C Release --verbose --no-tests=error
+          cmake -S . -B build -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
           cmake --build build --config Release --target package_xpi
           shopt -s nullglob
           packages=(build/DromYuq-*-Release.xpi)
