@@ -475,8 +475,11 @@ those rules. Reload the file to apply the policy to new requests.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   The skip totals distinguish unsupported syntax, conditional directives,
-  invalid encodings, and network or cosmetic limits. Rule excerpts stay in
-  the disposable profile.
+  invalid encodings, and network or cosmetic limits. The syntax breakdown
+  groups lines by shape and counts selected network options that appear
+  on skipped lines. Each line can contain several options. The presence
+  of an option is diagnostic and does not identify the cause of the skip.
+  Rule excerpts stay in the disposable profile.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. Both CI jobs pin the
   SHA-256 of their [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
