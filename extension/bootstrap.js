@@ -36,6 +36,7 @@ const RESOURCE_FONT = 9;
 const RESOURCE_GENERICHIDE = 10;
 const RESOURCE_SPECIFICHIDE = 11;
 const RESOURCE_OBJECT = 12;
+const RESOURCE_PING = 13;
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -723,6 +724,9 @@ const observer = {
       } else if (imported && (type === Ci.nsIContentPolicy.TYPE_OBJECT ||
                              type === Ci.nsIContentPolicy.TYPE_OBJECT_SUBREQUEST)) {
         resource = RESOURCE_OBJECT;
+      } else if (imported && (type === Ci.nsIContentPolicy.TYPE_PING ||
+                             type === Ci.nsIContentPolicy.TYPE_BEACON)) {
+        resource = RESOURCE_PING;
       } else {
         return;
       }
@@ -788,7 +792,8 @@ const observer = {
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
           (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/") ||
-           path.startsWith("/font-resource/") || path.startsWith("/object-resource/"))) {
+           path.startsWith("/font-resource/") || path.startsWith("/object-resource/") ||
+           path.startsWith("/ping-resource/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }

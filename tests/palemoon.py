@@ -1066,6 +1066,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/ping-resource-test":
+            asset = f"/ping-resource/asset?run={run}&kind="
+            ping = asset.replace("&", "&amp;") + "ping"
+            body = ('<!DOCTYPE html><title>Ping resource type</title>'
+                    f'<a id="link" href="#target" ping="{ping}">Link</a><p id="target">Target</p>'
+                    '<script>window.addEventListener("load", () => {'
+                    f'navigator.sendBeacon("{asset}beacon", "x");'
+                    'document.getElementById("link").click();'
+                    f'fetch("{asset}fetch", {{method: "POST", body: "x"}}).catch(() => {{}}).then(() => '
+                    f'fetch("/result?run={run}", {{method: "POST", body: "{{}}"}}));'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/object-resource-test":
             asset = f"/object-resource/asset?run={run}&amp;kind="
             body = ('<!DOCTYPE html><title>Object resource type</title>'
@@ -1247,6 +1259,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/ping-resource/asset" and 0 < length <= 4096:
+            self.rfile.read(length)
+            with self.server.lock:
+                self.record("POST", path, run, case, 204, length)
+            self.send(204)
+            return
         if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
             self.send(404)
             return
@@ -2880,6 +2898,58 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_ping_resource(args, stand, profile_root, report):
+    row = report["ping_resource"] = {"scenarios": [], "errors": []}
+    rule = "/ping-resource/asset?"
+    cases = (
+        ("baseline", "", {"ping", "beacon", "fetch"}, True),
+        ("default-beacon", "", {"beacon", "fetch"}, False),
+        ("ping-block", rule + "*$ping\n", {"fetch"}, True),
+        ("beacon-exception", rule + "*$beacon\n@@" + rule + "*kind=beacon$ping,domain=127.0.0.1\n",
+         {"beacon", "fetch"}, True),
+        ("negated-ping", rule + "*$~ping\n", {"ping", "beacon"}, True),
+    )
+    types = {"ping": "ping", "beacon": "beacon", "fetch": "xmlhttprequest"}
+    for label, rules, expected, enabled in cases:
+        profile = create_profile(profile_root, "ping-" + label)
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if enabled:
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write('\nuser_pref("browser.send_pings", true);\n')
+        run = stand.new_run("ping-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/ping-resource-test?run={run}"
+        asset = f"http://127.0.0.1:{stand.server_port}/ping-resource/asset?run={run}&kind="
+        browser = Browser(args.browser, profile, url)
+        names = types if enabled else {name: kind for name, kind in types.items() if name != "ping"}
+        oracle = {"rules": rules, "origin": url,
+                  "requests": [{"name": name, "url": asset + name, "type": kind} for name, kind in names.items()]}
+        item = {"scenario": label, "pid": browser.process.pid, "oracle": oracle}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No ping resource page result for {label}")
+            time.sleep(0.5)
+            with stand.lock:
+                events = list(case["requests"])
+            actual = {parse_qs(event["query"])["kind"][0] for event in events
+                      if event["method"] == "POST" and event["path"] == "/ping-resource/asset"}
+            item.update({"http": events, "native_log": diagnostic_lines(profile), "requested": sorted(actual)})
+            if actual != expected:
+                raise RuntimeError(f"{label}: expected {sorted(expected)} POSTs, found {sorted(actual)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_object_resource(args, stand, profile_root, report):
@@ -5528,6 +5598,7 @@ def main():
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
         check_object_resource(args, stand, profiles, report)
+        check_ping_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
@@ -5543,6 +5614,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "ping_resource" in report:
+        checks.append(report["ping_resource"])
     if "object_resource" in report:
         checks.append(report["object_resource"])
     if "party_filter" in report:

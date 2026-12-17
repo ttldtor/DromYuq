@@ -123,14 +123,17 @@ and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
 `xhr`, and `object-subrequest` are also accepted. Both `xmlhttprequest` and
 `xhr` cover XMLHttpRequest and Fetch. Object rules cover embedded `<object>`
-and `<embed>` requests that Pale Moon classifies as objects.
+and `<embed>` requests that Pale Moon classifies as objects. The aliases
+`ping` and `beacon` cover HTTP anchor pings and `navigator.sendBeacon()`
+requests. Ordinary Fetch requests keep their own type. Pale Moon's
+`browser.send_pings` preference controls whether anchor pings are sent.
 
 Combine positive options to match any of those types. Prefix a type with
 `~` to exclude it. A rule with only negative types applies to the remaining
 types DromYuq filters. For example, `$script,image` matches either type,
 and `$~script,~image` matches embedded documents, stylesheets, XHR/Fetch,
-media, fonts, and objects. An imported filter without type options matches
-scripts, images, media, fonts, and objects. Use each type once per rule. Aliases and negated forms count as
+media, fonts, objects, and pings. An imported filter without type options matches
+scripts, images, media, fonts, objects, and pings. Use each type once per rule. Aliases and negated forms count as
 the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing

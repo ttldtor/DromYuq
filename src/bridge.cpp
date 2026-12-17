@@ -294,10 +294,10 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
   }
 
   static_assert(DROMYUQ_SCRIPT == 1 && DROMYUQ_POPUP == 6 && DROMYUQ_MEDIA == 7 && DROMYUQ_DOCUMENT == 8 &&
-                DROMYUQ_FONT == 9 && DROMYUQ_GENERICHIDE == 10 && DROMYUQ_SPECIFICHIDE == 11 &&
-                DROMYUQ_OBJECT == dromyuq::SUPPORTED_RESOURCES.size());
+                DROMYUQ_FONT == 9 && DROMYUQ_GENERICHIDE == 10 && DROMYUQ_SPECIFICHIDE == 11 && DROMYUQ_OBJECT == 12 &&
+                DROMYUQ_PING == dromyuq::SUPPORTED_RESOURCES.size());
 
-  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_OBJECT) {
+  if (resource < DROMYUQ_SCRIPT || resource > DROMYUQ_PING) {
     return DROMYUQ_OK;
   }
 
