@@ -18,6 +18,21 @@ const page = fixture.scenarios.find(scenario => scenario.scenario === "after-imp
 const { pslInit, StaticNetFilteringEngine } = await import(pathToFileURL(resolve(packagePath)).href);
 const engine = await StaticNetFilteringEngine.create({ noPSL: true });
 
+async function checkReferenceCases(engine, name, version) {
+  const cases = JSON.parse(await readFile(new URL(`./fixtures/${name}-oracle.json`, import.meta.url), "utf8"));
+  assert.equal(cases.reference, version);
+  const decisions = [];
+  for (const test of cases.cases) {
+    await engine.useLists([{ name: `DromYuq ${name} ${test.name}`, raw: test.rules.join("\n") + "\n" }]);
+    for (const [index, request] of test.requests.entries()) {
+      const { expected, ...query } = request;
+      const decision = engine.matchRequest(query);
+      decisions.push({ name: test.name, request: index, expected, decision, agrees: decision === expected });
+    }
+  }
+  return { version, decisions };
+}
+
 try {
   // The fixture uses .test hostnames and loopback addresses only.
   pslInit("test\n");
@@ -115,28 +130,20 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
-  const badfilterCases = JSON.parse(await readFile(new URL("./fixtures/badfilter-oracle.json", import.meta.url), "utf8"));
-  assert.equal(badfilterCases.reference, fixture.reference.version);
-  const badfilterDecisions = [];
-  for (const test of badfilterCases.cases) {
-    await engine.useLists([{ name: `DromYuq badfilter ${test.name}`, raw: test.rules.join("\n") + "\n" }]);
-    for (const [index, request] of test.requests.entries()) {
-      const { expected, ...query } = request;
-      const decision = engine.matchRequest(query);
-      badfilterDecisions.push({ name: test.name, request: index, expected, decision, agrees: decision === expected });
-    }
-  }
-  matrix.badfilter_oracle = { version: fixture.reference.version, decisions: badfilterDecisions };
+  matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
+  matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
     ...dynamicDecisions, ...urlDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
-  assert.deepEqual(badfilterDecisions.filter(item => !item.agrees), [], "Unexpected uBlock Origin badfilter behavior");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
   console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party cases and ${dynamicDecisions.length} dynamic requests.`);
   console.log(`Matched uBlock Origin network decisions for ${urlDecisions.length} dynamic URL requests.`);
-  console.log(`Matched uBlock Origin decisions for ${badfilterCases.cases.length} badfilter cases (${badfilterDecisions.length} requests).`);
+  for (const [name, reference] of [["badfilter", matrix.badfilter_oracle], ["regex", matrix.regex_oracle]]) {
+    assert.deepEqual(reference.decisions.filter(item => !item.agrees), [], `Unexpected uBlock Origin ${name} behavior`);
+    console.log(`Matched ${reference.decisions.length} uBlock Origin ${name} decisions.`);
+  }
 } finally {
   await StaticNetFilteringEngine.release();
 }
