@@ -3464,7 +3464,8 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("label-path", base + "/label.edge.dromyuq.test/slot/a.js" + query("label-path"), False, False),
             ("label-exception", f"http://label.edge.dromyuq.test:{port}/slot/allow.js" + query("label-exception"), False, False),
         ]
-        return [{"name": name, "url": url, "image": image, "blocked": blocked}
+        return [{"name": name, "url": url, "image": image, "blocked": blocked,
+                 "trackScriptExecutions": not image}
                 for name, url, image, blocked in paths]
 
     for run in (before, after):
@@ -3507,7 +3508,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             matching = [event for event in gets if event["path"] == parsed.path and
                         event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if len(matching) != int(expected) or marker.get("loaded") is not expected or marker.get("executed") is not expected:
+            # Pale Moon can retry an allowed transfer without executing the script twice.
+            if (bool(matching) is not expected or marker.get("loaded") is not expected or
+                    marker.get("executed") is not expected or
+                    (item["trackScriptExecutions"] and marker.get("executions") != int(expected))):
                 raise RuntimeError(f"{item['name']}: unexpected GET or execution: {marker!r}, GETs={len(matching)}")
         if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
             raise RuntimeError("A network-pattern response failed")
@@ -3515,7 +3519,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         if imported:
             expected_hit = f"match type=2 status=0 decision=1 line={fixed_rule_count + 7}"
             expected_exception = f"match type=2 status=0 decision=2 line={fixed_rule_count + 8}"
-            if native.count(expected_hit) != 1 or native.count(expected_exception) != 1:
+            if native.count(expected_hit) != 1 or expected_exception not in native:
                 raise RuntimeError("Late fixed rule or exception missing from native decisions")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "pid": browser.process.pid, "page": case["result"],
