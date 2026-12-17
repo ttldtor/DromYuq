@@ -450,7 +450,8 @@ private:
   static std::expected<Rule, std::uint32_t>
   parseFilterRule(std::string_view text, std::uint32_t line,
                   std::optional<SourceScope> &scope,
-                  CancellationIdentity *identity = nullptr);
+                  CancellationIdentity *identity = nullptr,
+                  bool *matchCase = nullptr);
   static std::optional<SourceScope>
   parseSourceScope(std::string_view value, std::string *identity = nullptr);
   static std::expected<Ruleset, std::uint32_t>
@@ -1090,7 +1091,7 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 std::expected<Ruleset::Rule, std::uint32_t>
 Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                          std::optional<SourceScope> &scope,
-                         CancellationIdentity *identity) {
+                         CancellationIdentity *identity, bool *matchCase) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -1119,6 +1120,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   std::uint8_t partySides = 0;
   ResourceMask included = 0;
   ResourceMask excluded = 0;
+  bool caseSensitive = false;
   std::string domainIdentity;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
@@ -1142,6 +1144,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
         partyTokens |= party->token;
         partySides |= party->side;
+      } else if (option == "match-case" && regexPattern && !caseSensitive) {
+        caseSensitive = true;
       } else if (option == "badfilter" && !regexPattern && identity &&
                  !identity->badfilter) {
         identity->badfilter = true;
@@ -1216,6 +1220,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   }
 
   if (regexPattern) {
+    if (matchCase) {
+      *matchCase = caseSensitive;
+    }
     Rule rule{std::string(pattern.substr(1, regexEnd - 1)),
               line,
               exception,
@@ -1482,9 +1489,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       CancellationIdentity identity;
       const bool identify =
         !cancellations.empty() || line.contains("badfilter");
-      auto rule = extended ? parseFilterRule(line, number, scope,
-                                             identify ? &identity : nullptr)
-                           : parseRule(line, number);
+      bool matchCase = false;
+      auto rule =
+        extended ? parseFilterRule(line, number, scope,
+                                   identify ? &identity : nullptr, &matchCase)
+                 : parseRule(line, number);
       std::optional<regex::Program> regexProgram;
       bool regexLimit = false;
       const bool regexSyntax = rule && rule->regex;
@@ -1492,7 +1501,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0) {
           rule = std::unexpected(number);
         } else {
-          auto compiled = regex::Program::compile(rule->pattern);
+          auto compiled = regex::Program::compile(rule->pattern, matchCase);
           if (compiled) {
             regexProgram.emplace(std::move(*compiled));
             regexLimit =
