@@ -3877,6 +3877,18 @@ def skipped_syntax_shape(rule):
     return family, labels
 
 
+def diagnose_network_limits(executable, source, physical_lines, browser_limits, timeout):
+    result = subprocess.run([executable, "--stdin"], input=source, capture_output=True,
+                            timeout=timeout, check=True)
+    diagnostics = json.loads(result.stdout)
+    if diagnostics["lines"] != physical_lines:
+        raise RuntimeError("Native diagnostic line count differs from the browser input")
+    reasons = {entry["line"]: entry["reason"] for entry in diagnostics["limits"]}
+    if len(reasons) != len(diagnostics["limits"]) or set(reasons) != browser_limits:
+        raise RuntimeError("Native capacity-limited lines differ from the browser report")
+    return dict(sorted(Counter(reasons.values()).items()))
+
+
 def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
@@ -3937,6 +3949,7 @@ def check_real_list(args, profile_root, probe, report):
         counts = dict.fromkeys(reasons.values(), 0)
         syntax_families = Counter()
         syntax_options = Counter()
+        browser_limits = set()
         previous_line = 0
         with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
             for entry in skipped:
@@ -3953,6 +3966,8 @@ def check_real_list(args, profile_root, probe, report):
                     family, options = skipped_syntax_shape(source_lines[number - 1])
                     syntax_families[family] += 1
                     syntax_options.update(options)
+                elif category == "network_limit":
+                    browser_limits.add(number)
                 if number in positions:
                     if category != "conditional":
                         raise RuntimeError("A known filter was skipped unexpectedly")
@@ -3962,8 +3977,11 @@ def check_real_list(args, profile_root, probe, report):
         row["skipped_reasons"] = counts
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
+        if args.import_diagnostics is not None:
+            row["network_limits_by_reason"] = diagnose_network_limits(
+                args.import_diagnostics, source, len(source_lines), browser_limits, args.timeout)
         row.update(results)
-    except (OSError, RuntimeError, KeyError, ValueError) as error:
+    except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
         row["errors"].append(str(error))
     finally:
         try:
@@ -5067,6 +5085,8 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--filter-list", type=Path,
                         help="optional local UTF-8 filter list for an additional import check")
+    parser.add_argument("--import-diagnostics", type=Path,
+                        help="native import_diagnostics executable to reconcile filter-list capacity skips")
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
@@ -5082,6 +5102,10 @@ def main():
         parser.error("browser and XPI must exist; evidence directory must be new")
     if args.filter_list is not None and not args.filter_list.is_file():
         parser.error("filter-list must name an existing file")
+    if args.import_diagnostics is not None:
+        args.import_diagnostics = args.import_diagnostics.resolve()
+        if args.filter_list is None or not args.import_diagnostics.is_file():
+            parser.error("import-diagnostics requires a filter list and an existing diagnostic executable")
     if args.upgrade_from is not None:
         args.upgrade_from = args.upgrade_from.resolve()
         if not args.upgrade_from.is_file():

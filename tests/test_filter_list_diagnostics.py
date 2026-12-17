@@ -1,9 +1,12 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
+import json
+import subprocess
 import unittest
+from unittest.mock import patch
 
-from palemoon import skipped_syntax_shape
+from palemoon import diagnose_network_limits, skipped_syntax_shape
 
 
 class FilterListDiagnosticsTest(unittest.TestCase):
@@ -33,3 +36,23 @@ class FilterListDiagnosticsTest(unittest.TestCase):
             skipped_syntax_shape(b"tracking$other"),
             ("network-options", {"other"}),
         )
+
+    def test_limit_reconciliation_preserves_source_bytes(self):
+        source = b"! header\r\n/resource^\n"
+        output = {"lines": 2, "limits": [{"line": 2, "reason": "network_count"}]}
+        with patch("palemoon.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(output).encode())) as run:
+            self.assertEqual(diagnose_network_limits("probe", source, 2, {2}, 10),
+                             {"network_count": 1})
+        run.assert_called_once_with(["probe", "--stdin"], input=source, capture_output=True,
+                                    timeout=10, check=True)
+
+    def test_limit_reconciliation_rejects_mismatched_and_duplicate_lines(self):
+        entry = {"line": 2, "reason": "network_count"}
+        for reported, expected_lines in (([entry], {1}), ([entry, entry], {2})):
+            with self.subTest(reported=reported, expected_lines=expected_lines):
+                output = {"lines": 2, "limits": reported}
+                with patch("palemoon.subprocess.run", return_value=subprocess.CompletedProcess(
+                        [], 0, stdout=json.dumps(output).encode())):
+                    with self.assertRaisesRegex(RuntimeError, "lines differ"):
+                        diagnose_network_limits("probe", b"a\nb", 2, expected_lines, 10)

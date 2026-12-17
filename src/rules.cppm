@@ -121,6 +121,27 @@ enum class ImportDisposition : std::uint8_t {
   BADFILTER = 8 ///< Accepted compile-time cancellation, never a runtime rule.
 };
 
+/// First production admission limit responsible for a physical input line.
+/// NONE is used for every line whose final disposition is not LIMIT.
+enum class ImportLimitReason : std::uint8_t {
+  NONE,                ///< No final capacity rejection.
+  PATTERN_BYTES,       ///< Network pattern exceeds its individual byte bound.
+  LITERAL_BYTES,       ///< Literal exceeds its individual byte bound.
+  LITERAL_INDEX_BYTES, ///< Shared literal index byte budget is exhausted.
+  NETWORK_COUNT,       ///< Shared generic network automaton count is exhausted.
+  NETWORK_STATES,   ///< Shared generic network automaton states are exhausted.
+  FIXED_HOST_COUNT, ///< Shared fixed hostname rule count is exhausted.
+  FIXED_HOST_BYTES, ///< Shared fixed hostname pattern bytes are exhausted.
+  SCOPE_ENTRIES,    ///< The rule has too many source-domain entries.
+  SCOPE_SETS,       ///< The list has too many distinct source-domain sets.
+  REGEX_COMPILE,    ///< Regex compiler rejected a construction limit.
+  REGEX_COUNT,      ///< Shared compiled regex count is exhausted.
+  REGEX_STATES,     ///< Shared compiled regex state budget is exhausted.
+  REGEX_STORAGE,    ///< Shared compiled regex storage budget is exhausted.
+  BADFILTER_KEYS,   ///< Temporary cancellation identity count is exhausted.
+  BADFILTER_KEY_BYTES ///< Temporary cancellation key bytes are exhausted.
+};
+
 /// Effective outcome and source location.
 struct Match {
   Decision decision = Decision::NO_MATCH; ///< Effective decision.
@@ -219,6 +240,28 @@ public:
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
                 std::uint32_t &lines);
+
+  /** Import the same list while reporting the first production admission limit.
+   * @param text Borrowed UTF-8 input under the same import size/line bounds.
+   * @param dispositions Writable physical-line classifications, not aliased
+   * with input or diagnostic storage.
+   * @param lines Receives the physical input count on success, zero on rejected
+   * input/output size. Allocation failures propagate as in the other overload.
+   * @param limitReasons Writable diagnostic storage covering every physical
+   * line. It must not alias text or dispositions. After size validation every
+   * provided element is reset to NONE, including unused tail storage. Each
+   * final LIMIT receives one non-NONE reason at the production admission point.
+   * Cancellation-control reasons survive the prepass only if replay retains
+   * that LIMIT. The first reached guard wins when multiple limits apply.
+   * @return Owning ruleset or zero for rejected size or output capacity.
+   * On rejected size/capacity, both output buffers remain unchanged.
+   * @throws std::bad_alloc If ordinary parser/index storage cannot be
+   * allocated.
+   */
+  static std::expected<Ruleset, std::uint32_t>
+  importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
+                std::uint32_t &lines,
+                std::span<ImportLimitReason> limitReasons);
 
   /**
    * Report cosmetic exception kinds adopted by this immutable ruleset.
@@ -456,7 +499,8 @@ private:
   parseSourceScope(std::string_view value, std::string *identity = nullptr);
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
-             std::uint32_t &lines, bool extended);
+             std::uint32_t &lines, bool extended,
+             std::span<ImportLimitReason> limitReasons = {});
 
   Match matchImported(std::string_view host, Resource resource,
                       Party party) const noexcept;
@@ -1397,9 +1441,22 @@ Ruleset::importFilters(std::string_view text,
   return importList(text, dispositions, lines, true);
 }
 
+std::expected<Ruleset, std::uint32_t> Ruleset::importFilters(
+  std::string_view text, std::span<std::uint8_t> dispositions,
+  std::uint32_t &lines, std::span<ImportLimitReason> limitReasons) {
+  if (!text.empty() && limitReasons.empty()) {
+    lines = 0;
+
+    return std::unexpected(0u);
+  }
+
+  return importList(text, dispositions, lines, true, limitReasons);
+}
+
 std::expected<Ruleset, std::uint32_t>
 Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
-                    std::uint32_t &lines, bool extended) {
+                    std::uint32_t &lines, bool extended,
+                    std::span<ImportLimitReason> limitReasons) {
   lines = 0;
 
   if (text.size() > MAX_IMPORT_BYTES) {
@@ -1409,9 +1466,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   const auto physicalLines = static_cast<std::uint32_t>(
     std::ranges::count(text, '\n') + (!text.empty() && text.back() != '\n'));
 
-  if (physicalLines > MAX_IMPORT_LINES || dispositions.size() < physicalLines) {
+  if (physicalLines > MAX_IMPORT_LINES || dispositions.size() < physicalLines ||
+      (!limitReasons.empty() && limitReasons.size() < physicalLines)) {
     return std::unexpected(0u);
   }
+
+  std::ranges::fill(limitReasons, ImportLimitReason::NONE);
 
   Ruleset output;
   std::vector<Rule> fragments;
@@ -1438,6 +1498,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
 
       auto disposition = ImportDisposition::UNSUPPORTED;
+      auto limitReason = ImportLimitReason::NONE;
       if (rule && identity.key) {
         const bool tooLong =
           rule->network
@@ -1446,6 +1507,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         const auto found = cancellations.find(*identity.key);
         if ((scope && scope->limited) || tooLong) {
           disposition = ImportDisposition::LIMIT;
+          limitReason = scope && scope->limited
+                          ? ImportLimitReason::SCOPE_ENTRIES
+                        : rule->network ? ImportLimitReason::PATTERN_BYTES
+                                        : ImportLimitReason::LITERAL_BYTES;
         } else if (found != cancellations.end()) {
           found->second |= identity.atoms;
           disposition = ImportDisposition::BADFILTER;
@@ -1453,6 +1518,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                    identity.key->size() >
                      MAX_BADFILTER_KEY_BYTES - cancellationBytes) {
           disposition = ImportDisposition::LIMIT;
+          limitReason = cancellations.size() == MAX_BADFILTER_IDENTITIES
+                          ? ImportLimitReason::BADFILTER_KEYS
+                          : ImportLimitReason::BADFILTER_KEY_BYTES;
         } else {
           cancellationBytes += identity.key->size();
           cancellations.emplace(std::move(*identity.key), identity.atoms);
@@ -1461,6 +1529,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
 
       dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
+      if (!limitReasons.empty()) {
+        limitReasons[line.number - 1] = limitReason;
+      }
     }
   }
 
@@ -1486,6 +1557,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     const auto classified = nextImportLine(text, number, conditionalDepth);
     const auto line = classified.text;
     auto disposition = classified.disposition;
+    auto limitReason = ImportLimitReason::NONE;
 
     if (classified.candidate) {
       std::optional<SourceScope> scope;
@@ -1498,7 +1570,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                                    identify ? &identity : nullptr, &matchCase)
                  : parseRule(line, number);
       std::optional<regex::Program> regexProgram;
-      bool regexLimit = false;
+      auto regexLimit = ImportLimitReason::NONE;
       const bool regexSyntax = rule && rule->regex;
       if (regexSyntax) {
         if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0) {
@@ -1507,12 +1579,19 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           auto compiled = regex::Program::compile(rule->pattern, matchCase);
           if (compiled) {
             regexProgram.emplace(std::move(*compiled));
-            regexLimit =
-              regexCount >= MAX_REGEX_RULES ||
-              regexProgram->stateCount() > MAX_REGEX_STATES - regexStates ||
-              regexProgram->storageBytes() > MAX_REGEX_BYTES - regexBytes;
+            if (regexCount >= MAX_REGEX_RULES) {
+              regexLimit = ImportLimitReason::REGEX_COUNT;
+            } else if (regexProgram->stateCount() >
+                       MAX_REGEX_STATES - regexStates) {
+              regexLimit = ImportLimitReason::REGEX_STATES;
+            } else if (regexProgram->storageBytes() >
+                       MAX_REGEX_BYTES - regexBytes) {
+              regexLimit = ImportLimitReason::REGEX_STORAGE;
+            }
           } else {
-            regexLimit = compiled.error() == regex::CompileError::LIMIT;
+            if (compiled.error() == regex::CompileError::LIMIT) {
+              regexLimit = ImportLimitReason::REGEX_COMPILE;
+            }
             rule = std::unexpected(number);
           }
         }
@@ -1545,17 +1624,40 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
          rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
-      if (regexSyntax && regexLimit) {
+      if (regexSyntax && regexLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
+        limitReason = regexLimit;
       } else if (!rule || (!extended && !rule->host)) {
         disposition = ImportDisposition::UNSUPPORTED;
       } else if (identity.badfilter) {
         disposition = static_cast<ImportDisposition>(dispositions[number - 1]);
+        if (!limitReasons.empty() && disposition == ImportDisposition::LIMIT) {
+          limitReason = limitReasons[number - 1];
+        }
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
       } else if ((scope && scope->limited) || networkLimited || fixedLimited ||
                  literalLimited) {
         disposition = ImportDisposition::LIMIT;
+        if (scope && scope->limited) {
+          limitReason = ImportLimitReason::SCOPE_ENTRIES;
+        } else if (networkLimited) {
+          if (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES) {
+            limitReason = ImportLimitReason::PATTERN_BYTES;
+          } else if (networkCount >= MAX_NETWORK_PATTERNS) {
+            limitReason = ImportLimitReason::NETWORK_COUNT;
+          } else {
+            limitReason = ImportLimitReason::NETWORK_STATES;
+          }
+        } else if (fixedLimited) {
+          limitReason = fixedCount >= MAX_FIXED_HOST_RULES
+                          ? ImportLimitReason::FIXED_HOST_COUNT
+                          : ImportLimitReason::FIXED_HOST_BYTES;
+        } else {
+          limitReason = rule->pattern.size() > MAX_FRAGMENT_BYTES
+                          ? ImportLimitReason::LITERAL_BYTES
+                          : ImportLimitReason::LITERAL_INDEX_BYTES;
+        }
       } else {
         auto *matcher = &output;
         auto *literals = &fragments;
@@ -1587,6 +1689,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
         if (!matcher) {
           disposition = ImportDisposition::LIMIT;
+          limitReason = ImportLimitReason::SCOPE_SETS;
         } else if (regexProgram) {
           ++regexCount;
           regexStates += regexProgram->stateCount();
@@ -1616,6 +1719,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
 
     dispositions[number - 1] = static_cast<std::uint8_t>(disposition);
+    if (!limitReasons.empty()) {
+      limitReasons[number - 1] = limitReason;
+    }
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);

@@ -544,6 +544,10 @@ those rules. Reload the file to apply the policy to new requests.
   on skipped lines. Each line can contain several options. The presence
   of an option is diagnostic and does not identify the cause of the skip.
   Rule excerpts stay in the disposable profile.
+  Pass --import-diagnostics with the built diagnostic executable to verify
+  the same list bytes with the native importer. The harness requires an
+  exact match between the physical line numbers reported as network limits
+  and records aggregate primary causes in the matrix.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. The Windows and Linux
   x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
@@ -588,6 +592,13 @@ after each transition. Use --skip-ui for the automated portion alone. Browser
 console diagnostics for initialization failures are also recorded by the
 isolated test's opt-in log. The log captures loopback decisions by resource type
 and rule line. It is disabled in ordinary profiles.
+
+- **Native import diagnostics** is built with `BUILD_TESTING=ON`. Run
+  `import_diagnostics --help` for its arguments, limits and exit codes.
+  `import_diagnostics --stdin` reads one UTF-8 filter list and prints the
+  line number and primary admission limit of each skipped native rule as JSON.
+  It creates no files. The helper is used by Linux CI and is excluded from
+  the XPI package.
 
 ## Publishing
 

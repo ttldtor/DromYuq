@@ -81,6 +81,11 @@ if(BUILD_TESTING)
   target_link_libraries(core_test PRIVATE dromyuq_rules)
   add_test(NAME core COMMAND core_test)
 
+  add_executable(import_diagnostics tests/import_diagnostics.cpp)
+  target_link_libraries(import_diagnostics PRIVATE dromyuq_rules)
+  add_test(NAME import_diagnostics_help COMMAND import_diagnostics --help)
+  set_tests_properties(import_diagnostics_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: import_diagnostics")
+
   add_executable(regex_test tests/regex.cpp)
   target_link_libraries(regex_test PRIVATE dromyuq_rules)
   add_test(NAME regex COMMAND regex_test)

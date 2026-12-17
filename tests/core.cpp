@@ -1195,6 +1195,68 @@ void networkSeparatorsAndGlobs() {
   }
 }
 
+void importLimitDiagnostics() {
+  using dromyuq::ImportDisposition;
+  using dromyuq::ImportLimitReason;
+
+  const auto pattern =
+    "/" + std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES, 'a') + "^";
+  const auto literal = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES, 'b');
+  const auto source = "! comment\n/ad$script\n" + pattern + "\n" + literal +
+                      "\n" + pattern + "$badfilter\n";
+  std::array<std::uint8_t, 5> dispositions{};
+  std::array<ImportLimitReason, 6> reasons;
+  reasons.fill(ImportLimitReason::NETWORK_COUNT);
+  std::uint32_t lines = 0;
+  auto imported = Ruleset::importFilters(source, dispositions, lines, reasons);
+
+  check(imported && lines == dispositions.size(),
+        "Diagnostics preserve successful import and physical lines");
+  check(
+    dispositions ==
+      std::array<std::uint8_t, 5>{
+        static_cast<std::uint8_t>(ImportDisposition::IGNORED),
+        static_cast<std::uint8_t>(ImportDisposition::IMPORTED),
+        static_cast<std::uint8_t>(ImportDisposition::LIMIT),
+        static_cast<std::uint8_t>(ImportDisposition::LIMIT),
+        static_cast<std::uint8_t>(ImportDisposition::LIMIT)},
+    "Diagnostics preserve admission including limited cancellation controls");
+  check(reasons == std::array{ImportLimitReason::NONE, ImportLimitReason::NONE,
+                              ImportLimitReason::PATTERN_BYTES,
+                              ImportLimitReason::LITERAL_BYTES,
+                              ImportLimitReason::PATTERN_BYTES,
+                              ImportLimitReason::NONE},
+        "Only limited physical lines receive their primary diagnostic reason");
+
+  reasons.fill(ImportLimitReason::SCOPE_SETS);
+  const auto previousDispositions = dispositions;
+  const auto previousReasons = reasons;
+  const auto tooShort = Ruleset::importFilters(source, dispositions, lines,
+                                               std::span{reasons}.first(1));
+  check(!tooShort && lines == 0 && dispositions == previousDispositions &&
+          reasons == previousReasons,
+        "Insufficient reason capacity leaves both output buffers untouched");
+
+  std::string rules;
+  for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    rules += "/block/" + std::to_string(index) + "/*pixel.gif|\n";
+  }
+  std::vector<std::uint8_t> standard(dromyuq::MAX_NETWORK_PATTERNS + 1);
+  auto audited = standard;
+  std::vector<ImportLimitReason> networkReasons(standard.size());
+  std::uint32_t standardLines = 0;
+  check(
+    Ruleset::importFilters(rules, standard, standardLines).has_value() &&
+      Ruleset::importFilters(rules, audited, lines, networkReasons).has_value(),
+    "Both import paths accept identical capacity-limited input");
+  check(lines == standardLines && audited == standard &&
+          networkReasons.back() == ImportLimitReason::NETWORK_COUNT &&
+          std::ranges::count(networkReasons, ImportLimitReason::NONE) ==
+            static_cast<std::ptrdiff_t>(dromyuq::MAX_NETWORK_PATTERNS),
+        "The diagnostic overload preserves admission at the aggregate network "
+        "limit");
+}
+
 void networkAuthority() {
   using dromyuq::Party;
 
@@ -3776,6 +3838,7 @@ int main() {
   combinedResourceOptions();
   networkAnchors();
   networkSeparatorsAndGlobs();
+  importLimitDiagnostics();
   networkAuthority();
   networkPriorityAndLimits();
   sourceDomains();
