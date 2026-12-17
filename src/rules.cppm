@@ -2389,7 +2389,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   while (!text.empty()) {
     admit(nextImportLine(text, number, conditionalDepth), true, true, true);
   }
-  for (const auto &group : std::span(deferredRules).first(deferredRules.size() - 2)) {
+  for (const auto &group : std::span(deferredRules).first(static_cast<std::size_t>(ImportPriority::WEBSOCKET))) {
     for (const auto &line : group) {
       admit(line, false, true, false);
     }
@@ -2398,7 +2398,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     admit(line, false, false, false);
   }
   for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::TYPED_EMPTY) - 1]) {
-    admit(line, false, false);
+    admit(line, false, false, false);
   }
   for (const auto &line : deferredRules.back()) {
     admit(line, false, false, false);
