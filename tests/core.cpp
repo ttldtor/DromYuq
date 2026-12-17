@@ -1685,20 +1685,21 @@ void sourceGrammarAndLimits() {
 
   const auto scopes = importFilters(source, dispositions);
 
-  check(dispositions.size() == 258 && dispositions[255] == 1 &&
-          dispositions[256] == 5 && dispositions[257] == 1,
+  constexpr auto scopeLimit = dromyuq::MAX_SOURCE_SCOPES;
+  check(dispositions.size() == scopeLimit + 2 && dispositions[scopeLimit - 1] == 1 &&
+          dispositions[scopeLimit] == 5 && dispositions[scopeLimit + 1] == 1,
         "Scope cap preserves existing normalized scopes and reports new excess "
         "sets");
 
-  for (const auto index : {0, 63, 64, 127, 128, 191, 192, 255}) {
+  for (std::size_t index = 0; index < scopeLimit; ++index) {
     expectSite(scopes, Decision::BLOCK, index + 1,
                "https://site.test/budget.js", Party::UNKNOWN,
                "source" + std::to_string(index) + ".test");
   }
 
   expectSite(scopes, Decision::NO_MATCH, 0, "https://site.test/budget.js",
-             Party::UNKNOWN, "source256.test");
-  expectSite(scopes, Decision::BLOCK, 258, "https://site.test/reuse.js",
+             Party::UNKNOWN, "source" + std::to_string(scopeLimit) + ".test");
+  expectSite(scopes, Decision::BLOCK, scopeLimit + 2, "https://site.test/reuse.js",
              Party::UNKNOWN, "source0.test");
 
   source.clear();
@@ -1707,14 +1708,15 @@ void sourceGrammarAndLimits() {
     source += "/neg.js$domain=~excluded" + std::to_string(index) + ".test\n";
   }
 
-  source += "@@/neg.js$domain=~excluded255.test\n";
+  const auto lastExcluded = "excluded" + std::to_string(scopeLimit - 1) + ".test";
+  source += "@@/neg.js$domain=~" + lastExcluded + '\n';
 
   const auto negative = importFilters(source, dispositions);
 
-  expectSite(negative, Decision::EXCEPTION, 257, "https://site.test/neg.js",
+  expectSite(negative, Decision::EXCEPTION, scopeLimit + 1, "https://site.test/neg.js",
              Party::UNKNOWN, "excluded0.test");
   expectSite(negative, Decision::BLOCK, 1, "https://site.test/neg.js",
-             Party::UNKNOWN, "excluded255.test");
+             Party::UNKNOWN, lastExcluded);
   expectSite(negative, Decision::NO_MATCH, 0, "https://site.test/neg.js",
              Party::UNKNOWN, {});
 }
@@ -3466,7 +3468,8 @@ void cosmeticExceptionBudgets() {
   source += "@@||ad.test^$ghide,domain=overflow.test\n"
             "@@||ad.test^$shide,domain=scope0.test\n";
   const auto scopes = importFilters(source, dispositions);
-  check(dispositions[256] == 5 && dispositions[257] == 1 &&
+  constexpr auto scopeLimit = dromyuq::MAX_SOURCE_SCOPES;
+  check(dispositions[scopeLimit] == 5 && dispositions[scopeLimit + 1] == 1 &&
           scopes.cosmeticExceptions() == 2,
         "Only adopted source scopes contribute cosmetic kind bits");
 
