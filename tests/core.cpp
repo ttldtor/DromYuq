@@ -1147,6 +1147,27 @@ void networkSeparatorsAndGlobs() {
   expectContext(pathGlob, Decision::BLOCK, 1,
                 "https://site.test/vendor-ad-manager/asset", Party::UNKNOWN);
 
+  const auto dashPatterns = importFilters(
+    "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1}),
+        "Unanchored dash patterns import without a slash");
+  expectContext(dashPatterns, Decision::BLOCK, 1,
+                "https://site.test/vendor-ad-slot?x", Party::THIRD);
+  expectContext(dashPatterns, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-slot.png", Party::THIRD);
+  expectContext(dashPatterns, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-ad-slot%20", Party::THIRD);
+  expectContext(dashPatterns, Decision::EXCEPTION, 2,
+                "https://site.test/vendor-ad-slot?x", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(dashPatterns, Decision::BLOCK, 3,
+                "https://site.test/vendor-promobeacon.js", Party::THIRD);
+  expectContext(dashPatterns, Decision::BLOCK, 3,
+                "https://site.test/vendor-promo/child/beacon.js", Party::THIRD);
+  expectContext(dashPatterns, Decision::NO_MATCH, 0,
+                "https://site.test/vendor-promo/child/beacon.png",
+                Party::THIRD);
+
   // Exercise shifts crossing every bitset-word boundary and the final word.
   for (const auto offset : {62, 63, 64, 126, 127, 128, 254}) {
     const auto prefix = "/" + std::string(offset - 1, 'a');
