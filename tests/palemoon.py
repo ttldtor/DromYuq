@@ -2891,6 +2891,7 @@ def check_object_resource(args, stand, profile_root, report):
          {"embed", "image", "frame"}),
         ("negated-object", rule + "*$~object\n", {"object", "embed"}),
     )
+    request_types = {"object": "object", "embed": "object", "image": "image", "frame": "sub_frame"}
     for label, rules, expected in cases:
         profile = create_profile(profile_root, label)
         stage(profile, args.xpi)
@@ -2899,7 +2900,11 @@ def check_object_resource(args, stand, profile_root, report):
         run = stand.new_run(label)
         url = f"http://127.0.0.1:{stand.server_port}/object-resource-test?run={run}"
         browser = Browser(args.browser, profile, url)
-        item = {"scenario": label, "pid": browser.process.pid}
+        asset = f"http://127.0.0.1:{stand.server_port}/object-resource/asset?run={run}&kind="
+        oracle = {"rules": rules, "origin": url,
+                  "requests": [{"name": kind, "url": asset + kind, "type": request_type}
+                               for kind, request_type in request_types.items()]}
+        item = {"scenario": label, "pid": browser.process.pid, "oracle": oracle}
         row["scenarios"].append(item)
         try:
             case = stand.runs[run]
