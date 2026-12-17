@@ -3278,13 +3278,16 @@ void badfilterIdentity() {
                 Party::FIRST);
   expectContext(rules, Decision::BLOCK, 9, "https://site.test/other-party",
                 Party::THIRD);
-  expectContext(rules, Decision::BLOCK, 11, "https://site.test/negative-unit");
-  expectContext(rules, Decision::NO_MATCH, 0,
-                "https://site.test/same-negative");
-  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/longpattern");
+  expectContext(rules, Decision::BLOCK, 11, "https://site.test/negative-unit",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/same-negative",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/longpattern",
+                Party::UNKNOWN);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/internal-tail",
                 Party::UNKNOWN, "site.test", Resource::XMLHTTPREQUEST);
-  expectContext(rules, Decision::EXCEPTION, 21, "https://site.test/realm");
+  expectContext(rules, Decision::EXCEPTION, 21, "https://site.test/realm",
+                Party::UNKNOWN);
 }
 
 void badfilterGrammarAndLines() {
@@ -3313,7 +3316,8 @@ void badfilterGrammarAndLines() {
                   dispositions);
   check(dispositions == std::vector<std::uint8_t>({1, 2}),
         "Controls outside the pinned normalized-pattern bound are unsupported");
-  expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + longPattern);
+  expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + longPattern,
+                Party::UNKNOWN);
 
   const std::string networkPattern = "/" + std::string(256, 'n') + "*tail";
   importFilters(networkPattern + "$script\n" + networkPattern +
@@ -3377,9 +3381,9 @@ void badfilterBudgets() {
         "Control identity cap has no partial effects and still accepts "
         "duplicate controls");
   expectContext(countLimited, Decision::BLOCK, 4100,
-                "https://site.test/overflow");
+                "https://site.test/overflow", Party::UNKNOWN);
   expectContext(countLimited, Decision::NO_MATCH, 0,
-                "https://site.test/cancel-0");
+                "https://site.test/cancel-0", Party::UNKNOWN);
 
   source.clear();
   const std::string prefix = "/" + std::string(980, 'a');
@@ -3412,7 +3416,7 @@ void badfilterBudgets() {
         "Cancellation runs before runtime budgets so later genuine NFA rules "
         "can load");
   expectContext(released, Decision::BLOCK, 257,
-                "https://site.test/released-tail");
+                "https://site.test/released-tail", Party::UNKNOWN);
 }
 
 void samplePopupCost() {
