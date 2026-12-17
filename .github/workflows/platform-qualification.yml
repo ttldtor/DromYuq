@@ -5,6 +5,10 @@ name: Additional Pale Moon platform
 on:
   workflow_call:
     inputs:
+      release_tag:
+        required: false
+        type: string
+        default: ''
       target:
         required: true
         type: string
@@ -129,10 +133,30 @@ jobs:
           [[ -x "$browser" ]]
           file "$browser"
           echo "PALEMOON_BROWSER=$browser" >> "$GITHUB_ENV"
+      - name: Fetch the previous stable XPI
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          case "$TARGET" in
+            linux-arm64) digest=17f528de920982ab4dfa8cb9c6f0a90911278ebf3e2e5644f7a92cf692a037fe ;;
+            macos-x64) digest=e75043c2c53f51baa585591f6be6fc89e83f61b42b5f919841aba614d78c6702 ;;
+            macos-arm64) digest=2b4ad6680ff93dd9a51a3c8c0247d4a7a101c028c3950158a7adbf3a586f30b5 ;;
+            *) exit 1 ;;
+          esac
+          previous="$RUNNER_TEMP/DromYuq-0.2.0-$TARGET.xpi"
+          curl --fail --location --retry 3 \
+            "https://github.com/ttldtor/DromYuq/releases/download/v0.2.0/DromYuq-0.2.0-$TARGET.xpi" \
+            --output "$previous"
+          echo "$digest  $previous" | shasum -a 256 --check
+          echo "DROMYUQ_PREVIOUS=$previous" >> "$GITHUB_ENV"
       - name: Install and exercise the XPI in Pale Moon
         run: |
           args=(--browser "$PALEMOON_BROWSER" --xpi dist/*.xpi --profiles "$RUNNER_TEMP/palemoon-profiles"
                 --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui --timeout 90)
+          if [[ -n "${DROMYUQ_PREVIOUS:-}" ]]; then
+            args+=(--upgrade-from "$DROMYUQ_PREVIOUS")
+          fi
           if [[ $RUNNER_OS == macOS ]]; then
             python3 tests/palemoon.py "${args[@]}"
           else

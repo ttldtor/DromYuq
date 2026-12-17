@@ -86,6 +86,8 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path dist $name)
       - name: Check release XPI in Pale Moon
+        env:
+          DROMYUQ_RELEASE_TAG: ${{ inputs.release_tag }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'palemoon.7z'
@@ -102,10 +104,12 @@ jobs:
           $browser = (Get-Item -LiteralPath (Join-Path $browserRoot 'palemoon/palemoon.exe')).FullName
           $packages = @(Get-ChildItem 'dist/DromYuq-*-windows-x64.xpi')
           if ($packages.Count -ne 1) { throw 'Expected one Windows Release XPI.' }
-          $previous = Join-Path $env:RUNNER_TEMP 'DromYuq-0.1.0-windows-x64.xpi'
-          curl.exe --fail --location --retry 3 'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0/DromYuq-0.1.0-windows-x64.xpi' --output $previous
+          $baselineVersion = if ($env:DROMYUQ_RELEASE_TAG) { '0.2.0' } else { '0.1.0' }
+          $baselineHash = if ($baselineVersion -eq '0.2.0') { 'ad2ffd2612e2c43b8f9d879f207ff0d63071afbc4c142ae6d98586c9f176c552' } else { 'ed1f00c7f3cf43cdc5171a6f65c9e5cc89a0f04a8e1c71b6061547bbc3f2a195' }
+          $previous = Join-Path $env:RUNNER_TEMP "DromYuq-$baselineVersion-windows-x64.xpi"
+          curl.exe --fail --location --retry 3 "https://github.com/ttldtor/DromYuq/releases/download/v$baselineVersion/DromYuq-$baselineVersion-windows-x64.xpi" --output $previous
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash -LiteralPath $previous).Hash -ne 'ed1f00c7f3cf43cdc5171a6f65c9e5cc89a0f04a8e1c71b6061547bbc3f2a195') {
+          if ((Get-FileHash -LiteralPath $previous).Hash -ne $baselineHash) {
             throw 'Upgrade baseline SHA-256 mismatch.'
           }
           $profiles = Join-Path $env:RUNNER_TEMP 'palemoon-profiles'
@@ -174,6 +178,8 @@ jobs:
       - name: Test filter list diagnostics
         run: python3 -B -m unittest discover -s tests -p test_palemoon_harness.py
       - name: Check release XPI in Pale Moon
+        env:
+          DROMYUQ_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           archive="$RUNNER_TEMP/palemoon.tar.xz"
           # Official generic GTK3 x64 build. Verify the archive before extraction.
@@ -185,11 +191,17 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
-          previous="$RUNNER_TEMP/DromYuq-0.1.0-linux-x64.xpi"
+          baseline_version=0.1.0
+          baseline_hash=32a0f21915e301a47ddbdd424277b81a5ae4709c3413f456e318fe6a9666e801
+          if [[ -n "$DROMYUQ_RELEASE_TAG" ]]; then
+            baseline_version=0.2.0
+            baseline_hash=c9aa514d6034611af3aa6baca7c65935bc0d34fa492b85a461a48dd23f2657d2
+          fi
+          previous="$RUNNER_TEMP/DromYuq-$baseline_version-linux-x64.xpi"
           curl --fail --location --retry 3 \
-            'https://github.com/ttldtor/DromYuq/releases/download/v0.1.0/DromYuq-0.1.0-linux-x64.xpi' \
+            "https://github.com/ttldtor/DromYuq/releases/download/v$baseline_version/DromYuq-$baseline_version-linux-x64.xpi" \
             --output "$previous"
-          echo "32a0f21915e301a47ddbdd424277b81a5ae4709c3413f456e318fe6a9666e801  $previous" | sha256sum --check
+          echo "$baseline_hash  $previous" | sha256sum --check
           # This current upstream list is an integration input, never a package asset.
           curl --fail --location --retry 3 --max-filesize 8388608 \
             'https://easylist.to/easylist/easylist.txt' --output "$RUNNER_TEMP/easylist.txt"
@@ -271,6 +283,7 @@ jobs:
   mac_arm64:
     uses: ./.github/workflows/platform-qualification.yml
     with:
+      release_tag: ${{ inputs.release_tag }}
       target: macos-arm64
       runner: macos-15
       machine: ARM64
@@ -281,6 +294,7 @@ jobs:
   mac_x64:
     uses: ./.github/workflows/platform-qualification.yml
     with:
+      release_tag: ${{ inputs.release_tag }}
       target: macos-x64
       runner: macos-15-intel
       machine: AMD64
@@ -291,6 +305,7 @@ jobs:
   linux_arm64:
     uses: ./.github/workflows/platform-qualification.yml
     with:
+      release_tag: ${{ inputs.release_tag }}
       target: linux-arm64
       runner: ubuntu-24.04-arm
       machine: ARM64

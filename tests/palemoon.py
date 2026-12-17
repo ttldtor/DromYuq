@@ -5575,9 +5575,15 @@ def check_upgrade(args, stand, profile_root, probe, report):
     rules = profile / "dromyuq-rules.txt"
     original = BOTH_RULES.encode("utf-8")
     rules.write_bytes(original)
+    imported_rules = profile / "dromyuq-imported-filters.txt"
+    original_import = b"/control.js$script\n"
+    with zipfile.ZipFile(args.upgrade_from) as baseline:
+        has_import = any(name.rsplit("/", 1)[-1] == "filter-import.jsm" for name in baseline.namelist())
+    if has_import:
+        imported_rules.write_bytes(original_import)
     row = {"old_sha256": sha(args.upgrade_from), "candidate_sha256": sha(args.xpi),
            "manual_rules_sha256": hashlib.sha256(original).hexdigest(),
-           "import_restart_evidence": "imports / filter-list-import; scenarios / import-restored",
+           "imported_rules_sha256": hashlib.sha256(original_import).hexdigest() if has_import else None,
            "stages": [], "errors": []}
     report["upgrade"] = row
 
@@ -5598,15 +5604,22 @@ def check_upgrade(args, stand, profile_root, probe, report):
                 if "error" in status:
                     raise RuntimeError(status["error"])
                 require_status(status["snapshots"][0], ("Active", "Loaded", "", True))
-                if status["import"]["imported"] != "None":
+                expected_import = "1 active rules" if has_import else "None"
+                if status["import"]["imported"] != expected_import:
                     raise RuntimeError("Unexpected imported list after upgrade")
             evidence = {"scenarios": []}
-            check_run(stand, run, browser, offset, ({"ad"}, True), evidence, args.timeout)
+            blocked = {"ad", "control"} if has_import else {"ad"}
+            decisions = {"ad": (1, 1), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)} if has_import else None
+            check_run(stand, run, browser, offset, (blocked, True), evidence, args.timeout, decisions)
             item["http"] = evidence["scenarios"][0]
             item["installed"] = installed_parts(profile, package_parts(package))
             if rules.read_bytes() != original:
                 raise RuntimeError("Manual rules changed during upgrade")
             item["manual_rules_sha256"] = sha(rules)
+            if has_import:
+                if imported_rules.read_bytes() != original_import:
+                    raise RuntimeError("Imported rules changed during upgrade")
+                item["imported_rules_sha256"] = sha(imported_rules)
         finally:
             if status_probe:
                 try:
