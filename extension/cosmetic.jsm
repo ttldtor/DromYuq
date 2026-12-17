@@ -174,6 +174,18 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseUnicodeAlternatives({ pattern, ignoreCase }) {
+  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(pattern)) {
+    return null;
+  }
+  const values = pattern.split("|");
+  if (values.some(value => !value)) {
+    return null;
+  }
+  const longest = Math.max(...values.map(value => value.length));
+  return { alternatives: { values, longest } };
+}
+
 function selectorTokenAt(selector, operator, topLevel = false) {
   let quote = "";
   let attribute = false;
@@ -212,6 +224,24 @@ function isTextSubject(fragment, subject, compound = false) {
     isSafeSelector(subject, true, compound) && isValidSelector(fragment, subject);
 }
 
+function parseTextRelation(fragment, relative, level = 1) {
+  const direct = relative.startsWith(">");
+  const selector = direct ? relative.slice(1).trim() : relative;
+  const separator = direct ? selectorTokenAt(selector, ">", true) : -1;
+  const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
+  if (!isTextSubject(fragment, subject, direct)) {
+    return null;
+  }
+  if (separator < 0) {
+    return { subject, direct };
+  }
+  if (level >= MAX_HAS_LEVELS) {
+    return null;
+  }
+  const relation = parseTextRelation(fragment, selector.slice(separator), level + 1);
+  return relation ? { subject, direct, relation } : null;
+}
+
 function parseTextSelector(selector, fragment, operator, separator) {
   if (separator <= 0) {
     return null;
@@ -219,10 +249,13 @@ function parseTextSelector(selector, fragment, operator, separator) {
   const prefix = selector.slice(0, separator);
   const relationAt = selectorTokenAt(prefix, HAS_OPERATOR);
   const nested = relationAt >= 0;
-  if (!selector.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
+  const suffix = selector.slice(separator);
+  const siblingAt = !nested && operator === TEXT_OPERATOR ? selectorTokenAt(suffix, "+", true) : -1;
+  const predicate = siblingAt < 0 ? selector : selector.slice(0, separator + siblingAt).trimEnd();
+  if (!predicate.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
     return null;
   }
-  const textSelector = nested ? selector.slice(0, -1).trimEnd() : selector;
+  const textSelector = nested ? predicate.slice(0, -1).trimEnd() : predicate;
   if (!textSelector.endsWith(")")) {
     return null;
   }
@@ -231,14 +264,20 @@ function parseTextSelector(selector, fragment, operator, separator) {
     return null;
   }
   const rule = { subject };
-  if (nested) {
-    const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
-    const direct = relative.startsWith(">");
-    const child = direct ? relative.slice(1).trim() : relative;
-    if (!isTextSubject(fragment, child, direct)) {
+  if (siblingAt >= 0) {
+    const sibling = suffix.slice(siblingAt + 1).trim();
+    if (!isTextSubject(fragment, sibling, true)) {
       return null;
     }
-    rule.relation = { subject: child, direct };
+    rule.sibling = sibling;
+  }
+  if (nested) {
+    const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
+    const relation = parseTextRelation(fragment, relative);
+    if (!relation) {
+      return null;
+    }
+    rule.relation = relation;
   }
 
   const argument = textSelector.slice(separator + operator.length, -1).trim();
@@ -257,7 +296,11 @@ function parseTextSelector(selector, fragment, operator, separator) {
   // uBO only treats a slash-delimited needle with a nonempty body as regex.
   if (needle.startsWith("/") && needle.lastIndexOf("/") > 1) {
     const regex = parseTextRegex(needle);
-    return regex ? { ...rule, regex } : null;
+    if (!regex) {
+      return null;
+    }
+    const predicate = /[^\x00-\x7F]/.test(regex.pattern) ? parseUnicodeAlternatives(regex) : { regex };
+    return predicate ? { ...rule, ...predicate } : null;
   }
   return { ...rule, needle };
 }
@@ -578,7 +621,10 @@ function effectsForHost(host, modes) {
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
-      sum += rule.subject.length + (rule.needle || "").length;
+      sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (rule.alternatives) {
+        sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
+      }
       for (let relation = rule.relation; relation; relation = relation.relation) {
         sum += relation.subject.length;
       }

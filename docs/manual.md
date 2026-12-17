@@ -412,6 +412,13 @@ the Regular expressions section. This form is case-sensitive
 by default and accepts only the `i` flag. Its input must be ASCII text with
 at most 17,000 bytes.
 
+For Unicode text, use a literal argument or a case-sensitive expression
+such as `example.test#?#.card:has-text(/Sponsorisé|Anzeige|広告/)`.
+A Unicode expression supports non-empty literal alternatives within the
+512 UTF-16 code unit argument limit. The `|` separator is the only regex
+operator supported in this form. Matches can span adjacent text nodes.
+Each alternative counts separately against the document's text work budget.
+
 `example.test#?#.card:min-text-length(40)` hides matching cards with 40 or
 more UTF-16 code units of text. Text from descendant elements counts towards
 the total. A threshold of zero matches every element selected by the subject.
@@ -422,9 +429,16 @@ A single terminal relation such as
 `example.test#?#.card:has(.label:has-text(Sponsored))` hides the outer element
 when a descendant matches the text condition. A leading `>` narrows the
 relation to direct children and accepts a compound child selector, such as
-`> .label[data-kind="ad"]`. Selector lists, sibling-relative relations,
-pseudo-classes in the CSS parts, and other procedural chains remain
-unsupported.
+`> .label[data-kind="ad"]`. A path such as `> .header > .label` tests the
+text on the terminal element and can contain up to four direct-child steps.
+Each step in that path is a compound CSS selector. Within this `:has()`
+relation, selector lists, sibling-relative links, and pseudo-classes in
+the CSS parts remain unsupported.
+
+`example.test#?#.heading:has-text(Sponsored) + ul.sponsored-items` hides the
+next sibling element when the heading contains the text and the sibling
+matches the compound selector. The heading stays visible. Use the same
+selector and text condition in a matching exception to cancel the rule.
 
 The matcher coalesces DOM changes and uses bounded node, selector and text
 work for each document. When a pass exceeds its budget, procedural elements
