@@ -1240,7 +1240,7 @@ void importLimitDiagnostics() {
   std::string rules;
   std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto body = "/block/" + std::to_string(index) + "/*pixel.gif";
+    const auto body = "/b/" + std::to_string(index) + "/*p";
     rules += body + "|\n";
     if (index < dromyuq::MAX_NETWORK_PATTERNS) {
       expectedStates += static_cast<std::uint32_t>(body.size() + 1);
@@ -1451,12 +1451,17 @@ void networkPriorityAndLimits() {
 
   const auto many = importFilters(source, dispositions);
 
-  check(dispositions.size() == 129 && dispositions[127] == 1 &&
-          dispositions[128] == 5,
+  check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
+          dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
+          dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
         "Network count limit is explicit");
-  expectContext(many, Decision::BLOCK, 128, "https://site.test/id-127",
+  expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
+                "https://site.test/id-" +
+                  std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1),
                 Party::UNKNOWN);
-  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/id-128",
+  expectContext(many, Decision::NO_MATCH, 0,
+                "https://site.test/id-" +
+                  std::to_string(dromyuq::MAX_NETWORK_PATTERNS),
                 Party::UNKNOWN);
 
   source.clear();
@@ -1728,13 +1733,19 @@ void sharedSourceBudgets() {
   {
     const auto rules = importFilters(source, dispositions);
 
-    check(dispositions.size() == 129 && dispositions[127] == 1 &&
-            dispositions[128] == 5,
+    check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
+            dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
+            dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
           "Network pattern budget is shared across scoped matchers");
-    expectSite(rules, Decision::BLOCK, 128, "https://site.test/glob-127x",
-               Party::UNKNOWN, "source127.test");
-    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/glob-128x",
-               Party::UNKNOWN, "source128.test");
+    const auto last = std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1);
+    const auto beyond = std::to_string(dromyuq::MAX_NETWORK_PATTERNS);
+
+    expectSite(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
+               "https://site.test/glob-" + last + 'x', Party::UNKNOWN,
+               "source" + last + ".test");
+    expectSite(rules, Decision::NO_MATCH, 0,
+               "https://site.test/glob-" + beyond + 'x', Party::UNKNOWN,
+               "source" + beyond + ".test");
   }
 
   source.clear();
@@ -2276,15 +2287,18 @@ void fixedHostCoverageAndBudgets() {
   {
     const auto rules = importFilters(source, dispositions);
 
-    check(dispositions.size() ==
-              dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 2 &&
-            dispositions[127] == 1 && dispositions[128] == 1 &&
-            dispositions[639] == 1 && dispositions[640] == 5 &&
-            dispositions[641] == 5,
-          "Fixed rules bypass exhausted NFA capacity without widening the "
-          "remaining NFA cap");
-    expectContext(rules, Decision::BLOCK, 640, "https://fixed.test/path-511?x",
-                  Party::UNKNOWN, "fixed.test");
+    check(
+      dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 2 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT - 1] == 1 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 5 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 5,
+      "Fixed rules bypass exhausted NFA capacity without widening the "
+      "remaining NFA cap");
+    expectContext(
+      rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT,
+      "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
     expectContext(rules, Decision::BLOCK, 1, "https://site.test/nfa-0x",
                   Party::UNKNOWN);
     expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/last-nfax",
@@ -3698,12 +3712,15 @@ void badfilterBudgets() {
   }
   source += "/released*tail|$script\n";
   const auto released = importFilters(source, dispositions);
-  check(std::ranges::count(dispositions, 7) == 128 &&
-          std::ranges::count(dispositions, 8) == 128 &&
+  check(std::ranges::count(dispositions, 7) ==
+            static_cast<std::ptrdiff_t>(dromyuq::MAX_NETWORK_PATTERNS) &&
+          std::ranges::count(dispositions, 8) ==
+            static_cast<std::ptrdiff_t>(dromyuq::MAX_NETWORK_PATTERNS) &&
           dispositions.back() == 1,
         "Cancellation runs before runtime budgets so later genuine NFA rules "
         "can load");
-  expectContext(released, Decision::BLOCK, 257,
+  expectContext(released, Decision::BLOCK,
+                2 * dromyuq::MAX_NETWORK_PATTERNS + 1,
                 "https://site.test/released-tail", Party::UNKNOWN);
 }
 
@@ -3816,12 +3833,13 @@ void sampleCost() {
 void sampleNetworkCost() {
   using Clock = std::chrono::steady_clock;
 
+  constexpr std::size_t PATTERNS = 128;
   constexpr std::size_t BODY_BYTES = 31;
   constexpr int MATCHES = 100;
 
   std::string source;
 
-  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+  for (std::size_t index = 0; index < PATTERNS; ++index) {
     auto body = "/budget-" + std::to_string(index) + "/";
 
     body.append(BODY_BYTES - body.size() - 1, 'x');
@@ -3829,26 +3847,26 @@ void sampleNetworkCost() {
   }
 
   source += "/budget-extra/*\n";
-  std::vector<std::uint8_t> dispositions(dromyuq::MAX_NETWORK_PATTERNS + 1);
+  std::vector<std::uint8_t> dispositions(PATTERNS + 1);
   std::vector<dromyuq::ImportLimitReason> reasons(dispositions.size());
   std::uint32_t lines = 0;
   dromyuq::GenericNetworkCapacity capacity{};
   const auto rules =
     Ruleset::importFilters(source, dispositions, lines, reasons, capacity);
-  check(rules && lines == dispositions.size() &&
-          capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS &&
-          capacity.admittedStates == dromyuq::MAX_NETWORK_STATES &&
-          reasons.back() == dromyuq::ImportLimitReason::NETWORK_COUNT &&
-          capacity.countRejectedFittingStates == 0 &&
-          capacity.countRejectedExceedingStates == 1 &&
-          capacity.maximumRemainingStatesAtCountLimit == 0,
-        "Cost fixture reaches both count and state budgets");
+  check(
+    rules && lines == dispositions.size() &&
+      capacity.admittedPatterns == PATTERNS &&
+      capacity.admittedStates == dromyuq::MAX_NETWORK_STATES &&
+      reasons.back() == dromyuq::ImportLimitReason::NETWORK_STATES &&
+      capacity.countRejectedFittingStates == 0 &&
+      capacity.countRejectedExceedingStates == 0 &&
+      capacity.maximumRemainingStatesAtCountLimit == 0,
+    "The fixed 128-pattern cost fixture exhausts states before the count cap");
 
   const auto replay = Ruleset::measureNetworkPatternLimit(
     source, static_cast<std::uint32_t>(dromyuq::MAX_NETWORK_PATTERNS + 1));
   check(
-    replay &&
-      replay->capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS &&
+    replay && replay->capacity.admittedPatterns == PATTERNS &&
       replay->countLimited == 0 && replay->stateLimited == 1,
     "Replaying an expanded count still rejects candidates over the state cap");
 
@@ -3860,9 +3878,8 @@ void sampleNetworkCost() {
 
   const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
 
-  std::cout << "network_patterns=" << dromyuq::MAX_NETWORK_PATTERNS
-            << " network_states="
-            << dromyuq::MAX_NETWORK_PATTERNS * (BODY_BYTES + 1)
+  std::cout << "network_patterns=" << PATTERNS
+            << " network_states=" << PATTERNS * (BODY_BYTES + 1)
             << " url_bytes=" << url.size() << " match_calls=" << MATCHES
             << " match_ns=" << elapsed.count() / MATCHES << '\n';
 }
@@ -3871,50 +3888,19 @@ void sampleNetworkCandidateCost() {
   using Clock = std::chrono::steady_clock;
 
   constexpr int MATCHES = 3;
+  constexpr std::size_t BASELINE_PATTERNS = 128;
   constexpr std::string_view ORIGIN = "https://site.test";
-  constexpr std::string_view SUFFIX = "/candidate-result.js";
-  std::string source;
+  constexpr std::string_view SUFFIX = "/tail.js";
   std::string prefixes;
 
   for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto prefix = "/case" + std::to_string(index) + "/";
-    if (index + 1 == dromyuq::MAX_NETWORK_PATTERNS) {
-      source += "@@";
-    }
-    source += prefix + "*";
-    source += SUFFIX;
-    source += "|\n";
-    prefixes += prefix;
+    prefixes += "/c" + std::to_string(index) + "/";
   }
-
-  std::vector<std::uint8_t> dispositions;
-  const auto rules = importFilters(source, dispositions);
-  check(dispositions ==
-          std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
-        "The network cost fixture admits every wildcard candidate");
-
-  const auto sample = [&](std::string_view scenario, const std::string &url,
-                          Decision decision, std::uint32_t line) {
-    const auto begin = Clock::now();
-    for (int index = 0; index < MATCHES; ++index) {
-      expectContext(rules, decision, line, url, dromyuq::Party::UNKNOWN);
-    }
-    const std::chrono::duration<double, std::nano> elapsed =
-      Clock::now() - begin;
-
-    std::cout << "network_candidate_cost=" << scenario
-              << " url_bytes=" << url.size() << " match_calls=" << MATCHES
-              << " match_ns=" << elapsed.count() / MATCHES << '\n';
-  };
 
   const auto urlEndingWith = [&](std::string_view tail,
                                  bool includePrefixes = true) {
     auto url = std::string(ORIGIN);
-    if (includePrefixes) {
-      url += prefixes;
-    } else {
-      url += '/';
-    }
+    url += includePrefixes ? prefixes : "/";
     check(url.size() + tail.size() <= dromyuq::MAX_URL_BYTES,
           "The network cost fixture fits the URL budget");
     url.append(dromyuq::MAX_URL_BYTES - url.size() - tail.size(), 'x');
@@ -3923,13 +3909,59 @@ void sampleNetworkCandidateCost() {
     return url;
   };
 
-  sample("missing-literal", urlEndingWith("/other.js"), Decision::NO_MATCH, 0);
-  sample("all-candidates-late-miss", urlEndingWith(std::string(SUFFIX) + "?x"),
-         Decision::NO_MATCH, 0);
-  sample("all-candidates-prefix-miss", urlEndingWith(SUFFIX, false),
-         Decision::NO_MATCH, 0);
-  sample("all-candidates-late-exception", urlEndingWith(SUFFIX),
-         Decision::EXCEPTION, dromyuq::MAX_NETWORK_PATTERNS);
+  // Use identical maximum-length URLs for both counts in this process.
+  // The suffix is longer than every prefix, so its presence makes each
+  // longest-literal precheck pass before the NFA performs the actual work.
+  const auto missingLiteral = urlEndingWith("/other.js");
+  const auto nearSuffix = urlEndingWith("/tail.jx");
+  const auto lateMiss = urlEndingWith(std::string(SUFFIX) + "?x");
+  const auto prefixMiss = urlEndingWith(SUFFIX, false);
+  const auto lateException = urlEndingWith(SUFFIX);
+
+  for (const auto count : {BASELINE_PATTERNS, dromyuq::MAX_NETWORK_PATTERNS}) {
+    std::string source;
+    std::size_t chargedStates = 0;
+
+    for (std::size_t index = 0; index < count; ++index) {
+      const auto body =
+        "/c" + std::to_string(index) + "/*" + std::string(SUFFIX);
+      if (index + 1 == count) {
+        source += "@@";
+      }
+      source += body + "|\n";
+      chargedStates += body.size() + 1;
+    }
+
+    check(chargedStates < dromyuq::MAX_NETWORK_STATES,
+          "Both count comparison fixtures fit independently of the state cap");
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(count, 1),
+          "The count comparison fixture admits every wildcard candidate");
+
+    const auto sample = [&](std::string_view scenario, const std::string &url,
+                            Decision decision, std::uint32_t line) {
+      const auto begin = Clock::now();
+      for (int index = 0; index < MATCHES; ++index) {
+        expectContext(rules, decision, line, url, dromyuq::Party::UNKNOWN);
+      }
+      const std::chrono::duration<double, std::nano> elapsed =
+        Clock::now() - begin;
+
+      std::cout << "network_candidate_cost=" << scenario
+                << " network_patterns=" << count
+                << " network_states=" << chargedStates
+                << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+                << " match_ns=" << elapsed.count() / MATCHES << '\n';
+    };
+
+    sample("missing-literal", missingLiteral, Decision::NO_MATCH, 0);
+    sample("near-suffix-miss", nearSuffix, Decision::NO_MATCH, 0);
+    sample("all-candidates-late-miss", lateMiss, Decision::NO_MATCH, 0);
+    sample("all-candidates-prefix-miss", prefixMiss, Decision::NO_MATCH, 0);
+    sample("all-candidates-late-exception", lateException, Decision::EXCEPTION,
+           static_cast<std::uint32_t>(count));
+  }
 }
 
 } // namespace

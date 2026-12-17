@@ -291,7 +291,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * limits, or DROMYUQ_INTERNAL on allocation failure. Ignore dispositions on
  * error. No buffers may alias. Literal patterns over 4096 bytes, or exceeding
  * the 262144 combined literal-byte index budget, receive DROMYUQ_IMPORT_LIMIT.
- * The separate anchor/wildcard automata accept at most 128 patterns, with at
+ * The separate anchor/wildcard automata accept at most 192 patterns, with at
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
@@ -311,8 +311,9 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * such literals allocate no sparse output payload.
  * HTTP trie nodes remain at most 124 bytes; explicit/type mixes share trie
  * states instead of duplicating their
- * pattern. The separate network automata add less than approximately 224 KiB of
- * owned storage on x64. Matching uses bounded bitsets without regex
+ * pattern. The separate network automata use less than 280 KiB of live payload
+ * on x64, excluding allocator metadata and spare container capacity. Matching
+ * uses bounded bitsets without regex
  * backtracking, per-request allocation or mutable caches. Its worst-case scan
  * is linear in URL length times the bounded number of automaton words and
  * patterns. The source-domain index adds approximately 6 MiB at its maximum
