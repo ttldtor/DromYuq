@@ -16,6 +16,7 @@ const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
 const POPUP_SWITCH = "no-popups:";
 const STRICT_SWITCH = "no-strict-blocking:";
+const REMOTE_FONT_SWITCH = "no-remote-fonts:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -77,10 +78,12 @@ function compile(text) {
   const cosmeticSwitches = new Map();
   const popupSwitches = new Map();
   const strictSwitches = new Map();
+  const remoteFontSwitches = new Map();
   const siteSwitches = new Map([
     [COSMETIC_SWITCH, cosmeticSwitches],
     [POPUP_SWITCH, popupSwitches],
-    [STRICT_SWITCH, strictSwitches]
+    [STRICT_SWITCH, strictSwitches],
+    [REMOTE_FONT_SWITCH, remoteFontSwitches]
   ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
@@ -119,8 +122,9 @@ function compile(text) {
   for (const [key, prefixes] of urls) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
-  return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size || strictSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches } : null;
+  return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size ||
+    strictSwitches.size || remoteFontSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -251,6 +255,10 @@ function bypassesStrictBlocking(index, destinationHost) {
   return switchEnabled(index.strictSwitches, destinationHost);
 }
 
+function blocksRemoteFonts(index, topHost) {
+  return switchEnabled(index.remoteFontSwitches, topHost);
+}
+
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksPopups, bypassesStrictBlocking, disablesCosmetics, load, match, rulesFile
+  DynamicRuleError, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics, load, match, rulesFile
 });

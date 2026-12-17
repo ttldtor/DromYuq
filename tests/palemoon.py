@@ -146,7 +146,9 @@ function send(name, result) {
 }
 function font(name, path) {
   var family = "DryqFont" + name, style = document.createElement("style");
-  var url = "/font-resource/" + path + "?kind=" + name + "&run=" + run;
+  var fontHost = new URLSearchParams(location.search).get("fontHost");
+  var origin = fontHost ? "http://" + fontHost + ":" + location.port : "";
+  var url = origin + "/font-resource/" + path + "?kind=" + name + "&run=" + run;
   style.textContent = '@font-face { font-family: "' + family + '"; src: url("' + url + '"); }';
   document.head.appendChild(style);
   document.fonts.load('20px "' + family + '"', "ABC").then(function (faces) {
@@ -744,6 +746,8 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
+        if mime == "font/ttf":
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
         if referrer_policy:
             self.send_header("Referrer-Policy", referrer_policy)
@@ -1606,6 +1610,101 @@ def check_source_domains(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_remote_font_switch(args, stand, profile_root, probe, report):
+    font = Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf"
+    row = {"scenario": "remote-font-switch", "fixture_sha256": sha(font), "scenarios": [], "errors": []}
+    report["remote_font_switch"] = row
+    port = stand.server_port
+    static_base = f"||127.0.0.1:{port}/font-resource/match"
+    imported_rules = static_base + "^$font\n@@" + static_base + "?kind=exception^$font\n"
+    allow_url = f"127.0.0.1 http://127.0.0.1:{port}/font-resource/match font allow\n"
+    scenarios = (
+        ("switch-only", "127.0.0.1", None, "no-remote-fonts: * on\n", "", {"match", "exception", "control"}),
+        ("switch-over-exceptions", "127.0.0.1", None, "no-remote-fonts: * true\n" + allow_url,
+         imported_rules, {"match", "exception", "control"}),
+        ("exact-off", "127.0.0.1", None, "no-remote-fonts: * on\nno-remote-fonts: 127.0.0.1 off\n",
+         imported_rules, {"match"}),
+        ("site-on", "site.dromyuq.test", None, "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
+         "", {"match", "exception", "control"}),
+        ("other-site", "other.test", None, "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
+         "", set()),
+        ("top-on-font-host-off", "site.dromyuq.test", "other.test",
+         "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n", "", {"match", "exception", "control"}),
+        ("top-off-font-host-on", "other.test", "site.dromyuq.test",
+         "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n", "", set()),
+    )
+    for label, host, font_host, dynamic, imported, blocked in scenarios:
+        profile = create_profile(profile_root, "remote-font-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("network.dns.localDomains", "site.dromyuq.test,other.test");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        if imported:
+            (profile / "dromyuq-imported-filters.txt").write_text(imported, encoding="utf-8")
+        run = stand.new_run("remote-font-" + label)
+        suffix = f"&fontHost={font_host}" if font_host else ""
+        browser = Browser(args.browser, profile, f"http://{host}:{port}/font-resource-test?run={run}{suffix}")
+        item = {"scenario": label, "host": host, "font_host": font_host or host,
+                "pid": browser.process.pid, "errors": []}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            item["status"] = status
+            expected_import = "2 active rules" if imported else "None"
+            if (status["import"]["imported"] != expected_import or
+                    status["snapshots"][0]["dynamicRules"] != "Loaded"):
+                raise RuntimeError(f"Unexpected remote-font switch status: {status!r}")
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No font page result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            gets = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in events
+                           if event["method"] == "GET" and event["path"].startswith("/font-resource/"))
+            for event in events:
+                if event["method"] != "GET" or not event["path"].startswith("/font-resource/"):
+                    continue
+                kind = parse_qs(event["query"]).get("kind", [""])[0]
+                expected_host = host if kind == "script" else (font_host or host)
+                if event["host"] != f"{expected_host}:{port}":
+                    raise RuntimeError(f"{label}/{kind}: unexpected request host {event['host']!r}")
+            for name in ("match", "exception", "control", "script"):
+                allowed = name not in blocked
+                marker = case["result"].get(name, {})
+                if bool(gets[name]) is not allowed or marker.get("loaded") is not allowed:
+                    raise RuntimeError(f"{label}/{name}: unexpected GET or load: {marker!r}, GETs={gets[name]}")
+                if name == "script" and marker.get("executed") is not True:
+                    raise RuntimeError(f"{label}: script control did not execute")
+            if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                    any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+                raise RuntimeError(f"{label}: unexpected HTTP response")
+            item.update({"get_counts": dict(gets), "http": events, "page": case["result"],
+                         "native_log": diagnostic_lines(profile)})
+        except (OSError, RuntimeError, KeyError) as error:
+            item["errors"].append(str(error))
+        finally:
+            try:
+                (profile / "import-stop").touch()
+                done = read_status_probe(browser, 2, "import-done.json")
+                if "error" in done:
+                    item["errors"].append(done["error"])
+            except (OSError, RuntimeError) as error:
+                item["errors"].append(str(error))
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                item["errors"].append("Browser did not exit normally")
+            row["errors"].extend(item["errors"])
 
 
 def check_font_resource(args, stand, profile_root, probe, report):
@@ -3837,6 +3936,7 @@ def main():
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
+        check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
@@ -3869,6 +3969,8 @@ def main():
         checks.append(report["media_resource"])
     if "font_resource" in report:
         checks.append(report["font_resource"])
+    if "remote_font_switch" in report:
+        checks.append(report["remote_font_switch"])
     if "source_domain_filter" in report:
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:

@@ -381,6 +381,16 @@ and popup decisions use their own rules.
 
 [Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
 
+### Remote fonts by site
+
+Add `no-remote-fonts: example.test on` to block HTTP(S) font requests
+while browsing that top-level site. It uses the same hostname inheritance
+and wildcard default as the other switches. The switch is checked before
+static and dynamic network rules. An `off` entry returns font decisions to
+those rules. Reload the file to apply the policy to new requests.
+
+[Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
