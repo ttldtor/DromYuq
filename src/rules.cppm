@@ -44,8 +44,8 @@ inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 /// Maximum number of patterns in the bounded network automaton layer.
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 192;
-/// Maximum source-scoped WebSocket wildcard rules outside the automaton.
-inline constexpr std::size_t MAX_SCOPED_WEBSOCKET_WILDCARDS = 256;
+/// Maximum source-scoped typed wildcard rules outside the automaton.
+inline constexpr std::size_t MAX_SCOPED_TYPED_WILDCARDS = 256;
 /// Sum of network token and accepting states, independent of literal indexing.
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
 /// Stored hostname-indexed automata across all scopes.
@@ -174,7 +174,7 @@ enum class ImportLimitReason : std::uint8_t {
   SCHEME_WILDCARD_STATES, ///< Scheme-delimiter wildcard state budget is exhausted.
   INDEXED_OVERFLOW_COUNT, ///< Indexed generic overflow count is exhausted.
   INDEXED_OVERFLOW_STATES, ///< Indexed generic overflow state budget is exhausted.
-  SCOPED_WEBSOCKET_COUNT   ///< Source-scoped WebSocket wildcard count is exhausted.
+  SCOPED_TYPED_WILDCARD_COUNT ///< Source-scoped typed wildcard count is exhausted.
 };
 
 /** Generic network admission observations for one successful import.
@@ -729,7 +729,8 @@ private:
     BASE,
     OBJECT,
     PING,
-    WEBSOCKET
+    WEBSOCKET,
+    TYPED_EMPTY
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -782,7 +783,7 @@ private:
   std::vector<Rule> hostRules;
   FragmentIndex fragments;
   FragmentIndex firstPartyFragments;
-  std::vector<Rule> scopedWebsocketWildcards;
+  std::vector<Rule> scopedTypedWildcards;
   std::vector<NetworkPattern> networkPatterns;
   std::vector<NetworkPattern> labelNetworkPatterns;
   std::vector<NetworkPattern> indexedWildcards;
@@ -1626,9 +1627,16 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
+  const auto typedEmptyResources =
+    resourceBit(Resource::XMLHTTPREQUEST) | resourceBit(Resource::POPUP) | resourceBit(Resource::GENERICHIDE);
+  const bool typedEmpty = pattern.empty() && scopes.source && !scopes.destination && included != 0 &&
+                          (included & ~typedEmptyResources) == 0 && excluded == 0;
+
   if (priority) {
     const auto explicitTypes = included | excluded;
-    if ((explicitTypes & resourceBit(Resource::WEBSOCKET)) != 0) {
+    if (typedEmpty) {
+      *priority = ImportPriority::TYPED_EMPTY;
+    } else if ((explicitTypes & resourceBit(Resource::WEBSOCKET)) != 0) {
       *priority = ImportPriority::WEBSOCKET;
     } else if ((explicitTypes & resourceBit(Resource::PING)) != 0) {
       *priority = ImportPriority::PING;
@@ -1637,7 +1645,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  if (pattern.empty() && scopes.hasHostnameScope() && (included & resourceBit(Resource::WEBSOCKET)) != 0) {
+  if (typedEmpty ||
+      (pattern.empty() && scopes.hasHostnameScope() && (included & resourceBit(Resource::WEBSOCKET)) != 0)) {
     pattern = "*";
   }
 
@@ -1971,7 +1980,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::WEBSOCKET)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::TYPED_EMPTY)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2059,7 +2068,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t indexedOverflowCount = 0;
   std::size_t indexedOverflowStates = 0;
   std::size_t networkCount = 0;
-  std::size_t scopedWebsocketCount = 0;
+  std::size_t scopedTypedCount = 0;
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
@@ -2141,19 +2150,19 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       // Overflow must not claim source groups needed by rules already admitted through the generic path.
       const bool indexedOverflow = genericLimited && !networkTooLong && !scope.active() &&
                                    requiredNetworkLiteral(rule->pattern).size() >= WILDCARD_KEY_BYTES;
-      const bool scopedWebsocketWildcard = genericLimited && !identity.badfilter && !scope.limited && scope.source &&
-                                           rule->pattern == "*" && !rule->startAnchor && !rule->endAnchor &&
-                                           rule->resources == resourceBit(Resource::WEBSOCKET) &&
-                                           priority == ImportPriority::WEBSOCKET;
+      const bool scopedTypedWildcard =
+        genericLimited && !identity.badfilter && !scope.limited && scope.source && rule->pattern == "*" &&
+        !rule->startAnchor && !rule->endAnchor &&
+        ((rule->resources == resourceBit(Resource::WEBSOCKET) && priority == ImportPriority::WEBSOCKET) ||
+         priority == ImportPriority::TYPED_EMPTY);
       // The overflow path must leave scope groups available to ordinary WebSocket rules.
-      if (scopedWebsocketWildcard && deferScopedWebsocket) {
+      if (scopedTypedWildcard && deferScopedWebsocket) {
         deferredScopedWebsocketRules.push_back(classified);
         return;
       }
 
-      const bool scopedWebsocketLimited =
-        scopedWebsocketWildcard && scopedWebsocketCount >= MAX_SCOPED_WEBSOCKET_WILDCARDS;
-      const bool networkLimited = networkTooLong || (genericLimited && !indexedOverflow && !scopedWebsocketWildcard);
+      const bool scopedTypedLimited = scopedTypedWildcard && scopedTypedCount >= MAX_SCOPED_TYPED_WILDCARDS;
+      const bool networkLimited = networkTooLong || (genericLimited && !indexedOverflow && !scopedTypedWildcard);
       const auto keyedLimit = keyed && !networkLimited
         ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost,
                              rule->pattern.size() + 1)
@@ -2200,14 +2209,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
-      } else if (scope.limited || networkLimited || scopedWebsocketLimited || fixedLimited || literalLimited ||
+      } else if (scope.limited || networkLimited || scopedTypedLimited || fixedLimited || literalLimited ||
                  keyedLimit != ImportLimitReason::NONE || labelLimit != ImportLimitReason::NONE ||
                  schemeLimit != ImportLimitReason::NONE || indexedOverflowLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
         if (scope.limited) {
           limitReason = ImportLimitReason::SCOPE_ENTRIES;
-        } else if (scopedWebsocketLimited) {
-          limitReason = ImportLimitReason::SCOPED_WEBSOCKET_COUNT;
+        } else if (scopedTypedLimited) {
+          limitReason = ImportLimitReason::SCOPED_TYPED_WILDCARD_COUNT;
         } else if (networkLimited) {
           if (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES) {
             limitReason = ImportLimitReason::PATTERN_BYTES;
@@ -2302,9 +2311,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                                          : matcher->fixedHostRules;
           index.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
-        } else if (scopedWebsocketWildcard) {
-          ++scopedWebsocketCount;
-          matcher->scopedWebsocketWildcards.push_back(std::move(*rule));
+        } else if (scopedTypedWildcard) {
+          ++scopedTypedCount;
+          matcher->scopedTypedWildcards.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else if (rule->isNetwork()) {
           const auto cost = rule->pattern.size() + 1;
@@ -2344,12 +2353,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   while (!text.empty()) {
     admit(nextImportLine(text, number, conditionalDepth), true, true);
   }
-  for (const auto &group : deferredRules) {
+  for (const auto &group : std::span(deferredRules).first(deferredRules.size() - 1)) {
     for (const auto &line : group) {
       admit(line, false, true);
     }
   }
   for (const auto &line : deferredScopedWebsocketRules) {
+    admit(line, false, false);
+  }
+  for (const auto &line : deferredRules.back()) {
     admit(line, false, false);
   }
 
@@ -2366,7 +2378,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
     if (scope.fragments.size() == 1 && scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
         scope.matcher.hostRules.empty() && scope.matcher.fixedHostRules.empty() &&
-        scope.matcher.hostPrefixRules.empty() && scope.matcher.scopedWebsocketWildcards.empty() &&
+        scope.matcher.hostPrefixRules.empty() && scope.matcher.scopedTypedWildcards.empty() &&
         scope.matcher.networkPatterns.empty() && scope.matcher.labelNetworkPatterns.empty() &&
         scope.matcher.indexedWildcards.empty() && scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
@@ -3456,7 +3468,7 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
   }
 
   Match scopedWildcardMatch;
-  for (const auto &rule : scopedWebsocketWildcards) {
+  for (const auto &rule : scopedTypedWildcards) {
     if (rule.appliesTo(request.resource) && rule.appliesToParty(party)) {
       scopedWildcardMatch = combineMatch(scopedWildcardMatch, rule.asMatch());
     }

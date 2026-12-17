@@ -1087,6 +1087,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/scope-only-test":
+            asset = f"/scope-only/asset?run={run}"
+            cross_site = f"http://asset.scope-only.test:{self.server.server_port}{asset}&kind=cross"
+            body = ('<!DOCTYPE html><link rel="icon" href="data:,">'
+                    '<p class="scope-only-generic">Generic cosmetic target</p><script>'
+                    'const loaded = url => fetch(url, {mode: "no-cors"}).then(() => true, () => false);'
+                    'window.addEventListener("load", async () => {'
+                    'const [same, cross] = await Promise.all(['
+                    f'loaded("{asset}&kind=same"), loaded("{cross_site}")]);'
+                    'setTimeout(() => {'
+                    'const genericHidden = getComputedStyle(document.querySelector(".scope-only-generic"))'
+                    '.display === "none";'
+                    f'fetch("/result?run={run}", {{method: "POST", '
+                    'body: JSON.stringify({same, cross, genericHidden})});'
+                    '}, 1000);'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/scope-only/asset":
+            body, mime = b"control", "text/plain"
         elif path == "/websocket-resource-test":
             asset = f"127.0.0.1:{self.server.server_port}/websocket-resource/asset?run={run}&kind="
             body = ('<!DOCTYPE html><title>WebSocket resource</title><script>'
@@ -2933,6 +2952,58 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_scoped_request_types(args, stand, profile_root, report):
+    row = report["scoped_request_types"] = {"scenarios": [], "errors": []}
+    allowed_host = "control.test"
+    filtered_host = "scope.test"
+    target_host = "asset.scope-only.test"
+    network_rule = f"$xmlhttprequest,third-party,domain={filtered_host}\n"
+    rules = (network_rule + f"@@$generichide,domain={filtered_host}\n"
+             "##.scope-only-generic\n")
+    port = stand.server_port
+    for host in (filtered_host, allowed_host):
+        profile = create_profile(profile_root, "scope-only-" + host)
+        stage(profile, args.xpi)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},{target_host}");\n')
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("scope-only-" + host)
+        origin = f"http://{host}:{port}"
+        page_url = f"{origin}/scope-only-test?run={run}"
+        query = f"/scope-only/asset?run={run}&kind="
+        item = {"host": host, "oracle": {"origin": page_url, "rules": network_rule, "requests": [
+            {"name": "same", "url": f"{origin}{query}same"},
+            {"name": "cross", "url": f"http://{target_host}:{port}{query}cross"},
+        ]}}
+        row["scenarios"].append(item)
+        browser = Browser(args.browser, profile, page_url)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No scope-only browser result for {host}")
+            with stand.lock:
+                observed = [parse_qs(event["query"])["kind"][0] for event in case["requests"]
+                            if event["method"] == "GET" and event["path"] == "/scope-only/asset"]
+                item.update({"page": case["result"], "http": list(case["requests"]),
+                             "requested": sorted(observed)})
+            filtered = host == filtered_host
+            expected = {"same": True, "cross": not filtered, "genericHidden": not filtered}
+            if item["page"] != expected or Counter(observed) != Counter(
+                    name for name in ("same", "cross") if expected[name]):
+                raise RuntimeError(f"{host}: unexpected scope-only result {item['page']!r}, requests {observed!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
 
 
 def check_websocket_resource(args, stand, profile_root, report):
@@ -5687,6 +5758,7 @@ def main():
         check_font_resource(args, stand, profiles, probe, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
+        check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
@@ -5731,6 +5803,8 @@ def main():
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:
         checks.append(report["static_cosmetic_exceptions"])
+    if "scoped_request_types" in report:
+        checks.append(report["scoped_request_types"])
     if "resource_type_filter" in report:
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:

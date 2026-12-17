@@ -4090,16 +4090,16 @@ void websocketFilters() {
              Resource::WEBSOCKET);
 
   saturated = genericOnly;
-  for (std::size_t index = 0; index <= dromyuq::MAX_SCOPED_WEBSOCKET_WILDCARDS; ++index) {
+  for (std::size_t index = 0; index <= dromyuq::MAX_SCOPED_TYPED_WILDCARDS; ++index) {
     saturated += "$websocket,domain=owner.test\n";
   }
-  dispositions.resize(dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_SCOPED_WEBSOCKET_WILDCARDS + 1);
+  dispositions.resize(dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_SCOPED_TYPED_WILDCARDS + 1);
   std::vector<dromyuq::ImportLimitReason> reasons(dispositions.size());
   std::uint32_t importedLines = 0;
   dromyuq::GenericNetworkCapacity capacity;
   const auto atLimit = dromyuq::Ruleset::importFilters(saturated, dispositions, importedLines, reasons, capacity);
   check(atLimit && importedLines == dispositions.size() && dispositions[dispositions.size() - 2] == 1 &&
-          dispositions.back() == 5 && reasons.back() == dromyuq::ImportLimitReason::SCOPED_WEBSOCKET_COUNT &&
+          dispositions.back() == 5 && reasons.back() == dromyuq::ImportLimitReason::SCOPED_TYPED_WILDCARD_COUNT &&
           capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS && capacity.countRejectedFittingStates == 0,
         "The separate scoped WebSocket limit preserves the generic capacity accounting");
   expectSite(*atLimit, Decision::BLOCK, first, "https://asset.test/socket", Party::THIRD, "owner.test", "asset.test",
@@ -4115,6 +4115,53 @@ void websocketFilters() {
   const auto lastOwner = "owner" + std::to_string(dromyuq::MAX_SOURCE_SCOPES - 1) + ".test";
   expectSite(fullScopes, Decision::BLOCK, first + dromyuq::MAX_SOURCE_SCOPES, "https://asset.test/socket", Party::THIRD,
              lastOwner, "asset.test", Resource::WEBSOCKET);
+}
+
+void scopedTypedEmptyFilters() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/open" + std::to_string(index) + "*guard^\n";
+  }
+  const auto first = dromyuq::MAX_NETWORK_PATTERNS + 1;
+  source += "$third-party,xmlhttprequest,domain=owner.test\n";
+  source += "$popup,domain=popup.test\n";
+  source += "@@$generichide,domain=cosmetic.test\n";
+  source += "$popup,domain=cancel.test\n*$popup,domain=cancel.test,badfilter\n";
+  source += "$popup\n$~popup,domain=owner.test\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[first - 1] == 1 && dispositions[first] == 1 && dispositions[first + 1] == 1 &&
+          dispositions[first + 2] == 7 && dispositions[first + 4] == 2 && dispositions[first + 5] == 2,
+        "Scoped typed empty rules compile and preserve cancellation and syntax boundaries");
+  expectSite(rules, Decision::BLOCK, first, "https://asset.test/path", Party::THIRD, "owner.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.test/path", Party::FIRST, "owner.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.test/path", Party::THIRD, "other.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::BLOCK, first + 1, "https://asset.test/path", Party::THIRD, "popup.test", "asset.test",
+             Resource::POPUP);
+  expectSite(rules, Decision::EXCEPTION, first + 2, "https://asset.test/path", Party::THIRD, "cosmetic.test",
+             "asset.test", Resource::GENERICHIDE);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.test/path", Party::THIRD, "cancel.test", "asset.test",
+             Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.test/path", Party::THIRD, "popup.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/open" + std::to_string(index) + "*guard^\n";
+  }
+  source += "$popup,domain=popup.test\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_SCOPED_TYPED_WILDCARDS; ++index) {
+    source += "$websocket,domain=socket.test\n";
+  }
+  const auto priorityRules = importFilters(source, dispositions);
+  check(dispositions[first - 1] == 5 && dispositions.back() == 1,
+        "Earlier WebSocket wildcard admission retains its shared budget before typed empty rules");
+  expectSite(priorityRules, Decision::BLOCK, first + 1, "https://asset.test/path", Party::THIRD, "socket.test",
+             "asset.test", Resource::WEBSOCKET);
 }
 
 void cosmeticExceptionFilters() {
@@ -5022,6 +5069,7 @@ int main() {
   objectFilters();
   pingFilters();
   websocketFilters();
+  scopedTypedEmptyFilters();
   cosmeticExceptionFilters();
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();
