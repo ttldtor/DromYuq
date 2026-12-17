@@ -1312,7 +1312,32 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       escaped = !escaped && text[index] == '\\';
     }
   }
-  const auto pattern = text.substr(0, separator);
+  auto pattern = text.substr(0, separator);
+  std::string explicitHostBoundary;
+
+  // The reference fast path treats lowercase, optionless blockers as
+  // literals. Full parsing classifies complete labels as a hostname.
+  if (pattern.starts_with("||")) {
+    const auto host = pattern.substr(2);
+    const auto lastDot = host.rfind('.');
+    const auto hasUppercase = [](char character) {
+      return character >= 'A' && character <= 'Z';
+    };
+    if (lastDot != host.npos && host.size() - lastDot > 2 &&
+        (exception || separator != text.npos ||
+         std::ranges::any_of(host, hasUppercase)) &&
+        validHost(host, HostSyntax::PREFIX)) {
+      if (!validHost(host)) {
+        return std::unexpected(line);
+      }
+
+      explicitHostBoundary = pattern;
+      std::ranges::transform(explicitHostBoundary, explicitHostBoundary.begin(),
+                             asciiLower);
+      explicitHostBoundary.push_back('^');
+      pattern = explicitHostBoundary;
+    }
+  }
   std::uint8_t partyTokens = 0;
   std::uint8_t partySides = 0;
   std::uint8_t strictSides = 0;

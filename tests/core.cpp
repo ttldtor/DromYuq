@@ -2364,11 +2364,12 @@ void literalHostPrefixes() {
 
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(
-    "||prefix.test$image\n||192.0.2.$script\n||full.test^$script\n"
+    "||prefix.test\n||192.0.2.$script\n||full.test^$script\n"
     "@@||prefix.test$image,domain=page.test\n"
-    "||cancel.test$image\n||cancel.test$image,badfilter\n",
+    "||cancel.test$image\n||cancel.test^$image,badfilter\n"
+    "||typed-prefix.test$image\n",
     dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8}),
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 1}),
         "Dotted hostname prefixes share cancellation and ordering");
 
   for (const auto host : {"prefix.test", "prefix.test-suffix.test",
@@ -2385,8 +2386,13 @@ void literalHostPrefixes() {
   expectContext(rules, Decision::NO_MATCH, 0,
                 "https://prefix.test@other.test/ad.png", Party::THIRD,
                 "other.test", Resource::IMAGE);
-  expectContext(rules, Decision::NO_MATCH, 0, "https://prefix.test/ad.png",
-                Party::THIRD, "prefix.test", Resource::SCRIPT);
+  expectContext(rules, Decision::BLOCK, 7, "https://sub.typed-prefix.test/ad.png",
+                Party::THIRD, "sub.typed-prefix.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://typed-prefix.test/ad.png",
+                Party::THIRD, "typed-prefix.test", Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://typed-prefix.test-extension.test/ad.png", Party::THIRD,
+                "typed-prefix.test-extension.test", Resource::IMAGE);
   expectContext(rules, Decision::BLOCK, 2, "https://192.0.2.42/ad.js",
                 Party::THIRD, "192.0.2.42");
   expectContext(rules, Decision::BLOCK, 2, "https://sub.192.0.2.test/ad.js",
