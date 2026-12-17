@@ -14,6 +14,13 @@ const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
 const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
+const STYLE_OPERATOR = ":style(";
+const STYLE_FUNCTIONS = new Set([
+  "calc", "min", "max", "clamp", "rgb", "rgba", "hsl", "hsla",
+  "matrix", "matrix3d", "perspective", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
+  "scale", "scalex", "scaley", "scalez", "scale3d", "skew", "skewx", "skewy",
+  "translate", "translatex", "translatey", "translatez", "translate3d",
+]);
 const TEXT_LENGTH_UPPER_BOUND = 0x7FFFFFFF;
 const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
 const MAX_DOMAINS = 64;
@@ -165,9 +172,10 @@ function parseTextRegex(argument) {
   return null;
 }
 
-function proceduralOperatorAt(selector, operator) {
+function selectorTokenAt(selector, operator, topLevel = false) {
   let quote = "";
   let attribute = false;
+  let depth = 0;
   for (let index = 0; index < selector.length; ++index) {
     const character = selector.charAt(index);
     if (character === "\\") {
@@ -182,8 +190,16 @@ function proceduralOperatorAt(selector, operator) {
       attribute = true;
     } else if (character === "]") {
       attribute = false;
-    } else if (!attribute && character === ":" && selector.startsWith(operator, index)) {
-      return index;
+    } else if (!attribute) {
+      if ((!topLevel || depth === 0) && character === operator.charAt(0) &&
+          selector.startsWith(operator, index)) {
+        return index;
+      }
+      if (character === "(") {
+        ++depth;
+      } else if (character === ")") {
+        --depth;
+      }
     }
   }
   return -1;
@@ -200,7 +216,7 @@ function parseTextSelector(selector, fragment, operator, separator) {
     return null;
   }
   const prefix = selector.slice(0, separator);
-  const relationAt = proceduralOperatorAt(prefix, relationOperator);
+  const relationAt = selectorTokenAt(prefix, relationOperator);
   const nested = relationAt >= 0;
   if (!selector.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
     return null;
@@ -245,8 +261,66 @@ function parseTextSelector(selector, fragment, operator, separator) {
   return { ...rule, needle };
 }
 
-function parseCosmetic(text, fragment) {
-  const separator = /^([^#]*)(#@?\??#)/.exec(text);
+function styleDeclarations(source, declaration) {
+  // Keep imported styles declarative. CSS functions with resource lookups,
+  // deferred substitution, or legacy bindings must never reach a user sheet.
+  if (/[\\{}@\x00-\x1F\x7F]|\/\*|\*\/|\/\//.test(source)) {
+    return null;
+  }
+  const tokens = /"[^"]*"|'[^']*'|([a-z_-][a-z0-9_-]*)(?=\()|;|["']/gi;
+  const properties = [];
+  let start = 0;
+  let token;
+  while ((token = tokens.exec(source))) {
+    if (token[1] && !STYLE_FUNCTIONS.has(token[1].toLowerCase())) {
+      return null;
+    }
+    if (token[0] === '"' || token[0] === "'") {
+      return null;
+    }
+    if (token[0] === ";") {
+      properties.push(source.slice(start, token.index));
+      start = tokens.lastIndex;
+    }
+  }
+  properties.push(source.slice(start));
+  for (const property of properties) {
+    if (!property.trim()) {
+      continue;
+    }
+    const name = /^([a-z][a-z0-9-]*|-[a-z][a-z0-9-]*)\s*:/i.exec(property.trim());
+    if (!name || /^(?:-moz-binding|behavior)$/i.test(name[1])) {
+      return null;
+    }
+    declaration.cssText = property;
+    if (!declaration.cssText) {
+      return null;
+    }
+  }
+  declaration.cssText = source;
+  return declaration.cssText || null;
+}
+
+function parseStyle(selector, position, operator, marker, domains, fragment, declaration) {
+  const subject = selector.slice(0, position).trim();
+  const end = operator === STYLE_OPERATOR ? ")" : "}";
+  if (marker.includes("?") || !selector.endsWith(end) ||
+      (marker.includes("$") && operator !== "{") ||
+      (!domains.limit && !domains.positive.length) ||
+      !isSafeSelector(subject) || !isValidSelector(fragment, subject)) {
+    return null;
+  }
+  const bytes = selectorBytes(selector);
+  if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
+    return { limit: true };
+  }
+  const style = styleDeclarations(selector.slice(position + operator.length, -1), declaration);
+  return style ? { domains, selector: { subject, style }, bytes, exception: marker.includes("@") } :
+    null;
+}
+
+function parseCosmetic(text, fragment, declaration) {
+  const separator = /^([^#]*)(#@?[?$]?#)/.exec(text);
   if (!separator) {
     return null;
   }
@@ -256,9 +330,20 @@ function parseCosmetic(text, fragment) {
     return null;
   }
   const selector = text.slice(separator[0].length).trim();
-  const textAt = selector.includes(TEXT_OPERATOR) ? proceduralOperatorAt(selector, TEXT_OPERATOR) : -1;
+  const styleAt = selector.includes(STYLE_OPERATOR) ?
+    selectorTokenAt(selector, STYLE_OPERATOR, true) : -1;
+  const braceAt = selector.includes("{") ? selectorTokenAt(selector, "{", true) : -1;
+  if (styleAt >= 0 || braceAt >= 0) {
+    const operator = styleAt >= 0 && (braceAt < 0 || styleAt < braceAt) ? STYLE_OPERATOR : "{";
+    return parseStyle(selector, operator === STYLE_OPERATOR ? styleAt : braceAt,
+                      operator, marker, domains, fragment, declaration);
+  }
+  if (marker.includes("$")) {
+    return null;
+  }
+  const textAt = selector.includes(TEXT_OPERATOR) ? selectorTokenAt(selector, TEXT_OPERATOR) : -1;
   const lengthAt = selector.includes(MIN_LENGTH_OPERATOR) ?
-    proceduralOperatorAt(selector, MIN_LENGTH_OPERATOR) : -1;
+    selectorTokenAt(selector, MIN_LENGTH_OPERATOR) : -1;
   const useLength = lengthAt >= 0 && (textAt < 0 || lengthAt < textAt);
   const position = useLength ? lengthAt : textAt;
   const staticCandidate = position < 0 && !marker.includes("?") && isSafeSelector(selector);
@@ -284,7 +369,9 @@ function parseCosmetic(text, fragment) {
 function compile(lines, compileRegex) {
   // The import is restored before Pale Moon has a hidden or visible window.
   const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
-  const fragment = parser.parseFromString("<!doctype html>", "text/html").createDocumentFragment();
+  const document = parser.parseFromString("<!doctype html>", "text/html");
+  const fragment = document.createDocumentFragment();
+  const declaration = document.createElement("span").style;
   const selectors = [];
   const selectorIds = new Map();
   const rules = [];
@@ -297,7 +384,7 @@ function compile(lines, compileRegex) {
   let totalBytes = 0;
   let hasHidingRules = false;
   for (const source of lines) {
-    const parsed = parseCosmetic(source.text, fragment);
+    const parsed = parseCosmetic(source.text, fragment, declaration);
     if (!parsed) {
       continue;
     }
@@ -307,7 +394,7 @@ function compile(lines, compileRegex) {
       continue;
     }
     const key = typeof parsed.selector === "string" ? "css:" + parsed.selector :
-      "text:" + JSON.stringify(parsed.selector);
+      JSON.stringify(parsed.selector);
     let selector = selectorIds.get(key);
     if (selector === undefined) {
       let compiled = parsed.selector;
@@ -366,7 +453,8 @@ function sheetChunks(selectors) {
   const sheets = [];
   let chunk = SHEET_PREFIX;
   for (const selector of selectors) {
-    const rule = encodeURIComponent(selector + HIDE_DECLARATION);
+    const rule = encodeURIComponent(typeof selector === "string" ? selector + HIDE_DECLARATION :
+      selector.subject + "{" + selector.style + "}\n");
     if (chunk.length + rule.length > MAX_SHEET_URI_BYTES) {
       sheets.push(chunk);
       chunk = SHEET_PREFIX;
@@ -419,6 +507,7 @@ function effectsForHost(host, modes) {
     }
   }
   const hidden = new Set();
+  const styled = new Map();
   const exceptions = new Set();
   for (const id of applicable) {
     const rule = active.rules[id];
@@ -428,14 +517,24 @@ function effectsForHost(host, modes) {
     if (rule.exception) {
       exceptions.add(rule.selector);
     } else if (modes & rule.mode) {
-      hidden.add(rule.selector);
+      if (active.selectors[rule.selector].style) {
+        const previous = styled.get(rule.selector);
+        if (previous === undefined || id > previous) {
+          styled.set(rule.selector, id);
+        }
+      } else {
+        hidden.add(rule.selector);
+      }
     }
   }
   for (const selector of exceptions) {
     hidden.delete(selector);
+    styled.delete(selector);
   }
   const selectors = Array.from(hidden, id => active.selectors[id]);
-  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string"));
+  const styles = Array.from(styled).sort((left, right) => left[1] - right[1])
+    .map(([id]) => active.selectors[id]);
+  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string").concat(styles));
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length +

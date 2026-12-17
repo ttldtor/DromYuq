@@ -1,8 +1,34 @@
 # DromYuq
 
-DromYuq blocks requests and hides page elements in Pale Moon. A privileged
-bootstrap extension supplies request context to a native C++ matcher and
-applies imported cosmetic selectors in web documents.
+[![Latest release](https://img.shields.io/github/v/release/ttldtor/DromYuq?label=release&color=2f855a)](https://github.com/ttldtor/DromYuq/releases/latest)
+[![CI](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml?query=branch%3Amain)
+[![Pale Moon 35.1.x](https://img.shields.io/badge/Pale_Moon-35.1.x-5268b0)](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+[![Boost Software License 1.0](https://img.shields.io/badge/license-BSL--1.0-8756a3)](LICENSE)
+
+DromYuq is a content blocker for Pale Moon. Import a list like EasyList
+to block requests and hide page elements, or write your own rules for
+the sites you visit. The status window shows the rules that loaded,
+any lines skipped during import, and how many requests DromYuq has
+blocked in the current session.
+
+## Get started
+
+1. Download the XPI that matches your operating system and Pale Moon
+   executable architecture from [GitHub Releases](https://github.com/ttldtor/DromYuq/releases/latest).
+   The release provides SHA-256 checksums alongside the packages.
+2. In Pale Moon 35.1.x, open the Add-ons Manager, choose **Install Add-on
+   From File**, and select the XPI. Use an isolated profile if you're
+   trying a development build.
+3. Go to **Extensions**, find DromYuq, and open **Options** or
+   **Preferences**. Download [EasyList](https://easylist.to/easylist/easylist.txt)
+   as a local file, then choose **Import list** and open that file.
+4. Browse a few pages and reopen the status window to check **Blocked
+   requests this session**. Use **Save skipped rules** to inspect what
+   the importer skipped or **Remove imported list** to remove its rules.
+
+DromYuq ships with an empty ruleset. It reads local files and makes no
+requests of its own. To update EasyList, download the new file and import
+it again.
 
 ## Compatibility
 
@@ -45,6 +71,7 @@ reported 758 skipped lines in the [strict-party qualification run](https://githu
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic, hostname-scoped and entity-scoped `##` and `#@#` with selectors that Pale Moon understands, including punctuation in quoted CSS values. Selector exceptions use the same selector as the hiding rule. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
+| Declarative cosmetic styles | Development builds support scoped `:style(...)`, CSS declaration blocks, and matching action exceptions. See the [declarative style guide](docs/manual.md#declarative-cosmetic-styles) for supported declarations. |
 | Procedural text hiding | Domain-scoped terminal `:has-text()` with literal text, bounded ASCII regular expressions and matching exceptions. A terminal `:has(...:has-text(...))` can hide an outer element based on its descendants. Domain-scoped terminal `:min-text-length(n)` counts the subject's descendant text in UTF-16 code units. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Inline-script rules and other site switches are planned. |
@@ -52,46 +79,31 @@ reported 758 skipped lines in the [strict-party qualification run](https://githu
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.
 
-## Install and configure
+## Write your own rules
 
-Choose the XPI for your operating system and Pale Moon executable
-architecture. Stable packages and their SHA-256 checksums are available from
-[GitHub Releases](https://github.com/ttldtor/DromYuq/releases). Development
-packages and checksums are in the `release-assets` artifact of successful
-[CI runs on main](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml?query=branch%3Amain).
-The extension starts with an empty ruleset. Add your own rules to enable blocking.
-
-1. Open the Add-ons Manager in Pale Moon 35.1.x, choose **Install Add-on From
-   File**, and select the matching XPI. Use an isolated profile for a test.
-2. In **Help → Troubleshooting Information**, use **Profile Folder → Open
-   Folder**. Save a UTF-8 file named `dromyuq-rules.txt` in the profile root. A UTF-8 byte order mark
-   is optional.
-3. In **Add-ons Manager → Extensions**, open DromYuq's **Options** or
-   **Preferences** and choose **Reload rules** after saving the file. The
-   browser keeps running. If the file contains an invalid rule, the dialog
-   shows its line number and the previous rules stay in effect.
-4. To stop filtering, choose **Disable**. To uninstall, choose **Remove**. The
-   rules file belongs to the profile and can be removed separately.
-
-A sample rules file blocks scripts beneath paths containing /promo/ and grants
-an exception to /promo/ok.js.
+Open **Help → Troubleshooting Information → Profile Folder → Open Folder**
+and save a UTF-8 file named `dromyuq-rules.txt` in the profile root.
+For example, these rules block scripts beneath paths containing
+`/promo/` and grant an exception to `/promo/ok.js`.
 
 ~~~text
 /promo/$script
 @@/promo/ok.js$script
 ~~~
 
-To import an EasyList file or another local filter list, choose **Import list**
-in the status dialog. DromYuq loads compatible network and cosmetic rules
-and reports skipped lines.
-See the [import guide](docs/manual.md#importing-a-filter-list) for examples.
-
-See the [developer manual](docs/manual.md) for rule syntax, build and test commands,
-and the native library contract. The add-on watches HTTP and HTTPS requests
-for supported resource types. It ships without a blocking list
-and makes no requests of its own.
+After editing the file, choose **Reload rules** in the status window.
+If a rule is invalid, DromYuq shows the line number and keeps the
+previous rules active. To pause the extension, use **Disable** in the
+Add-ons Manager. To uninstall it, choose **Remove**. The rules file stays
+in the profile until you delete it.
 
 ## Build and test
+
+The extension passes HTTP(S) request context to a native C++ matcher
+and applies cosmetic rules in web documents. See the [developer
+manual](docs/manual.md) for the architecture and native library contract.
+Development XPIs and checksums are in the `release-assets` artifact of
+successful [CI runs on main](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml?query=branch%3Amain).
 
 GitHub Actions builds and tests Debug and Release on Windows x64, Linux x64
 and ARM64, and macOS Intel and Apple silicon. CI generates API documentation,
