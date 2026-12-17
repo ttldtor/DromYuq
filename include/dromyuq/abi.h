@@ -315,7 +315,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * of temporary index-building storage, in addition to the input text and parsed
  * rules. Lists with explicit navigation or cosmetic-exception literals add lazy
  * sparse output metadata. Its payload bound is
- * 4*(262144+514) + 64*floor(262144/3) = 6643016 bytes (approximately 6.34 MiB)
+ * 4*(262144+802) + 64*floor(262144/3) = 6644168 bytes (approximately 6.34 MiB)
  * at the shared literal-byte cap, excluding allocator overhead. Lists without
  * such literals allocate no sparse output payload.
  * HTTP trie nodes remain at most 124 bytes; explicit/type mixes share trie

@@ -508,8 +508,8 @@ private:
   // bytes, excluding input text and the separately owned parsed rules.
   // Explicit payload reserves four bytes per state and 64 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
-  // At least three literal bytes per accepted rule and at most 514 roots give
-  // 4 * (262144 + 514) + 64 * floor(262144 / 3) = 6,643,016 payload bytes.
+  // At least three literal bytes per accepted rule and at most 802 roots give
+  // 4 * (262144 + 802) + 64 * floor(262144 / 3) = 6,644,168 payload bytes.
   static_assert(sizeof(FragmentNode) <= 124);
   static_assert(sizeof(FragmentEdge) <= 8);
 
