@@ -234,7 +234,7 @@ function openNative(data) {
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
-             handle: null, imported: null, csp: [], cspResponses: new WeakSet(), importedCount: 0, importReport: null,
+             handle: null, imported: null, csp: [], importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -665,7 +665,7 @@ function filterURL(uri) {
 const responseObserver = {
   observe(subject) {
     const state = engine;
-    if (!state || !state.imported || !state.csp.length || state.cspResponses.has(subject)) {
+    if (!state || !state.imported || !state.csp.length) {
       return;
     }
     try {
@@ -712,11 +712,22 @@ const responseObserver = {
           policies.push(group.policy);
         }
       }
-      state.cspResponses.add(subject);
       if (policies.length) {
-        channel.setResponseHeader("Content-Security-Policy", policies.join(", "), true);
-        if (diagnostics && path.startsWith("/csp-product/")) {
-          writeTestLog("csp-append type=" + type + " policies=" + policies.length);
+        const header = "Content-Security-Policy";
+        let existing = "";
+        try {
+          existing = channel.getResponseHeader(header);
+        } catch (error) {
+          // A response without a Content-Security-Policy header is valid.
+        }
+        // Cached and network notifications can visit the same response.
+        const applied = new Set(existing.split(",").map(value => value.trim()));
+        const additions = policies.filter(policy => !applied.has(policy));
+        if (additions.length) {
+          channel.setResponseHeader(header, additions.join(", "), true);
+          if (diagnostics && path.startsWith("/csp-product/")) {
+            writeTestLog("csp-append type=" + type + " policies=" + additions.length);
+          }
         }
       }
     } catch (error) {
