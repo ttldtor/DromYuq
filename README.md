@@ -26,6 +26,11 @@ Pale Moon packages.
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
 · [Platform CI](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml)
 
+The Windows x64 development XPI was also tested in x64 Pale Moon 35.1.0
+on Windows 11 ARM64 through emulation. Native Windows ARM64 qualification
+is pending.
+[Windows on Arm qualification](https://github.com/ttldtor/DromYuq/actions/runs/50036785662)
+
 [uBlock Origin 1.77.4](https://github.com/gorhill/uBlock/releases/tag/1.77.4)
 is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over

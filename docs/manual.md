@@ -348,6 +348,21 @@ ctest --test-dir $build -C Release --output-on-failure --no-tests=error
 cmake --build $build --config Release --target package_xpi docs
 ~~~
 
+#### Windows on Arm emulation
+
+The Windows on Arm emulation workflow uses a Windows 11 ARM64 runner with
+the AMD64 Pale Moon 35.1.0 executable and the matching Windows x64 XPI.
+Supply a successful CI run from a push to main that contains this workflow,
+and the Windows x64 digest from that run's `release-assets/SHA256SUMS`.
+The workflow checks the digest and uses the
+browser test harness from the candidate's commit. Its evidence records
+the host, browser and package, plus browser and HTTP outcomes. The
+automated run skips the two manual UI transitions.
+
+~~~powershell
+gh workflow run windows-arm-emulation.yml -f ci_run_id=RUN_ID -f windows_x64_sha256=SHA256
+~~~
+
 ### Linux
 
 Use a native x64 or ARM64 toolchain with CMake 4.4 or newer, Clang and
