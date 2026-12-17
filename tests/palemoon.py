@@ -3064,6 +3064,7 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         for name in ("status-probe.json", "import-done.json", "import-stop"):
             (profile / name).unlink(missing_ok=True)
         run = stand.new_run("csp-" + label)
+        offset = len(diagnostic_lines(profile))
         browser = Browser(args.browser, profile, f"{origin}/csp-product/{kind}?run={run}")
         item = {"scenario": label, "expected": sorted(expected_assets)}
         row["scenarios"].append(item)
@@ -3102,6 +3103,7 @@ def check_imported_csp(args, stand, profile_root, probe, report):
             except (OSError, RuntimeError) as error:
                 row["errors"].append(str(error))
             browser.close()
+            item["native_log"] = diagnostic_lines(profile)[offset:]
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)

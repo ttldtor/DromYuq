@@ -701,6 +701,10 @@ const responseObserver = {
           destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
           resource, url, url.length - 1, requestParty(host, sourceHost), source, source ? source.length - 1 : 0,
           decision.address(), line.address());
+        if (diagnostics && path.startsWith("/csp-product/")) {
+          writeTestLog("csp-match type=" + type + " status=" + result + " decision=" + decision.value +
+                       " line=" + line.value);
+        }
         if (result !== 0) {
           return;
         }
@@ -711,9 +715,12 @@ const responseObserver = {
       state.cspResponses.add(subject);
       if (policies.length) {
         channel.setResponseHeader("Content-Security-Policy", policies.join(", "), true);
+        if (diagnostics && path.startsWith("/csp-product/")) {
+          writeTestLog("csp-append type=" + type + " policies=" + policies.length);
+        }
       }
     } catch (error) {
-      writeTestLog("CSP response error");
+      writeTestLog("CSP response error " + (error.name || "Error") + " " + (error.result || 0));
     }
   }
 };
