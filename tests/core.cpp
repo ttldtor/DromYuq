@@ -1238,16 +1238,23 @@ void importLimitDiagnostics() {
         "Insufficient reason capacity leaves both output buffers untouched");
 
   std::string rules;
+  std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    rules += "/block/" + std::to_string(index) + "/*pixel.gif|\n";
+    const auto body = "/block/" + std::to_string(index) + "/*pixel.gif";
+    rules += body + "|\n";
+    if (index < dromyuq::MAX_NETWORK_PATTERNS) {
+      expectedStates += static_cast<std::uint32_t>(body.size() + 1);
+    }
   }
   std::vector<std::uint8_t> standard(dromyuq::MAX_NETWORK_PATTERNS + 1);
   auto audited = standard;
   std::vector<ImportLimitReason> networkReasons(standard.size());
   std::uint32_t standardLines = 0;
+  dromyuq::GenericNetworkCapacity capacity{};
   check(
     Ruleset::importFilters(rules, standard, standardLines).has_value() &&
-      Ruleset::importFilters(rules, audited, lines, networkReasons).has_value(),
+      Ruleset::importFilters(rules, audited, lines, networkReasons, capacity)
+        .has_value(),
     "Both import paths accept identical capacity-limited input");
   check(lines == standardLines && audited == standard &&
           networkReasons.back() == ImportLimitReason::NETWORK_COUNT &&
@@ -1255,6 +1262,23 @@ void importLimitDiagnostics() {
             static_cast<std::ptrdiff_t>(dromyuq::MAX_NETWORK_PATTERNS),
         "The diagnostic overload preserves admission at the aggregate network "
         "limit");
+  check(
+    capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS &&
+      capacity.admittedStates == expectedStates &&
+      capacity.countRejectedFittingStates == 1 &&
+      capacity.countRejectedExceedingStates == 0 &&
+      capacity.minimumRemainingStatesAtCountLimit ==
+        dromyuq::MAX_NETWORK_STATES - expectedStates &&
+      capacity.maximumRemainingStatesAtCountLimit ==
+        capacity.minimumRemainingStatesAtCountLimit,
+    "Pattern count can reject a candidate while states are still available");
+
+  const auto admitted = capacity.admittedPatterns;
+  const auto rejected = Ruleset::importFilters(
+    rules, audited, lines, std::span{networkReasons}.first(1), capacity);
+  check(
+    !rejected && lines == 0 && capacity.admittedPatterns == admitted,
+    "An invalid diagnostic buffer preserves the previous capacity snapshot");
 }
 
 void networkAuthority() {
@@ -3794,17 +3818,26 @@ void sampleNetworkCost() {
     source += body + "*\n";
   }
 
-  std::vector<std::uint8_t> dispositions;
-  const auto rules = importFilters(source, dispositions);
-  const auto url = "https://site.test/" + std::string(16000, 'a');
-  const auto begin = Clock::now();
-
-  check(dispositions ==
-          std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
+  source += "/budget-extra/*\n";
+  std::vector<std::uint8_t> dispositions(dromyuq::MAX_NETWORK_PATTERNS + 1);
+  std::vector<dromyuq::ImportLimitReason> reasons(dispositions.size());
+  std::uint32_t lines = 0;
+  dromyuq::GenericNetworkCapacity capacity{};
+  const auto rules =
+    Ruleset::importFilters(source, dispositions, lines, reasons, capacity);
+  check(rules && lines == dispositions.size() &&
+          capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS &&
+          capacity.admittedStates == dromyuq::MAX_NETWORK_STATES &&
+          reasons.back() == dromyuq::ImportLimitReason::NETWORK_COUNT &&
+          capacity.countRejectedFittingStates == 0 &&
+          capacity.countRejectedExceedingStates == 1 &&
+          capacity.maximumRemainingStatesAtCountLimit == 0,
         "Cost fixture reaches both count and state budgets");
 
+  const auto url = "https://site.test/" + std::string(16000, 'a');
+  const auto begin = Clock::now();
   for (int index = 0; index < MATCHES; ++index) {
-    expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN);
+    expectContext(*rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN);
   }
 
   const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
@@ -3814,6 +3847,63 @@ void sampleNetworkCost() {
             << dromyuq::MAX_NETWORK_PATTERNS * (BODY_BYTES + 1)
             << " url_bytes=" << url.size() << " match_calls=" << MATCHES
             << " match_ns=" << elapsed.count() / MATCHES << '\n';
+}
+
+void sampleNetworkCandidateCost() {
+  using Clock = std::chrono::steady_clock;
+
+  constexpr int MATCHES = 3;
+  constexpr std::string_view ORIGIN = "https://site.test";
+  constexpr std::string_view SUFFIX = "/candidate-result.js";
+  std::string source;
+  std::string prefixes;
+
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    const auto prefix = "/case" + std::to_string(index) + "/";
+    if (index + 1 == dromyuq::MAX_NETWORK_PATTERNS) {
+      source += "@@";
+    }
+    source += prefix + "*";
+    source += SUFFIX;
+    source += "|\n";
+    prefixes += prefix;
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions ==
+          std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
+        "The network cost fixture admits every wildcard candidate");
+
+  const auto sample = [&](std::string_view scenario, const std::string &url,
+                          Decision decision, std::uint32_t line) {
+    const auto begin = Clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(rules, decision, line, url, dromyuq::Party::UNKNOWN);
+    }
+    const std::chrono::duration<double, std::nano> elapsed =
+      Clock::now() - begin;
+
+    std::cout << "network_candidate_cost=" << scenario
+              << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  };
+
+  const auto urlEndingWith = [&](std::string_view tail) {
+    auto url = std::string(ORIGIN) + prefixes;
+    check(url.size() + tail.size() <= dromyuq::MAX_URL_BYTES,
+          "The network cost fixture fits the URL budget");
+    url.append(dromyuq::MAX_URL_BYTES - url.size() - tail.size(), 'x');
+    url += tail;
+
+    return url;
+  };
+
+  sample("missing-literal", urlEndingWith("/other.js"), Decision::NO_MATCH, 0);
+  sample("all-candidates-late-miss", urlEndingWith(std::string(SUFFIX) + "?x"),
+         Decision::NO_MATCH, 0);
+  sample("all-candidates-late-exception", urlEndingWith(SUFFIX),
+         Decision::EXCEPTION, dromyuq::MAX_NETWORK_PATTERNS);
 }
 
 } // namespace
@@ -3872,6 +3962,7 @@ int main() {
   badfilterBudgets();
   sampleCost();
   sampleNetworkCost();
+  sampleNetworkCandidateCost();
   sampleSourceCost();
   sampleFixedHostCost();
   samplePopupCost();

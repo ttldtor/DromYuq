@@ -89,8 +89,9 @@ int diagnose() {
   std::vector<std::uint8_t> dispositions(dromyuq::MAX_IMPORT_LINES);
   std::vector<ImportLimitReason> reasons(dromyuq::MAX_IMPORT_LINES);
   std::uint32_t retainedLines = 0;
-  const auto rules = dromyuq::Ruleset::importFilters(source, dispositions,
-                                                     retainedLines, reasons);
+  dromyuq::GenericNetworkCapacity capacity{};
+  const auto rules = dromyuq::Ruleset::importFilters(
+    source, dispositions, retainedLines, reasons, capacity);
 
   if (!rules) {
     std::cerr << "Native import rejected the input size or line count.\n";
@@ -116,7 +117,17 @@ int diagnose() {
                 << reasonName(reason) << "\"}";
     }
   }
-  std::cout << "]}\n";
+  std::cout << "],\"network_capacity\":{"
+            << "\"admitted_patterns\":" << capacity.admittedPatterns
+            << ",\"admitted_states\":" << capacity.admittedStates
+            << ",\"count_rejected_fitting_states\":"
+            << capacity.countRejectedFittingStates
+            << ",\"count_rejected_exceeding_states\":"
+            << capacity.countRejectedExceedingStates
+            << ",\"minimum_remaining_states_at_count_limit\":"
+            << capacity.minimumRemainingStatesAtCountLimit
+            << ",\"maximum_remaining_states_at_count_limit\":"
+            << capacity.maximumRemainingStatesAtCountLimit << "}}\n";
   return std::cout ? 0 : 1;
 }
 
