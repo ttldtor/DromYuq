@@ -429,9 +429,14 @@ when a descendant matches the text condition. A leading `>` narrows the
 relation to direct children and accepts a compound child selector, such as
 `> .label[data-kind="ad"]`. A path such as `> .header > .label` tests the
 text on the terminal element and can contain up to four direct-child steps.
-Each step in that path is a compound CSS selector. Selector lists,
-sibling-relative relations and pseudo-classes in the CSS parts of a
-text relation remain unsupported.
+Each step in that path is a compound CSS selector. Within this `:has()`
+relation, selector lists, sibling-relative links, and pseudo-classes in
+the CSS parts remain unsupported.
+
+`example.test#?#.heading:has-text(Sponsored) + ul.sponsored-items` hides the
+next sibling element when the heading contains the text and the sibling
+matches the compound selector. The heading stays visible. Use the same
+selector and text condition in a matching exception to cancel the rule.
 
 The matcher coalesces DOM changes and uses bounded node, selector and text
 work for each document. When a pass exceeds its budget, procedural elements
