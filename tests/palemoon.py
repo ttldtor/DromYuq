@@ -146,7 +146,9 @@ function send(name, result) {
 }
 function font(name, path) {
   var family = "DryqFont" + name, style = document.createElement("style");
-  var url = "/font-resource/" + path + "?kind=" + name + "&run=" + run;
+  var fontHost = new URLSearchParams(location.search).get("fontHost");
+  var origin = fontHost ? "http://" + fontHost + ":" + location.port : "";
+  var url = origin + "/font-resource/" + path + "?kind=" + name + "&run=" + run;
   style.textContent = '@font-face { font-family: "' + family + '"; src: url("' + url + '"); }';
   document.head.appendChild(style);
   document.fonts.load('20px "' + family + '"', "ABC").then(function (faces) {
@@ -744,6 +746,8 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
+        if mime == "font/ttf":
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
         if referrer_policy:
             self.send_header("Referrer-Policy", referrer_policy)
@@ -1617,17 +1621,21 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
     imported_rules = static_base + "^$font\n@@" + static_base + "?kind=exception^$font\n"
     allow_url = f"127.0.0.1 http://127.0.0.1:{port}/font-resource/match font allow\n"
     scenarios = (
-        ("switch-only", "127.0.0.1", "no-remote-fonts: * on\n", "", {"match", "exception", "control"}),
-        ("switch-over-exceptions", "127.0.0.1", "no-remote-fonts: * true\n" + allow_url,
+        ("switch-only", "127.0.0.1", None, "no-remote-fonts: * on\n", "", {"match", "exception", "control"}),
+        ("switch-over-exceptions", "127.0.0.1", None, "no-remote-fonts: * true\n" + allow_url,
          imported_rules, {"match", "exception", "control"}),
-        ("exact-off", "127.0.0.1", "no-remote-fonts: * on\nno-remote-fonts: 127.0.0.1 off\n",
+        ("exact-off", "127.0.0.1", None, "no-remote-fonts: * on\nno-remote-fonts: 127.0.0.1 off\n",
          imported_rules, {"match"}),
-        ("site-on", "site.dromyuq.test", "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
+        ("site-on", "site.dromyuq.test", None, "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
          "", {"match", "exception", "control"}),
-        ("other-site", "other.test", "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
+        ("other-site", "other.test", None, "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n",
          "", set()),
+        ("top-on-font-host-off", "site.dromyuq.test", "other.test",
+         "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n", "", {"match", "exception", "control"}),
+        ("top-off-font-host-on", "other.test", "site.dromyuq.test",
+         "no-remote-fonts: * off\nno-remote-fonts: site.dromyuq.test on\n", "", set()),
     )
-    for label, host, dynamic, imported, blocked in scenarios:
+    for label, host, font_host, dynamic, imported, blocked in scenarios:
         profile = create_profile(profile_root, "remote-font-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -1640,8 +1648,10 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
         if imported:
             (profile / "dromyuq-imported-filters.txt").write_text(imported, encoding="utf-8")
         run = stand.new_run("remote-font-" + label)
-        browser = Browser(args.browser, profile, f"http://{host}:{port}/font-resource-test?run={run}")
-        item = {"scenario": label, "host": host, "pid": browser.process.pid, "errors": []}
+        suffix = f"&fontHost={font_host}" if font_host else ""
+        browser = Browser(args.browser, profile, f"http://{host}:{port}/font-resource-test?run={run}{suffix}")
+        item = {"scenario": label, "host": host, "font_host": font_host or host,
+                "pid": browser.process.pid, "errors": []}
         row["scenarios"].append(item)
         try:
             status = read_status_probe(browser, args.timeout)
@@ -1661,6 +1671,13 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
                 events = list(case["requests"])
             gets = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in events
                            if event["method"] == "GET" and event["path"].startswith("/font-resource/"))
+            for event in events:
+                if event["method"] != "GET" or not event["path"].startswith("/font-resource/"):
+                    continue
+                kind = parse_qs(event["query"]).get("kind", [""])[0]
+                expected_host = host if kind == "script" else (font_host or host)
+                if event["host"] != f"{expected_host}:{port}":
+                    raise RuntimeError(f"{label}/{kind}: unexpected request host {event['host']!r}")
             for name in ("match", "exception", "control", "script"):
                 allowed = name not in blocked
                 marker = case["result"].get(name, {})
