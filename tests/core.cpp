@@ -2863,6 +2863,29 @@ void schemeWildcardIndex() {
           dispositions[dromyuq::MAX_SCHEME_WILDCARD_PATTERNS] == 5 && dispositions.back() == 1,
         "Exhausting the scheme wildcard budget leaves generic admission available");
   expectContext(limited, Decision::BLOCK, dispositions.size(), "https://site.test/unkeyed/guard?", Party::THIRD);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/open" + std::to_string(index) + "*guard^\n";
+  }
+  source += "/over*guard^\n://seed*/a\n";
+  const auto independent = importFilters(source, dispositions);
+  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5 && dispositions.back() == 1,
+        "Exhausting generic admission leaves room for scheme-delimiter wildcard rules");
+  expectContext(independent, Decision::BLOCK, dispositions.size(), "https://seed.test/a", Party::THIRD, "seed.test");
+
+  constexpr std::size_t STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  constexpr std::size_t FITTING = dromyuq::MAX_SCHEME_WILDCARD_STATES / STATES_PER_RULE;
+  source.clear();
+  for (std::size_t index = 0; index <= FITTING; ++index) {
+    auto pattern = "://long-" + std::to_string(index) + "*/";
+    pattern.resize(STATES_PER_RULE - 1, 'a');
+    source += pattern + "\n";
+  }
+  auto expected = std::vector<std::uint8_t>(FITTING, 1);
+  expected.push_back(5);
+  static_cast<void>(importFilters(source, dispositions));
+  check(dispositions == expected, "The scheme-delimiter state cap applies before the count cap");
 }
 
 void keyedNetworkPriority() {
