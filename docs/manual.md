@@ -304,8 +304,15 @@ Use `example.test#?#.card:has-text(/^Sponsored/i)` for a regular-expression
 argument. The native matcher uses the ASCII syntax documented under
 the Regular expressions section. This form is case-sensitive
 by default and accepts only the `i` flag. Its input must be ASCII text with
-at most 17,000 bytes. Selector lists, pseudo-classes in the subject, and
-chained procedural operators remain unsupported.
+at most 17,000 bytes.
+
+A single terminal relation such as
+`example.test#?#.card:has(.label:has-text(Sponsored))` hides the outer element
+when a descendant matches the text condition. A leading `>` narrows the
+relation to direct children and accepts a compound child selector, such as
+`> .label[data-kind="ad"]`. Selector lists, sibling-relative relations,
+pseudo-classes in the CSS parts, and other procedural chains remain
+unsupported.
 
 The matcher coalesces DOM changes and uses bounded node, selector and text
 work for each document. When a pass exceeds its budget, procedural elements

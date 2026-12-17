@@ -232,6 +232,10 @@ jobs:
             "$RUNNER_TEMP/dromyuq-ubo-reference"
           node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
             "$RUNNER_TEMP/dromyuq-ubo-reference" procedural_regex
+      - name: Compare nested procedural text with uBlock Origin 1.77.4
+        run: |
+          node tests/check-ubo-relations.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference"
       - name: Compare cosmetic entities with uBlock Origin 1.77.4
         run: |
           source="$RUNNER_TEMP/ubo-1.77.4"
