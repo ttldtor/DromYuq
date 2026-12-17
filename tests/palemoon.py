@@ -1156,6 +1156,36 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/replacement-test":
+            body = ('''<!doctype html><link rel="icon" href="data:,">
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const marks = {};
+const path = name => "/replacement/" + name + "?run=" + run;
+const script = name => new Promise(resolve => {
+  const node = document.createElement("script");
+  node.onload = () => resolve(true);
+  node.onerror = () => resolve(false);
+  node.src = path(name);
+  document.head.appendChild(node);
+});
+const media = new Promise(resolve => {
+  const node = document.createElement("video");
+  node.preload = "auto";
+  node.onloadedmetadata = () => resolve({width: node.videoWidth, height: node.videoHeight, duration: node.duration});
+  node.onerror = () => resolve(null);
+  node.src = path("replace.mp4");
+  document.body.appendChild(node);
+});
+Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"), media])
+  .then(([replacement, exception, dynamic, control, video]) => fetch("/result?run=" + run, {
+    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, marks}),
+  }));
+</script>''').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/replacement/") and path.endswith(".js"):
+            name = json.dumps(path.rsplit("/", 1)[-1])
+            body, mime = f"marks[{name}] = true;".encode("ascii"), "application/javascript"
         elif path == "/scope-only-test":
             asset = f"/scope-only/asset?run={run}"
             cross_site = f"http://asset.scope-only.test:{self.server.server_port}{asset}&kind=cross"
@@ -3381,6 +3411,62 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_local_replacements(args, stand, profile_root, probe, report):
+    row = report["local_replacements"] = {"errors": []}
+    profile = create_profile(profile_root, "local-replacements")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    host = "127.0.0.1"
+    base = f"||{host}:{port}/replacement/"
+    scoped = f",domain={host}\n"
+    rules = (base + "replace.js^$rewrite=abp-resource:blank-js" + scoped +
+             base + "replace.mp4^$rewrite=abp-resource:blank-mp4" + scoped +
+             base + "allow.js^$redirect=noopjs" + scoped +
+             "@@" + base + "allow.js^$script\n" +
+             base + "dynamic-allow.js^$redirect=noop.js" + scoped)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    (profile / "dromyuq-dynamic-rules.txt").write_text(
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
+    run = stand.new_run("local-replacements")
+    browser = Browser(args.browser, profile, f"http://{host}:{port}/replacement-test?run={run}")
+    try:
+        dialog = read_status_probe(browser, args.timeout)
+        row["status"] = dialog.get("import", {})
+        if row["status"].get("imported") != "5 active rules" or row["status"].get("skipped") != "0":
+            raise RuntimeError(f"Unexpected local replacement import status {dialog!r}")
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No local replacement browser result")
+        with stand.lock:
+            row.update({"page": case["result"], "http": list(case["requests"])})
+        allowed = {"allow.js", "dynamic-allow.js", "control.js"}
+        expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
+                    "video": {"width": 32, "height": 32, "duration": 1},
+                    "marks": {name: True for name in allowed}}
+        seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
+                       if event["method"] == "GET" and event["path"].startswith("/replacement/"))
+        if row["page"] != expected or seen != Counter(allowed):
+            raise RuntimeError(f"Unexpected local replacement result {row['page']!r}, requests {dict(seen)!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(str(done["error"]))
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_scoped_request_types(args, stand, profile_root, report):
@@ -6218,6 +6304,7 @@ def main():
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
+        check_local_replacements(args, stand, profiles, probe, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6275,6 +6362,8 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "local_replacements" in report:
+        checks.append(report["local_replacements"])
     if "scoped_request_types" in report:
         checks.append(report["scoped_request_types"])
     if "resource_type_filter" in report:

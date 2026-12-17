@@ -124,6 +124,96 @@ const MAX_CSP_RULES = 128;
 const MAX_CSP_POLICY_BYTES = 1024;
 const MAX_CSP_RULE_BYTES = 4096;
 const NETWORK_LIMIT = 5;
+const MAX_REDIRECT_RULES = 128;
+const MAX_REDIRECT_RULE_BYTES = 4096;
+const REDIRECT_RESOURCES = new Map([
+  ["rewrite=abp-resource:blank-js", "script"],
+  ["rewrite=abp-resource:blank-mp4", "media"],
+  ["redirect=noopjs", "script"],
+  ["redirect=noop.js", "script"],
+  ["redirect=noopmp4-1s", "media"],
+  ["redirect=noop-1s.mp4", "media"]
+]);
+
+function parseRedirect(source) {
+  if (source.startsWith("@@") || source.length > MAX_REDIRECT_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
+    return null;
+  }
+  const at = source.lastIndexOf("$");
+  if (at < 1) {
+    return null;
+  }
+  const options = source.slice(at + 1).split(",");
+  const modifiers = options.filter(option => REDIRECT_RESOURCES.has(option));
+  if (modifiers.length !== 1) {
+    return null;
+  }
+  const resource = REDIRECT_RESOURCES.get(modifiers[0]);
+  const conditions = options.filter(option => option !== modifiers[0]);
+  if (conditions.some(option => option !== resource &&
+      !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
+      !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) {
+    return null;
+  }
+  if (!conditions.includes(resource)) {
+    conditions.push(resource);
+  }
+  return { resource, rule: source.slice(0, at) + "$" + conditions.join(",") };
+}
+
+function compileRedirects(engine, bytes, dispositions, lines) {
+  const candidates = [];
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseRedirect(source.text);
+    if (parsed) {
+      candidates.push({ ...parsed, line: source.line });
+    }
+  }
+  if (candidates.length > MAX_REDIRECT_RULES) {
+    for (const row of candidates) {
+      dispositions[row.line - 1] = NETWORK_LIMIT;
+    }
+    return [];
+  }
+  const groups = [];
+  try {
+    for (const resource of ["script", "media"]) {
+      const selected = candidates.filter(row => row.resource === resource);
+      if (!selected.length) {
+        continue;
+      }
+      const text = selected.map(row => row.rule).join("\n") + "\n";
+      const buffer = asciiBuffer(engine, text);
+      const outcomes = engine.ctypes.uint8_t.array(selected.length)();
+      const handle = engine.pointer();
+      const actual = engine.ctypes.uint32_t();
+      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+                                         handle.address(), actual.address());
+      if (!handle.isNull()) {
+        groups.push({ resource, handle, lines: selected.map(row => row.line) });
+      }
+      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+        throw new ImportError("Could not compile replacement filters.");
+      }
+      for (let index = 0; index < selected.length; ++index) {
+        if (outcomes[index] !== IMPORTED) {
+          releaseCsp(engine, groups);
+          for (const row of candidates) {
+            dispositions[row.line - 1] = outcomes[index] === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED;
+          }
+          return [];
+        }
+      }
+    }
+    for (const row of candidates) {
+      dispositions[row.line - 1] = IMPORTED;
+    }
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
 
 function parseCsp(source) {
   if (source.length > MAX_CSP_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
@@ -282,6 +372,7 @@ function compile(engine, bytes) {
   }
 
   let csp = [];
+  let redirects = [];
   try {
     if (actualLines.value !== lines) {
       throw new ImportError("Could not read the filter list report.");
@@ -295,12 +386,14 @@ function compile(engine, bytes) {
       dispositions[line - 1] = COSMETIC_LIMIT;
     }
     csp = compileCsp(engine, bytes, dispositions, lines);
+    redirects = compileRedirects(engine, bytes, dispositions, lines);
     const report = makeReport(bytes, dispositions, lines);
     report.cosmeticCount = compiled.acceptedLines.length;
     report.networkCount = report.accepted - report.cosmeticCount;
     report.preview = preview(report);
-    return { handle, report, cosmetics: compiled.cosmetics, csp };
+    return { handle, report, cosmetics: compiled.cosmetics, csp, redirects };
   } catch (error) {
+    releaseCsp(engine, redirects);
     releaseCsp(engine, csp);
     engine.release(handle);
     throw error;
