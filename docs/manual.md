@@ -547,7 +547,11 @@ those rules. Reload the file to apply the policy to new requests.
   Pass --import-diagnostics with the built diagnostic executable to verify
   the same list bytes with the native importer. The harness requires an
   exact match between the physical line numbers reported as network limits
-  and records aggregate primary causes in the matrix.
+  and records aggregate primary causes and generic automaton capacity in
+  the matrix. The capacity measurement shows how many candidates rejected
+  by the pattern count had enough states available at their rejection
+  point. Later admissions can compete for the same states, so this is a
+  measurement of headroom under the current limits.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. The Windows and Linux
   x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)

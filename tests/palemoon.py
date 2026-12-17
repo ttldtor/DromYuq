@@ -3886,7 +3886,12 @@ def diagnose_network_limits(executable, source, physical_lines, browser_limits, 
     reasons = {entry["line"]: entry["reason"] for entry in diagnostics["limits"]}
     if len(reasons) != len(diagnostics["limits"]) or set(reasons) != browser_limits:
         raise RuntimeError("Native capacity-limited lines differ from the browser report")
-    return dict(sorted(Counter(reasons.values()).items()))
+    counts = dict(sorted(Counter(reasons.values()).items()))
+    capacity = diagnostics["network_capacity"]
+    measured = capacity["count_rejected_fitting_states"] + capacity["count_rejected_exceeding_states"]
+    if measured != counts.get("network_count", 0):
+        raise RuntimeError("The state-headroom measurement does not cover every pattern-count limit")
+    return counts, capacity
 
 
 def check_real_list(args, profile_root, probe, report):
@@ -3978,8 +3983,10 @@ def check_real_list(args, profile_root, probe, report):
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         if args.import_diagnostics is not None:
-            row["network_limits_by_reason"] = diagnose_network_limits(
+            counts_by_reason, capacity = diagnose_network_limits(
                 args.import_diagnostics, source, len(source_lines), browser_limits, args.timeout)
+            row["network_limits_by_reason"] = counts_by_reason
+            row["generic_network_capacity"] = capacity
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
         row["errors"].append(str(error))

@@ -142,6 +142,25 @@ enum class ImportLimitReason : std::uint8_t {
   BADFILTER_KEY_BYTES ///< Temporary cancellation key bytes are exhausted.
 };
 
+/** Generic network admission observations for one successful import.
+ * Counts include all source scopes and use the raw body-plus-one state charge,
+ * before compilation collapses adjacent stars. Rejection measurements describe
+ * immediate state headroom at the count guard, without hypothetical
+ * readmission.
+ */
+struct GenericNetworkCapacity {
+  std::uint32_t admittedPatterns = 0; ///< Generic patterns actually adopted.
+  std::uint32_t admittedStates = 0; ///< Raw states charged to adopted patterns.
+  std::uint32_t countRejectedFittingStates =
+    0; ///< Count refusals fitting current state headroom.
+  std::uint32_t countRejectedExceedingStates =
+    0; ///< Count refusals exceeding current state headroom.
+  std::uint32_t minimumRemainingStatesAtCountLimit =
+    0; ///< Minimum unused states at a count refusal, or zero with none.
+  std::uint32_t maximumRemainingStatesAtCountLimit =
+    0; ///< Maximum unused states at a count refusal, or zero with none.
+};
+
 /// Effective outcome and source location.
 struct Match {
   Decision decision = Decision::NO_MATCH; ///< Effective decision.
@@ -262,6 +281,27 @@ public:
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
                 std::uint32_t &lines,
                 std::span<ImportLimitReason> limitReasons);
+
+  /** Import with the same line diagnostics and generic network observations.
+   * @param text Borrowed UTF-8 input under the existing import bounds.
+   * @param dispositions Writable physical-line classifications, not aliased
+   * with input, reasons or capacity storage.
+   * @param lines Receives the physical count on success, zero on rejected size.
+   * @param limitReasons Writable reasons covering every physical line, under
+   * the same reset and capacity contract as the four-argument overload.
+   * @param capacity Receives observations only after successful import and
+   * index construction. On rejected sizes or propagated allocation failure,
+   * its incoming value is preserved. Must not alias any input or output buffer.
+   * Count refusals are partitioned by whether their raw body-plus-one charge
+   * fits the currently unused states. Later scope admission is not simulated.
+   * @return Owning ruleset or zero for rejected size or output capacity.
+   * @throws std::bad_alloc If ordinary parser/index storage cannot be
+   * allocated.
+   */
+  static std::expected<Ruleset, std::uint32_t>
+  importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
+                std::uint32_t &lines, std::span<ImportLimitReason> limitReasons,
+                GenericNetworkCapacity &capacity);
 
   /**
    * Report cosmetic exception kinds adopted by this immutable ruleset.
@@ -500,7 +540,8 @@ private:
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended,
-             std::span<ImportLimitReason> limitReasons = {});
+             std::span<ImportLimitReason> limitReasons = {},
+             GenericNetworkCapacity *capacity = nullptr);
 
   Match matchImported(std::string_view host, Resource resource,
                       Party party) const noexcept;
@@ -1453,10 +1494,24 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importFilters(
   return importList(text, dispositions, lines, true, limitReasons);
 }
 
+std::expected<Ruleset, std::uint32_t> Ruleset::importFilters(
+  std::string_view text, std::span<std::uint8_t> dispositions,
+  std::uint32_t &lines, std::span<ImportLimitReason> limitReasons,
+  GenericNetworkCapacity &capacity) {
+  if (!text.empty() && limitReasons.empty()) {
+    lines = 0;
+
+    return std::unexpected(0u);
+  }
+
+  return importList(text, dispositions, lines, true, limitReasons, &capacity);
+}
+
 std::expected<Ruleset, std::uint32_t>
 Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                     std::uint32_t &lines, bool extended,
-                    std::span<ImportLimitReason> limitReasons) {
+                    std::span<ImportLimitReason> limitReasons,
+                    GenericNetworkCapacity *capacity) {
   lines = 0;
 
   if (text.size() > MAX_IMPORT_BYTES) {
@@ -1545,6 +1600,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
   std::size_t networkCount = 0;
+  GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
   std::size_t regexCount = 0;
@@ -1646,6 +1702,26 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             limitReason = ImportLimitReason::PATTERN_BYTES;
           } else if (networkCount >= MAX_NETWORK_PATTERNS) {
             limitReason = ImportLimitReason::NETWORK_COUNT;
+            if (capacity) {
+              const auto remaining =
+                static_cast<std::uint32_t>(MAX_NETWORK_STATES - networkStates);
+              const auto charge = rule->pattern.size() + 1;
+              if (observations.countRejectedFittingStates == 0 &&
+                  observations.countRejectedExceedingStates == 0) {
+                observations.minimumRemainingStatesAtCountLimit = remaining;
+              } else {
+                observations.minimumRemainingStatesAtCountLimit = std::min(
+                  observations.minimumRemainingStatesAtCountLimit, remaining);
+              }
+
+              observations.maximumRemainingStatesAtCountLimit = std::max(
+                observations.maximumRemainingStatesAtCountLimit, remaining);
+              if (charge <= remaining) {
+                ++observations.countRejectedFittingStates;
+              } else {
+                ++observations.countRejectedExceedingStates;
+              }
+            }
           } else {
             limitReason = ImportLimitReason::NETWORK_STATES;
           }
@@ -1751,6 +1827,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   output.buildSourceIndex();
   lines = number;
+
+  if (capacity) {
+    observations.admittedPatterns = static_cast<std::uint32_t>(networkCount);
+    observations.admittedStates = static_cast<std::uint32_t>(networkStates);
+    *capacity = observations;
+  }
 
   return output;
 }

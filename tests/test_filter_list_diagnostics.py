@@ -39,11 +39,13 @@ class FilterListDiagnosticsTest(unittest.TestCase):
 
     def test_limit_reconciliation_preserves_source_bytes(self):
         source = b"! header\r\n/resource^\n"
-        output = {"lines": 2, "limits": [{"line": 2, "reason": "network_count"}]}
+        capacity = {"count_rejected_fitting_states": 1, "count_rejected_exceeding_states": 0}
+        output = {"lines": 2, "limits": [{"line": 2, "reason": "network_count"}],
+                  "network_capacity": capacity}
         with patch("palemoon.subprocess.run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(output).encode())) as run:
             self.assertEqual(diagnose_network_limits("probe", source, 2, {2}, 10),
-                             {"network_count": 1})
+                             ({"network_count": 1}, capacity))
         run.assert_called_once_with(["probe", "--stdin"], input=source, capture_output=True,
                                     timeout=10, check=True)
 
