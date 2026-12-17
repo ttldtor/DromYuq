@@ -872,6 +872,32 @@ void hyphenLedUrlFragments() {
                 "site.test", Resource::STYLESHEET);
 }
 
+void punctuationLedUrlFragments() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    ".120x600.$image\n_728x90_$script\n=336x280,\n@@?safe=336x280,$script\n"
+    ".php?ad=$script\n...\n_1\nexample.test\n_728x90*\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 2, 2, 2, 2}),
+        "Literal punctuation prefixes preserve the other grammar checks");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.120X600.png",
+                Party::UNKNOWN, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.120X600.png",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a_728x90_b.js",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a_728x90-b.js", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 3,
+                "https://site.test/b.js?size=336x280,1", Party::UNKNOWN);
+  expectContext(rules, Decision::EXCEPTION, 4,
+                "https://site.test/b.js?safe=336x280,1", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 5, "https://site.test/x.php?ad=1",
+                Party::UNKNOWN);
+}
+
 void stylesheetAndXhrFilters() {
   using dromyuq::Party;
 
@@ -4277,6 +4303,7 @@ int main() {
   importedIndex();
   contextualFilters();
   hyphenLedUrlFragments();
+  punctuationLedUrlFragments();
   regexImportFilters();
   regexMatchCase();
   contextualPriority();
