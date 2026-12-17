@@ -278,7 +278,12 @@ imported list** removes the stored copy and leaves manual rules in effect.
 `example.test##.sponsored` scopes the rule to a domain and its subdomains.
 `example.test,~shop.example.test##.sponsored` excludes one branch of that
 domain. A matching `#@#` rule cancels hiding for the same selector in its
-scope. The browser continues to evaluate CSS selectors as the page changes.
+scope. A scope such as `example.*` matches the entity across public
+suffixes, including `example.com` and `example.co.uk`. A subdomain scope
+such as `shop.example.*` keeps the subdomain restriction. Entity scopes
+can be mixed with hostnames and excluded with `~`. DromYuq uses Pale Moon's
+public suffix data to resolve the registrable domain. The browser continues
+to evaluate CSS selectors as the page changes.
 Quoted values can contain punctuation, as in `##[data-label="sponsor@partner"]`.
 DromYuq still validates the selector against Pale Moon before installing the
 user stylesheet. The imported count includes hiding rules and their exceptions.
