@@ -431,6 +431,7 @@ private:
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
   enum class RuleAction : std::uint8_t { BLOCK, EXCEPTION, IMPORTANT_BLOCK };
+  enum class NetworkKind : std::uint8_t { NONE, PATTERN, HOST_PREFIX };
 
   struct Rule {
     std::string pattern;
@@ -441,11 +442,13 @@ private:
     bool regex = false;
     ResourceMask resources;
     PartyRestriction party = PartyRestriction::ANY;
-    bool network = false;
+    NetworkKind network = NetworkKind::NONE;
     bool startAnchor = false;
     bool endAnchor = false;
-    bool hostPrefix = false;
     std::uint16_t domainBytes = 0;
+
+    bool isNetwork() const noexcept { return network != NetworkKind::NONE; }
+    bool isHostPrefix() const noexcept { return network == NetworkKind::HOST_PREFIX; }
 
     bool isException() const noexcept {
       return action == RuleAction::EXCEPTION;
@@ -1538,12 +1541,12 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
             party};
 
   if (syntax) {
-    rule.network = true;
+    rule.network = syntax->hostPrefix ? NetworkKind::HOST_PREFIX
+                                      : NetworkKind::PATTERN;
     rule.startAnchor = syntax->start;
     rule.endAnchor = syntax->end;
     rule.domainBytes = syntax->domainBytes;
-    rule.hostPrefix = syntax->hostPrefix;
-    rule.exactHost = rule.domainBytes != 0 && !rule.hostPrefix &&
+    rule.exactHost = rule.domainBytes != 0 && !rule.isHostPrefix() &&
                      rule.pattern.substr(0, rule.domainBytes)
                          .find_first_not_of("0123456789.") == std::string::npos;
   }
@@ -1785,7 +1788,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto limitReason = ImportLimitReason::NONE;
       if (rule && identity.key) {
         const bool tooLong =
-          rule->network
+          rule->isNetwork()
             ? rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES
             : !rule->host && rule->pattern.size() > MAX_FRAGMENT_BYTES;
         const auto found = cancellations.find(*identity.key);
@@ -1793,7 +1796,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           disposition = ImportDisposition::LIMIT;
           limitReason = scope.limited
                           ? ImportLimitReason::SCOPE_ENTRIES
-                        : rule->network ? ImportLimitReason::PATTERN_BYTES
+                        : rule->isNetwork() ? ImportLimitReason::PATTERN_BYTES
                                         : ImportLimitReason::LITERAL_BYTES;
         } else if (found != cancellations.end()) {
           found->second |= identity.atoms;
@@ -1895,7 +1898,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
       const bool fixed = rule && isFixedHostRule(*rule);
       const bool networkLimited =
-        rule && rule->network &&
+        rule && rule->isNetwork() &&
         (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
          (!fixed &&
           (networkCount >= patternLimit ||
@@ -1904,7 +1907,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
                   rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
-        rule && !rule->regex && !rule->host && !rule->network &&
+        rule && !rule->regex && !rule->host && !rule->isNetwork() &&
         (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
          rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
@@ -2007,11 +2010,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         } else if (fixed) {
           ++fixedCount;
           fixedBytes += rule->pattern.size();
-          auto &index = rule->hostPrefix ? matcher->hostPrefixRules
+          auto &index = rule->isHostPrefix() ? matcher->hostPrefixRules
                                          : matcher->fixedHostRules;
           index.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
-        } else if (rule->network) {
+        } else if (rule->isNetwork()) {
           networkStates += rule->pattern.size() + 1;
           ++networkCount;
           matcher->addNetworkPattern(std::move(*rule));
@@ -2184,7 +2187,7 @@ Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
 }
 
 bool Ruleset::isFixedHostRule(const Rule &rule) noexcept {
-  if (!rule.network || rule.domainBytes == 0 || rule.pattern.contains('*')) {
+  if (!rule.isNetwork() || rule.domainBytes == 0 || rule.pattern.contains('*')) {
     return false;
   }
 
