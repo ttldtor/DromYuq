@@ -2138,6 +2138,48 @@ void partyAliasPaths() {
   }
 }
 
+void strictPartyFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "/strict-first.js$script,strict1p\n"
+    "/strict-third.js$script,strict3p\n"
+    "/sibling.js$script,1p,strict3p\n"
+    "/both.js$script,strict1p,strict3p\n"
+    "/cancel.js$script,strict1p\n"
+    "/cancel.js$badfilter,script,strict-first-party\n"
+    "/identity.js$script,strict1p\n"
+    "/identity.js$script,badfilter,1p\n"
+    "/negative.js$script,~strict1p\n"
+    "/duplicate.js$script,strict1p,strict-first-party\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 1, 8, 2, 2}),
+        "Strict party options validate aliases and cancellation identity");
+
+  expectSite(rules, Decision::BLOCK, 1, "https://ads.example.test/strict-first.js",
+             Party::FIRST, "ADS.EXAMPLE.TEST.", "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/strict-first.js",
+             Party::FIRST, "page.example.test", "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/strict-first.js",
+             Party::FIRST, {}, "ads.example.test");
+  expectSite(rules, Decision::BLOCK, 2, "https://ads.example.test/strict-third.js",
+             Party::FIRST, "page.example.test", "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/strict-third.js",
+             Party::FIRST, "ads.example.test", "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/strict-third.js",
+             Party::THIRD, {}, "ads.example.test");
+  expectSite(rules, Decision::BLOCK, 3, "https://ads.example.test/sibling.js",
+             Party::FIRST, "page.example.test", "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/sibling.js",
+             Party::THIRD, "other.test", "ads.example.test");
+  expectSite(rules, Decision::BLOCK, 4, "https://ads.example.test/both.js",
+             Party::UNKNOWN, {}, "ads.example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.example.test/cancel.js",
+             Party::FIRST, "ads.example.test", "ads.example.test");
+  expectSite(rules, Decision::BLOCK, 7, "https://ads.example.test/identity.js",
+             Party::FIRST, "ads.example.test", "ads.example.test");
+}
+
 void partyTokenCombinations() {
   using dromyuq::Party;
 
@@ -2212,7 +2254,7 @@ void partyTokenCombinations() {
 
   const auto invalid =
     importFilters("/bad.js$first-party=1\n/bad.js$3p=1\n/bad.js$~~1p\n"
-                  "/bad.js$strict1p\n/bad.js$strict3p\n/bad.js$unknown-party\n"
+                  "/bad.js$~strict1p\n/bad.js$~strict3p\n/bad.js$unknown-party\n"
                   "!#if disabled\n/bad.js$1p\n!#else\n/bad.js$~1p\n!#endif\n",
                   dispositions);
 
@@ -4257,6 +4299,7 @@ int main() {
   sharedSourceBudgets();
   sourceLiteralPaths();
   partyAliasPaths();
+  strictPartyFilters();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();
   fixedHostSemantics();
