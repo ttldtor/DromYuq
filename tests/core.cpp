@@ -2612,9 +2612,11 @@ void fixedHostCoverageAndBudgets() {
         dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT - 1] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 5 &&
-        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 5,
-      "Fixed rules bypass exhausted NFA capacity without widening the "
-      "remaining NFA cap");
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 1,
+      "Fixed and hostname-indexed automata retain independent capacities");
+    expectContext(
+      rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 2,
+      "https://fixed.test/internal/separator", Party::UNKNOWN, "fixed.test");
     expectContext(
       rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT,
       "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
