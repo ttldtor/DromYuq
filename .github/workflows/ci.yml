@@ -240,10 +240,40 @@ jobs:
           path: dist/*.xpi
           if-no-files-found: error
 
+  mac_arm64:
+    uses: ./.github/workflows/platform-qualification.yml
+    with:
+      target: macos-arm64
+      runner: macos-15
+      machine: ARM64
+      platform: Darwin_aarch64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
+      browser_sha256: f658034aee97fe1a6e8fe7578a90f746b5dd97a060c567054028d17ca3db5922
+
+  mac_x64:
+    uses: ./.github/workflows/platform-qualification.yml
+    with:
+      target: macos-x64
+      runner: macos-15-intel
+      machine: AMD64
+      platform: Darwin_x86_64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.intel64.dmg
+      browser_sha256: e65d31dcf058a7c9608c254109ce5365d71d85db157635d26214e0155fc9109b
+
+  linux_arm64:
+    uses: ./.github/workflows/platform-qualification.yml
+    with:
+      target: linux-arm64
+      runner: ubuntu-24.04-arm
+      machine: ARM64
+      platform: Linux_aarch64-gcc3
+      browser_url: https://wmlive.rumbero.org/repo/pool/main/p/palemoon/palemoon_35.1.0-0wmlive0_arm64.deb
+      browser_sha256: f51852419aa3c0478acd139b417548bceef367996d0958853e0e4aef88dd0331
+
   release_assets:
     name: Verify release assets
     runs-on: ubuntu-24.04
-    needs: [windows, linux]
+    needs: [windows, linux, linux_arm64, mac_arm64, mac_x64]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -261,6 +291,12 @@ jobs:
           WINDOWS_PACKAGE: ${{ needs.windows.outputs.package }}
           LINUX_EVIDENCE: ${{ needs.linux.outputs.evidence }}
           LINUX_PACKAGE: ${{ needs.linux.outputs.package }}
+          MAC_ARM64_EVIDENCE: ${{ needs.mac_arm64.outputs.evidence }}
+          MAC_ARM64_PACKAGE: ${{ needs.mac_arm64.outputs.package }}
+          MAC_X64_EVIDENCE: ${{ needs.mac_x64.outputs.evidence }}
+          MAC_X64_PACKAGE: ${{ needs.mac_x64.outputs.package }}
+          LINUX_ARM64_EVIDENCE: ${{ needs.linux_arm64.outputs.evidence }}
+          LINUX_ARM64_PACKAGE: ${{ needs.linux_arm64.outputs.package }}
         run: |
           download() {
             local artifact_id=$1 destination=$2 archive
@@ -270,10 +306,16 @@ jobs:
             mkdir -p "checked-inputs/$destination"
             unzip -q "$archive" -d "checked-inputs/$destination"
           }
-          download "$WINDOWS_EVIDENCE" palemoon-windows-evidence
+          download "$WINDOWS_EVIDENCE" palemoon-windows-x64-evidence
           download "$WINDOWS_PACKAGE" palemoon-windows-x64
-          download "$LINUX_EVIDENCE" palemoon-linux-evidence
+          download "$LINUX_EVIDENCE" palemoon-linux-x64-evidence
           download "$LINUX_PACKAGE" palemoon-linux-x64
+          download "$MAC_ARM64_EVIDENCE" palemoon-macos-arm64-evidence
+          download "$MAC_ARM64_PACKAGE" palemoon-macos-arm64
+          download "$MAC_X64_EVIDENCE" palemoon-macos-x64-evidence
+          download "$MAC_X64_PACKAGE" palemoon-macos-x64
+          download "$LINUX_ARM64_EVIDENCE" palemoon-linux-arm64-evidence
+          download "$LINUX_ARM64_PACKAGE" palemoon-linux-arm64
       - name: Match XPI packages against the browser evidence
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -290,6 +332,19 @@ jobs:
             exit 1
           fi
           [[ ! -e invalid-release ]]
+          mv checked-inputs/palemoon-macos-arm64-evidence missing-platform-evidence
+          if python3 cmake/Release.py --artifacts checked-inputs --output incomplete-release --tag "$tag"; then
+            exit 1
+          fi
+          [[ ! -e incomplete-release ]]
+          mv missing-platform-evidence checked-inputs/palemoon-macos-arm64-evidence
+          matrix=checked-inputs/palemoon-linux-arm64-evidence/matrix.json
+          mv "$matrix" linux-arm64-matrix-original.json
+          python3 -c 'import json, sys; data = json.load(sys.stdin); data["xpi_sha256"] = "0" * 64; json.dump(data, sys.stdout)'             < linux-arm64-matrix-original.json > "$matrix"
+          if python3 cmake/Release.py --artifacts checked-inputs --output mismatched-release --tag "$tag"; then
+            exit 1
+          fi
+          [[ ! -e mismatched-release ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_release
         with:

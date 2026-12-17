@@ -201,7 +201,8 @@ async function probe(parent) {
     }
 
     const initial = await waitForStatus(dialog);
-    result = { url: addon.optionsURL, snapshots: [initial] };
+    result = { url: addon.optionsURL, snapshots: [initial],
+               platform: Services.appinfo.OS + "_" + Services.appinfo.XPCOMABI };
     if (importing) {
       result.import = importSnapshot(dialog);
       writeResult(result);
