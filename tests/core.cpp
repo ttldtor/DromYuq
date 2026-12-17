@@ -1446,7 +1446,7 @@ void networkPriorityAndLimits() {
                 Party::FIRST, "site.test", Resource::SUBDOCUMENT);
 
   const auto unsupported = importFilters(
-    "||host.test|\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
+    "||host.test|\n||ho*st.test/path\n||host*test/path\n|bareword|\n"
     "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
@@ -2688,7 +2688,7 @@ void fixedHostCoverageAndBudgets() {
                 Party::UNKNOWN, "long.test");
 }
 
-void keyedNetworkBudgets() {
+void anchoredNetworkBudgets() {
   using dromyuq::ImportLimitReason;
   using dromyuq::MAX_KEYED_NETWORK_PATTERNS;
   using dromyuq::MAX_KEYED_REQUEST_PATTERNS;
@@ -2700,7 +2700,7 @@ void keyedNetworkBudgets() {
     const auto rules = Ruleset::importFilters(source, dispositions, lines, reasons);
     check(rules && lines == count && dispositions.back() == 5 &&
             std::ranges::count(dispositions, 1) == static_cast<std::ptrdiff_t>(count - 1),
-          "The keyed budget refuses only the final rule");
+          "The hostname budget refuses only the final rule");
     return reasons.back();
   };
 
@@ -2742,6 +2742,63 @@ void keyedNetworkBudgets() {
   }
   check(lastReason(stored, count) == ImportLimitReason::KEYED_NETWORK_STATES,
         "Unrelated hostnames also share the stored state budget");
+
+  std::string labels;
+  for (std::size_t index = 0; index <= dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+    labels += "||seed.*/label-" + std::to_string(index) + "^$domain=~ignored" +
+              std::to_string(index) + ".test\n";
+  }
+  check(lastReason(labels, dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1) ==
+          ImportLimitReason::LABEL_NETWORK_COUNT,
+        "First-label wildcard rule count is shared across scopes");
+
+  constexpr std::string_view LABEL_START = "long.*/";
+  constexpr std::size_t STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  const auto body = std::string(LABEL_START) +
+                    std::string(STATES_PER_RULE - LABEL_START.size() - 2, 'p') + '^';
+  std::string labelStates;
+  const auto labelCount = (dromyuq::MAX_LABEL_NETWORK_STATES / STATES_PER_RULE) + 1;
+  for (std::size_t index = 0; index < labelCount; ++index) {
+    labelStates += "||" + body + '\n';
+  }
+  check(lastReason(labelStates, labelCount) == ImportLimitReason::LABEL_NETWORK_STATES,
+        "First-label wildcard state exhaustion does not depend on rule count");
+}
+
+void firstLabelWildcards() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||asset.edge.*/promo/\n@@||asset.edge.*/promo/allow$script\n"
+    "||cas.*.asset.test^$script,important\n||ho*st.test/path\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}),
+        "A wildcard hostname needs a complete first label");
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://asset.other.asset.edge.test:8443/promo/a.js",
+                Party::THIRD, "asset.other.asset.edge.test");
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://asset.edge.test/?next=/promo/a.js", Party::THIRD,
+                "asset.edge.test");
+  expectContext(rules, Decision::BLOCK, 1,
+                "https://account:pass@asset.edge.test/promo/a.js", Party::THIRD,
+                "asset.edge.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://asset.edge.test@other.test/promo/a.js", Party::THIRD,
+                "other.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://other.test/asset.edge.test/promo/a.js", Party::THIRD,
+                "other.test");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://nearasset.edge.test/promo/a.js", Party::THIRD,
+                "nearasset.edge.test");
+  expectContext(rules, Decision::EXCEPTION, 2,
+                "https://asset.edge.test/promo/allow.js", Party::THIRD,
+                "asset.edge.test");
+  expectContext(rules, Decision::BLOCK, 3,
+                "https://cas.test/path/.asset.test/a.js", Party::THIRD,
+                "cas.test");
 }
 
 void keyedNetworkPriority() {
@@ -4545,7 +4602,8 @@ int main() {
   literalHostPrefixes();
   fixedHostSemantics();
   keyedNetworkPriority();
-  keyedNetworkBudgets();
+  firstLabelWildcards();
+  anchoredNetworkBudgets();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
