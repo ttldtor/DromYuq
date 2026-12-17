@@ -6,8 +6,8 @@ applies imported cosmetic selectors in web documents.
 
 ## Compatibility
 
-See the [DromYuq 0.1.0 compatibility table](https://github.com/ttldtor/DromYuq/blob/v0.1.0/README.md#compatibility)
-for the rule families and browser versions in the stable release.
+See the [v0.2.0 release notes](docs/releases/0.2.0.md) for changes and upgrade
+instructions.
 
 The XPI declares **Pale Moon 35.1.x**, starting at **35.1.0**. CI installs
 and tests each package in **Pale Moon 35.1.0**. The Linux ARM64 job uses the
@@ -16,11 +16,11 @@ Pale Moon packages.
 
 | Browser | XPI suffix | Available from |
 | --- | --- | --- |
-| Windows x64 | `windows-x64` | Stable 0.1.0 and CI |
-| Linux x64 | `linux-x64` | Stable 0.1.0 and CI |
-| Linux ARM64 (AArch64) | `linux-arm64` | CI |
-| macOS Intel x64 | `macos-x64` | CI |
-| macOS Apple silicon | `macos-arm64` | CI |
+| Windows x64 | `windows-x64` | v0.2.0 and CI |
+| Linux x64 | `linux-x64` | v0.2.0 and CI |
+| Linux ARM64 (AArch64) | `linux-arm64` | v0.2.0 and CI |
+| macOS Intel x64 | `macos-x64` | v0.2.0 and CI |
+| macOS Apple silicon | `macos-arm64` | v0.2.0 and CI |
 
 [Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
@@ -29,15 +29,15 @@ Pale Moon packages.
 The Windows x64 development XPI was also tested in x64 Pale Moon 35.1.0
 on Windows 11 ARM64 through emulation. Native Windows ARM64 qualification
 is pending.
-[Windows on Arm qualification](https://github.com/ttldtor/DromYuq/actions/runs/50036785662)
+[Windows on Arm qualification](https://github.com/ttldtor/DromYuq/actions/runs/50071099993)
 
 [uBlock Origin 1.77.4](https://github.com/gorhill/uBlock/releases/tag/1.77.4)
 is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-For example, the EasyList snapshot `202612170857` imported 80,786 rules and
-reported 1,525 skipped lines in the [quoted selector qualification run](https://github.com/ttldtor/DromYuq/actions/runs/50017270401).
+For example, the EasyList snapshot `202612171406` imported 81,644 rules and
+reported 758 skipped lines in the [strict-party qualification run](https://github.com/ttldtor/DromYuq/actions/runs/50073246310).
 
 | Rule family | Implemented behavior |
 | --- | --- |

@@ -448,8 +448,8 @@ ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=erro
 cmake --build ../dromyuq-build --config Release --target package_xpi
 ~~~
 
-Packaging uses Python 3.10+ and creates a flat XPI. The local package is
-`DromYuq-0.1.0-Release.xpi` in the build directory. CI adds a platform suffix.
+CMake creates a flat XPI. The local package is
+`DromYuq-0.2.0-Release.xpi` in the build directory. CI adds a platform suffix.
 The generated documentation starts at `docs/html/index.html` in the build
 directory.
 
@@ -619,7 +619,7 @@ those rules. Reload the file to apply the policy to new requests.
   at its production limits.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. The Windows and Linux
-  x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
+  x64 jobs pin their baseline from the [v0.1.0 stable release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0)
   and record filtering before and after the replacement. The Linux ARM64 and
   macOS jobs test fresh installation. The import
   checks separately verify that imported filters are restored after restart.
@@ -642,7 +642,7 @@ or the endorsed Linux ARM64 build listed under
 ~~~powershell
 python .\tests\palemoon.py --help
 $browser = Join-Path (Split-Path $src) 'palemoon\palemoon.exe'
-$xpi = Join-Path $build 'DromYuq-0.1.0-Release.xpi'
+$xpi = Join-Path $build 'DromYuq-0.2.0-Release.xpi'
 python .\tests\palemoon.py --browser $browser --xpi $xpi --profiles (Join-Path $build 'profiles') --evidence (Join-Path $build 'evidence')
 ~~~
 

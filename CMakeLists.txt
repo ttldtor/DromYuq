@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 cmake_minimum_required(VERSION 4.4)
-project(DromYuq VERSION 0.1.0 LANGUAGES C CXX)
+project(DromYuq VERSION 0.2.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "DromYuq requires a supported 64-bit platform.")
