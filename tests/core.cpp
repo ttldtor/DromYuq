@@ -1713,6 +1713,32 @@ void destinationDomains() {
   }
 }
 
+void scopedWildcards() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "*$script,to=ads.test|~safe.ads.test,from=page.test,important\n"
+    "@@/asset.js$script\n"
+    "*$image,to=ads.test\n"
+    "*$badfilter,to=ads.test,image\n"
+    "*$script\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8, 2}),
+        "Bare wildcards require hostname restrictions and use normal cancellation");
+  expectSite(rules, Decision::BLOCK, 1, "https://sub.ads.test/asset.js",
+             Party::THIRD, "page.test", "sub.ads.test");
+  expectSite(rules, Decision::EXCEPTION, 2, "https://safe.ads.test/asset.js",
+             Party::THIRD, "page.test", "safe.ads.test");
+  expectSite(rules, Decision::EXCEPTION, 2, "https://ads.test/asset.js",
+             Party::THIRD, "other.test", "ads.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.test/asset.js",
+             Party::THIRD, "page.test", "ads.test", Resource::IMAGE);
+  expectSite(rules, Decision::NO_MATCH, 0, "", Party::THIRD, "page.test",
+             "ads.test");
+}
+
 void sourcePriority() {
   using dromyuq::Party;
 
@@ -4191,6 +4217,7 @@ int main() {
   networkPriorityAndLimits();
   sourceDomains();
   destinationDomains();
+  scopedWildcards();
   sourcePriority();
   sourceGrammarAndLimits();
   sharedSourceBudgets();

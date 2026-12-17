@@ -154,8 +154,11 @@ use `to=` to restrict the request hostname. For example,
 `/promo.js$script,from=example.test,to=ads.test|~safe.ads.test` needs both
 the source and destination to match. A destination-only rule can match when
 the initiator is unknown. Hostname suffixes match at DNS label boundaries and
-IPv4 entries are exact. Use a supported URL pattern with `to=`. A bare `*`
-pattern and entity or regex destination entries are skipped.
+IPv4 entries are exact. A bare `*` matches any valid escaped URL within an
+explicit `from=`, `domain=` or `to=` scope. For example,
+`*$script,to=ads.test` blocks scripts requested from `ads.test` and its
+subdomains. The pattern uses the same network pattern and state limits as
+other wildcards. Entity and regex destination entries are skipped.
 One rule accepts up to 64 combined entries across source and destination. The
 list accepts up to 384 distinct combinations; rules with the same combination
 share one group. The skipped-rule report identifies lines outside these limits.

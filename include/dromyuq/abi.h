@@ -298,6 +298,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
+ * A bare star pattern requires a hostname scope and uses the network budget.
  * At most 64 combined source and destination entries per rule and 384 normalized
  * hostname scope groups are accepted; further supported rows receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
