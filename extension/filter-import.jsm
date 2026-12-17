@@ -158,7 +158,7 @@ function parseCsp(source) {
   }
   let pattern = source.slice(exception ? 2 : 0, at);
   if (!pattern) {
-    pattern = "|http*";
+    pattern = "|http*://";
   }
   return { policy, exception, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
 }

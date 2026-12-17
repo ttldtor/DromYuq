@@ -3061,6 +3061,8 @@ def check_imported_csp(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
 
     def check(label, kind, expected_assets, expect_active):
+        for name in ("status-probe.json", "import-done.json", "import-stop"):
+            (profile / name).unlink(missing_ok=True)
         run = stand.new_run("csp-" + label)
         browser = Browser(args.browser, profile, f"{origin}/csp-product/{kind}?run={run}")
         item = {"scenario": label, "expected": sorted(expected_assets)}
@@ -3092,6 +3094,13 @@ def check_imported_csp(args, stand, profile_root, probe, report):
                 time.sleep(0.1)
             raise RuntimeError(f"{label}: missing CSP document or asset results: {item!r}")
         finally:
+            try:
+                (profile / "import-stop").touch()
+                done = read_status_probe(browser, 2, "import-done.json")
+                if "error" in done:
+                    row["errors"].append(str(done["error"]))
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(str(error))
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
