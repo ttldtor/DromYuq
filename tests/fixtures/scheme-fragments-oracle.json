@@ -1,0 +1,35 @@
+{
+  "reference": "uBlock Origin 1.77.4 source tag",
+  "cases": [
+    {
+      "name": "scheme-delimiter-is-a-literal-url-substring",
+      "rules": ["://adsrv.", "@@://adsrv.example.test/allowed.js$script"],
+      "requests": [
+        {
+          "originURL": "https://site.test/",
+          "url": "https://adsrv.example.test/promo.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://site.test/",
+          "url": "https://site.test/promo.js?target=https://adsrv.example.test",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://site.test/",
+          "url": "https://near-adsrv.example.test/promo.js",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://site.test/",
+          "url": "https://adsrv.example.test/allowed.js",
+          "type": "script",
+          "expected": 2
+        }
+      ]
+    }
+  ]
+}

@@ -878,9 +878,11 @@ void punctuationLedUrlFragments() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(
     ".120x600.$image\n_728x90_$script\n=336x280,\n@@?safe=336x280,$script\n"
-    ".php?ad=$script\n...\n_1\nexample.test\n_728x90*\n",
+    ".php?ad=$script\n...\n_1\nexample.test\n_728x90*\n"
+    "://adsrv.\n@@://adsrv.example.test/allowed.js$script\n:/adsrv.\n://\n",
     dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 2, 2, 2, 2}),
+  check(dispositions ==
+          std::vector<std::uint8_t>({1, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2}),
         "Literal punctuation prefixes preserve the other grammar checks");
   expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.120X600.png",
                 Party::UNKNOWN, "site.test", Resource::IMAGE);
@@ -896,6 +898,25 @@ void punctuationLedUrlFragments() {
                 "https://site.test/b.js?safe=336x280,1", Party::UNKNOWN);
   expectContext(rules, Decision::BLOCK, 5, "https://site.test/x.php?ad=1",
                 Party::UNKNOWN);
+
+  const auto httpMatch = rules.matchRequestWithContext(
+    {"http", "adsrv.example.test", "/promo.js", Resource::SCRIPT},
+    "http://adsrv.example.test/promo.js", Party::UNKNOWN);
+
+  check(httpMatch.decision == Decision::BLOCK && httpMatch.line == 10,
+        "Scheme-delimiter literals match HTTP requests");
+
+  expectContext(rules, Decision::BLOCK, 10, "https://adsrv.example.test/promo.js",
+                Party::UNKNOWN, "adsrv.example.test");
+  expectContext(rules, Decision::BLOCK, 10,
+                "https://site.test/promo.js?target=https://adsrv.example.test",
+                Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://near-adsrv.example.test/promo.js", Party::UNKNOWN,
+                "near-adsrv.example.test");
+  expectContext(rules, Decision::EXCEPTION, 11,
+                "https://adsrv.example.test/allowed.js", Party::UNKNOWN,
+                "adsrv.example.test");
 }
 
 void stylesheetAndXhrFilters() {
