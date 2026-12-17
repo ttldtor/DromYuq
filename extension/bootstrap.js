@@ -30,13 +30,15 @@ const RESOURCE_XMLHTTPREQUEST = 5;
 const RESOURCE_POPUP = 6;
 const RESOURCE_MEDIA = 7;
 const RESOURCE_DOCUMENT = 8;
+const RESOURCE_FONT = 9;
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
   [RESOURCE_IMAGE]: "image",
   [RESOURCE_SUBDOCUMENT]: "sub_frame",
   [RESOURCE_STYLESHEET]: "stylesheet",
   [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest",
-  [RESOURCE_MEDIA]: "media"
+  [RESOURCE_MEDIA]: "media",
+  [RESOURCE_FONT]: "font"
 };
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
@@ -630,6 +632,8 @@ const observer = {
         resource = RESOURCE_XMLHTTPREQUEST;
       } else if (type === Ci.nsIContentPolicy.TYPE_MEDIA && contextual) {
         resource = RESOURCE_MEDIA;
+      } else if (type === Ci.nsIContentPolicy.TYPE_FONT && contextual) {
+        resource = RESOURCE_FONT;
       } else {
         return;
       }
@@ -696,7 +700,7 @@ const observer = {
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
-          (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/"))) {
+          (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/") || path.startsWith("/font-resource/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }

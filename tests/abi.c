@@ -39,6 +39,104 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int fontContract(void) {
+  const char source[] = "! font source\n/typed-font$font\n"
+                        "@@/typed-font?allowed$font\n"
+                        "||127.0.0.1:8080/font-file^$font\n"
+                        "*/font-net*|$font\n"
+                        "/scoped$font,3p,domain=origin.test\n"
+                        "/negative$~font\n/unqualified\n/mix$font,media\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[9] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_POPUP == 6 && DROMYUQ_MEDIA == 7 && DROMYUQ_DOCUMENT == 8 &&
+        DROMYUQ_FONT == 9 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 9,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 9 && dispositions[0] == DROMYUQ_IMPORT_IGNORED);
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_FONT;
+       ++resource) {
+    const int font = resource == DROMYUQ_FONT;
+    const int mixed = font || resource == DROMYUQ_MEDIA;
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/TYPED-FONT",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (font ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (font ? 2 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/typed-font?allowed",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (font ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (font ? 3 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/mix",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (mixed ? DROMYUQ_BLOCK : DROMYUQ_NO_MATCH) &&
+          line == (mixed ? 9 : 0));
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_FONT, "http://127.0.0.1:8080/font-file",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 4);
+  CHECK(matchContext(rules, DROMYUQ_FONT, "http://127.0.0.1/font-net",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
+  CHECK(matchSite(rules, DROMYUQ_FONT, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_THIRD, "origin.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 6);
+  CHECK(matchSite(rules, DROMYUQ_FONT, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_UNKNOWN, "origin.test", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_FONT, "http://127.0.0.1/scoped",
+                  DROMYUQ_PARTY_THIRD, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_FONT, "http://127.0.0.1/negative",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_IMAGE, "http://127.0.0.1/negative",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 7);
+  CHECK(matchContext(rules, DROMYUQ_FONT, "http://127.0.0.1/unqualified",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 8);
+  CHECK(matchContext(rules, DROMYUQ_POPUP, "http://127.0.0.1/unqualified",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_DOCUMENT, "http://127.0.0.1/unqualified",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(match(rules, DROMYUQ_FONT, "/unqualified", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char explicitType[] = "||127.0.0.1^$font";
+  CHECK(dromyuqImportHosts(explicitType, sizeof(explicitType) - 1, dispositions,
+                           1, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(explicitType, sizeof(explicitType) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  const char manual[] = "||127.0.0.1^";
+  CHECK(dromyuqCreate(manual, sizeof(manual) - 1, &rules, &line) == DROMYUQ_OK);
+  CHECK(rules);
+  CHECK(matchContext(rules, DROMYUQ_FONT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int documentContract(void) {
   const char source[] = "! document source\n/typed-document$document\n"
                         "@@/typed-document?allowed$doc\n"
@@ -285,7 +383,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, 9, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
+  CHECK(matchContext(rules, 10, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
                      &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
@@ -949,6 +1047,7 @@ int main(void) {
   CHECK(popupContract() == EXIT_SUCCESS);
   CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(documentContract() == EXIT_SUCCESS);
+  CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

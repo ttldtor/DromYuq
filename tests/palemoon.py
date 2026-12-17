@@ -135,6 +135,32 @@ script.onerror = function () { send(false); };
 script.src = "/strict35/script.js?run=" + run; document.head.appendChild(script);
 </script>"""
 
+FONT_RESOURCE_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
+function send(name, result) {
+  results[name] = result;
+  if (Object.keys(results).length !== 4) return;
+  var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(results));
+}
+function font(name, path) {
+  var family = "DryqFont" + name, style = document.createElement("style");
+  var url = "/font-resource/" + path + "?kind=" + name + "&run=" + run;
+  style.textContent = '@font-face { font-family: "' + family + '"; src: url("' + url + '"); }';
+  document.head.appendChild(style);
+  document.fonts.load('20px "' + family + '"', "ABC").then(function (faces) {
+    send(name, {loaded: faces.length > 0 && faces[0].status === "loaded"});
+  }, function () { send(name, {loaded: false}); });
+}
+font("match", "match"); font("exception", "match"); font("control", "control");
+var script = document.createElement("script");
+script.onload = function () { send("script", {loaded: true, executed: marks.script === run}); };
+script.onerror = function () { send("script", {loaded: false, executed: false}); };
+script.src = "/font-resource/match?kind=script&run=" + run; document.head.appendChild(script);
+</script>"""
+
+
 MEDIA_RESOURCE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run"), marks = {}, results = {};
@@ -764,6 +790,15 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = b"<!doctype html><meta charset=utf-8><title>Source</title>", "text/html; charset=utf-8"
         elif path == "/strict35/script.js":
             body, mime = b"window.strict35Executed = true;", "application/javascript"
+        elif path == "/font-resource-test":
+            body, mime = FONT_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/font-resource/match", "/font-resource/control"):
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            if kind == "script":
+                body, mime = f"marks.script = {json.dumps(run)};".encode("ascii"), "application/javascript"
+            else:
+                body = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
+                mime = "font/ttf"
         elif path == "/document34-target":
             body = b"<!doctype html><meta charset=utf-8><title>Document fixture target</title>"
             mime = "text/html; charset=utf-8"
@@ -1571,6 +1606,83 @@ def check_source_domains(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_font_resource(args, stand, profile_root, probe, report):
+    font = Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf"
+    row = {"scenario": "font-resource", "fixture_sha256": sha(font), "scenarios": [], "errors": []}
+    report["font_resource"] = row
+    port = stand.server_port
+    static_base = f"||127.0.0.1:{port}/font-resource/match"
+    target = f"http://127.0.0.1:{port}/font-resource/match"
+    cases = (
+        ("baseline", "", "", set()),
+        ("font-block", static_base + "^$font\n", "", {"match", "exception"}),
+        ("font-exception", static_base + "^$font\n@@" + static_base +
+         "?kind=exception^$font\n", "", {"match"}),
+        ("font-negated", static_base + "^$~font\n", "", {"script"}),
+        ("dynamic-font", "", f"127.0.0.1 {target} font block\n", {"match", "exception"}),
+    )
+    for label, imported, dynamic, blocked in cases:
+        profile = create_profile(profile_root, "font-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        if imported:
+            (profile / "dromyuq-imported-filters.txt").write_text(imported, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("font-" + label)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/font-resource-test?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "errors": []}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            item["status"] = status
+            expected_count = imported.count("\n")
+            expected_import = f"{expected_count} active rule{'s' if expected_count != 1 else ''}" if imported else "None"
+            if status["import"]["imported"] != expected_import:
+                raise RuntimeError(f"Unexpected font import status: {status!r}")
+            if dynamic and status["snapshots"][0]["dynamicRules"] != "Loaded":
+                raise RuntimeError(f"Dynamic font rules did not load: {status!r}")
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No font page result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            gets = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in events
+                           if event["method"] == "GET" and event["path"].startswith("/font-resource/"))
+            for name in ("match", "exception", "control", "script"):
+                allowed = name not in blocked
+                marker = case["result"].get(name, {})
+                if bool(gets[name]) is not allowed or marker.get("loaded") is not allowed:
+                    raise RuntimeError(f"{label}/{name}: unexpected GET or load: {marker!r}, GETs={gets[name]}")
+                if name == "script" and marker.get("executed") is not allowed:
+                    raise RuntimeError(f"{label}: unexpected script execution")
+            if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                    any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+                raise RuntimeError(f"{label}: unexpected HTTP response")
+            item.update({"get_counts": dict(gets), "http": events, "page": case["result"],
+                         "native_log": diagnostic_lines(profile)})
+        except (OSError, RuntimeError, KeyError) as error:
+            item["errors"].append(str(error))
+        finally:
+            try:
+                (profile / "import-stop").touch()
+                done = read_status_probe(browser, 2, "import-done.json")
+                if "error" in done:
+                    item["errors"].append(done["error"])
+            except (OSError, RuntimeError) as error:
+                item["errors"].append(str(error))
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                item["errors"].append("Browser did not exit normally")
+            row["errors"].extend(item["errors"])
 
 
 def check_media_resource(args, stand, profile_root, probe, report):
@@ -3724,6 +3836,7 @@ def main():
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
+        check_font_resource(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
         if args.filter_list is not None:
@@ -3754,6 +3867,8 @@ def main():
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:
         checks.append(report["media_resource"])
+    if "font_resource" in report:
+        checks.append(report["font_resource"])
     if "source_domain_filter" in report:
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
