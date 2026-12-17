@@ -4,6 +4,7 @@
 """Pale Moon loopback acceptance test. Run with --help for its interface."""
 
 import argparse
+import base64
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
@@ -1053,6 +1054,24 @@ class Handler(BaseHTTPRequestHandler):
         if case is None:
             self.send(404)
             return
+        if path == "/websocket-resource/asset" and self.headers.get("Upgrade", "").lower() == "websocket":
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            if not key:
+                self.send(400)
+                return
+            accept = base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 101, 0)
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.wfile.write(b"\x88\x02\x03\xe8")
+            self.wfile.flush()
+            self.close_connection = True
+            return
         if path == "/next":
             with self.server.lock:
                 target = case["next"]
@@ -1066,6 +1085,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/websocket-resource-test":
+            asset = f"127.0.0.1:{self.server.server_port}/websocket-resource/asset?run={run}&kind="
+            body = ('<!DOCTYPE html><title>WebSocket resource</title><script>'
+                    'window.addEventListener("load", () => {'
+                    'let opened = false; let failed = false;'
+                    f'try {{ const socket = new WebSocket("ws://{asset}socket");'
+                    'socket.onopen = () => { opened = true; }; socket.onerror = () => { failed = true; };'
+                    '} catch (_) { failed = true; }'
+                    f'fetch("http://{asset}fetch").then(() => setTimeout(() => '
+                    f'fetch("/result?run={run}", {{method: "POST", body: JSON.stringify({{opened, failed}})}}), 1000));'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/websocket-resource/asset":
+            body, mime = b"control", "text/plain"
         elif path == "/ping-resource-test":
             asset = f"/ping-resource/asset?run={run}&kind="
             ping = asset.replace("&", "&amp;") + "ping"
@@ -2898,6 +2931,53 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_websocket_resource(args, stand, profile_root, report):
+    row = report["websocket_resource"] = {"scenarios": [], "errors": []}
+    for label in ("baseline", "anchored-block", "patternless-block", "scoped-exception"):
+        profile = create_profile(profile_root, "websocket-" + label)
+        stage(profile, args.xpi)
+        run = stand.new_run("websocket-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}/websocket-resource-test?run={run}"
+        asset = f"127.0.0.1:{stand.server_port}/websocket-resource/asset?run={run}&kind="
+        rules = {
+            "baseline": "",
+            "anchored-block": f"|ws://127.0.0.1:{stand.server_port}/websocket-resource/asset?*$websocket\n",
+            "patternless-block": "$websocket,domain=127.0.0.1\n",
+            "scoped-exception": "$websocket,domain=127.0.0.1\n@@$websocket,domain=127.0.0.1\n",
+        }[label]
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        browser = Browser(args.browser, profile, origin)
+        item = {"scenario": label, "pid": browser.process.pid, "oracle": {
+            "rules": rules, "origin": origin, "requests": [
+                {"name": "socket", "url": "ws://" + asset + "socket", "type": "websocket"},
+                {"name": "fetch", "url": "http://" + asset + "fetch", "type": "xmlhttprequest"},
+            ]}}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No WebSocket page result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            actual = {parse_qs(event["query"])["kind"][0] for event in events
+                      if event["method"] == "GET" and event["path"] == "/websocket-resource/asset"}
+            expected = {"fetch"} if label in ("anchored-block", "patternless-block") else {"socket", "fetch"}
+            item.update({"http": events, "native_log": diagnostic_lines(profile),
+                         "page": case["result"], "requested": sorted(actual)})
+            if actual != expected:
+                raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(actual)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_ping_resource(args, stand, profile_root, report):
@@ -5599,6 +5679,7 @@ def main():
         check_font_resource(args, stand, profiles, probe, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
+        check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
@@ -5614,6 +5695,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "websocket_resource" in report:
+        checks.append(report["websocket_resource"])
     if "ping_resource" in report:
         checks.append(report["ping_resource"])
     if "object_resource" in report:

@@ -82,8 +82,7 @@ void paths() {
   expect(rules, Decision::NO_MATCH, 0, "example.test", "/promo%2Fad.js");
   expect(rules, Decision::NO_MATCH, 0, "example.test", "/promo/pixel.png",
          Resource::IMAGE);
-  expect(rules, Decision::NO_MATCH, 0, "example.test", "/promo/ad.js",
-         static_cast<Resource>(12));
+  expect(rules, Decision::NO_MATCH, 0, "example.test", "/promo/ad.js", static_cast<Resource>(255));
   expect(rules, Decision::NO_MATCH, 0, "example.test", "/promo/ad.js",
          Resource::SCRIPT, "file");
   expect(rules, Decision::BLOCK, 5, "example.test", "/asset/icon.png",
@@ -338,28 +337,34 @@ void checkContextMatch(dromyuq::Match match, Decision decision, uint32_t line,
   check(false, "Unexpected contextual match decision or line");
 }
 
-void expectContext(
-  const Ruleset &rules, Decision decision, uint32_t line, std::string_view url,
-  dromyuq::Party party, std::string_view host = "site.test",
-  Resource resource = Resource::SCRIPT,
-  const std::source_location &location = std::source_location::current()) {
-  const auto match = rules.matchRequestWithContext(
-    {"https", host, "/asset.js", resource}, url, party);
-
-  checkContextMatch(match, decision, line, url, party, host, resource, {},
-                    location);
-}
-
 void expectSite(
   const Ruleset &rules, Decision decision, uint32_t line, std::string_view url,
   dromyuq::Party party, std::string_view sourceHost,
   std::string_view host = "site.test", Resource resource = Resource::SCRIPT,
   const std::source_location &location = std::source_location::current()) {
-  const auto match = rules.matchRequestWithSite(
-    {"https", host, "/asset.js", resource}, url, party, sourceHost);
+  std::string_view scheme = "https";
+  std::string websocketUrl;
+
+  if (resource == Resource::WEBSOCKET) {
+    scheme = "wss";
+    if (url.starts_with("https://")) {
+      websocketUrl = std::string(scheme) + std::string(url.substr(5));
+      url = websocketUrl;
+    }
+  }
+
+  const auto match = sourceHost.empty()
+                       ? rules.matchRequestWithContext({scheme, host, "/asset.js", resource}, url, party)
+                       : rules.matchRequestWithSite({scheme, host, "/asset.js", resource}, url, party, sourceHost);
 
   checkContextMatch(match, decision, line, url, party, host, resource,
                     sourceHost, location);
+}
+
+void expectContext(const Ruleset &rules, Decision decision, uint32_t line, std::string_view url, dromyuq::Party party,
+                   std::string_view host = "site.test", Resource resource = Resource::SCRIPT,
+                   const std::source_location &location = std::source_location::current()) {
+  expectSite(rules, decision, line, url, party, {}, host, resource, location);
 }
 
 void contextualFilters() {
@@ -3494,7 +3499,8 @@ void mediaUnionsAndDefaults() {
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool active = resource == Resource::SCRIPT || resource == Resource::IMAGE || resource == Resource::MEDIA ||
-                        resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING;
+                        resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING ||
+                        resource == Resource::WEBSOCKET;
     const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
 
     expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
@@ -4035,6 +4041,32 @@ void pingFilters() {
                 Resource::OBJECT);
 }
 
+void websocketFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("$websocket,domain=owner.test\n"
+                                   "|ws://asset.test/socket$websocket\n"
+                                   "@@|wss://asset.test/allowed$websocket\n"
+                                   "/negative$~websocket\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1}), "WebSocket URLs and scoped empty patterns compile");
+
+  const auto socket = [&](std::string_view scheme, std::string_view path, std::string_view owner) {
+    const auto url = std::string(scheme) + "://asset.test" + std::string(path);
+    return rules.matchRequestWithSite({scheme, "asset.test", path, Resource::WEBSOCKET}, url, Party::THIRD, owner);
+  };
+  check(socket("wss", "/socket", "owner.test").line == 1, "The empty pattern covers the scoped WebSocket");
+  check(socket("ws", "/socket", "other.test").line == 2, "An anchored ws rule uses the logical URL");
+  check(socket("wss", "/socket", "other.test").decision == Decision::NO_MATCH, "ws and wss remain distinct");
+  check(socket("wss", "/allowed", "owner.test").decision == Decision::EXCEPTION, "A wss exception wins");
+  check(socket("http", "/socket", "owner.test").decision == Decision::NO_MATCH,
+        "The socket resource requires ws or wss");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.test/socket", Party::THIRD, "owner.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::BLOCK, 4, "https://asset.test/negative", Party::THIRD, "owner.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+}
+
 void cosmeticExceptionFilters() {
   using dromyuq::Party;
 
@@ -4295,8 +4327,8 @@ void badfilterAtoms() {
     const bool image = resource == Resource::IMAGE;
     const bool script = resource == Resource::SCRIPT;
     const bool typed = script || resource == Resource::MEDIA;
-    const bool unqualified =
-      typed || image || resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING;
+    const bool unqualified = typed || image || resource == Resource::FONT || resource == Resource::OBJECT ||
+                             resource == Resource::PING || resource == Resource::WEBSOCKET;
     expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH,
                   image ? 1 : 0, {}, Party::UNKNOWN, "ad.test", resource);
     expectContext(rules, script ? Decision::BLOCK : Decision::NO_MATCH,
@@ -4928,6 +4960,7 @@ int main() {
   fontUnionsAndLegacy();
   objectFilters();
   pingFilters();
+  websocketFilters();
   cosmeticExceptionFilters();
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();
