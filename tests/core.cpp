@@ -217,7 +217,7 @@ void importedLines() {
   expect(rules, Decision::NO_MATCH, 0, "sub.127.0.0.1");
 
   const auto conditional =
-    importHosts("!#if test\n!#endif-extra\n||still-conditional.test^\n!#endif\n"
+    importHosts("!#if false\n!#endif-extra\n||still-conditional.test^\n!#endif\n"
                 "||outside.test^\n",
                 dispositions);
 
@@ -407,6 +407,49 @@ void contextualFilters() {
         "Legacy host import must not accept contextual syntax");
   expect(legacy, Decision::NO_MATCH, 0, "images.test");
   expect(rules, Decision::NO_MATCH, 0, "images.test", "/", Resource::IMAGE);
+}
+
+void conditionalImports() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("\xEF\xBB\xBF!#if env_legacy && ext_ublock\r\n"
+                  "||active.test^$script\r\n!#else\r\n||inactive.test^$script\r\n!#endif\r\n"
+                  "!#if unknown_token\n||unknown-a.test^$script\n!#else\n||unknown-b.test^$script\n!#endif\n"
+                  "!#if cap_unknown\n||cap.test^$script\n!#else\n||fallback.test^$script\n!#endif\n"
+                  "!#if env_legacy &&\n||malformed.test^$script\n!#else\n||also-malformed.test^$script\n!#endif\n"
+                  "!#if false\n||active.test^$script,badfilter\n!#endif\n",
+                  dispositions);
+  expectContext(rules, Decision::BLOCK, 2, "https://active.test/", Party::THIRD, "active.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://inactive.test/", Party::THIRD, "inactive.test");
+  expectContext(rules, Decision::BLOCK, 7, "https://unknown-a.test/", Party::THIRD, "unknown-a.test");
+  expectContext(rules, Decision::BLOCK, 9, "https://unknown-b.test/", Party::THIRD, "unknown-b.test");
+  expectContext(rules, Decision::BLOCK, 14, "https://fallback.test/", Party::THIRD, "fallback.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://malformed.test/", Party::THIRD, "malformed.test");
+  check(dispositions[21] == 3, "Inactive cancellation remains a directive disposition");
+
+  for (const auto &[condition, expected] :
+       std::array{std::pair{"unknown || false", std::array<std::uint8_t, 2>{3, 1}},
+                  std::pair{"unknown || env_legacy", std::array<std::uint8_t, 2>{1, 3}},
+                  std::pair{"unknown && false", std::array<std::uint8_t, 2>{1, 1}},
+                  std::pair{"env_legacy && unknown || false", std::array<std::uint8_t, 2>{1, 1}},
+                  std::pair{"false && unknown || env_legacy", std::array<std::uint8_t, 2>{1, 1}}}) {
+    importFilters(std::string("!#if ") + condition + "\n||a.test^$script\n!#else\n||b.test^$script\n!#endif\n",
+                  dispositions);
+    check(dispositions[1] == expected[0] && dispositions[3] == expected[1],
+          "Unknown expressions preserve left-to-right short circuit behavior");
+  }
+
+  std::string nested;
+  for (std::size_t index = 0; index < 65; ++index)
+    nested += "!#if env_legacy\n";
+  nested += "||hidden.test^$script\n!#endif\n||visible.test^$script\n";
+  for (std::size_t index = 0; index < 64; ++index)
+    nested += "!#endif\n";
+  const auto bounded = importFilters(nested, dispositions);
+  expectContext(bounded, Decision::NO_MATCH, 0, "https://hidden.test/", Party::THIRD, "hidden.test");
+  expectContext(bounded, Decision::BLOCK, 68, "https://visible.test/", Party::THIRD, "visible.test");
 }
 
 void regexImportFilters() {
@@ -724,7 +767,7 @@ void contextualGrammarAndLimits() {
   const auto unsupported = importFilters(
     "token\n/promo(?=x)/\n/ad(?<=x)/\n||bad.test^$third-party,third-party\n"
     "/x.js$script,unknown-type\n&x=$~unknown-party\n&&?\n"
-    "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
+    "!#if false\n&rb=&uuid=$third-party\n!#endif\n",
     dispositions);
 
   check(dispositions ==
@@ -1090,7 +1133,7 @@ void stylesheetAndXhrFilters() {
     "/api/data$xmlhttprequest,~unknown-type\n/api/data$subdocument,xhr,\n"
     "/api/data$~stylesheet,xhr,~\n/asset.css$stylesheet,~stylesheet\n"
     "/api/data$~~xhr\n/api/data$fetch\n"
-    "!#if disabled\n/asset.css$stylesheet\n/api/data$xhr\n!#endif\n",
+    "!#if false\n/asset.css$stylesheet\n/api/data$xhr\n!#endif\n",
     dispositions);
 
   check(
@@ -1514,7 +1557,7 @@ void networkPriorityAndLimits() {
     "||host.test|\n||ho*st.test/path\n||host*test/path\n|bareword|\n"
     "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
-    "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
+    "!#if false &&\n/path^\n!#else\n/path*\n!#endif\n",
     dispositions);
 
   check(dispositions == std::vector<std::uint8_t>(
@@ -1953,7 +1996,7 @@ void sourceGrammarAndLimits() {
     "/ad.js$from=site.test,from=other.test\n/"
     "ad.js$from=site.test,domain=other.test\n"
     "!#if "
-    "disabled\n/ad.js$domain=site.test\n!#else\n/"
+    "false &&\n/ad.js$domain=site.test\n!#else\n/"
     "ad.js$domain=other.test\n!#endif\n",
     dispositions);
 
@@ -2377,7 +2420,7 @@ void partyTokenCombinations() {
   const auto invalid =
     importFilters("/bad.js$first-party=1\n/bad.js$3p=1\n/bad.js$~~1p\n"
                   "/bad.js$~strict1p\n/bad.js$~strict3p\n/bad.js$unknown-party\n"
-                  "!#if disabled\n/bad.js$1p\n!#else\n/bad.js$~1p\n!#endif\n",
+                  "!#if false &&\n/bad.js$1p\n!#else\n/bad.js$~1p\n!#endif\n",
                   dispositions);
 
   check(dispositions ==
@@ -3383,7 +3426,7 @@ void popupGrammarAndBudget() {
     importFilters("/bad$~popup\n/bad$popup,~popup\n/bad$script,~popup\n"
                   "/bad$popup,popup\n/bad$popunder\n/bad$popup,unknown-type\n"
                   "/bad$popup,~image\n/bad$popup,script,~css\n"
-                  "!#if disabled\n/bad$popup\n!#endif\n",
+                  "!#if false\n/bad$popup\n!#endif\n",
                   dispositions);
 
   check(dispositions ==
@@ -3611,7 +3654,7 @@ void mediaUnionsAndDefaults() {
 
   const auto invalid = importFilters(
     "/bad$media,media\n/bad$media,~media\n/bad$audio\n/bad$~audio\n"
-    "/bad$popup,~media\n!#if disabled\n/bad$media\n!#endif\n",
+    "/bad$popup,~media\n!#if false\n/bad$media\n!#endif\n",
     dispositions);
   check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 3, 3, 3}),
         "Media support does not widen duplicate, alias, popup-mix or "
@@ -3824,7 +3867,7 @@ void documentDefaultsAndGrammar() {
     "/bad$~document\n/bad$~doc\n/bad$doc,document\n/bad$document,document\n"
     "/bad$document,~image\n/bad$doc,media,~script\n"
     "/bad$script,~document\n/bad$document,~popup\n"
-    "!#if disabled\n/bad$doc\n!#endif\n",
+    "!#if false\n/bad$doc\n!#endif\n",
     dispositions);
   check(dispositions ==
           std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3}),
@@ -4014,7 +4057,7 @@ void fontUnionsAndLegacy() {
 
   const auto invalid = importFilters(
     "/bad$font,font\n/bad$font,~font\n/bad$webfont\n/bad$popup,~font\n"
-    "/bad$doc,~font\n!#if disabled\n/bad$font\n!#endif\n",
+    "/bad$doc,~font\n!#if false\n/bad$font\n!#endif\n",
     dispositions);
   check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 3, 3, 3}),
         "Font support does not widen duplicates, aliases, navigation mixtures "
@@ -4377,7 +4420,7 @@ void cosmeticExceptionGrammar() {
     "@@/bad$ghide,script\n@@/bad$font,shide\n@@/bad$ehide,popup\n"
     "@@/bad$doc,ghide\n@@/bad$ghide,~image\n@@/bad$ghide,generichide\n"
     "@@/bad$specifichide,shide\n@@/bad$ehide,ghide\n@@/bad$elemhide,ehide\n"
-    "@@/bad$gh\n@@/bad$sh\n!#if disabled\n@@/bad$elemhide\n!#endif\n",
+    "@@/bad$gh\n@@/bad$sh\n!#if false\n@@/bad$elemhide\n!#endif\n",
     dispositions);
   check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
                                                    2, 2, 2, 2, 2, 3, 3, 3}) &&
@@ -4626,7 +4669,7 @@ void badfilterGrammarAndLines() {
     "||site.test^$script,badfilter,unknown\n"
     "||site.test^$script,badfilter,badfilter\n"
     "||site.test^$script,~badfilter\n||site.test^$script,badfilter=value\n"
-    "!#if hidden\n||site.test^$script,badfilter\n!#if nested\n"
+    "!#if false &&\n||site.test^$script,badfilter\n!#if nested\n"
     "||site.test^$badfilter,script\n!#endif\n!#else\n"
     "||site.test^$script,badfilter\n!#endif\n"
     "||site.test^$script,badfilter\xFF\n"
@@ -5094,6 +5137,7 @@ int main() {
   contextualFilters();
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
+  conditionalImports();
   regexImportFilters();
   popupRegexFilters();
   regexMatchCase();

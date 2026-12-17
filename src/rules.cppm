@@ -965,8 +965,112 @@ struct ImportLine {
   bool candidate = false;
 };
 
-ImportLine nextImportLine(std::string_view &text, std::uint32_t &number,
-                          std::uint32_t &conditionalDepth) noexcept {
+/// Result of evaluating one conditional directive expression.
+enum class Condition {
+  FALSE_VALUE, ///< A recognized false expression.
+  TRUE_VALUE,  ///< A recognized true expression.
+  UNKNOWN,     ///< An unknown token leaves both branches eligible.
+  INVALID      ///< Malformed syntax excludes both branches.
+};
+
+// Pale Moon 35.1 desktop compatibility environment. Capabilities are false
+// until the corresponding browser integration has been qualified.
+/// Evaluate one compatibility-environment token, including unary negation.
+Condition conditionToken(std::string_view token) noexcept {
+  const bool negate = token.starts_with('!');
+  if (negate)
+    token.remove_prefix(1);
+  if (token.empty())
+    return Condition::INVALID;
+  for (const char c : token) {
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+      return Condition::INVALID;
+  }
+  const bool enabled = token == "env_legacy" || token == "ext_ublock";
+  constexpr std::array known{"false",
+                             "ext_abp",
+                             "ext_ubol",
+                             "ext_devbuild",
+                             "env_brave",
+                             "env_chromium",
+                             "env_edge",
+                             "env_firefox",
+                             "env_mobile",
+                             "env_mv3",
+                             "env_safari",
+                             "adguard",
+                             "adguard_app_android",
+                             "adguard_app_cli",
+                             "adguard_app_ios",
+                             "adguard_app_mac",
+                             "adguard_app_windows",
+                             "adguard_ext_android_cb",
+                             "adguard_ext_chromium",
+                             "adguard_ext_chromium_mv3",
+                             "adguard_ext_edge",
+                             "adguard_ext_firefox",
+                             "adguard_ext_opera",
+                             "adguard_ext_safari"};
+  if (!enabled && !token.starts_with("cap_") && !std::ranges::contains(known, token))
+    return Condition::UNKNOWN;
+  return enabled != negate ? Condition::TRUE_VALUE : Condition::FALSE_VALUE;
+}
+
+/// Evaluate a condition from left to right with upstream short-circuit semantics.
+Condition evaluateCondition(std::string_view expression) noexcept {
+  expression = trim(expression);
+  if (expression.starts_with('(') && expression.ends_with(')'))
+    expression = trim(expression.substr(1, expression.size() - 2));
+  Condition result = Condition::INVALID;
+  bool conjunction = false;
+  bool operand = true;
+  bool frozen = false;
+  while (!expression.empty()) {
+    const auto end = expression.find_first_of(" \t");
+    const auto token = expression.substr(0, end);
+    expression = end == expression.npos ? std::string_view{} : trim(expression.substr(end));
+    if (!operand) {
+      if (token != "&&" && token != "||")
+        return Condition::INVALID;
+      conjunction = token == "&&";
+      operand = true;
+      continue;
+    }
+    const auto value = conditionToken(token);
+    if (value == Condition::INVALID)
+      return value;
+    if (result == Condition::INVALID) {
+      result = value;
+    } else if (!frozen) {
+      // Upstream resolves each right-hand token before applying the Boolean operator.
+      if (value == Condition::UNKNOWN) {
+        result = Condition::UNKNOWN;
+        frozen = true;
+      } else if (conjunction ? result == Condition::TRUE_VALUE : result != Condition::TRUE_VALUE) {
+        result = value;
+      }
+    }
+    operand = false;
+  }
+  return operand ? Condition::INVALID : result;
+}
+
+/// Bounded nested-conditional state shared by both import passes.
+struct ConditionalState {
+  /// Saved parent decision and current branch selection.
+  struct Frame {
+    bool parent;         ///< Parent branch or unconditional root was active.
+    Condition condition; ///< Result of the corresponding if expression.
+    bool alternate;      ///< The else directive has been seen.
+  };
+
+  std::array<Frame, 64> frames{}; ///< Stored nesting before the depth limit.
+  std::size_t depth = 0;          ///< Number of stored conditional frames.
+  std::size_t overflow = 0;       ///< Additional excluded nesting until its closing directives.
+  bool active = true;             ///< Current branch may contribute rules.
+};
+
+ImportLine nextImportLine(std::string_view &text, std::uint32_t &number, ConditionalState &conditional) noexcept {
   constexpr std::string_view UTF8_BOM = "\xEF\xBB\xBF";
   const auto newline = text.find('\n');
   auto line = text.substr(0, newline);
@@ -986,19 +1090,41 @@ ImportLine nextImportLine(std::string_view &text, std::uint32_t &number,
 
   // An invalid condition must still hide the following conditional content.
   if (line.starts_with("!#if")) {
-    ++conditionalDepth;
+    const auto condition = valid && line.starts_with("!#if ") ? evaluateCondition(line.substr(5)) : Condition::INVALID;
+    if (conditional.depth == conditional.frames.size() || conditional.overflow != 0) {
+      ++conditional.overflow;
+      conditional.active = false;
+    } else {
+      conditional.frames[conditional.depth++] = {conditional.active, condition, false};
+      conditional.active = conditional.active && condition != Condition::FALSE_VALUE && condition != Condition::INVALID;
+    }
+    result.disposition = ImportDisposition::DIRECTIVE;
+  } else if (valid && line == "!#else" && conditional.overflow == 0 && conditional.depth != 0) {
+    auto &frame = conditional.frames[conditional.depth - 1];
+    if (frame.alternate)
+      frame.condition = Condition::INVALID;
+    frame.alternate = true;
+    conditional.active =
+      frame.parent && frame.condition != Condition::TRUE_VALUE && frame.condition != Condition::INVALID;
     result.disposition = ImportDisposition::DIRECTIVE;
   } else if (valid && line == "!#endif") {
-    if (conditionalDepth != 0) {
-      --conditionalDepth;
+    if (conditional.overflow != 0) {
+      --conditional.overflow;
+      if (conditional.overflow == 0 && conditional.depth != 0) {
+        const auto &frame = conditional.frames[conditional.depth - 1];
+        conditional.active =
+          frame.parent && frame.condition != Condition::INVALID &&
+          (frame.condition == Condition::UNKNOWN || (frame.condition == Condition::TRUE_VALUE) != frame.alternate);
+      }
+    } else if (conditional.depth != 0) {
+      conditional.active = conditional.frames[--conditional.depth].parent;
     }
 
     result.disposition = ImportDisposition::DIRECTIVE;
-  } else if (conditionalDepth != 0 || line.starts_with("!#")) {
+  } else if (!conditional.active || line.starts_with("!#")) {
     result.disposition = ImportDisposition::DIRECTIVE;
   } else {
-    result.candidate = valid && !line.empty() && !line.starts_with('!') &&
-                       line != "[Adblock Plus 2.0]" &&
+    result.candidate = valid && !line.empty() && !line.starts_with('!') && line != "[Adblock Plus 2.0]" &&
                        line != "[Adblock Plus]" && line != "[Adblock]";
   }
 
@@ -2057,7 +2183,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
     auto remaining = text;
     std::uint32_t controlLine = 0;
-    std::uint32_t controlDepth = 0;
+    ConditionalState controlDepth;
     while (!remaining.empty()) {
       cancel(nextImportLine(remaining, controlLine, controlDepth), true, true);
     }
@@ -2387,7 +2513,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   };
 
   std::uint32_t number = 0;
-  std::uint32_t conditionalDepth = 0;
+  ConditionalState conditionalDepth;
   while (!text.empty()) {
     admit(nextImportLine(text, number, conditionalDepth), true, true, true);
   }

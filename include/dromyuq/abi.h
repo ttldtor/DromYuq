@@ -316,8 +316,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * supported rows exceeding these bounds receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
- * across unscoped and scoped rules. Conditional sections and include directives
- * are skipped without evaluation. All borrowed buffers are consumed
+ * across unscoped and scoped rules. Supported conditional expressions select
+ * active branches before import. Include directives remain skipped. Borrowed buffers are consumed
  * synchronously and never retained. The bounded literal index uses at most
  * approximately 33 MiB on the supported x64 targets, with approximately 4 MiB
  * of temporary index-building storage, in addition to the input text and parsed

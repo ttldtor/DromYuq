@@ -279,8 +279,11 @@ Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unsupported options and regex constructs, procedural cosmetics, scriptlets, includes
-and rules inside conditional blocks are skipped. Blank lines, comments and
+Unimplemented options, regex constructs, cosmetic syntax, scriptlets and includes are skipped.
+The importer evaluates nested `!#if`, `!#else` and `!#endif` directives in its Pale Moon desktop environment.
+It enables `env_legacy` and `ext_ublock` for list compatibility and leaves other environment and capability
+tokens disabled. Unknown tokens can leave both branches eligible, following the uBlock Origin 1.77.4
+preparser. Malformed or excessively deep branches are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
 count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
