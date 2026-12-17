@@ -1446,7 +1446,7 @@ void networkPriorityAndLimits() {
                 Party::FIRST, "site.test", Resource::SUBDOCUMENT);
 
   const auto unsupported = importFilters(
-    "||host.test\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
+    "||host.test|\n||ho*st.test/path\n||host.test*path\n|bareword|\n"
     "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if disabled\n/path^\n!#else\n/path*\n!#endif\n",
@@ -2357,6 +2357,46 @@ void partyLiteralPriorityAndBudget() {
                 Party::THIRD);
   expectContext(bounded, Decision::NO_MATCH, 0, "https://site.test" + pattern,
                 Party::UNKNOWN);
+}
+
+void literalHostPrefixes() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||prefix.test$image\n||192.0.2.$script\n||full.test^$script\n"
+    "@@||prefix.test$image,domain=page.test\n"
+    "||cancel.test$image\n||cancel.test$image,badfilter\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8}),
+        "Dotted hostname prefixes share cancellation and ordering");
+
+  for (const auto host : {"prefix.test", "prefix.test-suffix.test",
+                         "sub.prefix.test.more.test", "prefix.test."}) {
+    expectContext(rules, Decision::BLOCK, 1,
+                  "https://" + std::string(host) + ":8443/picture.png",
+                  Party::THIRD, host, Resource::IMAGE);
+  }
+  expectContext(rules, Decision::NO_MATCH, 0, "https://nearprefix.test/ad.png",
+                Party::THIRD, "nearprefix.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://other.test/?url=https://prefix.test/ad.png",
+                Party::THIRD, "other.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://prefix.test@other.test/ad.png", Party::THIRD,
+                "other.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://prefix.test/ad.png",
+                Party::THIRD, "prefix.test", Resource::SCRIPT);
+  expectContext(rules, Decision::BLOCK, 2, "https://192.0.2.42/ad.js",
+                Party::THIRD, "192.0.2.42");
+  expectContext(rules, Decision::BLOCK, 2, "https://sub.192.0.2.test/ad.js",
+                Party::THIRD, "sub.192.0.2.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://full.test.more.test/ad.js",
+                Party::THIRD, "full.test.more.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel.test/ad.png",
+                Party::THIRD, "cancel.test", Resource::IMAGE);
+  expectSite(rules, Decision::EXCEPTION, 4, "https://prefix.test/ad.png",
+             Party::THIRD, "page.test", "prefix.test", Resource::IMAGE);
 }
 
 void fixedHostSemantics() {
@@ -4329,6 +4369,7 @@ int main() {
   strictPartyFilters();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();
+  literalHostPrefixes();
   fixedHostSemantics();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();

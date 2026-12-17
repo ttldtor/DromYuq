@@ -238,8 +238,12 @@ beginning with a hyphen can use these operators without a slash. For example,
 
 Domain-anchored URL patterns with a fixed suffix after the hostname use a
 hostname index. These patterns can have one final `^` separator and a trailing
-`|` URL anchor. They accept up to 4,096 rules and 256 KiB of pattern text per
-list. Other extended URL patterns accept up to 192 rules and 4,096 matching
+`|` URL anchor. A dotted literal such as `||example.test` starts at a hostname
+label boundary and can match the start of a longer hostname, such as
+`sub.example.test-other.net`. Include `^` when the hostname must end there.
+Fixed patterns and dotted hostname prefixes share a limit of 4,096 rules
+and 256 KiB of pattern text per list. Other extended URL patterns accept up to
+192 rules and 4,096 matching
 states. Both groups accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 

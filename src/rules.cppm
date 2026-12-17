@@ -444,6 +444,7 @@ private:
     bool network = false;
     bool startAnchor = false;
     bool endAnchor = false;
+    bool hostPrefix = false;
     std::uint16_t domainBytes = 0;
 
     bool isException() const noexcept {
@@ -660,6 +661,7 @@ private:
   FragmentIndex firstPartyFragments;
   std::vector<NetworkPattern> networkPatterns;
   std::vector<Rule> fixedHostRules;
+  std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
   ScopeIndex sourceIndex;
@@ -1052,6 +1054,7 @@ struct NetworkSyntax {
   std::uint16_t domainBytes = 0;
   bool start = false;
   bool end = false;
+  bool hostPrefix = false;
 };
 
 std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
@@ -1080,9 +1083,20 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const auto boundary = body.find_first_of("/^:");
     const auto host = body.substr(0, boundary);
 
-    // A complete literal hostname must be followed by an explicit boundary.
-    // Hostname wildcards and partial bare hostname anchors remain unsupported.
-    if (boundary == body.npos || !validHost(host)) {
+    if (boundary == body.npos) {
+      const auto firstDot = host.find('.');
+
+      if (!syntax.end && firstDot != host.npos &&
+          validHost(withoutRootDot(host))) {
+        syntax.domainBytes = static_cast<std::uint16_t>(firstDot);
+        syntax.hostPrefix = true;
+        return syntax;
+      }
+
+      return std::nullopt;
+    }
+
+    if (!validHost(host)) {
       return std::nullopt;
     }
 
@@ -1524,7 +1538,8 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
     rule.startAnchor = syntax->start;
     rule.endAnchor = syntax->end;
     rule.domainBytes = syntax->domainBytes;
-    rule.exactHost = rule.domainBytes != 0 &&
+    rule.hostPrefix = syntax->hostPrefix;
+    rule.exactHost = rule.domainBytes != 0 && !rule.hostPrefix &&
                      rule.pattern.substr(0, rule.domainBytes)
                          .find_first_not_of("0123456789.") == std::string::npos;
   }
@@ -1988,7 +2003,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         } else if (fixed) {
           ++fixedCount;
           fixedBytes += rule->pattern.size();
-          matcher->fixedHostRules.push_back(std::move(*rule));
+          auto &index = rule->hostPrefix ? matcher->hostPrefixRules
+                                         : matcher->fixedHostRules;
+          index.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else if (rule->network) {
           networkStates += rule->pattern.size() + 1;
@@ -2023,6 +2040,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
         scope.matcher.hostRules.empty() &&
         scope.matcher.fixedHostRules.empty() &&
+        scope.matcher.hostPrefixRules.empty() &&
         scope.matcher.networkPatterns.empty() &&
         scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
@@ -2176,13 +2194,15 @@ std::string_view Ruleset::fixedHostKey(const Rule &rule) noexcept {
 }
 
 void Ruleset::sortFixedHostRules() {
-  std::ranges::sort(fixedHostRules, [](const Rule &left, const Rule &right) {
+  const auto byHostKey = [](const Rule &left, const Rule &right) {
     const auto leftHost = fixedHostKey(left);
     const auto rightHost = fixedHostKey(right);
 
     return leftHost != rightHost ? leftHost < rightHost
                                  : left.pattern < right.pattern;
-  });
+  };
+  std::ranges::sort(fixedHostRules, byHostKey);
+  std::ranges::sort(hostPrefixRules, byHostKey);
 }
 
 void Ruleset::addNetworkPattern(Rule rule) {
@@ -2264,7 +2284,7 @@ Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url,
 
 Match Ruleset::matchFixedHostRules(std::string_view url, Request request,
                                    Party party) const noexcept {
-  if (fixedHostRules.empty()) {
+  if (fixedHostRules.empty() && hostPrefixRules.empty()) {
     return {};
   }
 
@@ -2326,6 +2346,21 @@ Match Ruleset::matchFixedHostRules(std::string_view url, Request request,
 
     if (dot == suffix.npos) {
       break;
+    }
+
+    if (!hostPrefixRules.empty()) {
+      const auto label = suffix.substr(0, dot);
+      const auto firstPrefix =
+        std::ranges::lower_bound(hostPrefixRules, label, {}, fixedHostKey);
+
+      for (auto rule = firstPrefix;
+           rule != hostPrefixRules.end() && fixedHostKey(*rule) == label;
+           ++rule) {
+        if (suffix.starts_with(rule->pattern) &&
+            rule->appliesTo(request.resource) && rule->appliesToParty(party)) {
+          result = combineMatch(result, rule->asMatch());
+        }
+      }
     }
 
     suffix.remove_prefix(dot + 1);
