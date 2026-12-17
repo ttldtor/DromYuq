@@ -5160,6 +5160,9 @@ def check_document_filter(args, stand, profile_root, report):
 
 def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "nonhttp-popup")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                     'user_pref("browser.link.open_newwindow", 3);\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "nonhttp-popup-probe").touch()
@@ -5177,6 +5180,16 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         row.update(observed)
+        for name in ("nonhttp129-blank", "nonhttp129-data", "nonhttp129-blob", "nonhttp129-reused"):
+            if not case["result"].get(name, {}).get("returned"):
+                raise RuntimeError(f"Popup control {name} did not open: {case['result']!r}")
+        if not case["result"].get("reusedSame"):
+            raise RuntimeError(f"Named popup was not reused: {case['result']!r}")
+        popup_events = [event for event in observed["observations"]
+                        if event.get("openerPresent") and
+                        "/nonhttp129/opener?" in (event.get("openerURL") or "")]
+        if not popup_events:
+            raise RuntimeError(f"No non-HTTP popup opener signal was observed: {observed!r}")
         if not case["result"].get("sameTabURL", "").endswith("#same-tab-control"):
             raise RuntimeError("Same-tab control did not complete")
     except (OSError, RuntimeError, KeyError) as error:
