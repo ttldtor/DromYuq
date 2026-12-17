@@ -28,7 +28,7 @@ reported 5,189 skipped lines in [CI on main after DRYQ-26](https://github.com/tt
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands. Selector exceptions use the same selector as the hiding rule. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
-| Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. Inline-script rules and other site switches are planned. |
+| Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Inline-script rules and other site switches are planned. |
 
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.

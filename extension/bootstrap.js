@@ -637,7 +637,8 @@ const observer = {
     const policy = state && state.dynamic;
     const dynamic = policy && (policy.hosts.size || policy.urls.size);
     const popupSwitch = policy && policy.popupSwitches.size;
-    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch)) {
+    const remoteFontSwitch = policy && policy.remoteFontSwitches.size;
+    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch && !remoteFontSwitch)) {
       return;
     }
     try {
@@ -653,6 +654,11 @@ const observer = {
         return;
       }
       const type = info.externalContentPolicyType;
+      if (type === Ci.nsIContentPolicy.TYPE_FONT && remoteFontSwitch &&
+          dynamicTools.blocksRemoteFonts(policy, topDocumentHost(channel))) {
+        blockRequest(state, channel);
+        return;
+      }
       const contextual = imported || dynamic;
       const popup = (imported || popupSwitch) && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
         ? initialPopup(channel, info) : null;
