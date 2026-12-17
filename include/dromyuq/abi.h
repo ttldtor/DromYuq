@@ -150,8 +150,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Import host filters and conservative case-insensitive ASCII URL patterns.
  * Existing host filters and literal patterns retain their optimized indexes.
  * Literal patterns begin with
- * a slash, question mark, ampersand, http:// or https://. Path fragments
- * containing a slash may also begin with an ASCII letter, digit, hyphen,
+ * a slash, question mark, ampersand, hyphen, http:// or https://. Path
+ * fragments containing a slash may also begin with an ASCII letter, digit,
  * underscore or period. Patterns have at least three characters including a
  * letter or digit. Letters, digits and URL
  * punctuation . _ - ~ : / ? & = % + , ; and at-sign are accepted.

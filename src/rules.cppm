@@ -849,7 +849,7 @@ bool validFragment(std::string_view pattern) noexcept {
                            (initial >= 'a' && initial <= 'z') ||
                            initial == '-' || initial == '_' || initial == '.';
   const bool prefix = pattern.starts_with('/') || pattern.starts_with('?') ||
-                      pattern.starts_with('&') ||
+                      pattern.starts_with('&') || initial == '-' ||
                       (pathInitial && pattern.contains('/'));
 
   if (!prefix) {
