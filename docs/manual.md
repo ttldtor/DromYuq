@@ -250,13 +250,15 @@ static blocking decision allows the request.
 
 ### Static block priority
 
-`$important` gives an imported network block priority over matching static
-`@@` exceptions. It applies to supported request types, scopes and patterns,
+`$important` gives an imported network block priority over matching `@@`
+exceptions in the imported list. It applies to supported request types, scopes
+and patterns,
 including regular expressions. The importer skips `$important` on exceptions.
 For example, `||ads.example/banner.js$script,important` still blocks that script
 when the imported list also contains `@@||ads.example/banner.js$script`.
-Dynamic decisions and site switches retain their existing priority over static
-filtering. A known important block remains effective if the regex budget expires.
+Local manual exceptions, dynamic decisions and site switches keep their existing
+priority over imported filters. A known important block remains effective if the
+regex budget expires.
 
 ### Cancelling filters with badfilter
 

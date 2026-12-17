@@ -2307,7 +2307,10 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
   for (const auto &compiled : networkPatterns) {
     const auto &rule = compiled.rule;
-    if (!rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
+
+    if ((result.decision == Decision::EXCEPTION &&
+         rule.action != RuleAction::IMPORTANT_BLOCK) ||
+        !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
       continue;
     }
 
@@ -2328,8 +2331,10 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
     result = combineMatch(result, rule.asMatch());
 
-    if (result.decision == Decision::EXCEPTION) {
-      return result;
+    // Patterns are appended in source order. The first matching important
+    // block also wins ties with any later important block in this index.
+    if (result.important) {
+      break;
     }
   }
 
