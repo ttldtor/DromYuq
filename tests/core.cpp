@@ -1296,7 +1296,7 @@ void importLimitDiagnostics() {
   std::string rules;
   std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto body = "/b/" + std::to_string(index) + "/*p";
+    const auto body = "/" + std::to_string(index) + "/*p";
     rules += body + "|\n";
     if (index < dromyuq::MAX_NETWORK_PATTERNS) {
       expectedStates += static_cast<std::uint32_t>(body.size() + 1);
@@ -1502,7 +1502,7 @@ void networkPriorityAndLimits() {
   std::string source;
 
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    source += "/id-" + std::to_string(index) + "^\n";
+    source += "/i" + std::to_string(index) + "^\n";
   }
 
   const auto many = importFilters(source, dispositions);
@@ -1512,12 +1512,8 @@ void networkPriorityAndLimits() {
           dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
         "Network count limit is explicit");
   expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
-                "https://site.test/id-" +
-                  std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1),
-                Party::UNKNOWN);
-  expectContext(many, Decision::NO_MATCH, 0,
-                "https://site.test/id-" +
-                  std::to_string(dromyuq::MAX_NETWORK_PATTERNS),
+                "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1), Party::UNKNOWN);
+  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS),
                 Party::UNKNOWN);
 
   source.clear();
@@ -1525,9 +1521,10 @@ void networkPriorityAndLimits() {
   const auto maximum =
     "/" + std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES - 2, 'a') + "^";
 
-  for (std::size_t index = 0; index < 16; ++index) {
+  for (std::size_t index = 0; index < 15; ++index) {
     source += maximum + '\n';
   }
+  source += "/end" + std::string(dromyuq::MAX_NETWORK_PATTERN_BYTES - 4, '*') + "\n";
 
   const auto states = importFilters(source, dispositions);
 
@@ -2622,7 +2619,7 @@ void fixedHostCoverageAndBudgets() {
     source += "||fixed.test/path-" + std::to_string(index) + "^$script\n";
   }
 
-  source += "*/last-nfa*|$script\n||fixed.test/internal^separator$script\n";
+  source += "*/last*|$script\n||fixed.test/internal^separator$script\n";
 
   {
     const auto rules = importFilters(source, dispositions);
@@ -2643,8 +2640,7 @@ void fixedHostCoverageAndBudgets() {
       "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
     expectContext(rules, Decision::BLOCK, 1, "https://site.test/nfa-0x",
                   Party::UNKNOWN);
-    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/last-nfax",
-                  Party::UNKNOWN);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/lastx", Party::UNKNOWN);
   }
 
   source.clear();
@@ -2886,6 +2882,32 @@ void schemeWildcardIndex() {
   expected.push_back(5);
   static_cast<void>(importFilters(source, dispositions));
   check(dispositions == expected, "The scheme-delimiter state cap applies before the count cap");
+}
+
+void indexedGenericOverflow() {
+  using dromyuq::Party;
+  constexpr auto LEGACY = dromyuq::MAX_NETWORK_PATTERNS;
+  std::string source;
+  for (std::size_t index = 0; index < LEGACY; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  source += "/overflow*ad^$script,third-party\n"
+            "@@/overflow/ad$script,from=owner.test\n"
+            "/overflow*ad/force^$important,script\n"
+            "/overflow*ad^$image,from=isolated.test\n"
+            "/sho*xy^$script\n"
+            "/cancelled*ad^$script\n"
+            "/cancelled*ad^$script,badfilter\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  auto expected = std::vector<std::uint8_t>(LEGACY, 1);
+  expected.insert(expected.end(), {1, 1, 1, 5, 5, 7, 8});
+  check(dispositions == expected, "Only eligible unscoped overflow rules get an additional wildcard budget");
+  expectContext(rules, Decision::BLOCK, LEGACY + 1, "https://site.test/overflow/ad", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/overflow/ad", Party::FIRST);
+  expectSite(rules, Decision::EXCEPTION, LEGACY + 2, "https://site.test/overflow/ad", Party::THIRD, "owner.test");
+  expectSite(rules, Decision::BLOCK, LEGACY + 3, "https://site.test/overflow/ad/force", Party::THIRD, "owner.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancelled/ad", Party::THIRD);
 }
 
 void keyedNetworkPriority() {
@@ -4105,7 +4127,7 @@ void cosmeticExceptionBudgets() {
   for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
     source += "*/network-" + std::to_string(index) + "*|$script\n";
   }
-  source += "@@*/cosmetic-net*|$shide\n";
+  source += "@@*/cos*|$shide\n";
   const auto network = importFilters(source, dispositions);
   check(dispositions.back() == 5 && network.cosmeticExceptions() == 0,
         "A skipped network pattern never contributes cosmetic kind bits");
@@ -4530,7 +4552,7 @@ void sampleNetworkCost() {
     source += body + "*\n";
   }
 
-  source += "/budget-extra/*\n";
+  source += "/cap*\n";
   std::vector<std::uint8_t> dispositions(PATTERNS + 1);
   std::vector<dromyuq::ImportLimitReason> reasons(dispositions.size());
   std::uint32_t lines = 0;
@@ -4731,6 +4753,7 @@ int main() {
   keyedNetworkPriority();
   firstLabelWildcards();
   schemeWildcardIndex();
+  indexedGenericOverflow();
   anchoredNetworkBudgets();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
