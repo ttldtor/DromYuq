@@ -9,6 +9,7 @@ const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {}
 const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
+let nonHttpPopupObserver = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -321,11 +322,41 @@ function observePopupFixture(parent) {
 }
 
 function startup() {
+  if (profileFile("nonhttp-popup-probe").exists()) {
+    const observations = [];
+    const safe = read => { try { return read(); } catch (_) { return null; } };
+    nonHttpPopupObserver = {
+      observe(subject, topic) {
+        const win = safe(() => subject.QueryInterface(Ci.nsIDOMWindow));
+        if (!win) return;
+        const opener = safe(() => win.opener);
+        const openerURL = safe(() => opener.location.href);
+        const url = safe(() => win.location.href);
+        const name = safe(() => win.name);
+        if (!(openerURL && openerURL.includes("/nonhttp129/opener?")) &&
+            !(url && url.includes("/nonhttp129/opener?")) &&
+            !(name && name.startsWith("nonhttp129-"))) return;
+        if (observations.length >= 100) return;
+        observations.push({topic, url, name, openerURL, openerPresent: !!opener,
+          isTop: safe(() => win.top === win), isSelfOpener: safe(() => opener === win)});
+        writeResult({observations}, "nonhttp-popup-observations.json");
+      }
+    };
+    Services.obs.addObserver(nonHttpPopupObserver, "domwindowopened", false);
+    Services.obs.addObserver(nonHttpPopupObserver, "content-document-global-created", false);
+    writeResult({observations}, "nonhttp-popup-observations.json");
+    return;
+  }
   Services.obs.addObserver(ready, BROWSER_READY, false);
   waiting = true;
 }
 
 function shutdown() {
+  if (nonHttpPopupObserver) {
+    Services.obs.removeObserver(nonHttpPopupObserver, "domwindowopened");
+    Services.obs.removeObserver(nonHttpPopupObserver, "content-document-global-created");
+    nonHttpPopupObserver = null;
+  }
   if (waiting) {
     waiting = false;
     Services.obs.removeObserver(ready, BROWSER_READY);

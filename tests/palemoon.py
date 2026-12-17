@@ -1092,6 +1092,29 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/nonhttp129/opener":
+            body = ('<!DOCTYPE html><title>Non-HTTP popup attribution</title><script>'
+                    'window.addEventListener("load", () => {'
+                    'const result = {}; const opened = [];'
+                    'const attempt = (name, url, features) => { try {'
+                    'const win = window.open(url, name, features || "");'
+                    'result[name] = {returned: !!win}; if (win) opened.push(win); return win;'
+                    '} catch (e) { result[name] = {error: String(e)}; return null; } };'
+                    'attempt("nonhttp129-blank", "about:blank");'
+                    'attempt("nonhttp129-data", "data:text/html,<title>data</title>");'
+                    'const blob = URL.createObjectURL(new Blob(["<title>blob</title>"], {type:"text/html"}));'
+                    'attempt("nonhttp129-blob", blob);'
+                    'const reused = attempt("nonhttp129-reused", "about:blank");'
+                    'const second = attempt("nonhttp129-reused", "data:text/html,<title>reused</title>");'
+                    'result.reusedSame = !!reused && reused === second;'
+                    'attempt("nonhttp129-noopener", "data:text/html,<script>setTimeout(window.close,1500)</scr" + "ipt>", "noopener");'
+                    'location.hash = "same-tab-control";'
+                    'setTimeout(() => { result.sameTabURL = location.href;'
+                    'for (const win of opened) { try { win.close(); } catch (_) {} }'
+                    'URL.revokeObjectURL(blob);'
+                    f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify(result)}});'
+                    '}, 2000); });</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path in ("/csp-product/top", "/csp-product/frame", "/csp-product/control"):
             kind = path.rsplit("/", 1)[-1]
             asset = f"/csp-product/asset?run={run}&amp;kind={kind}&amp;type="
@@ -5135,6 +5158,36 @@ def check_document_filter(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "nonhttp-popup")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "nonhttp-popup-probe").touch()
+    run = stand.new_run("nonhttp-popup")
+    url = f"http://127.0.0.1:{stand.server_port}/nonhttp129/opener?run={run}"
+    browser = Browser(args.browser, profile, url)
+    row = report["nonhttp_popup_attribution"] = {"errors": []}
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No non-HTTP popup page result")
+        observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
+        with stand.lock:
+            row.update({"page": case["result"], "http": list(case["requests"])})
+        row.update(observed)
+        if not case["result"].get("sameTabURL", "").endswith("#same-tab-control"):
+            raise RuntimeError("Same-tab control did not complete")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-attribution")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -5985,6 +6038,7 @@ def main():
         probe = check_status_dialogs(args, profiles, report)
         check_reload(args, stand, profiles, probe, report)
         check_popup_attribution(args, stand, profiles, probe, report)
+        check_nonhttp_popup_attribution(args, stand, profiles, probe, report)
         check_navigation_owner(args, stand, profiles, report)
         check_document_filter(args, stand, profiles, report)
         check_strict_site_switch(args, stand, profiles, report)
@@ -6033,6 +6087,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "nonhttp_popup_attribution" in report:
+        checks.append(report["nonhttp_popup_attribution"])
     if "websocket_resource" in report:
         checks.append(report["websocket_resource"])
     if "ping_resource" in report:
