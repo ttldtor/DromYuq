@@ -2680,6 +2680,51 @@ void fixedHostCoverageAndBudgets() {
                 Party::UNKNOWN, "long.test");
 }
 
+void sampleHostPrefixCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr int MATCHES = 10;
+  constexpr std::size_t PATTERN_BYTES = 63;
+
+  std::string pattern;
+  std::string host;
+  for (std::size_t bytes = 1; bytes < PATTERN_BYTES; bytes += 2) {
+    pattern += "a.";
+  }
+  pattern += 'z';
+  for (std::size_t bytes = 1; bytes + 1 < dromyuq::MAX_HOST_BYTES; bytes += 2) {
+    host += "a.";
+  }
+  host += 'a';
+  const auto url = "https://" + host + "/asset.js";
+
+  for (const bool scoped : {false, true}) {
+    std::string source;
+    for (std::size_t index = 0; index < dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+      source += "||" + pattern;
+      if (scoped) {
+        source += "$domain=~excluded" +
+                  std::to_string(index % dromyuq::MAX_SOURCE_SCOPES) + ".test";
+      }
+      source += '\n';
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
+          "Hostname prefix cost fixture reaches the shared fixed-host rule cap");
+    const auto begin = Clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectSite(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
+                 "origin.test", host);
+    }
+    const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+    std::cout << "hostname_prefix_rules=" << dromyuq::MAX_FIXED_HOST_RULES
+              << " scoped=" << scoped << " host_bytes=" << host.size()
+              << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
 void sampleFixedHostCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -4397,5 +4442,6 @@ int main() {
   sampleNetworkCandidateCost();
   sampleSourceCost();
   sampleFixedHostCost();
+  sampleHostPrefixCost();
   samplePopupCost();
 }
