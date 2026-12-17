@@ -62,8 +62,9 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-For example, the EasyList snapshot `202612171406` imported 81,644 rules and
-reported 758 skipped lines in the [strict-party qualification run](https://github.com/ttldtor/DromYuq/actions/runs/50073246310).
+The development build imported 82,156 rules from EasyList snapshot
+`202612171406` and reported 246 skipped lines in the
+[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50120126829).
 
 | Rule family | Implemented behavior |
 | --- | --- |
@@ -73,7 +74,7 @@ reported 758 skipped lines in the [strict-party qualification run](https://githu
 | CSS element hiding and exceptions | Generic, hostname-scoped and entity-scoped `##` and `#@#` with selectors that Pale Moon understands, including punctuation in quoted CSS values. Selector exceptions use the same selector as the hiding rule. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
 | Declarative cosmetic styles | Development builds support scoped `:style(...)`, CSS declaration blocks, and matching action exceptions. See the [declarative style guide](docs/manual.md#declarative-cosmetic-styles) for supported declarations. |
 | Cosmetic DOM removal | Development builds support scoped `:remove()`, equivalent `{ remove: true; }` blocks, and matching action exceptions for native CSS selectors. See [removing page elements](docs/manual.md#removing-page-elements). |
-| Procedural text hiding | Domain-scoped terminal `:has-text()` with literal text, bounded ASCII regular expressions and matching exceptions. A terminal `:has(...:has-text(...))` can hide an outer element based on its descendants. Domain-scoped terminal `:min-text-length(n)` counts the subject's descendant text in UTF-16 code units. |
+| Procedural cosmetics | Domain-scoped terminal `:has-text()` with literal text, bounded ASCII regular expressions and matching exceptions. A terminal `:has(...:has-text(...))` can hide an outer element based on its descendants. Domain-scoped terminal `:min-text-length(n)` counts the subject's descendant text in UTF-16 code units. Development builds support [nested `:has()`](docs/manual.md#nested-has) with descendant and direct-child relations. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Inline-script rules and other site switches are planned. |
 
