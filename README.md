@@ -16,7 +16,7 @@ These checks use official macOS browser packages and the endorsed Window
 Maker Live Linux ARM64 build of Pale Moon 35.1.0.
 [Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
-· [Additional platform CI](https://github.com/ttldtor/DromYuq/actions/workflows/platform-qualification.yml)
+· [Platform CI](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml)
 
 [uBlock Origin 1.77.4](https://github.com/gorhill/uBlock/releases/tag/1.77.4)
 is the reference for expanding filter compatibility. The table describes

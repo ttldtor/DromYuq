@@ -53,7 +53,12 @@ jobs:
           status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
           [[ $status == identical || $status == ahead ]]
           (cd dist && sha256sum --check SHA256SUMS)
-          packages=("dist/DromYuq-$version-windows-x64.xpi" "dist/DromYuq-$version-linux-x64.xpi")
+          packages=()
+          for target in windows-x64 linux-x64 linux-arm64 macos-x64 macos-arm64; do
+            package="dist/DromYuq-$version-$target.xpi"
+            [[ -f "$package" ]]
+            packages+=("$package")
+          done
           if [[ -n "$prerelease" ]]; then
             options=(--prerelease --latest=false --notes
               'Test build of the DromYuq extension for Pale Moon. See the README for supported platforms, installation and the rule format.')
