@@ -39,7 +39,8 @@ const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
   assert.ok(parser.isCosmeticFilter() && !parser.hasError(), `Pinned uBO rejected entity rule ${rule}`);
   const selector = parser.result.compiled;
   assert.ok(fixture.oracle.selectors.includes(selector), `Unexpected compiled selector ${selector}`);
-  const domains = Array.from(parser.getExtFilterDomainIterator(), domain => ({ ...domain }));
+  const domains = parser.hasOptions() ?
+    Array.from(parser.getExtFilterDomainIterator(), domain => ({ ...domain })) : [];
   assert.ok(domains.every(domain => !domain.bad));
   return { rule, selector, exception: parser.result.exception, domains };
 });
