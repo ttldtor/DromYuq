@@ -130,11 +130,23 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
+  const regexFixture = matrix.regex_import;
+  await engine.useLists([{ name: "DromYuq regular expression fixtures", raw: regexFixture.oracle.rules }]);
+  const regexDecisions = regexFixture.oracle.requests.filter(request => request.name !== "unsupported")
+    .map(request => {
+      const decision = engine.matchRequest({
+        originURL: regexFixture.oracle.origin, url: request.url, type: request.image ? "image" : "script",
+      });
+      const blocked = decision === 1;
+      return { name: request.name, decision, blocked, agrees: blocked === !regexFixture.page[request.name].loaded };
+    });
+  regexFixture.reference = { version: fixture.reference.version, decisions: regexDecisions };
+
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
-    ...dynamicDecisions, ...urlDecisions]
+    ...dynamicDecisions, ...urlDecisions, ...regexDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);

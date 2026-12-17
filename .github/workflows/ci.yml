@@ -90,7 +90,8 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'palemoon.7z'
           # Official generic Windows x64 build. Verify the archive before extraction.
-          curl.exe --fail --location --retry 3 'https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.7z' --output $archive
+          curl.exe --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 --retry-max-time 180 `
+            'https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.7z' --output $archive
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash -LiteralPath $archive).Hash -ne '6bfeca92dc4f0077e822609e276ac1c9040169b946df9285cf18e5a2f61a7c6a') {
             throw 'Pale Moon SHA-256 mismatch.'
@@ -169,11 +170,14 @@ jobs:
           mkdir dist
           name=$(basename "${packages[0]}")
           cp "${packages[0]}" "dist/${name%-Release.xpi}-linux-x64.xpi"
+      - name: Test filter list diagnostics
+        run: python3 -B -m unittest discover -s tests -p test_filter_list_diagnostics.py
       - name: Check release XPI in Pale Moon
         run: |
           archive="$RUNNER_TEMP/palemoon.tar.xz"
           # Official generic GTK3 x64 build. Verify the archive before extraction.
-          curl --fail --location --retry 3 \
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 \
+            --max-time 120 --retry-max-time 180 \
             'https://rm-eu.palemoon.org/release/palemoon-35.1.0.linux-x86_64-gtk3.tar.xz' \
             --output "$archive"
           echo "f535ba10712eeb301f6f81c662ffeca21d21c854c54fe4308a53e3e5708ed290  $archive" \
@@ -224,6 +228,28 @@ jobs:
           )
           node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
             "$reference/index.js"
+      - name: Compare procedural text with uBlock Origin 1.77.4
+        run: |
+          node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference"
+          node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference" procedural_regex
+      - name: Compare nested procedural text with uBlock Origin 1.77.4
+        run: |
+          node tests/check-ubo-relations.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference"
+      - name: Compare cosmetic entities with uBlock Origin 1.77.4
+        run: |
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          psl_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_suffix_list.dat"]["contentURL"][0])' "$source/assets/assets.json")
+          [[ "$psl_url" == 'https://publicsuffix.org/list/public_suffix_list.dat' ]]
+          psl="$RUNNER_TEMP/reference-public-suffix-list.dat"
+          # Immutable revision announced by the official upstream PSL feed.
+          curl --fail --location --retry 3 --max-filesize 8388608 \
+            'https://raw.githubusercontent.com/publicsuffix/list/19e7f321a5e762802c0604e4f0051acbebd04cbe/public_suffix_list.dat' --output "$psl"
+          echo "8d3f2e012bb922778bcdfe833ea2b7e3590ebf7d787587c798eda1cbe6421d2e  $psl" | sha256sum --check
+          node tests/check-ubo-entities.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference" "$psl"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
         if: always()

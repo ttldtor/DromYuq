@@ -6,9 +6,12 @@ var EXPORTED_SYMBOLS = ["CosmeticFilters"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { ProceduralText } = Cu.import("chrome://dromyuq/content/procedural-text.jsm", {});
 
 const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
+const MAX_TEXT_SUBJECT_LENGTH = 256;
+const MAX_TEXT_ARGUMENT_LENGTH = 512;
 const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
 const MAX_DOMAINS = 64;
 const MAX_SHEET_URI_BYTES = 96 * 1024;
@@ -17,6 +20,7 @@ const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const SHEET_PREFIX = "data:text/css;charset=utf-8,";
 const HIDE_DECLARATION = "{display:none!important;}\n";
 const DOCUMENT_TOPIC = "document-element-inserted";
+const ENTITY_SUFFIX = ".*";
 
 let active = null;
 let cosmeticPolicy = null;
@@ -43,7 +47,8 @@ function parseDomains(text) {
   for (const entry of entries) {
     const excluded = entry.charAt(0) === "~";
     const domain = (excluded ? entry.slice(1) : entry).toLowerCase();
-    if (!domain || domain.length > 253 || domain.split(".").some(label =>
+    const name = domain.endsWith(ENTITY_SUFFIX) ? domain.slice(0, -ENTITY_SUFFIX.length) : domain;
+    if (!name || name.length > 253 || name.split(".").some(label =>
       !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
       return null;
     }
@@ -57,38 +62,216 @@ function selectorBytes(selector) {
   return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
 }
 
-function parseCosmetic(text, fragment) {
-  const exceptionAt = text.indexOf("#@#");
-  const hideAt = text.indexOf("##");
-  const exception = exceptionAt >= 0 && (hideAt < 0 || exceptionAt < hideAt);
-  const separator = exception ? exceptionAt : hideAt;
-  if (separator < 0) {
+function isSafeSelector(selector, simple = false, compound = false) {
+  if (!selector || /[\x00-\x1F\x7F]/.test(selector)) {
+    return false;
+  }
+  let quote = "";
+  let escaped = false;
+  let attribute = false;
+  for (let index = 0; index < selector.length; ++index) {
+    const character = selector.charAt(index);
+    // String values can contain punctuation that would change the sheet
+    // structure outside a string. Keep the existing guard outside strings.
+    if (!quote && ("{};@".includes(character) || (simple && ":,".includes(character)) ||
+        (character === "/" && selector.charAt(index + 1) === "*"))) {
+      return false;
+    }
+    if (!quote && !escaped && compound && !attribute && " >+~|".includes(character)) {
+      return false;
+    }
+    if (escaped) {
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === "[") {
+      attribute = true;
+    } else if (character === "]") {
+      attribute = false;
+    }
+  }
+  return !quote && !escaped;
+}
+
+function isValidSelector(fragment, selector) {
+  try {
+    fragment.querySelector(selector);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function parseTextArgument(argument) {
+  if (!argument || /[\x00-\x1F\x7F]/.test(argument)) {
     return null;
   }
-  const domains = parseDomains(text.slice(0, separator));
+  const quote = argument.charAt(0);
+  let needle = argument;
+  if (quote === '"' || quote === "'") {
+    if (argument.length < 2 || !argument.endsWith(quote)) {
+      return null;
+    }
+    needle = "";
+    for (let index = 1; index < argument.length - 1; ++index) {
+      const character = argument.charAt(index);
+      if (character === quote) {
+        return null;
+      }
+      if (character !== "\\") {
+        needle += character;
+        continue;
+      }
+      const escaped = argument.charAt(++index);
+      if (index >= argument.length - 1 || (escaped !== quote && escaped !== "\\")) {
+        return null;
+      }
+      needle += escaped;
+    }
+  } else if (!argument.startsWith("/") && /[(),"'\\]/.test(argument)) {
+    return null;
+  }
+  return needle;
+}
+
+function parseTextRegex(argument) {
+  let escaped = false;
+  let inClass = false;
+  for (let index = 1; index < argument.length; ++index) {
+    const character = argument.charAt(index);
+    if (escaped) {
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (character === "[") {
+      inClass = true;
+    } else if (character === "]") {
+      inClass = false;
+    } else if (character === "/" && !inClass) {
+      const flags = argument.slice(index + 1);
+      return flags === "" || flags === "i" ?
+        { pattern: argument.slice(1, index), ignoreCase: flags === "i" } : null;
+    }
+  }
+  return null;
+}
+
+function proceduralOperatorAt(selector, operator) {
+  let quote = "";
+  let attribute = false;
+  for (let index = 0; index < selector.length; ++index) {
+    const character = selector.charAt(index);
+    if (character === "\\") {
+      ++index;
+    } else if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === "[") {
+      attribute = true;
+    } else if (character === "]") {
+      attribute = false;
+    } else if (!attribute && character === ":" && selector.startsWith(operator, index)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function isTextSubject(fragment, subject, compound = false) {
+  return subject === subject.trim() && subject.length <= MAX_TEXT_SUBJECT_LENGTH &&
+    isSafeSelector(subject, true, compound) && isValidSelector(fragment, subject);
+}
+
+function parseTextSelector(selector, fragment) {
+  const textOperator = ":has-text(";
+  const relationOperator = ":has(";
+  const separator = proceduralOperatorAt(selector, textOperator);
+  if (separator <= 0) {
+    return null;
+  }
+  const prefix = selector.slice(0, separator);
+  const relationAt = proceduralOperatorAt(prefix, relationOperator);
+  const nested = relationAt >= 0;
+  if (!selector.endsWith(")")) {
+    return null;
+  }
+  const textSelector = nested ? selector.slice(0, -1).trimEnd() : selector;
+  if (!textSelector.endsWith(")")) {
+    return null;
+  }
+  const subject = nested ? prefix.slice(0, relationAt) : prefix;
+  if (!isTextSubject(fragment, subject)) {
+    return null;
+  }
+  const rule = { subject };
+  if (nested) {
+    const relative = prefix.slice(relationAt + relationOperator.length).trim();
+    const direct = relative.startsWith(">");
+    const child = direct ? relative.slice(1).trim() : relative;
+    if (!isTextSubject(fragment, child, direct)) {
+      return null;
+    }
+    rule.relation = { subject: child, direct };
+  }
+
+  const argument = textSelector.slice(separator + textOperator.length, -1).trim();
+  if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) {
+    return null;
+  }
+  const needle = parseTextArgument(argument);
+  if (needle === null) {
+    return null;
+  }
+  // uBO only treats a slash-delimited needle with a nonempty body as regex.
+  if (needle.startsWith("/") && needle.lastIndexOf("/") > 1) {
+    const regex = parseTextRegex(needle);
+    return regex ? { ...rule, regex } : null;
+  }
+  return { ...rule, needle };
+}
+
+function parseCosmetic(text, fragment) {
+  const separator = /^([^#]*)(#@?\??#)/.exec(text);
+  if (!separator) {
+    return null;
+  }
+  const [, domainList, marker] = separator;
+  const domains = parseDomains(domainList);
   if (!domains) {
     return null;
   }
-  const selector = text.slice(separator + (exception ? 3 : 2)).trim();
-  // Keep the generated sheet a selector followed by our declaration. Native
-  // qSA rejects procedural filters and pseudo selectors unsupported by UXP.
-  if (!selector || /[\x00-\x1F\x7F{};@]/.test(selector) ||
-      selector.includes("/*") || selector.endsWith("\\")) {
+  const selector = text.slice(separator[0].length).trim();
+  const hasText = selector.includes(":has-text(") &&
+    proceduralOperatorAt(selector, ":has-text(") >= 0;
+  const staticCandidate = !hasText && !marker.includes("?") && isSafeSelector(selector);
+  if (!staticCandidate && (!hasText || (!domains.limit && !domains.positive.length))) {
     return null;
   }
   const bytes = selectorBytes(selector);
   if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
     return { limit: true };
   }
-  try {
-    fragment.querySelector(selector);
-  } catch (error) {
+  const exception = marker.includes("@");
+  if (staticCandidate && isValidSelector(fragment, selector)) {
+    return { domains, selector, bytes, exception };
+  }
+  if (!domains.positive.length) {
     return null;
   }
-  return { domains, selector, bytes, exception };
+  const procedural = parseTextSelector(selector, fragment);
+  return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 
-function compile(lines) {
+function compile(lines, compileRegex) {
   // The import is restored before Pale Moon has a hidden or visible window.
   const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
   const fragment = parser.parseFromString("<!doctype html>", "text/html").createDocumentFragment();
@@ -98,6 +281,7 @@ function compile(lines) {
   const generic = [];
   const domains = new Map();
   const excludedDomains = new Set();
+  let hasEntityScopes = false;
   const acceptedLines = [];
   const limitedLines = [];
   let totalBytes = 0;
@@ -112,13 +296,23 @@ function compile(lines) {
       limitedLines.push(source.line);
       continue;
     }
-    totalBytes += parsed.bytes;
-    let selector = selectorIds.get(parsed.selector);
+    const key = typeof parsed.selector === "string" ? "css:" + parsed.selector :
+      "text:" + JSON.stringify(parsed.selector);
+    let selector = selectorIds.get(key);
     if (selector === undefined) {
+      let compiled = parsed.selector;
+      if (compiled.regex) {
+        const match = compileRegex(compiled.regex.pattern, compiled.regex.ignoreCase);
+        if (!match) {
+          continue;
+        }
+        compiled = { ...compiled, match };
+      }
       selector = selectors.length;
-      selectorIds.set(parsed.selector, selector);
-      selectors.push(parsed.selector);
+      selectorIds.set(key, selector);
+      selectors.push(compiled);
     }
+    totalBytes += parsed.bytes;
     const id = rules.length;
     const isGeneric = !parsed.domains.positive.length;
     rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative,
@@ -133,13 +327,15 @@ function compile(lines) {
         domains.set(domain, []);
       }
       domains.get(domain).push(id);
+      hasEntityScopes = hasEntityScopes || domain.endsWith(ENTITY_SUFFIX);
     }
     for (const domain of parsed.domains.negative) {
       excludedDomains.add(domain);
+      hasEntityScopes = hasEntityScopes || domain.endsWith(ENTITY_SUFFIX);
     }
   }
   const cosmetics = rules.length ?
-    { selectors, rules, generic, domains, excludedDomains, hasHidingRules } : null;
+    { selectors, rules, generic, domains, excludedDomains, hasEntityScopes, hasHidingRules } : null;
   return { cosmetics, acceptedLines, limitedLines };
 }
 
@@ -173,8 +369,30 @@ function sheetChunks(selectors) {
   return sheets;
 }
 
-function sheetsForHost(host, modes) {
-  const labels = suffixes(host);
+function scopeKeys(host, hasEntityScopes) {
+  const keys = suffixes(host);
+  if (!hasEntityScopes) {
+    return keys;
+  }
+  try {
+    const service = Cc["@mozilla.org/network/effective-tld-service;1"]
+      .getService(Ci.nsIEffectiveTLDService);
+    const base = service.getBaseDomainFromHost(host);
+    const publicSuffix = base.indexOf(".");
+    if (publicSuffix > 0 && (host === base || host.endsWith("." + base))) {
+      const prefix = host.slice(0, host.length - (base.length - publicSuffix));
+      for (const name of suffixes(prefix)) {
+        keys.push(name + ENTITY_SUFFIX);
+      }
+    }
+  } catch (error) {
+    // IP addresses and single-label hosts have no registrable domain.
+  }
+  return keys;
+}
+
+function effectsForHost(host, modes) {
+  const labels = scopeKeys(host, active.hasEntityScopes);
   // Include negative domains in the key: they can change generic rules too.
   const key = modes + ":" + labels.filter(domain => active.domains.has(domain) ||
     active.excludedDomains.has(domain)).join(",");
@@ -182,7 +400,7 @@ function sheetsForHost(host, modes) {
     const entry = cache.get(key);
     cache.delete(key);
     cache.set(key, entry);
-    return entry.sheets;
+    return entry;
   }
   const applicable = new Set(active.generic);
   for (const domain of labels) {
@@ -206,8 +424,13 @@ function sheetsForHost(host, modes) {
   for (const selector of exceptions) {
     hidden.delete(selector);
   }
-  const sheets = sheetChunks(Array.from(hidden, id => active.selectors[id]));
-  const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0);
+  const selectors = Array.from(hidden, id => active.selectors[id]);
+  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string"));
+  const procedural = selectors.filter(selector => typeof selector !== "string");
+  const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
+    procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length +
+      (rule.relation ? rule.relation.subject.length : 0), 0);
+  const effects = { sheets, procedural, bytes };
   if (bytes <= MAX_CACHE_BYTES) {
     while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||
                          cacheBytes + bytes > MAX_CACHE_BYTES)) {
@@ -215,10 +438,10 @@ function sheetsForHost(host, modes) {
       cacheBytes -= cache.get(oldest).bytes;
       cache.delete(oldest);
     }
-    cache.set(key, { sheets, bytes });
+    cache.set(key, effects);
     cacheBytes += bytes;
   }
-  return sheets;
+  return effects;
 }
 
 function eligibleHost(document) {
@@ -240,6 +463,9 @@ function windowUtils(document) {
 
 function removeSheets(state) {
   const document = state.document.deref();
+  if (document) {
+    ProceduralText.stop(document);
+  }
   if (document && state.sheets.length) {
     try {
       const utils = windowUtils(document);
@@ -277,7 +503,10 @@ function apply(state) {
       return;
     }
     const utils = windowUtils(document);
-    for (const sheet of sheetsForHost(host, modes)) {
+    const { sheets, procedural } = effectsForHost(host, modes);
+    const marker = ProceduralText.start(document, procedural);
+    const documentSheets = marker ? sheets.concat(sheetChunks([marker])) : sheets;
+    for (const sheet of documentSheets) {
       utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
       state.sheets.push(sheet);
     }

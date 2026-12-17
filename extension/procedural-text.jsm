@@ -1,0 +1,204 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+"use strict";
+
+var EXPORTED_SYMBOLS = ["ProceduralText"];
+
+const { classes: Cc, interfaces: Ci } = Components;
+
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const CDATA_SECTION_NODE = 4;
+const SHOW_ALL = 0xFFFFFFFF;
+const UPDATE_DELAY_MS = 100;
+const MAX_RULES_PER_DOCUMENT = 64;
+const MAX_NODE_VISITS = 32768;
+const MAX_SELECTOR_CHECKS = 65536;
+const MAX_TEXT_UNITS = 512 * 1024;
+// Match the native text regex ABI limits for ASCII subjects.
+const MAX_REGEX_TEXT_UNITS = 17000;
+const MAX_REGEX_OPERATIONS = 1000000;
+
+const sessions = new WeakMap();
+
+function matchesText(document, element, rule, budget) {
+  const { match, needle } = rule;
+  if (!match && !needle) {
+    return true;
+  }
+  const walker = document.createTreeWalker(element, SHOW_ALL, null, false);
+  let tail = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (--budget.nodes < 0) {
+      return null;
+    }
+    if (node.nodeType !== TEXT_NODE && node.nodeType !== CDATA_SECTION_NODE) {
+      continue;
+    }
+    budget.text -= node.length;
+    if (budget.text < 0) {
+      return null;
+    }
+    if (match) {
+      if (tail.length + node.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(node.data)) {
+        return false;
+      }
+      tail += node.data;
+      continue;
+    }
+    const text = tail + node.data;
+    if (text.includes(needle)) {
+      return true;
+    }
+    // Preserve matches spanning adjacent text nodes without retaining the subtree.
+    tail = needle.length > 1 ? text.slice(1 - needle.length) : "";
+  }
+  return match ? match(tail, budget) : false;
+}
+
+function matchesRule(document, element, rule, budget) {
+  if (!rule.relation) {
+    return matchesText(document, element, rule, budget);
+  }
+  const { direct, subject } = rule.relation;
+  const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
+  for (let child = direct ? element.firstChild : walker.nextNode(); child;
+       child = direct ? child.nextSibling : walker.nextNode()) {
+    if (--budget.nodes < 0) {
+      return null;
+    }
+    if (child.nodeType !== ELEMENT_NODE) {
+      continue;
+    }
+    if (--budget.selectors < 0) {
+      return null;
+    }
+    if (child.matches(subject)) {
+      const match = matchesText(document, child, rule, budget);
+      if (match !== false) {
+        return match;
+      }
+    }
+  }
+  return false;
+}
+
+function collect(document, rules) {
+  const hidden = new Set();
+  const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS };
+  const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (--budget.nodes < 0) {
+      return null;
+    }
+    if (node.nodeType !== ELEMENT_NODE) {
+      continue;
+    }
+    for (const rule of rules) {
+      if (--budget.selectors < 0) {
+        return null;
+      }
+      if (!node.matches(rule.subject)) {
+        continue;
+      }
+      const match = matchesRule(document, node, rule, budget);
+      if (match === null) {
+        return null;
+      }
+      if (match) {
+        hidden.add(node);
+        break;
+      }
+    }
+  }
+  return hidden;
+}
+
+function setHidden(session, hidden) {
+  const marked = new Set();
+  for (const ref of session.marked) {
+    const node = ref.deref();
+    if (!node) {
+      continue;
+    }
+    if (hidden.delete(node)) {
+      marked.add(ref);
+    } else {
+      node.removeAttribute(session.attribute);
+    }
+  }
+  for (const node of hidden) {
+    const ref = new WeakRef(node);
+    // Record ownership before writing so cleanup can undo partial application.
+    session.marked.add(ref);
+    node.setAttribute(session.attribute, "");
+    marked.add(ref);
+  }
+  session.marked = marked;
+}
+
+function stop(document) {
+  const session = sessions.get(document);
+  if (!session) {
+    return;
+  }
+  sessions.delete(document);
+  session.observer.disconnect();
+  session.timer.cancel();
+  setHidden(session, new Set());
+}
+
+function schedule(reference, session) {
+  if (session.pending) {
+    return;
+  }
+  session.pending = true;
+  session.timer.initWithCallback({
+    notify() {
+      session.pending = false;
+      const document = reference.deref();
+      if (!document || sessions.get(document) !== session) {
+        return;
+      }
+      try {
+        // An incomplete pass must never leave stale or partially applied hiding.
+        setHidden(session, collect(document, session.rules) || new Set());
+      } catch (error) {
+        stop(document);
+      }
+    },
+  }, UPDATE_DELAY_MS, Ci.nsITimer.TYPE_ONE_SHOT);
+}
+
+function start(document, rules) {
+  if (!rules.length || rules.length > MAX_RULES_PER_DOCUMENT) {
+    return null;
+  }
+  try {
+    const uuid = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+    const attribute = "data-dromyuq-" + uuid.generateUUID().toString().slice(1, -1);
+    const reference = new WeakRef(document);
+    const session = {
+      rules, attribute, marked: new Set(), pending: false,
+      timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
+    };
+    session.observer = new document.defaultView.MutationObserver(records => {
+      if (records.length > MAX_NODE_VISITS ||
+          records.some(record => record.type !== "attributes" || record.attributeName !== attribute)) {
+        schedule(reference, session);
+      }
+    });
+    sessions.set(document, session);
+    session.observer.observe(document, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    });
+    schedule(reference, session);
+    return "[" + attribute + "]";
+  } catch (error) {
+    stop(document);
+    return null;
+  }
+}
+
+var ProceduralText = Object.freeze({ start, stop });

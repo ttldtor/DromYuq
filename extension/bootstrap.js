@@ -14,6 +14,7 @@ const SAVE_REPORT = "dromyuq-save-import-report";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
+const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
@@ -223,8 +224,12 @@ function openNative(data) {
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
+    const addTextRegex = library.declare("dromyuqAddTextRegex", abi, i32, pointer,
+                                        ctypes.uint8_t.ptr, u32, u32, u32.ptr);
+    const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
+                                          ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
-             getCosmeticExceptions, cosmeticExceptionTypes: 0,
+             getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
              handle: null, imported: null, importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
@@ -408,12 +413,15 @@ function loadImport(state, file, persist) {
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
     adopted = true;
-    if (previous) {
-      state.release(previous);
-    }
-    state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
-    if (!replaceCosmetics(candidate.cosmetics)) {
-      state.importDetail += " Could not update element hiding.";
+    try {
+      state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
+      if (!replaceCosmetics(candidate.cosmetics)) {
+        state.importDetail += " Could not update element hiding.";
+      }
+    } finally {
+      if (previous) {
+        state.release(previous);
+      }
     }
   } catch (error) {
     const message = error instanceof listTools.ImportError ? error.message
@@ -450,10 +458,13 @@ function removeImport() {
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
     state.importReport = null;
-    state.release(previous);
-    state.importDetail = "Imported list removed.";
-    if (!replaceCosmetics(null)) {
-      state.importDetail += " Could not clear element hiding.";
+    try {
+      state.importDetail = "Imported list removed.";
+      if (!replaceCosmetics(null)) {
+        state.importDetail += " Could not clear element hiding.";
+      }
+    } finally {
+      state.release(previous);
     }
   } catch (error) {
     state.importDetail = "Could not remove the imported list.";
@@ -837,19 +848,25 @@ function startup(data) {
 }
 
 function closeNative(state) {
+  const imported = state.imported;
+  state.imported = null;
   try {
     try {
+      if (imported && cosmeticTools) {
+        replaceCosmetics(null);
+      }
       if (state.handle) {
         state.release(state.handle);
       }
     } finally {
-      if (state.imported) {
-        state.release(state.imported);
+      if (imported) {
+        state.release(imported);
       }
     }
   } finally {
     state.handle = null;
-    state.imported = null;
+    state.addTextRegex = null;
+    state.matchTextRegex = null;
     state.dynamic = null;
     state.create = null;
     state.importFilters = null;
@@ -907,6 +924,7 @@ function shutdown() {
         } finally {
           cosmeticTools = null;
           Cu.unload(COSMETIC_MODULE);
+          Cu.unload(PROCEDURAL_TEXT_MODULE);
         }
       }
     } finally {

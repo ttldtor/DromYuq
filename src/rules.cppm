@@ -18,6 +18,8 @@ module;
 
 export module dromyuq.rules;
 
+import dromyuq.regex;
+
 export namespace dromyuq {
 
 /// Maximum serialized size of a complete ruleset in bytes.
@@ -50,6 +52,15 @@ inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 256;
 /// Maximum number of positive and negative domains in one domain= option.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
+/// Maximum imported regex rules across all scopes.
+inline constexpr std::size_t MAX_REGEX_RULES = 64;
+/// Maximum total compiled regex states across all scopes.
+inline constexpr std::size_t MAX_REGEX_STATES = 4096;
+/// Maximum total regex state payload in bytes.
+inline constexpr std::size_t MAX_REGEX_BYTES = 512 * 1024;
+/// Maximum regex state visits across one contextual request.
+inline constexpr std::uint64_t MAX_REGEX_OPERATIONS = 1000000;
+
 /// Maximum distinct temporary badfilter identities during extended import.
 inline constexpr std::size_t MAX_BADFILTER_IDENTITIES = 4096;
 /// Maximum serialized key payload in the temporary cancellation table.
@@ -93,7 +104,7 @@ inline constexpr std::array EXPLICIT_RESOURCES{
   Resource::SPECIFICHIDE};
 
 /// Effective outcome of matching a request.
-enum class Decision { NO_MATCH, BLOCK, EXCEPTION };
+enum class Decision { NO_MATCH, BLOCK, EXCEPTION, INDETERMINATE };
 
 /// Relationship of the request to its initiating document.
 enum class Party { UNKNOWN, FIRST, THIRD };
@@ -177,11 +188,11 @@ public:
    * first-party/1p and third-party/3p, including their tilde negations. Each of
    * the two token families may occur only once, including aliases and
    * negations. Distinct tokens union their effective sides: both sides
-   * normalize to unqualified; the same side stays restricted. One domain=
-   * option may contain up to 64 ASCII DNS or IPv4 names separated by pipes. A
+   * normalize to unqualified; the same side stays restricted. One from= or
+   * domain= option permits 64 ASCII DNS or IPv4 names separated by pipes. A
    * tilde excludes a domain; exclusions veto positive matches. Up to 256
    * normalized source-domain sets are indexed. Empty entries, entity/regex
-   * scopes and repeated domain= options are unsupported. Excess supported scope
+   * scopes and repeated source-domain options are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
    * imported values. Literal URL patterns are ASCII and case-insensitive,
    * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
@@ -307,6 +318,7 @@ private:
     bool exception;
     bool host;
     bool exactHost;
+    bool regex = false;
     ResourceMask resources;
     PartyRestriction party = PartyRestriction::ANY;
     bool network = false;
@@ -438,7 +450,8 @@ private:
   static std::expected<Rule, std::uint32_t>
   parseFilterRule(std::string_view text, std::uint32_t line,
                   std::optional<SourceScope> &scope,
-                  CancellationIdentity *identity = nullptr);
+                  CancellationIdentity *identity = nullptr,
+                  bool *matchCase = nullptr);
   static std::optional<SourceScope>
   parseSourceScope(std::string_view value, std::string *identity = nullptr);
   static std::expected<Ruleset, std::uint32_t>
@@ -470,6 +483,12 @@ private:
   Match matchNetwork(std::string_view url, Request request,
                      Party party) const noexcept;
 
+  struct RegexRule {
+    Rule rule;
+    regex::Program program;
+  };
+
+  std::vector<RegexRule> regexRules;
   std::vector<Rule> rules;
   std::vector<Rule> hostRules;
   FragmentIndex fragments;
@@ -912,8 +931,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const bool pathInitial = digit(initial) ||
                              (initial >= 'a' && initial <= 'z') ||
                              initial == '-' || initial == '_' || initial == '.';
+    const bool dashPattern =
+      initial == '-' && !syntax.start && body.find_first_of("*^") != body.npos;
     const bool safePrefix = rest.starts_with('/') || rest.starts_with('?') ||
-                            rest.starts_with('&') ||
+                            rest.starts_with('&') || dashPattern ||
                             (pathInitial && rest.contains('/'));
 
     if (!safePrefix) {
@@ -1059,7 +1080,8 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
                          : type == "$image" ? resourceBit(Resource::IMAGE)
                                             : LEGACY_DEFAULT_RESOURCES;
 
-  Rule rule{std::string(pattern), line, exception, host, exactHost, resources};
+  Rule rule{
+    std::string(pattern), line, exception, host, exactHost, false, resources};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -1071,19 +1093,36 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 std::expected<Ruleset::Rule, std::uint32_t>
 Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                          std::optional<SourceScope> &scope,
-                         CancellationIdentity *identity) {
+                         CancellationIdentity *identity, bool *matchCase) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
     text.remove_prefix(2);
   }
 
-  const auto separator = text.find('$');
+  auto separator = text.find('$');
+  bool regexPattern = false;
+  std::size_t regexEnd = 0;
+  if (text.starts_with('/')) {
+    bool escaped = false;
+    for (std::size_t index = 1; index < text.size(); ++index) {
+      if (!escaped && text[index] == '/') {
+        if (index + 1 == text.size() || text[index + 1] == '$') {
+          regexPattern = true;
+          regexEnd = index;
+          separator = index + 1 == text.size() ? text.npos : index + 1;
+        }
+        break;
+      }
+      escaped = !escaped && text[index] == '\\';
+    }
+  }
   const auto pattern = text.substr(0, separator);
   std::uint8_t partyTokens = 0;
   std::uint8_t partySides = 0;
   ResourceMask included = 0;
   ResourceMask excluded = 0;
+  bool caseSensitive = false;
   std::string domainIdentity;
   auto resources = IMPORT_DEFAULT_RESOURCES;
 
@@ -1107,10 +1146,14 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
 
         partyTokens |= party->token;
         partySides |= party->side;
-      } else if (option == "badfilter" && identity && !identity->badfilter) {
+      } else if (option == "match-case" && regexPattern && !caseSensitive) {
+        caseSensitive = true;
+      } else if (option == "badfilter" && !regexPattern && identity &&
+                 !identity->badfilter) {
         identity->badfilter = true;
-      } else if (option.starts_with("domain=") && !scope) {
-        scope = parseSourceScope(option.substr(7),
+      } else if (!scope && (option.starts_with("domain=") ||
+                            option.starts_with("from="))) {
+        scope = parseSourceScope(option.substr(option.find('=') + 1),
                                  identity ? &domainIdentity : nullptr);
 
         if (!scope) {
@@ -1165,7 +1208,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
                                                       : PartyRestriction::ANY;
 
-  if (identity) {
+  if (identity && !regexPattern) {
     identity->atoms = included != 0 ? included : TYPELESS_ATOM;
     identity->key = cancellationPattern(pattern, scope.has_value());
     if (identity->key) {
@@ -1177,6 +1220,21 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
       key.push_back(static_cast<char>(excluded & 0xFFu));
       key.push_back(static_cast<char>(excluded >> 8));
     }
+  }
+
+  if (regexPattern) {
+    if (matchCase) {
+      *matchCase = caseSensitive;
+    }
+    Rule rule{std::string(pattern.substr(1, regexEnd - 1)),
+              line,
+              exception,
+              false,
+              false,
+              true,
+              resources,
+              party};
+    return rule;
   }
 
   if (pattern.starts_with("||")) {
@@ -1201,6 +1259,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   Rule rule{std::string(literal ? pattern : syntax->body),
             line,
             exception,
+            false,
             false,
             false,
             resources,
@@ -1417,6 +1476,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t networkCount = 0;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
+  std::size_t regexCount = 0;
+  std::size_t regexStates = 0;
+  std::size_t regexBytes = 0;
   std::uint32_t number = 0;
   std::uint32_t conditionalDepth = 0;
 
@@ -1430,9 +1492,31 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       CancellationIdentity identity;
       const bool identify =
         !cancellations.empty() || line.contains("badfilter");
-      auto rule = extended ? parseFilterRule(line, number, scope,
-                                             identify ? &identity : nullptr)
-                           : parseRule(line, number);
+      bool matchCase = false;
+      auto rule =
+        extended ? parseFilterRule(line, number, scope,
+                                   identify ? &identity : nullptr, &matchCase)
+                 : parseRule(line, number);
+      std::optional<regex::Program> regexProgram;
+      bool regexLimit = false;
+      const bool regexSyntax = rule && rule->regex;
+      if (regexSyntax) {
+        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0) {
+          rule = std::unexpected(number);
+        } else {
+          auto compiled = regex::Program::compile(rule->pattern, matchCase);
+          if (compiled) {
+            regexProgram.emplace(std::move(*compiled));
+            regexLimit =
+              regexCount >= MAX_REGEX_RULES ||
+              regexProgram->stateCount() > MAX_REGEX_STATES - regexStates ||
+              regexProgram->storageBytes() > MAX_REGEX_BYTES - regexBytes;
+          } else {
+            regexLimit = compiled.error() == regex::CompileError::LIMIT;
+            rule = std::unexpected(number);
+          }
+        }
+      }
       if (rule && !identity.badfilter && identity.key &&
           (!scope || !scope->limited)) {
         const auto found = cancellations.find(*identity.key);
@@ -1457,11 +1541,13 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
                   rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
-        rule && !rule->host && !rule->network &&
+        rule && !rule->regex && !rule->host && !rule->network &&
         (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
          rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
-      if (!rule || (!extended && !rule->host)) {
+      if (regexSyntax && regexLimit) {
+        disposition = ImportDisposition::LIMIT;
+      } else if (!rule || (!extended && !rule->host)) {
         disposition = ImportDisposition::UNSUPPORTED;
       } else if (identity.badfilter) {
         disposition = static_cast<ImportDisposition>(dispositions[number - 1]);
@@ -1501,6 +1587,13 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
         if (!matcher) {
           disposition = ImportDisposition::LIMIT;
+        } else if (regexProgram) {
+          ++regexCount;
+          regexStates += regexProgram->stateCount();
+          regexBytes += regexProgram->storageBytes();
+          matcher->regexRules.push_back(
+            {std::move(*rule), std::move(*regexProgram)});
+          disposition = ImportDisposition::IMPORTED;
         } else if (rule->host) {
           matcher->hostRules.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
@@ -1539,7 +1632,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
         scope.matcher.hostRules.empty() &&
         scope.matcher.fixedHostRules.empty() &&
-        scope.matcher.networkPatterns.empty()) {
+        scope.matcher.networkPatterns.empty() &&
+        scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
     } else {
       scope.matcher.buildFragments(scope.fragments);
@@ -2324,9 +2418,36 @@ Match Ruleset::matchRequestWithSite(
   }
 
   auto result = matchContextImpl(request, normalized, party);
+  std::uint64_t budget = MAX_REGEX_OPERATIONS;
+  bool exhausted = false;
+  const auto matchRegex = [&](const Ruleset &ruleset) {
+    for (const auto &item : ruleset.regexRules) {
+      if (!item.rule.appliesTo(request.resource) ||
+          !item.rule.appliesToParty(party)) {
+        continue;
+      }
+      if (normalized.empty()) {
+        exhausted = exhausted || item.rule.exception;
+        continue;
+      }
+      const auto outcome = item.program.match(url, budget);
+      if (outcome == regex::Result::INDETERMINATE) {
+        exhausted = true;
+        break;
+      }
+      if (outcome == regex::Result::MATCH) {
+        result = combineMatch(
+          result, {item.rule.exception ? Decision::EXCEPTION : Decision::BLOCK,
+                   item.rule.line});
+      }
+    }
+  };
+  matchRegex(*this);
 
   if (scopedRules.empty()) {
-    return result;
+    return exhausted && result.decision != Decision::EXCEPTION
+             ? Match{Decision::INDETERMINATE, 0}
+             : result;
   }
 
   const auto selected = sourceScopes(sourceHost);
@@ -2340,8 +2461,13 @@ Match Ruleset::matchRequestWithSite(
 
       result = combineMatch(result, scopedRules[group].matchContextImpl(
                                       request, normalized, party));
+      matchRegex(scopedRules[group]);
       pending &= pending - 1;
     }
+  }
+
+  if (exhausted && result.decision != Decision::EXCEPTION) {
+    return {Decision::INDETERMINATE, 0};
   }
 
   return result;

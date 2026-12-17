@@ -3,18 +3,103 @@
 
 #include "dromyuq/abi.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 import dromyuq.rules;
+import dromyuq.regex;
 
 struct DromYuqRules {
   dromyuq::Ruleset value;
+  std::vector<dromyuq::regex::Program> textRegex{};
+  std::size_t textRegexStates = 0;
 };
 
+namespace {
+
+constexpr std::size_t MAX_TEXT_REGEX_PROGRAMS = 64;
+constexpr std::size_t MAX_TEXT_REGEX_STATES = 4096;
+constexpr std::uint32_t MAX_TEXT_REGEX_BUDGET = 1000000;
+
+} // namespace
+
 uint32_t dromyuqAbiVersion() noexcept { return 1; }
+
+int32_t dromyuqAddTextRegex(DromYuqRules *rules, const char *pattern,
+                            uint32_t size, uint32_t flags,
+                            uint32_t *index) noexcept {
+  if (index) {
+    *index = 0;
+  }
+
+  if (!rules || !pattern || !index ||
+      (flags & ~DROMYUQ_TEXT_REGEX_IGNORE_CASE) != 0) {
+    return DROMYUQ_INVALID;
+  }
+
+  if (rules->textRegex.size() == MAX_TEXT_REGEX_PROGRAMS ||
+      rules->textRegexStates == MAX_TEXT_REGEX_STATES) {
+    return DROMYUQ_BAD_RULE;
+  }
+
+  try {
+    auto compiled = dromyuq::regex::Program::compile(
+      {pattern, size}, (flags & DROMYUQ_TEXT_REGEX_IGNORE_CASE) == 0,
+      MAX_TEXT_REGEX_STATES - rules->textRegexStates);
+    if (!compiled) {
+      return DROMYUQ_BAD_RULE;
+    }
+
+    const auto states = compiled->stateCount();
+    const auto inserted = static_cast<std::uint32_t>(rules->textRegex.size());
+
+    rules->textRegex.push_back(std::move(*compiled));
+    rules->textRegexStates += states;
+    *index = inserted;
+
+    return DROMYUQ_OK;
+  } catch (...) {
+    return DROMYUQ_INTERNAL;
+  }
+}
+
+int32_t dromyuqMatchTextRegex(const DromYuqRules *rules, uint32_t index,
+                              const char *text, uint32_t size, uint32_t *budget,
+                              int32_t *matched) noexcept {
+  if (matched) {
+    *matched = 0;
+  }
+
+  if (!rules || !text || !budget || !matched ||
+      index >= rules->textRegex.size() ||
+      size > dromyuq::regex::MAX_INPUT_BYTES ||
+      *budget > MAX_TEXT_REGEX_BUDGET) {
+    return DROMYUQ_INVALID;
+  }
+
+  const auto input = std::string_view(text, size);
+  for (const unsigned char byte : input) {
+    if (byte > 127) {
+      return DROMYUQ_INVALID;
+    }
+  }
+
+  std::uint64_t remaining = *budget;
+  const auto result = rules->textRegex[index].match(input, remaining);
+
+  *budget = static_cast<std::uint32_t>(remaining);
+  if (result == dromyuq::regex::Result::INDETERMINATE) {
+    return DROMYUQ_INDETERMINATE;
+  }
+
+  *matched = result == dromyuq::regex::Result::MATCH ? 1 : 0;
+
+  return DROMYUQ_OK;
+}
 
 uint32_t dromyuqCosmeticExceptions(const DromYuqRules *rules) noexcept {
   return rules ? rules->value.cosmeticExceptions() : 0;
@@ -155,6 +240,7 @@ int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
   *line = result.line;
 
   switch (result.decision) {
+  case dromyuq::Decision::INDETERMINATE:
   case dromyuq::Decision::NO_MATCH:
     break;
   case dromyuq::Decision::BLOCK:
@@ -228,9 +314,14 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
     {{scheme, schemeSize}, {host, hostSize}, {path, pathSize}, type}, fullUrl,
     context, source);
 
+  if (result.decision == dromyuq::Decision::INDETERMINATE) {
+    return DROMYUQ_INDETERMINATE;
+  }
+
   *line = result.line;
 
   switch (result.decision) {
+  case dromyuq::Decision::INDETERMINATE:
   case dromyuq::Decision::NO_MATCH:
     break;
   case dromyuq::Decision::BLOCK:

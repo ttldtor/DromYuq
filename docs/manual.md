@@ -24,9 +24,10 @@ missing or non-HTTP(S) loading context leaves the party unknown. A rule for
 only one party requires a known context.
 
 The native library is loaded by absolute path from the browser's installed,
-unpacked add-on directory. The XPI contains dromyuq.dll on Windows or
-libdromyuq.so on Linux at its root. A flat archive is compatible with the
-Pale Moon 35.1.0 package extractor on both platforms. Startup checks the ABI before
+unpacked add-on directory. The XPI contains `dromyuq.dll` on Windows,
+`libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root. CI
+verifies the flat archive layout and installed files in Pale Moon 35.1.0.
+Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
 the library. Native code uses no callbacks, timers, workers or browser APIs.
@@ -111,9 +112,9 @@ Supported lines include domain-anchored rules and literal URL substrings
 beginning with `/`, `?`, `&`, `-`, `http://` or `https://`. Path-like
 substrings can also start with an ASCII letter, digit, `_` or `.` when
 they contain a slash. For example, `-ad-sidebar.$image` applies to an
-image URL containing the literal substring `-ad-sidebar.`. Matching uses the escaped URL, including its query
-string, and is ASCII case-insensitive. Patterns enclosed in slashes are
-reserved for regular expressions and are skipped.
+image URL containing the literal substring `-ad-sidebar.`. Matching uses
+the escaped URL, including its query string, and is ASCII case-insensitive. Patterns enclosed in slashes are
+interpreted as regular expressions during list import.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, and `font`. The aliases `frame`, `css` and `xhr` are
@@ -147,7 +148,9 @@ alternatives, and any excluded domain takes precedence. A list containing
 only excluded domains applies to other known source hosts. When the source
 host is unavailable, the matcher skips rules with `domain=`. The same option
 can scope an `@@` exception or be combined with `$third-party`.
-Each `domain=` option accepts up to 64 hostname entries. An imported list
+Use either `from=` or its alias `domain=` once per filter. Both spellings
+share the same limits and cancellation identity. Each scope accepts up to 64
+hostname entries. An imported list
 can use up to 256 distinct sets of entries. Rules with the same set share
 that limit. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
@@ -199,7 +202,11 @@ A single vertical bar pins the start or end of the escaped URL.
 matches the path. Use the actual port in the URL pattern when the port must
 match literally. A caret matches a separator or the end of the URL.
 Letters, digits, dot, underscore, hyphen and percent are part of tokens.
-An asterisk matches zero or more URL characters.
+An asterisk matches zero or more URL characters. An unanchored pattern
+beginning with a hyphen can use these operators without a slash. For example,
+`-ad-slot^` matches `-ad-slot?x` but leaves `-ad-slot.png` available, and
+`-promo*beacon.js$script` matches a script URL containing
+`-promo/child/beacon.js`.
 
 Domain-anchored URL patterns with a fixed suffix after the hostname use a
 hostname index. These patterns can have one final `^` separator and a trailing
@@ -212,12 +219,34 @@ Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unsupported options, regexes, procedural cosmetics, scriptlets, includes
+Unsupported options and regex constructs, procedural cosmetics, scriptlets, includes
 and rules inside conditional blocks are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
 count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
+
+### Regular expressions
+
+Imported network rules can use a slash-delimited ASCII regular expression.
+For example, `/banner[0-9]{2}\.js(?:\?|$)/$script` matches a numbered script
+filename at the end of the escaped URL or immediately before its query.
+Write an internal slash as `\/`. HTTP resource types, party conditions,
+`domain=` and `@@` use the same rules as other imported network filters.
+
+The matcher supports literals, character classes, anchors, groups,
+alternation and greedy quantifiers. Lookaround, backreferences, Unicode
+classes, word boundaries and lazy quantifiers are skipped.
+Navigation types, cosmetic exceptions and `$badfilter` are also unsupported
+on regular-expression rules. Patterns are ASCII case-insensitive by default. Add `$match-case` to a
+regular expression to match the original spelling of the escaped URL.
+A `$match-case` modifier on a literal or hostname-anchored rule is skipped.
+
+An import can use up to 64 expressions, 4,096 total compiled states and
+512 KiB of program storage. An expression can have up to 256 source bytes,
+16 nested groups and a maximum explicit repeat of 256. Matching shares one
+operation budget across applicable expressions. On exhaustion, an unresolved
+static blocking decision allows the request.
 
 ### Cancelling filters with badfilter
 
@@ -253,12 +282,49 @@ imported list** removes the stored copy and leaves manual rules in effect.
 `example.test##.sponsored` scopes the rule to a domain and its subdomains.
 `example.test,~shop.example.test##.sponsored` excludes one branch of that
 domain. A matching `#@#` rule cancels hiding for the same selector in its
-scope. The browser continues to evaluate CSS selectors as the page changes.
-The imported count includes hiding rules and their exceptions.
+scope. A scope such as `example.*` matches the entity across public
+suffixes, including `example.com` and `example.co.uk`. A subdomain scope
+such as `shop.example.*` keeps the subdomain restriction. Entity scopes
+can be mixed with hostnames and excluded with `~`. DromYuq uses Pale Moon's
+public suffix data to resolve the registrable domain. The browser continues
+to evaluate CSS selectors as the page changes.
+Quoted values can contain punctuation, as in `##[data-label="sponsor@partner"]`.
+DromYuq still validates the selector against Pale Moon before installing the
+user stylesheet. The imported count includes hiding rules and their exceptions.
 
 The add-on applies cosmetic rules to HTTP(S) documents using Pale Moon's
 user stylesheet API. Replacing or removing the imported list updates open
 documents too. The blocked-request counter measures network cancellation.
+
+### Procedural text hiding
+
+`example.test#?#.card:has-text(Sponsored)` hides a matching element when its
+text or descendant text contains the case-sensitive phrase. Use either
+`##` or `#?#` for hiding and `#@#` or `#@?#` for a matching exception.
+Each rule needs a positive hostname scope. The subject can be a simple
+CSS selector with combinators and attributes. Text can be unquoted or
+quoted. A quoted empty string matches every element selected by the subject.
+Use `example.test#?#.card:has-text(/^Sponsored/i)` for a regular-expression
+argument. The native matcher uses the ASCII syntax documented under
+the Regular expressions section. This form is case-sensitive
+by default and accepts only the `i` flag. Its input must be ASCII text with
+at most 17,000 bytes.
+
+A single terminal relation such as
+`example.test#?#.card:has(.label:has-text(Sponsored))` hides the outer element
+when a descendant matches the text condition. A leading `>` narrows the
+relation to direct children and accepts a compound child selector, such as
+`> .label[data-kind="ad"]`. Selector lists, sibling-relative relations,
+pseudo-classes in the CSS parts, and other procedural chains remain
+unsupported.
+
+The matcher coalesces DOM changes and uses bounded node, selector and text
+work for each document. When a pass exceeds its budget, procedural elements
+remain visible until a later change can be evaluated within budget. Replacing
+or removing the list, disabling the add-on, and leaving the page clear the
+document's procedural hiding effects.
+
+[Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
 ## Build and verification
 
@@ -284,10 +350,10 @@ cmake --build $build --config Release --target package_xpi docs
 
 ### Linux
 
-Use a native x64 toolchain with CMake 4.4 or newer, Clang and clang-scan-deps,
-Ninja and a C++ standard library with std::expected. On Ubuntu 24.04 the CI
-build uses clang-20, clang-tools-20 and g++-14. The released Linux library
-uses GNU libc and libstdc++ from the host.
+Use a native x64 or ARM64 toolchain with CMake 4.4 or newer, Clang and
+clang-scan-deps, Ninja and a C++ standard library with `std::expected`. On
+Ubuntu 24.04 the CI builds use clang-20, clang-tools-20 and g++-14. The Linux
+library uses GNU libc and libstdc++ from the host.
 
 ~~~sh
 cmake -S . -B ../dromyuq-build -G 'Ninja Multi-Config' \
@@ -299,9 +365,26 @@ ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=erro
 cmake --build ../dromyuq-build --config Release --target package_xpi
 ~~~
 
-Packaging uses Python 3.10+ and creates an XPI with file entries only.
-On either platform the XPI is DromYuq-0.1.0-Release.xpi in the build directory. The generated
-documentation starts at docs/html/index.html in the same directory.
+### macOS
+
+Use a native Intel or Apple silicon toolchain with an Xcode SDK, LLVM Clang
+22 with clang-scan-deps, CMake 4.4 or newer and Ninja. CI uses Homebrew's
+`llvm@22` on macOS 15 and builds one architecture per XPI.
+
+~~~sh
+llvm="$(brew --prefix llvm@22)/bin"
+cmake -S . -B ../dromyuq-build -G 'Ninja Multi-Config' \
+  -DCMAKE_C_COMPILER="$llvm/clang" -DCMAKE_CXX_COMPILER="$llvm/clang++" \
+  -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$llvm/clang-scan-deps" -DBUILD_TESTING=ON
+cmake --build ../dromyuq-build --config Release
+ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=error
+cmake --build ../dromyuq-build --config Release --target package_xpi
+~~~
+
+Packaging uses Python 3.10+ and creates a flat XPI. The local package is
+`DromYuq-0.1.0-Release.xpi` in the build directory. CI adds a platform suffix.
+The generated documentation starts at `docs/html/index.html` in the build
+directory.
 
 ## Filtering status
 
@@ -429,8 +512,9 @@ those rules. Reload the file to apply the policy to new requests.
 
 ## Developer tools
 
-- **Pale Moon loopback test** runs with Python 3.10+. Use Windows PowerShell on Windows or wmctrl and an
-  EWMH-compatible window manager on Linux.
+- **Pale Moon loopback test** runs with Python 3.10+. It uses Windows
+  PowerShell on Windows, wmctrl and an EWMH-compatible window manager on
+  Linux, and the system `osascript` on macOS.
   It creates separate browser profiles, stages the XPI for the browser to unpack,
   verifies HTTP requests, page execution and the status dialog, and closes
   its own browser processes. A test-only add-on opens the installed status
@@ -449,26 +533,32 @@ those rules. Reload the file to apply the policy to new requests.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
   The skip totals distinguish unsupported syntax, conditional directives,
-  invalid encodings, and network or cosmetic limits. Rule excerpts stay in
-  the disposable profile.
+  invalid encodings, and network or cosmetic limits. The syntax breakdown
+  groups lines by shape and counts selected network options that appear
+  on skipped lines. Each line can contain several options. The presence
+  of an option is diagnostic and does not identify the cause of the skip.
+  Rule excerpts stay in the disposable profile.
   Pass --upgrade-from with an earlier XPI for the same platform to check
-  installation of the candidate in the same profile. Both CI jobs pin the
-  SHA-256 of their [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
-  baseline and record filtering before and after the replacement. The import
+  installation of the candidate in the same profile. The Windows and Linux
+  x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)
+  and record filtering before and after the replacement. The Linux ARM64 and
+  macOS jobs test fresh installation. The import
   checks separately verify that imported filters are restored after restart.
   Use --help for inputs, options, output and exit codes.
 - **CTest** checks the rules module and links a C consumer to the shared library.
   Run the core test directly from a Release build for the small two-rule timing
   sample. The timing sample covers preparation and repeated native matches.
 - **Release asset verification** runs `python cmake/Release.py --help` and
-  assembles two XPIs and SHA256SUMS from the downloaded browser CI artifacts.
-  The verifier checks platform, add-on version, Pale Moon version range and
-  whether the browser installed those same package bytes. Use `--tag` to
+  assembles all five XPIs and `SHA256SUMS` from the browser CI artifacts.
+  The verifier checks platform, browser ABI, add-on version and Pale Moon
+  version range, and compares the XPI contents with the installed files. Use `--tag` to
   check the manifest version against a release tag. The output directory must
   be new.
 
-Point the loopback test at a stock, unpacked Pale Moon x64 and a new evidence
-directory. Get the browser from the [official builds page](https://www.palemoon.org/download.shtml).
+Point the loopback test at a Pale Moon executable matching the XPI and a
+new evidence directory. Use the [official browser packages](https://www.palemoon.org/download.shtml)
+or the endorsed Linux ARM64 build listed under
+[contributed builds](https://www.palemoon.org/contributed-builds.shtml).
 
 ~~~powershell
 python .\tests\palemoon.py --help
@@ -477,12 +567,13 @@ $xpi = Join-Path $build 'DromYuq-0.1.0-Release.xpi'
 python .\tests\palemoon.py --browser $browser --xpi $xpi --profiles (Join-Path $build 'profiles') --evidence (Join-Path $build 'evidence')
 ~~~
 
-For Linux, pass the unpacked palemoon executable to --browser and use the Linux
-XPI. CI runs both packaged XPIs against checksum-verified Pale Moon builds, with
-Xvfb and Openbox on Linux. Both jobs run the automated scenarios with --skip-ui
-and retain the browser matrix and HTTP log under palemoon-windows-evidence and
-palemoon-linux-evidence. Run without --skip-ui in your desktop session to
-exercise the live transitions.
+For Linux, pass the unpacked `palemoon` executable to `--browser`. For
+macOS, pass the executable under the application bundle's `Contents/MacOS`
+directory. CI runs the five XPIs in checksum-verified Pale Moon 35.1.0 builds,
+with Xvfb and Openbox on Linux. Each job runs automated scenarios with
+`--skip-ui` and retains the browser matrix and HTTP log in its evidence
+artifact. Run without `--skip-ui` in your desktop session to exercise
+the live transitions.
 
 At the live checkpoints in the indicated browser process, open Add-ons Manager
 in another tab and disable, then re-enable DromYuq when prompted. Keep the
@@ -500,7 +591,8 @@ match the CMake project version. Put stable release notes in
 `docs/releases/X.Y.Z.md` in that commit. Include applicable changes,
 tested Pale Moon versions and platforms, and instructions for updating.
 The tag workflow repeats the CI matrix before publishing the qualified
-Windows and Linux XPIs and SHA256SUMS.
+Windows x64, Linux x64, Linux ARM64, macOS Intel and macOS ARM64 XPIs with
+`SHA256SUMS`.
 
 The HTTP log records requested fixture paths and status codes. The matrix gives
 per-resource page events, native decisions and timing observations. All test

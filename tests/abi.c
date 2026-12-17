@@ -1216,6 +1216,196 @@ static int importContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int regexUnavailableUrlContract(void) {
+  const char source[] =
+    "||127.0.0.1^$script\n@@/ad[0-9]+/$script,domain=example.test\n";
+  const char allowed[] = "||127.0.0.1^$script\n@@||127.0.0.1^$script\n"
+                         "@@/ad[0-9]+/$script,domain=example.test\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[3] = {0};
+  uint32_t lines = 0;
+  uint32_t line = 99;
+  int32_t decision = 99;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 3,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(lines == 2 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, &line) == DROMYUQ_INDETERMINATE);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  rules = NULL;
+  CHECK(dromyuqImportFilters(allowed, sizeof(allowed) - 1, dispositions, 3,
+                             &rules, &lines) == DROMYUQ_OK);
+  decision = 99;
+  line = 99;
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, NULL, DROMYUQ_PARTY_UNKNOWN,
+                  "example.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
+static int textRegexContract(void) {
+  DromYuqRules *rules = NULL;
+  uint32_t line = 99;
+  uint32_t index = 99;
+  uint32_t budget = 1000000;
+  int32_t matched = 99;
+  int32_t decision = -1;
+  char pattern[] = "Sponsor(ed)?";
+  const char source[] = "||127.0.0.1^$script";
+  const char binary[] = {'a', 0, 'b'};
+
+  CHECK(dromyuqAbiVersion() == 1);
+  CHECK(dromyuqCreate(source, sizeof(source) - 1, &rules, &line) == DROMYUQ_OK);
+  CHECK(dromyuqAddTextRegex(rules, pattern, sizeof(pattern) - 1, 0, &index) ==
+        DROMYUQ_OK);
+  CHECK(index == 0);
+  memset(pattern, 'x', sizeof(pattern));
+  CHECK(dromyuqMatchTextRegex(rules, index, "Sponsored item", 14, &budget,
+                              &matched) == DROMYUQ_OK);
+  CHECK(matched == 1 && budget < 1000000);
+  CHECK(dromyuqMatchTextRegex(rules, index, "sponsored item", 14, &budget,
+                              &matched) == DROMYUQ_OK);
+  CHECK(matched == 0);
+  CHECK(dromyuqAddTextRegex(rules, "Sponsor(ed)?", 12,
+                            DROMYUQ_TEXT_REGEX_IGNORE_CASE,
+                            &index) == DROMYUQ_OK);
+  CHECK(index == 1);
+  CHECK(dromyuqMatchTextRegex(rules, index, "sponsored item", 14, &budget,
+                              &matched) == DROMYUQ_OK);
+  CHECK(matched == 1);
+  CHECK(dromyuqAddTextRegex(rules, "(?=unsafe)", 10, 0, &index) ==
+          DROMYUQ_BAD_RULE &&
+        index == 0);
+  CHECK(dromyuqAddTextRegex(rules, "(", 1, 0, &index) == DROMYUQ_BAD_RULE &&
+        index == 0);
+  CHECK(dromyuqAddTextRegex(rules, "", 0, 0, &index) == DROMYUQ_OK &&
+        index == 2);
+  CHECK(dromyuqMatchTextRegex(rules, index, "", 0, &budget, &matched) ==
+          DROMYUQ_OK &&
+        matched == 1);
+  CHECK(dromyuqAddTextRegex(rules, binary, 3, 0, &index) == DROMYUQ_OK &&
+        index == 3);
+  CHECK(dromyuqMatchTextRegex(rules, index, binary, 3, &budget, &matched) ==
+          DROMYUQ_OK &&
+        matched == 1);
+  CHECK(dromyuqMatchTextRegex(rules, index, binary, 1, &budget, &matched) ==
+          DROMYUQ_OK &&
+        matched == 0);
+  CHECK(match(rules, DROMYUQ_SCRIPT, "/asset.js", &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
+static int textRegexInvalidContract(void) {
+  DromYuqRules *rules = NULL;
+  uint32_t line = 99;
+  uint32_t index = 99;
+  uint32_t budget = 456;
+  int32_t matched = 99;
+  const char nonAscii[] = {(char)0xFF};
+
+  CHECK(dromyuqAddTextRegex(NULL, "a", 1, 0, &index) == DROMYUQ_INVALID &&
+        index == 0);
+  CHECK(dromyuqCreate(NULL, 0, &rules, &line) == DROMYUQ_OK);
+  CHECK(dromyuqAddTextRegex(rules, NULL, 0, 0, &index) == DROMYUQ_INVALID &&
+        index == 0);
+  CHECK(dromyuqAddTextRegex(rules, "a", 1, 2, &index) == DROMYUQ_INVALID &&
+        index == 0);
+  CHECK(dromyuqAddTextRegex(rules, "a", 1, 0, NULL) == DROMYUQ_INVALID);
+  CHECK(dromyuqAddTextRegex(rules, "a", UINT32_MAX, 0, &index) ==
+          DROMYUQ_BAD_RULE &&
+        index == 0);
+  CHECK(dromyuqAddTextRegex(rules, "a", 1, 0, &index) == DROMYUQ_OK &&
+        index == 0);
+  CHECK(dromyuqMatchTextRegex(NULL, 0, "a", 1, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(matched == 0 && budget == 456);
+  CHECK(dromyuqMatchTextRegex(rules, 1, "a", 1, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(matched == 0 && budget == 456);
+  CHECK(dromyuqMatchTextRegex(rules, UINT32_MAX, "a", 1, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(dromyuqMatchTextRegex(rules, 0, NULL, 0, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 17001, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(dromyuqMatchTextRegex(rules, 0, nonAscii, 1, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(matched == 0 && budget == 456);
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 1, NULL, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(matched == 0);
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 1, &budget, NULL) ==
+          DROMYUQ_INVALID &&
+        budget == 456);
+  budget = 1000001;
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 1, &budget, &matched) ==
+        DROMYUQ_INVALID);
+  CHECK(budget == 1000001 && matched == 0);
+  budget = 1;
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 1, &budget, &matched) ==
+        DROMYUQ_INDETERMINATE);
+  CHECK(budget == 0 && matched == 0);
+  CHECK(dromyuqMatchTextRegex(rules, 0, "a", 1, &budget, &matched) ==
+        DROMYUQ_INDETERMINATE);
+  CHECK(budget == 0 && matched == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
+static int textRegexLimitsContract(void) {
+  DromYuqRules *rules = NULL;
+  uint32_t line = 99;
+  uint32_t index = 99;
+  uint32_t budget = 1000000;
+  int32_t matched = 99;
+  char text[17000];
+  uint32_t i;
+
+  memset(text, 'a', sizeof(text));
+  CHECK(dromyuqCreate(NULL, 0, &rules, &line) == DROMYUQ_OK);
+  for (i = 0; i < 64; ++i) {
+    CHECK(dromyuqAddTextRegex(rules, "a", 1, 0, &index) == DROMYUQ_OK &&
+          index == i);
+  }
+  CHECK(dromyuqAddTextRegex(rules, "b", 1, 0, &index) == DROMYUQ_BAD_RULE &&
+        index == 0);
+  CHECK(dromyuqMatchTextRegex(rules, 63, text, sizeof(text), &budget,
+                              &matched) == DROMYUQ_OK &&
+        matched == 1);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqCreate(NULL, 0, &rules, &line) == DROMYUQ_OK);
+  for (i = 0; i < 16; ++i) {
+    CHECK(dromyuqAddTextRegex(rules, "a{255}", 6, 0, &index) == DROMYUQ_OK &&
+          index == i);
+  }
+  CHECK(dromyuqAddTextRegex(rules, "b", 1, 0, &index) == DROMYUQ_BAD_RULE &&
+        index == 0);
+  CHECK(dromyuqMatchTextRegex(rules, 15, text, 255, &budget, &matched) ==
+          DROMYUQ_OK &&
+        matched == 1);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqCreate(NULL, 0, &rules, &line) == DROMYUQ_OK);
+  CHECK(dromyuqAddTextRegex(rules, "(a?){256}b", 10, 0, &index) == DROMYUQ_OK);
+  budget = 100;
+  CHECK(dromyuqMatchTextRegex(rules, index, text, sizeof(text), &budget,
+                              &matched) == DROMYUQ_INDETERMINATE);
+  CHECK(budget == 0 && matched == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 int main(void) {
   DromYuqRules *first = NULL;
   DromYuqRules *second = NULL;
@@ -1226,12 +1416,16 @@ int main(void) {
   const char bad[] = "/promo/$script\n/bad/$unknown";
 
   CHECK(dromyuqAbiVersion() == 1);
+  CHECK(textRegexContract() == EXIT_SUCCESS);
+  CHECK(textRegexInvalidContract() == EXIT_SUCCESS);
+  CHECK(textRegexLimitsContract() == EXIT_SUCCESS);
   CHECK(popupContract() == EXIT_SUCCESS);
   CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(documentContract() == EXIT_SUCCESS);
   CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
   CHECK(badfilterContract() == EXIT_SUCCESS);
+  CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);
