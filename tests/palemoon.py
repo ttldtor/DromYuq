@@ -3106,10 +3106,54 @@ def check_import(args, stand, profile_root, probe, report):
         print("Import, failure retention, restart and removal: passed", flush=True)
 
 
+SYNTAX_REPORT_OPTIONS = frozenset({
+    b"all", b"badfilter", b"csp", b"denyallow", b"domain", b"from", b"header",
+    b"important", b"inline-font", b"inline-script", b"ipaddress", b"match-case",
+    b"method", b"object", b"other", b"permissions", b"ping", b"popunder",
+    b"queryprune", b"redirect", b"redirect-rule", b"removeparam", b"replace",
+    b"strict1p", b"strict3p", b"to", b"top", b"uritransform", b"urlskip",
+    b"webrtc", b"websocket",
+})
+
+
+def skipped_syntax_shape(rule):
+    """Recognize reporting shapes without copying list text into CI evidence."""
+    rule = rule.strip()
+    network = rule.removeprefix(b"@@")
+    _, regex_separator, regex_options = network[1:].rpartition(b"/$")
+    is_regex = network.startswith(b"/") and (bool(regex_separator) or network.endswith(b"/"))
+    if not is_regex and not rule.startswith(b"@@"):
+        cosmetic = re.search(rb"#@?[?$%]?#", rule)
+        if cosmetic:
+            if cosmetic.group() not in (b"##", b"#@#"):
+                return "extended-cosmetic", set()
+            body = rule[cosmetic.end():]
+            for prefix, family in ((b"+js(", "scriptlet"),
+                                   (b"^responseheader(", "response-header"),
+                                   (b"^", "html")):
+                if body.startswith(prefix):
+                    return family, set()
+            return "element-hiding", set()
+
+    if is_regex:
+        family = "network-regex"
+        options = regex_options if regex_separator else b""
+    else:
+        _, separator, options = network.partition(b"$")
+        family = "network-options" if separator else "network-pattern"
+    names = {token.split(b"=", 1)[0].strip().removeprefix(b"~")
+             for token in options.split(b",") if token.strip()}
+    labels = {name.decode("ascii") for name in names & SYNTAX_REPORT_OPTIONS}
+    if names - SYNTAX_REPORT_OPTIONS:
+        labels.add("unlisted")
+    return family, labels
+
+
 def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
     source = args.filter_list.read_bytes()
+    source_lines = source.removesuffix(b"\n").split(b"\n")
     profile = create_profile(profile_root, "import-real-list")
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
@@ -3118,7 +3162,7 @@ def check_real_list(args, profile_root, probe, report):
     browser = Browser(args.browser, profile, "about:blank")
     row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
            "source_bytes": len(source), "errors": []}
-    versions = [match.group(1).decode("ascii") for line in source.splitlines()[:128]
+    versions = [match.group(1).decode("ascii") for line in source_lines[:128]
                 if (match := re.fullmatch(rb"! Version: ([0-9]{12})", line.strip()))]
     row["source_version"] = versions[0] if versions else None
     report["imports"].append(row)
@@ -3141,10 +3185,14 @@ def check_real_list(args, profile_root, probe, report):
         # its mutable line number. Inspect only its disposition in the report.
         targets = {b"&rb=&uuid=$third-party": "known_filter",
                    b"&subaffid=%$subdocument,third-party": "subdocument_filter",
-                   b"-ad-manager/$~stylesheet": "stylesheet_exclusion_filter"}
+                   b"-ad-manager/$~stylesheet": "stylesheet_exclusion_filter",
+                   b"-ad-sidebar.$image": "sidebar_image_filter",
+                   b"-ad.jpg.pagespeed.$image": "pagespeed_image_filter",
+                   b"-banner-ads-$~script": "banner_script_exclusion_filter",
+                   b"-contrib-ads.$~stylesheet": "contrib_stylesheet_exclusion_filter"}
         results = {name: {"positions": [], "classifications": {}}
                    for name in targets.values()}
-        for number, line in enumerate(source.splitlines(), 1):
+        for number, line in enumerate(source_lines, 1):
             name = targets.get(line.strip())
             if name is not None:
                 results[name]["positions"].append(number)
@@ -3159,6 +3207,8 @@ def check_real_list(args, profile_root, probe, report):
             "Cosmetic selector or index size limit exceeded": "cosmetic_limit",
         }
         counts = dict.fromkeys(reasons.values(), 0)
+        syntax_families = Counter()
+        syntax_options = Counter()
         previous_line = 0
         with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
             for entry in skipped:
@@ -3167,10 +3217,14 @@ def check_real_list(args, profile_root, probe, report):
                     continue
                 number = int(match.group(1))
                 category = reasons.get(match.group(2).strip())
-                if number <= previous_line or category is None:
+                if not previous_line < number <= len(source_lines) or category is None:
                     raise RuntimeError("External skipped-rule report has an invalid entry")
                 previous_line = number
                 counts[category] += 1
+                if category == "syntax":
+                    family, options = skipped_syntax_shape(source_lines[number - 1])
+                    syntax_families[family] += 1
+                    syntax_options.update(options)
                 if number in positions:
                     if category != "conditional":
                         raise RuntimeError("A known filter was skipped unexpectedly")
@@ -3178,6 +3232,8 @@ def check_real_list(args, profile_root, probe, report):
         if sum(counts.values()) != row["skipped"]:
             raise RuntimeError("External skipped-rule report disagrees with the status dialog")
         row["skipped_reasons"] = counts
+        row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
+        row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError) as error:
         row["errors"].append(str(error))
