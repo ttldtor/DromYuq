@@ -224,6 +224,24 @@ function isTextSubject(fragment, subject, compound = false) {
     isSafeSelector(subject, true, compound) && isValidSelector(fragment, subject);
 }
 
+function parseTextRelation(fragment, relative, level = 1) {
+  const direct = relative.startsWith(">");
+  const selector = direct ? relative.slice(1).trim() : relative;
+  const separator = direct ? selectorTokenAt(selector, ">", true) : -1;
+  const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
+  if (!isTextSubject(fragment, subject, direct)) {
+    return null;
+  }
+  if (separator < 0) {
+    return { subject, direct };
+  }
+  if (level >= MAX_HAS_LEVELS) {
+    return null;
+  }
+  const relation = parseTextRelation(fragment, selector.slice(separator), level + 1);
+  return relation ? { subject, direct, relation } : null;
+}
+
 function parseTextSelector(selector, fragment, operator, separator) {
   if (separator <= 0) {
     return null;
@@ -245,12 +263,11 @@ function parseTextSelector(selector, fragment, operator, separator) {
   const rule = { subject };
   if (nested) {
     const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
-    const direct = relative.startsWith(">");
-    const child = direct ? relative.slice(1).trim() : relative;
-    if (!isTextSubject(fragment, child, direct)) {
+    const relation = parseTextRelation(fragment, relative);
+    if (!relation) {
       return null;
     }
-    rule.relation = { subject: child, direct };
+    rule.relation = relation;
   }
 
   const argument = textSelector.slice(separator + operator.length, -1).trim();
