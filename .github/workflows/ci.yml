@@ -230,6 +230,18 @@ jobs:
         run: |
           node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
             "$RUNNER_TEMP/dromyuq-ubo-reference"
+      - name: Compare cosmetic entities with uBlock Origin 1.77.4
+        run: |
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          psl_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_suffix_list.dat"]["contentURL"][0])' "$source/assets/assets.json")
+          [[ "$psl_url" == 'https://publicsuffix.org/list/public_suffix_list.dat' ]]
+          psl="$RUNNER_TEMP/reference-public-suffix-list.dat"
+          # Immutable revision announced by the official upstream PSL feed.
+          curl --fail --location --retry 3 --max-filesize 8388608 \
+            'https://raw.githubusercontent.com/publicsuffix/list/19e7f321a5e762802c0604e4f0051acbebd04cbe/public_suffix_list.dat' --output "$psl"
+          echo "8d3f2e012bb922778bcdfe833ea2b7e3590ebf7d787587c798eda1cbe6421d2e  $psl" | sha256sum --check
+          node tests/check-ubo-entities.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference" "$psl"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
         if: always()

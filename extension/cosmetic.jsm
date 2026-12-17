@@ -20,6 +20,7 @@ const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const SHEET_PREFIX = "data:text/css;charset=utf-8,";
 const HIDE_DECLARATION = "{display:none!important;}\n";
 const DOCUMENT_TOPIC = "document-element-inserted";
+const ENTITY_SUFFIX = ".*";
 
 let active = null;
 let cosmeticPolicy = null;
@@ -46,7 +47,8 @@ function parseDomains(text) {
   for (const entry of entries) {
     const excluded = entry.charAt(0) === "~";
     const domain = (excluded ? entry.slice(1) : entry).toLowerCase();
-    if (!domain || domain.length > 253 || domain.split(".").some(label =>
+    const name = domain.endsWith(ENTITY_SUFFIX) ? domain.slice(0, -ENTITY_SUFFIX.length) : domain;
+    if (!name || name.length > 253 || name.split(".").some(label =>
       !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
       return null;
     }
@@ -191,6 +193,7 @@ function compile(lines) {
   const generic = [];
   const domains = new Map();
   const excludedDomains = new Set();
+  let hasEntityScopes = false;
   const acceptedLines = [];
   const limitedLines = [];
   let totalBytes = 0;
@@ -228,13 +231,15 @@ function compile(lines) {
         domains.set(domain, []);
       }
       domains.get(domain).push(id);
+      hasEntityScopes = hasEntityScopes || domain.endsWith(ENTITY_SUFFIX);
     }
     for (const domain of parsed.domains.negative) {
       excludedDomains.add(domain);
+      hasEntityScopes = hasEntityScopes || domain.endsWith(ENTITY_SUFFIX);
     }
   }
   const cosmetics = rules.length ?
-    { selectors, rules, generic, domains, excludedDomains, hasHidingRules } : null;
+    { selectors, rules, generic, domains, excludedDomains, hasEntityScopes, hasHidingRules } : null;
   return { cosmetics, acceptedLines, limitedLines };
 }
 
@@ -268,8 +273,30 @@ function sheetChunks(selectors) {
   return sheets;
 }
 
+function scopeKeys(host, hasEntityScopes) {
+  const keys = suffixes(host);
+  if (!hasEntityScopes) {
+    return keys;
+  }
+  try {
+    const service = Cc["@mozilla.org/network/effective-tld-service;1"]
+      .getService(Ci.nsIEffectiveTLDService);
+    const base = service.getBaseDomainFromHost(host);
+    const publicSuffix = base.indexOf(".");
+    if (publicSuffix > 0 && (host === base || host.endsWith("." + base))) {
+      const prefix = host.slice(0, host.length - (base.length - publicSuffix));
+      for (const name of suffixes(prefix)) {
+        keys.push(name + ENTITY_SUFFIX);
+      }
+    }
+  } catch (error) {
+    // IP addresses and single-label hosts have no registrable domain.
+  }
+  return keys;
+}
+
 function effectsForHost(host, modes) {
-  const labels = suffixes(host);
+  const labels = scopeKeys(host, active.hasEntityScopes);
   // Include negative domains in the key: they can change generic rules too.
   const key = modes + ":" + labels.filter(domain => active.domains.has(domain) ||
     active.excludedDomains.has(domain)).join(",");

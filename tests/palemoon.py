@@ -783,6 +783,39 @@ function poll() {
 setTimeout(function() { post("/result", snapshot()); setInterval(poll, 300); }, 1000);
 </script>"""
 
+COSMETIC_ENTITY_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<div id="positive" class="positive">positive</div>
+<div id="negative" class="negative">negative</div>
+<div id="mixed" class="mixed">mixed</div>
+<div id="subentity" class="subentity">subentity</div>
+<div id="exception" class="exception">exception</div>
+<div id="control" class="control">control</div>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+function snapshot() {
+  var result = {};
+  ["positive", "negative", "mixed", "subentity", "exception", "control"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+setTimeout(function() {
+  var result = new XMLHttpRequest();
+  result.open("POST", "/result?run=" + run);
+  result.onload = function() {
+    setInterval(function() {
+      var next = new XMLHttpRequest();
+      next.open("GET", "/next?run=" + run);
+      next.onload = function() { if (next.status === 200) location.replace(next.responseText); };
+      next.send();
+    }, 300);
+  };
+  result.send(JSON.stringify(snapshot()));
+}, 700);
+</script>"""
+
 def pixel():
     def chunk(name, content):
         return (struct.pack(">I", len(content)) + name + content +
@@ -1003,6 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/procedural-text-test":
             body, mime = PROCEDURAL_TEXT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/cosmetic-entity-test":
+            body, mime = COSMETIC_ENTITY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/cosmetic-test":
             body, mime = COSMETIC_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/page-ad-manager/view":
@@ -1592,6 +1627,93 @@ def check_cosmetic_site_switch(args, stand, profile_root, probe, report):
         try:
             (profile / "reload-stop").touch()
             done = read_status_probe(browser, 2, "reload-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
+def check_cosmetic_entities(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "cosmetic-entities")
+    aliases = ("example.com", "example.co.uk", "sub.example.com",
+               "sub.example.co.uk", "notexample.com", "other.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "' + ",".join(aliases) + '");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("example.*##.positive\n"
+             "~example.*##.negative\n"
+             "example.*,other.test##.mixed\n"
+             "sub.example.*##.subentity\n"
+             "##.exception\n"
+             "example.*#@#.exception\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "cosmetic-entities", "snapshots": [], "errors": [],
+           "oracle": {"rules": rules, "selectors": [".positive", ".negative", ".mixed",
+                                                        ".subentity", ".exception", ".control"]}}
+    report["cosmetic_entities"] = row
+    port = stand.server_port
+    hosts = ("example.com", "example.co.uk", "sub.example.com", "sub.example.co.uk",
+             "notexample.com", "other.test", "127.0.0.1")
+
+    def wanted(host, active):
+        entity = host in hosts[:4]
+        subentity = host in hosts[2:4]
+        return {"positive": active and entity, "negative": active and not entity,
+                "mixed": active and (entity or host == "other.test"),
+                "subentity": active and subentity, "exception": active and not entity,
+                "control": False}
+
+    def validate(browser, run, host, active, label):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No entity page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        if len(gets) != 1 or gets[0]["path"] != "/cosmetic-entity-test" or gets[0]["host"] != f"{host}:{port}":
+            raise RuntimeError(f"{label}: unexpected document request")
+        expected = wanted(host, active)
+        if case["result"] != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {case['result']!r}")
+        row["snapshots"].append({"scenario": label, "host": host, "run": run,
+                                 "pid": browser.process.pid, "active": active,
+                                 "page": case["result"], "http": events})
+
+    initial = stand.new_run("entity-baseline")
+    browser = Browser(args.browser, profile,
+                      f"http://example.com:{port}/cosmetic-entity-test?run={initial}")
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        validate(browser, initial, hosts[0], False, "baseline")
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["status"] = status
+        if status["imported"] != "6 active rules" or status["skipped"] != "0":
+            raise RuntimeError(f"Unexpected entity import: {status!r}")
+        current = initial
+        for host in hosts:
+            following = stand.new_run("entity-" + host)
+            with stand.lock:
+                stand.runs[current]["next"] = f"http://{host}:{port}/cosmetic-entity-test?run={following}"
+            validate(browser, following, host, True, host)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
             if "error" in done:
                 row["errors"].append(done["error"])
         except (OSError, RuntimeError) as error:
@@ -4602,6 +4724,7 @@ def main():
         check_party_aliases(args, stand, profiles, probe, report)
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
+        check_cosmetic_entities(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
         check_procedural_text(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
@@ -4634,6 +4757,8 @@ def main():
         checks.append(report["stylesheet_exclusion_filter"])
     if "procedural_text" in report:
         checks.append(report["procedural_text"])
+    if "cosmetic_entities" in report:
+        checks.append(report["cosmetic_entities"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
     if "cosmetic_site_switch" in report:
