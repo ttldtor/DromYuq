@@ -6,9 +6,12 @@ var EXPORTED_SYMBOLS = ["CosmeticFilters"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { ProceduralText } = Cu.import("chrome://dromyuq/content/procedural-text.jsm", {});
 
 const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
+const MAX_TEXT_SUBJECT_LENGTH = 256;
+const MAX_TEXT_ARGUMENT_LENGTH = 512;
 const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
 const MAX_DOMAINS = 64;
 const MAX_SHEET_URI_BYTES = 96 * 1024;
@@ -57,7 +60,7 @@ function selectorBytes(selector) {
   return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
 }
 
-function isSafeSelector(selector) {
+function isSafeSelector(selector, simple = false) {
   if (!selector || /[\x00-\x1F\x7F]/.test(selector)) {
     return false;
   }
@@ -67,7 +70,7 @@ function isSafeSelector(selector) {
     const character = selector.charAt(index);
     // String values can contain punctuation that would change the sheet
     // structure outside a string. Keep the existing guard outside strings.
-    if (!quote && ("{};@".includes(character) ||
+    if (!quote && ("{};@".includes(character) || (simple && ":,".includes(character)) ||
         (character === "/" && selector.charAt(index + 1) === "*"))) {
       return false;
     }
@@ -86,34 +89,96 @@ function isSafeSelector(selector) {
   return !quote && !escaped;
 }
 
-function parseCosmetic(text, fragment) {
-  const exceptionAt = text.indexOf("#@#");
-  const hideAt = text.indexOf("##");
-  const exception = exceptionAt >= 0 && (hideAt < 0 || exceptionAt < hideAt);
-  const separator = exception ? exceptionAt : hideAt;
-  if (separator < 0) {
+function isValidSelector(fragment, selector) {
+  try {
+    fragment.querySelector(selector);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function parseTextArgument(argument) {
+  if (!argument || /[\x00-\x1F\x7F]/.test(argument)) {
     return null;
   }
-  const domains = parseDomains(text.slice(0, separator));
+  const quote = argument.charAt(0);
+  let needle = argument;
+  if (quote === '"' || quote === "'") {
+    if (argument.length < 2 || !argument.endsWith(quote)) {
+      return null;
+    }
+    needle = "";
+    for (let index = 1; index < argument.length - 1; ++index) {
+      const character = argument.charAt(index);
+      if (character === quote) {
+        return null;
+      }
+      if (character !== "\\") {
+        needle += character;
+        continue;
+      }
+      const escaped = argument.charAt(++index);
+      if (index >= argument.length - 1 || (escaped !== quote && escaped !== "\\")) {
+        return null;
+      }
+      needle += escaped;
+    }
+  } else if (/[(),"'\\]/.test(argument)) {
+    return null;
+  }
+  // The reference also interprets quoted regex literals as expressions.
+  return needle.startsWith("/") ? null : needle;
+}
+
+function parseTextSelector(selector, fragment) {
+  const operator = ":has-text(";
+  const separator = selector.indexOf(operator);
+  if (separator <= 0 || !selector.endsWith(")")) {
+    return null;
+  }
+  const subject = selector.slice(0, separator);
+  if (subject !== subject.trim() || subject.length > MAX_TEXT_SUBJECT_LENGTH ||
+      !isSafeSelector(subject, true) || !isValidSelector(fragment, subject)) {
+    return null;
+  }
+  const argument = selector.slice(separator + operator.length, -1).trim();
+  if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) {
+    return null;
+  }
+  const needle = parseTextArgument(argument);
+  return needle === null ? null : { subject, needle };
+}
+
+function parseCosmetic(text, fragment) {
+  const separator = /^([^#]*)(#@?\??#)/.exec(text);
+  if (!separator) {
+    return null;
+  }
+  const [, domainList, marker] = separator;
+  const domains = parseDomains(domainList);
   if (!domains) {
     return null;
   }
-  const selector = text.slice(separator + (exception ? 3 : 2)).trim();
-  // Keep the generated sheet a selector followed by our declaration. Native
-  // qSA rejects procedural filters and pseudo selectors unsupported by UXP.
-  if (!isSafeSelector(selector)) {
+  const selector = text.slice(separator[0].length).trim();
+  const staticCandidate = !marker.includes("?") && isSafeSelector(selector);
+  if (!staticCandidate && (!selector.includes(":has-text(") ||
+      (!domains.limit && !domains.positive.length))) {
     return null;
   }
   const bytes = selectorBytes(selector);
   if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
     return { limit: true };
   }
-  try {
-    fragment.querySelector(selector);
-  } catch (error) {
+  const exception = marker.includes("@");
+  if (staticCandidate && isValidSelector(fragment, selector)) {
+    return { domains, selector, bytes, exception };
+  }
+  if (!domains.positive.length) {
     return null;
   }
-  return { domains, selector, bytes, exception };
+  const procedural = parseTextSelector(selector, fragment);
+  return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 
 function compile(lines) {
@@ -141,10 +206,12 @@ function compile(lines) {
       continue;
     }
     totalBytes += parsed.bytes;
-    let selector = selectorIds.get(parsed.selector);
+    const key = typeof parsed.selector === "string" ? "css:" + parsed.selector :
+      "text:" + JSON.stringify(parsed.selector);
+    let selector = selectorIds.get(key);
     if (selector === undefined) {
       selector = selectors.length;
-      selectorIds.set(parsed.selector, selector);
+      selectorIds.set(key, selector);
       selectors.push(parsed.selector);
     }
     const id = rules.length;
@@ -201,7 +268,7 @@ function sheetChunks(selectors) {
   return sheets;
 }
 
-function sheetsForHost(host, modes) {
+function effectsForHost(host, modes) {
   const labels = suffixes(host);
   // Include negative domains in the key: they can change generic rules too.
   const key = modes + ":" + labels.filter(domain => active.domains.has(domain) ||
@@ -210,7 +277,7 @@ function sheetsForHost(host, modes) {
     const entry = cache.get(key);
     cache.delete(key);
     cache.set(key, entry);
-    return entry.sheets;
+    return entry;
   }
   const applicable = new Set(active.generic);
   for (const domain of labels) {
@@ -234,8 +301,12 @@ function sheetsForHost(host, modes) {
   for (const selector of exceptions) {
     hidden.delete(selector);
   }
-  const sheets = sheetChunks(Array.from(hidden, id => active.selectors[id]));
-  const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0);
+  const selectors = Array.from(hidden, id => active.selectors[id]);
+  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string"));
+  const procedural = selectors.filter(selector => typeof selector !== "string");
+  const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
+    procedural.reduce((sum, rule) => sum + rule.subject.length + rule.needle.length, 0);
+  const effects = { sheets, procedural, bytes };
   if (bytes <= MAX_CACHE_BYTES) {
     while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||
                          cacheBytes + bytes > MAX_CACHE_BYTES)) {
@@ -243,10 +314,10 @@ function sheetsForHost(host, modes) {
       cacheBytes -= cache.get(oldest).bytes;
       cache.delete(oldest);
     }
-    cache.set(key, { sheets, bytes });
+    cache.set(key, effects);
     cacheBytes += bytes;
   }
-  return sheets;
+  return effects;
 }
 
 function eligibleHost(document) {
@@ -268,6 +339,9 @@ function windowUtils(document) {
 
 function removeSheets(state) {
   const document = state.document.deref();
+  if (document) {
+    ProceduralText.stop(document);
+  }
   if (document && state.sheets.length) {
     try {
       const utils = windowUtils(document);
@@ -305,7 +379,10 @@ function apply(state) {
       return;
     }
     const utils = windowUtils(document);
-    for (const sheet of sheetsForHost(host, modes)) {
+    const { sheets, procedural } = effectsForHost(host, modes);
+    const marker = ProceduralText.start(document, procedural);
+    const documentSheets = marker ? sheets.concat(sheetChunks([marker])) : sheets;
+    for (const sheet of documentSheets) {
       utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
       state.sheets.push(sheet);
     }

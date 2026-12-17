@@ -226,6 +226,10 @@ jobs:
           )
           node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
             "$reference/index.js"
+      - name: Compare procedural text with uBlock Origin 1.77.4
+        run: |
+          node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
+            "$RUNNER_TEMP/dromyuq-ubo-reference"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
         if: always()
