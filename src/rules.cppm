@@ -2038,7 +2038,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
     if (scope.scope.strictParty != StrictParty::ANY) {
       if (!output.strictScopes) {
-        output.strictScopes.emplace();
+        output.strictScopes = StrictScopeMasks{};
       }
 
       auto &required = scope.scope.strictParty == StrictParty::SAME_HOST
