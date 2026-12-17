@@ -355,7 +355,7 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR, popup, media, document, font, object, ping and synthetic
+ * contextual-only frame, CSS, XHR, popup, media, document, font, object, ping, WebSocket and synthetic
  * cosmetic types, pass through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
@@ -377,14 +377,14 @@ DROMYUQ_API int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
  * The ownership, buffer readability and concurrency contracts of dromyuqMatch
  * also apply. No buffers are retained and no storage is allocated.
  * @param rules Live borrowed ruleset handle.
- * @param scheme Canonical lowercase HTTP or HTTPS scheme; borrowed UTF-8.
+ * @param scheme Lowercase http/https, or ws/wss for WebSocket; borrowed UTF-8.
  * @param schemeSize Scheme length in bytes, 1 to 5.
  * @param host Canonical ASCII host without port; borrowed.
  * @param hostSize Host length in bytes, 1 to 254.
  * @param path UTF-8 path and query, excluding fragments; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource A DromYuqResource value. Other values pass through.
- * @param url Full canonical escaped ASCII HTTP(S) URL consistent with the URI
+ * @param url Full canonical escaped ASCII URL consistent with the URI
  * components. Null is allowed with urlSize 0. No fragment is permitted.
  * @param urlSize URL length in bytes, excluding a terminator. An empty,
  * invalid or overlong URL disables literal and network-pattern matching while
@@ -410,14 +410,14 @@ DROMYUQ_API int32_t dromyuqMatchWithContext(
  * Parameters through party have the dromyuqMatchWithContext meaning and
  * lifetime. The same ownership, concurrency and no-alias contracts apply.
  * @param rules Live borrowed ruleset handle.
- * @param scheme Canonical lowercase HTTP or HTTPS scheme; borrowed.
+ * @param scheme Lowercase http/https, or ws/wss for WebSocket; borrowed.
  * @param schemeSize Scheme length in bytes, 1 to 5.
  * @param host Canonical ASCII request host without port; borrowed.
  * @param hostSize Request host length in bytes, 1 to 254.
  * @param path UTF-8 request path and query, excluding fragments; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource A DromYuqResource value; other values pass through.
- * @param url Borrowed escaped full HTTP(S) URL, consistent with components.
+ * @param url Borrowed escaped full URL, consistent with components.
  * Null is allowed with urlSize 0.
  * @param urlSize URL byte length; empty or overlong URLs disable URL patterns.
  * Lengths above 17000 are not read, while host rules remain applicable.

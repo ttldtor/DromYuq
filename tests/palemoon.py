@@ -1063,6 +1063,8 @@ class Handler(BaseHTTPRequestHandler):
                 (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode("ascii")
             with self.server.lock:
                 self.record("GET", path, run, case, 101, 0)
+            # Use HTTP/1.1 for the WebSocket upgrade.
+            self.protocol_version = "HTTP/1.1"
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
@@ -2971,6 +2973,12 @@ def check_websocket_resource(args, stand, profile_root, report):
                          "page": case["result"], "requested": sorted(actual)})
             if actual != expected:
                 raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(actual)}")
+            page = item["page"]
+            socket_allowed = "socket" in expected
+            if not isinstance(page, dict) or page.get("opened") is not socket_allowed:
+                raise RuntimeError(f"{label}: unexpected WebSocket handshake result {page!r}")
+            if page.get("failed") is not (not socket_allowed):
+                raise RuntimeError(f"{label}: unexpected WebSocket error state {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
