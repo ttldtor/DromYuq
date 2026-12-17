@@ -90,7 +90,8 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'palemoon.7z'
           # Official generic Windows x64 build. Verify the archive before extraction.
-          curl.exe --fail --location --retry 3 'https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.7z' --output $archive
+          curl.exe --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 --retry-max-time 180 `
+            'https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.7z' --output $archive
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash -LiteralPath $archive).Hash -ne '6bfeca92dc4f0077e822609e276ac1c9040169b946df9285cf18e5a2f61a7c6a') {
             throw 'Pale Moon SHA-256 mismatch.'
@@ -175,7 +176,8 @@ jobs:
         run: |
           archive="$RUNNER_TEMP/palemoon.tar.xz"
           # Official generic GTK3 x64 build. Verify the archive before extraction.
-          curl --fail --location --retry 3 \
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 \
+            --max-time 120 --retry-max-time 180 \
             'https://rm-eu.palemoon.org/release/palemoon-35.1.0.linux-x86_64-gtk3.tar.xz' \
             --output "$archive"
           echo "f535ba10712eeb301f6f81c662ffeca21d21c854c54fe4308a53e3e5708ed290  $archive" \
