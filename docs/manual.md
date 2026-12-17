@@ -551,7 +551,11 @@ those rules. Reload the file to apply the policy to new requests.
   the matrix. The capacity measurement shows how many candidates rejected
   by the pattern count had enough states available at their rejection
   point. Later admissions can compete for the same states, so this is a
-  measurement of headroom under the current limits.
+  measurement of headroom under the current limits. Offline replays for
+  pattern counts of 192 and 256 report exact native admission totals and
+  remaining network count, network state and source-scope rejections.
+  The replay results use the same list bytes and leave the browser import
+  at its production limits.
   Pass --upgrade-from with an earlier XPI for the same platform to check
   installation of the candidate in the same profile. The Windows and Linux
   x64 jobs pin their baseline from the [published test release](https://github.com/ttldtor/DromYuq/releases/tag/v0.1.0-test.1)

@@ -3878,8 +3878,11 @@ def skipped_syntax_shape(rule):
 
 
 def diagnose_network_limits(executable, source, physical_lines, browser_limits, timeout):
-    result = subprocess.run([executable, "--stdin"], input=source, capture_output=True,
-                            timeout=timeout, check=True)
+    replay_counts = (192, 256)
+    arguments = [executable, "--stdin"]
+    for count in replay_counts:
+        arguments.extend(("--replay-count", str(count)))
+    result = subprocess.run(arguments, input=source, capture_output=True, timeout=timeout, check=True)
     diagnostics = json.loads(result.stdout)
     if diagnostics["lines"] != physical_lines:
         raise RuntimeError("Native diagnostic line count differs from the browser input")
@@ -3891,7 +3894,12 @@ def diagnose_network_limits(executable, source, physical_lines, browser_limits, 
     measured = capacity["count_rejected_fitting_states"] + capacity["count_rejected_exceeding_states"]
     if measured != counts.get("network_count", 0):
         raise RuntimeError("The state-headroom measurement does not cover every pattern-count limit")
-    return counts, capacity
+    replays = diagnostics["network_replays"]
+    if tuple(replay["pattern_limit"] for replay in replays) != replay_counts:
+        raise RuntimeError("The native diagnostic did not run all requested pattern limits")
+    for replay in replays:
+        replay["additional_imported"] = replay["imported_rules"] - diagnostics["imported"]
+    return counts, capacity, replays
 
 
 def check_real_list(args, profile_root, probe, report):
@@ -3983,10 +3991,11 @@ def check_real_list(args, profile_root, probe, report):
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         if args.import_diagnostics is not None:
-            counts_by_reason, capacity = diagnose_network_limits(
+            counts_by_reason, capacity, replays = diagnose_network_limits(
                 args.import_diagnostics, source, len(source_lines), browser_limits, args.timeout)
             row["network_limits_by_reason"] = counts_by_reason
             row["generic_network_capacity"] = capacity
+            row["generic_network_pattern_replays"] = replays
         row.update(results)
     except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
         row["errors"].append(str(error))

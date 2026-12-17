@@ -161,6 +161,22 @@ struct GenericNetworkCapacity {
     0; ///< Maximum unused states at a count refusal, or zero with none.
 };
 
+/** Aggregate outcome of one offline network-count admission replay.
+ * Counts refer to native physical-line classifications. The temporary owning
+ * ruleset is destroyed before the measurement returns.
+ */
+struct NetworkPatternLimitTrial {
+  GenericNetworkCapacity capacity; ///< Actual generic count/state observations.
+  std::uint32_t importedRules = 0; ///< Physical rows classified as IMPORTED.
+  std::uint32_t limitedRules = 0;  ///< Physical rows classified as LIMIT.
+  std::uint32_t countLimited =
+    0; ///< LIMIT rows primarily refused by NETWORK_COUNT.
+  std::uint32_t stateLimited =
+    0; ///< LIMIT rows primarily refused by NETWORK_STATES.
+  std::uint32_t scopeSetsLimited =
+    0; ///< LIMIT rows primarily refused by SCOPE_SETS.
+};
+
 /// Effective outcome and source location.
 struct Match {
   Decision decision = Decision::NO_MATCH; ///< Effective decision.
@@ -302,6 +318,23 @@ public:
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
                 std::uint32_t &lines, std::span<ImportLimitReason> limitReasons,
                 GenericNetworkCapacity &capacity);
+
+  /** Measure an alternate generic pattern-count cap with production admission.
+   * This offline operation retains all other import limits, source order,
+   * cancellation and matching representations. It returns aggregates only.
+   * Ordinary imports continue to use MAX_NETWORK_PATTERNS.
+   * @param text Borrowed UTF-8 input under MAX_IMPORT_BYTES and
+   * MAX_IMPORT_LINES. Both bounds are checked before diagnostic buffer
+   * allocation.
+   * @param patternLimit Trial generic pattern cap, from MAX_NETWORK_PATTERNS
+   * through MAX_NETWORK_STATES / 4 inclusive. The upper bound follows from
+   * the minimum three-byte generic body and one accepting state.
+   * @return Trial observations, or zero for an invalid cap or input bound.
+   * The temporary ruleset and line buffers are released before return.
+   * @throws std::bad_alloc If bounded diagnostic/parser/index allocation fails.
+   */
+  static std::expected<NetworkPatternLimitTrial, std::uint32_t>
+  measureNetworkPatternLimit(std::string_view text, std::uint32_t patternLimit);
 
   /**
    * Report cosmetic exception kinds adopted by this immutable ruleset.
@@ -541,7 +574,8 @@ private:
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended,
              std::span<ImportLimitReason> limitReasons = {},
-             GenericNetworkCapacity *capacity = nullptr);
+             GenericNetworkCapacity *capacity = nullptr,
+             std::uint32_t patternLimit = MAX_NETWORK_PATTERNS);
 
   Match matchImported(std::string_view host, Resource resource,
                       Party party) const noexcept;
@@ -1507,14 +1541,54 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importFilters(
   return importList(text, dispositions, lines, true, limitReasons, &capacity);
 }
 
+std::expected<NetworkPatternLimitTrial, std::uint32_t>
+Ruleset::measureNetworkPatternLimit(std::string_view text,
+                                    std::uint32_t patternLimit) {
+  if (text.size() > MAX_IMPORT_BYTES || patternLimit < MAX_NETWORK_PATTERNS ||
+      patternLimit > MAX_NETWORK_STATES / 4) {
+    return std::unexpected(0u);
+  }
+
+  const auto physicalLines = static_cast<std::uint32_t>(
+    std::ranges::count(text, '\n') + (!text.empty() && text.back() != '\n'));
+  if (physicalLines > MAX_IMPORT_LINES) {
+    return std::unexpected(0u);
+  }
+
+  std::vector<std::uint8_t> dispositions(physicalLines);
+  std::vector<ImportLimitReason> reasons(physicalLines);
+  std::uint32_t lines = 0;
+  NetworkPatternLimitTrial trial;
+  auto replay = importList(text, dispositions, lines, true, reasons,
+                           &trial.capacity, patternLimit);
+  if (!replay) {
+    return std::unexpected(replay.error());
+  }
+
+  trial.importedRules = static_cast<std::uint32_t>(std::ranges::count(
+    dispositions, static_cast<std::uint8_t>(ImportDisposition::IMPORTED)));
+  trial.limitedRules = static_cast<std::uint32_t>(std::ranges::count(
+    dispositions, static_cast<std::uint8_t>(ImportDisposition::LIMIT)));
+  trial.countLimited = static_cast<std::uint32_t>(
+    std::ranges::count(reasons, ImportLimitReason::NETWORK_COUNT));
+  trial.stateLimited = static_cast<std::uint32_t>(
+    std::ranges::count(reasons, ImportLimitReason::NETWORK_STATES));
+  trial.scopeSetsLimited = static_cast<std::uint32_t>(
+    std::ranges::count(reasons, ImportLimitReason::SCOPE_SETS));
+
+  return trial;
+}
+
 std::expected<Ruleset, std::uint32_t>
 Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                     std::uint32_t &lines, bool extended,
                     std::span<ImportLimitReason> limitReasons,
-                    GenericNetworkCapacity *capacity) {
+                    GenericNetworkCapacity *capacity,
+                    std::uint32_t patternLimit) {
   lines = 0;
 
-  if (text.size() > MAX_IMPORT_BYTES) {
+  if (text.size() > MAX_IMPORT_BYTES || patternLimit < MAX_NETWORK_PATTERNS ||
+      patternLimit > MAX_NETWORK_STATES / 4) {
     return std::unexpected(0u);
   }
 
@@ -1670,7 +1744,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         rule && rule->network &&
         (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
          (!fixed &&
-          (networkCount >= MAX_NETWORK_PATTERNS ||
+          (networkCount >= patternLimit ||
            rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates)));
       const bool fixedLimited =
         fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
@@ -1700,7 +1774,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         } else if (networkLimited) {
           if (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES) {
             limitReason = ImportLimitReason::PATTERN_BYTES;
-          } else if (networkCount >= MAX_NETWORK_PATTERNS) {
+          } else if (networkCount >= patternLimit) {
             limitReason = ImportLimitReason::NETWORK_COUNT;
             if (capacity) {
               const auto remaining =
