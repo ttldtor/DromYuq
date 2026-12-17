@@ -910,9 +910,14 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    setTimeout(function() {
-      post("/cosmetic-observation", {index: job.index, page: snapshot()});
-    }, 1000);
+    function report() {
+      var page = snapshot();
+      post("/cosmetic-observation", {index: job.index, page: page});
+      if (job.waitForVisible && page.changed && seen === job.index) {
+        setTimeout(report, 250);
+      }
+    }
+    setTimeout(report, 1000);
   };
   request.send();
   var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
@@ -1256,6 +1261,29 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/terminal-has-test":
+            body = ('''<!doctype html><link rel="icon" href="data:,">
+<div id="has-yes" class="terminal"><ul class="product"></ul></div>
+<div id="has-no" class="terminal"><ul class="other"></ul></div>
+<a id="last-yes" class="structural"><div>Other</div><div>Hide</div></a>
+<a id="last-no" class="structural"><div>Hide</div><div>Other</div></a>
+<div id="self-yes" class="self-text">Supported by</div>
+<div id="self-child" class="self-text"><span>Supported by</span></div>
+<div id="self-no" class="self-text">Ordinary</div>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+setTimeout(function() {
+  var result = {};
+  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(result));
+}, 1500);
+</script>''').encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/procedural-relations-test":
             body, mime = PROCEDURAL_RELATIONS_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/procedural-text-test":
@@ -2523,6 +2551,46 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         }
 
 
+def check_terminal_has(args, stand, profile_root, report):
+    row = report["terminal_has"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test#?#.terminal:has(ul.product)\n"
+             "site.dromyuq.test#?#a.structural:has(div:last-child:has-text(Hide))\n"
+             "site.dromyuq.test#?#.self-text:has(:has-text(Supported by))\n")
+    row["oracleRules"] = rules
+    for host in ("site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "terminal-has-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("terminal-has-" + host)
+        url = f"http://{host}:{stand.server_port}/terminal-has-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No terminal has result for {host}")
+            active = host == "site.dromyuq.test"
+            expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
+                        "self-yes": active, "self-child": active, "self-no": False}
+            item["page"] = case["result"]
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
+
+
 def check_procedural_relations(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "procedural-relations")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -2576,7 +2644,7 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -2588,7 +2656,7 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         while time.monotonic() < deadline and browser.process.poll() is None:
             with stand.lock:
                 value = case["cosmetic_observations"].get(index)
-            if value is not None:
+            if value is not None and (not command["waitForVisible"] or value == expected):
                 break
             time.sleep(0.1)
         if value != expected:
@@ -5756,6 +5824,7 @@ def main():
         check_procedural_text(args, stand, profiles, probe, report)
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
+        check_terminal_has(args, stand, profiles, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
@@ -5794,6 +5863,8 @@ def main():
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:
         checks.append(report["stylesheet_exclusion_filter"])
+    if "terminal_has" in report:
+        checks.append(report["terminal_has"])
     if "procedural_relations" in report:
         checks.append(report["procedural_relations"])
     if "procedural_regex" in report:

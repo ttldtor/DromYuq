@@ -229,7 +229,10 @@ function parseTextRelation(fragment, relative, level = 1) {
   const selector = direct ? relative.slice(1).trim() : relative;
   const separator = direct ? selectorTokenAt(selector, ">", true) : -1;
   const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
-  if (!isTextSubject(fragment, subject, direct)) {
+  const lastChild = ":last-child";
+  const structuralSubject = subject.endsWith(lastChild) ? subject.slice(0, -lastChild.length) : subject;
+  if (!isTextSubject(fragment, structuralSubject, direct) ||
+      (structuralSubject !== subject && !isValidSelector(fragment, subject))) {
     return null;
   }
   if (separator < 0) {
@@ -273,11 +276,13 @@ function parseTextSelector(selector, fragment, operator, separator) {
   }
   if (nested) {
     const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
-    const relation = parseTextRelation(fragment, relative);
-    if (!relation) {
-      return null;
+    if (relative) {
+      const relation = parseTextRelation(fragment, relative);
+      if (!relation) {
+        return null;
+      }
+      rule.relation = relation;
     }
-    rule.relation = relation;
   }
 
   const argument = textSelector.slice(separator + operator.length, -1).trim();
@@ -332,7 +337,7 @@ function parseNestedHas(selector, fragment) {
   }
   const relation = parseHasRelation(
     selector.slice(position + HAS_OPERATOR.length, -1).trim(), fragment, 1);
-  return relation && relation.relation ? { subject, relation } : null;
+  return relation ? { subject, relation } : null;
 }
 
 function styleDeclarations(source, declaration) {
