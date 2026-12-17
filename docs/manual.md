@@ -255,6 +255,11 @@ complete matching label in the actual request hostname. After that start,
 before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. Unkeyed automata retain the
 192-pattern and 4,096-state limits.
+Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
+including the query. They require a contiguous literal of at least six bytes
+and have a separate list-wide limit of 64 automata and 2,048 states. The index
+selects possible matches from the literal, then the automaton checks the full
+pattern and its anchors.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 

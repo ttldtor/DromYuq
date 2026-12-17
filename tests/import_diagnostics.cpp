@@ -67,6 +67,10 @@ std::string_view reasonName(ImportLimitReason reason) noexcept {
     return "label_network_count";
   case ImportLimitReason::LABEL_NETWORK_STATES:
     return "label_network_states";
+  case ImportLimitReason::SCHEME_WILDCARD_COUNT:
+    return "scheme_wildcard_count";
+  case ImportLimitReason::SCHEME_WILDCARD_STATES:
+    return "scheme_wildcard_states";
   case ImportLimitReason::FIXED_HOST_COUNT:
     return "fixed_host_count";
   case ImportLimitReason::FIXED_HOST_BYTES:

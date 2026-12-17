@@ -6,6 +6,7 @@ module;
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -57,6 +58,10 @@ inline constexpr std::size_t MAX_KEYED_REQUEST_STATES = 768;
 inline constexpr std::size_t MAX_LABEL_NETWORK_PATTERNS = 48;
 /// Raw state charge for first-label wildcard automata across all scopes.
 inline constexpr std::size_t MAX_LABEL_NETWORK_STATES = 1280;
+/// Stored scheme-delimiter wildcard automata across all scopes.
+inline constexpr std::size_t MAX_SCHEME_WILDCARD_PATTERNS = 64;
+/// Raw state charge for scheme-delimiter wildcard automata.
+inline constexpr std::size_t MAX_SCHEME_WILDCARD_STATES = 2048;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -157,7 +162,9 @@ enum class ImportLimitReason : std::uint8_t {
   KEYED_NETWORK_STATES, ///< Stored hostname-indexed state budget is exhausted.
   KEYED_REQUEST_WORK, ///< Per-request hostname-indexed automaton budget is exhausted.
   LABEL_NETWORK_COUNT, ///< First-label wildcard automaton count is exhausted.
-  LABEL_NETWORK_STATES ///< First-label wildcard state budget is exhausted.
+  LABEL_NETWORK_STATES,  ///< First-label wildcard state budget is exhausted.
+  SCHEME_WILDCARD_COUNT, ///< Scheme-delimiter wildcard count is exhausted.
+  SCHEME_WILDCARD_STATES ///< Scheme-delimiter wildcard state budget is exhausted.
 };
 
 /** Generic network admission observations for one successful import.
@@ -449,7 +456,13 @@ private:
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
   enum class RuleAction : std::uint8_t { BLOCK, EXCEPTION, IMPORTANT_BLOCK };
-  enum class NetworkKind : std::uint8_t { NONE, PATTERN, HOST_PREFIX, HOST_LABEL };
+  enum class NetworkKind : std::uint8_t {
+    NONE,
+    PATTERN,
+    HOST_PREFIX,
+    HOST_LABEL,
+    SCHEME_WILDCARD
+  };
 
   struct Rule {
     std::string pattern;
@@ -467,7 +480,12 @@ private:
 
     bool isNetwork() const noexcept { return network != NetworkKind::NONE; }
     bool isHostPrefix() const noexcept { return network == NetworkKind::HOST_PREFIX; }
-    bool isHostLabel() const noexcept { return network == NetworkKind::HOST_LABEL; }
+    bool isHostLabel() const noexcept { return network == NetworkKind::HOST_LABEL;
+    }
+
+    bool isSchemeWildcard() const noexcept {
+      return network == NetworkKind::SCHEME_WILDCARD;
+    }
 
     bool isException() const noexcept {
       return action == RuleAction::EXCEPTION;
@@ -552,6 +570,14 @@ private:
     std::vector<NetworkWord> words;
     std::uint16_t literalBegin = 0;
     std::uint16_t literalLength = 0;
+    std::uint16_t schemeIndex = 0;
+  };
+
+  using SchemeCandidates = std::bitset<MAX_SCHEME_WILDCARD_PATTERNS>;
+
+  struct SchemeLiteralKey {
+    std::uint64_t prefix;
+    std::uint16_t index;
   };
 
   /// Import-time accounting shared by all scopes for complete hostname anchors.
@@ -618,6 +644,7 @@ private:
   // The per-destination keyed limit selects at most 27 additional word blocks.
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
+  // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
@@ -705,8 +732,8 @@ private:
   Match matchImported(std::string_view host, Resource resource,
                       Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
-  Match matchContextImpl(Request request, std::string_view url,
-                         Party party) const noexcept;
+  Match matchContextImpl(Request request, std::string_view url, Party party,
+                         const SchemeCandidates &schemeCandidates) const noexcept;
   Match matchFragments(std::string_view url, Resource resource,
                        Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
@@ -715,14 +742,15 @@ private:
   void sortHostnameRules();
   Match matchFixedHostRules(std::string_view url, Request request,
                             Party party) const noexcept;
-  void addNetworkPattern(Rule rule);
+  void addNetworkPattern(Rule rule, Ruleset &indexOwner);
+  SchemeCandidates selectSchemeWildcards(std::string_view url) const noexcept;
   static UrlAuthority urlAuthority(std::string_view url,
                                    Request request) noexcept;
   static bool matchesNetwork(const NetworkPattern &pattern,
                              std::string_view url,
                              UrlAuthority authority) noexcept;
-  Match matchNetwork(std::string_view url, Request request,
-                     Party party) const noexcept;
+  Match matchNetwork(std::string_view url, Request request, Party party,
+                     const SchemeCandidates &schemeCandidates) const noexcept;
 
   struct RegexRule {
     Rule rule;
@@ -736,6 +764,8 @@ private:
   FragmentIndex firstPartyFragments;
   std::vector<NetworkPattern> networkPatterns;
   std::vector<NetworkPattern> labelNetworkPatterns;
+  std::vector<NetworkPattern> schemeWildcards;
+  std::vector<SchemeLiteralKey> schemeLiteralKeys;
   std::vector<Rule> fixedHostRules;
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
@@ -1137,7 +1167,32 @@ struct NetworkSyntax {
   bool end = false;
   bool hostPrefix = false;
   bool hostLabel = false;
+  bool schemeWildcard = false;
 };
+
+constexpr std::size_t SCHEME_LITERAL_BYTES = 6;
+constexpr std::uint64_t SCHEME_LITERAL_MASK = (std::uint64_t{1} << (8 * SCHEME_LITERAL_BYTES)) - 1;
+
+std::string_view requiredNetworkLiteral(std::string_view pattern, std::size_t begin = 0) noexcept {
+  auto longest = pattern.substr(begin, 0);
+
+  while (begin < pattern.size()) {
+    const auto end = pattern.find_first_of("*^", begin);
+    const auto literal = pattern.substr(begin, end - begin);
+    if (literal.size() > longest.size()) {
+      longest = literal;
+    }
+    if (end == pattern.npos) {
+      break;
+    }
+    begin = end + 1;
+  }
+  return longest;
+}
+
+std::uint64_t appendSchemeLiteralByte(std::uint64_t prefix, char byte) noexcept {
+  return ((prefix << 8) | static_cast<unsigned char>(byte)) & SCHEME_LITERAL_MASK;
+}
 
 std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
   NetworkSyntax syntax{pattern};
@@ -1208,9 +1263,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
                              initial == '-' || initial == '_' || initial == '.';
     const bool dashPattern =
       initial == '-' && !syntax.start && body.find_first_of("*^") != body.npos;
-    const bool safePrefix = rest.starts_with('/') || rest.starts_with('?') ||
-                            rest.starts_with('&') || dashPattern ||
-                            (pathInitial && rest.contains('/'));
+    syntax.schemeWildcard =
+      rest.starts_with("://") && body.contains('*') && requiredNetworkLiteral(body).size() >= SCHEME_LITERAL_BYTES;
+    const bool safePrefix = syntax.schemeWildcard || rest.starts_with('/') || rest.starts_with('?') ||
+                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/'));
 
     if (!safePrefix) {
       return std::nullopt;
@@ -1647,9 +1703,10 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
             party};
 
   if (syntax) {
-    rule.network = syntax->hostPrefix ? NetworkKind::HOST_PREFIX
-                   : syntax->hostLabel ? NetworkKind::HOST_LABEL
-                                       : NetworkKind::PATTERN;
+    rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
+                   : syntax->hostLabel      ? NetworkKind::HOST_LABEL
+                   : syntax->schemeWildcard ? NetworkKind::SCHEME_WILDCARD
+                                            : NetworkKind::PATTERN;
     rule.startAnchor = syntax->start;
     rule.endAnchor = syntax->end;
     rule.domainBytes = syntax->domainBytes;
@@ -1941,6 +1998,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   KeyedNetworkBudget keyedNetwork;
   std::size_t labelNetworkCount = 0;
   std::size_t labelNetworkStates = 0;
+  std::size_t schemeWildcardStates = 0;
   std::size_t networkCount = 0;
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
@@ -2008,14 +2066,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
       const bool fixed = rule && isFixedHostRule(*rule);
       const bool labeled = rule && rule->isHostLabel();
+      const bool schemeWildcard = rule && rule->isSchemeWildcard();
       const bool keyed = rule && rule->isNetwork() && !fixed && !labeled &&
                          rule->domainBytes != 0;
       const bool networkLimited =
         rule && rule->isNetwork() &&
         (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
-         (!fixed && !keyed && !labeled &&
-          (networkCount >= patternLimit ||
-           rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates)));
+         (!fixed && !keyed && !labeled && !schemeWildcard &&
+          (networkCount >= patternLimit || rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates)));
       const auto keyedLimit = keyed && !networkLimited
         ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost,
                              rule->pattern.size() + 1)
@@ -2026,6 +2084,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                             : rule->pattern.size() + 1 > MAX_LABEL_NETWORK_STATES - labelNetworkStates
                               ? ImportLimitReason::LABEL_NETWORK_STATES
                               : ImportLimitReason::NONE;
+      auto schemeLimit = ImportLimitReason::NONE;
+      if (schemeWildcard && !networkLimited) {
+        if (output.schemeLiteralKeys.size() >= MAX_SCHEME_WILDCARD_PATTERNS) {
+          schemeLimit = ImportLimitReason::SCHEME_WILDCARD_COUNT;
+        } else if (rule->pattern.size() + 1 > MAX_SCHEME_WILDCARD_STATES - schemeWildcardStates) {
+          schemeLimit = ImportLimitReason::SCHEME_WILDCARD_STATES;
+        }
+      }
       const bool fixedLimited =
         fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
                   rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
@@ -2046,9 +2112,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
-      } else if (scope.limited || networkLimited || fixedLimited ||
-                 literalLimited || keyedLimit != ImportLimitReason::NONE ||
-                 labelLimit != ImportLimitReason::NONE) {
+      } else if (scope.limited || networkLimited || fixedLimited || literalLimited ||
+                 keyedLimit != ImportLimitReason::NONE || labelLimit != ImportLimitReason::NONE ||
+                 schemeLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
         if (scope.limited) {
           limitReason = ImportLimitReason::SCOPE_ENTRIES;
@@ -2084,6 +2150,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           limitReason = keyedLimit;
         } else if (labelLimit != ImportLimitReason::NONE) {
           limitReason = labelLimit;
+        } else if (schemeLimit != ImportLimitReason::NONE) {
+          limitReason = schemeLimit;
         } else if (fixedLimited) {
           limitReason = fixedCount >= MAX_FIXED_HOST_RULES
                           ? ImportLimitReason::FIXED_HOST_COUNT
@@ -2149,11 +2217,13 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           } else if (labeled) {
             labelNetworkStates += cost;
             ++labelNetworkCount;
+          } else if (schemeWildcard) {
+            schemeWildcardStates += cost;
           } else {
             networkStates += cost;
             ++networkCount;
           }
-          matcher->addNetworkPattern(std::move(*rule));
+          matcher->addNetworkPattern(std::move(*rule), output);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -2170,6 +2240,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
+  std::ranges::sort(output.schemeLiteralKeys, {}, &SchemeLiteralKey::prefix);
   output.sortHostnameRules();
   output.buildFragments(fragments);
 
@@ -2179,13 +2250,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     std::ranges::sort(scope.matcher.hostRules, {}, &Rule::pattern);
     scope.matcher.sortHostnameRules();
 
-    if (scope.fragments.size() == 1 &&
-        scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
-        scope.matcher.hostRules.empty() &&
-        scope.matcher.fixedHostRules.empty() &&
-        scope.matcher.hostPrefixRules.empty() &&
-        scope.matcher.networkPatterns.empty() &&
-        scope.matcher.labelNetworkPatterns.empty() &&
+    if (scope.fragments.size() == 1 && scope.fragments.front().pattern.size() <= SINGLETON_LITERAL_MAX_BYTES &&
+        scope.matcher.hostRules.empty() && scope.matcher.fixedHostRules.empty() &&
+        scope.matcher.hostPrefixRules.empty() && scope.matcher.networkPatterns.empty() &&
+        scope.matcher.labelNetworkPatterns.empty() && scope.matcher.schemeWildcards.empty() &&
         scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
     } else {
@@ -2398,7 +2466,7 @@ void Ruleset::sortHostnameRules() {
   });
 }
 
-void Ruleset::addNetworkPattern(Rule rule) {
+void Ruleset::addNetworkPattern(Rule rule, Ruleset &indexOwner) {
   std::size_t written = 0;
 
   for (const char character : rule.pattern) {
@@ -2417,7 +2485,9 @@ void Ruleset::addNetworkPattern(Rule rule) {
     (compiled.rule.pattern.size() + 1 + NETWORK_WORD_BITS - 1) /
     NETWORK_WORD_BITS);
 
-  std::size_t literalBegin = compiled.rule.domainBytes;
+  const auto literal = requiredNetworkLiteral(compiled.rule.pattern, compiled.rule.domainBytes);
+  compiled.literalBegin = static_cast<std::uint16_t>(literal.data() - compiled.rule.pattern.data());
+  compiled.literalLength = static_cast<std::uint16_t>(literal.size());
 
   for (std::size_t index = 0; index < compiled.rule.pattern.size(); ++index) {
     auto &word = compiled.words[index / NETWORK_WORD_BITS];
@@ -2426,22 +2496,22 @@ void Ruleset::addNetworkPattern(Rule rule) {
 
     if (character == '*') {
       word.stars |= bit;
-      literalBegin = index + 1;
     } else if (character == '^') {
       word.separators |= bit;
-      literalBegin = index + 1;
     } else {
       word.literals[static_cast<unsigned char>(character)] |= bit;
-
-      if (index >= literalBegin) {
-        const auto literalLength = index - literalBegin + 1;
-
-        if (literalLength > compiled.literalLength) {
-          compiled.literalBegin = static_cast<std::uint16_t>(literalBegin);
-          compiled.literalLength = static_cast<std::uint16_t>(literalLength);
-        }
-      }
     }
+  }
+
+  if (compiled.rule.isSchemeWildcard()) {
+    std::uint64_t prefix = 0;
+    for (const auto byte : literal.substr(0, SCHEME_LITERAL_BYTES)) {
+      prefix = appendSchemeLiteralByte(prefix, byte);
+    }
+    compiled.schemeIndex = static_cast<std::uint16_t>(indexOwner.schemeLiteralKeys.size());
+    indexOwner.schemeLiteralKeys.push_back({prefix, compiled.schemeIndex});
+    schemeWildcards.push_back(std::move(compiled));
+    return;
   }
 
   auto &patterns = compiled.rule.isHostLabel() ? labelNetworkPatterns
@@ -2674,21 +2744,47 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
   return (states[acceptWord] & acceptBit) != 0;
 }
 
-Match Ruleset::matchNetwork(std::string_view url, Request request,
-                            Party party) const noexcept {
-  if (networkPatterns.empty() && labelNetworkPatterns.empty()) {
+Ruleset::SchemeCandidates Ruleset::selectSchemeWildcards(std::string_view url) const noexcept {
+  SchemeCandidates selected;
+  if (schemeLiteralKeys.empty() || url.size() < SCHEME_LITERAL_BYTES) {
+    return selected;
+  }
+
+  auto prefix = std::uint64_t{0};
+  for (const auto byte : url.substr(0, SCHEME_LITERAL_BYTES - 1)) {
+    prefix = appendSchemeLiteralByte(prefix, byte);
+  }
+  // Share one full URL scan across all scopes and expand each matched key only once.
+  for (const auto byte : url.substr(SCHEME_LITERAL_BYTES - 1)) {
+    prefix = appendSchemeLiteralByte(prefix, byte);
+    auto key = std::ranges::lower_bound(schemeLiteralKeys, prefix, {}, &SchemeLiteralKey::prefix);
+    const auto end = schemeLiteralKeys.end();
+    if (key == end || key->prefix != prefix || selected.test(key->index)) {
+      continue;
+    }
+    do {
+      selected.set(key->index);
+      ++key;
+    } while (key != end && key->prefix == prefix);
+  }
+  return selected;
+}
+
+Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
+                            const SchemeCandidates &schemeCandidates) const noexcept {
+  if (networkPatterns.empty() && labelNetworkPatterns.empty() && schemeWildcards.empty()) {
     return {};
   }
 
   const auto authority = urlAuthority(url, request);
-  const auto matchRange = [&](std::span<const NetworkPattern> candidates) {
+  const auto matchRange = [&](std::span<const NetworkPattern> candidates, bool indexed = false) {
     Match result;
 
     for (const auto &compiled : candidates) {
       const auto &rule = compiled.rule;
 
-      if ((result.decision == Decision::EXCEPTION &&
-           rule.action != RuleAction::IMPORTANT_BLOCK) ||
+      if ((indexed && !schemeCandidates.test(compiled.schemeIndex)) ||
+          (result.decision == Decision::EXCEPTION && rule.action != RuleAction::IMPORTANT_BLOCK) ||
           !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
         continue;
       }
@@ -2717,8 +2813,9 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
 
     return result;
   };
+  auto result = combineMatch(matchRange(labelNetworkPatterns), matchRange(schemeWildcards, true));
   if (networkPatterns.empty()) {
-    return matchRange(labelNetworkPatterns);
+    return result;
   }
 
   const std::span<const NetworkPattern> patterns(networkPatterns);
@@ -2726,8 +2823,7 @@ Match Ruleset::matchNetwork(std::string_view url, Request request,
     patterns, [](const NetworkPattern &compiled) {
       return compiled.rule.domainBytes == 0;
     });
-  auto result = combineMatch(matchRange(labelNetworkPatterns),
-                             matchRange({patterns.begin(), firstHostname}));
+  result = combineMatch(result, matchRange({patterns.begin(), firstHostname}));
 
   if (firstHostname == patterns.end() || authority.hostEnd == 0) {
     return result;
@@ -3130,7 +3226,8 @@ Match Ruleset::matchRequestWithSite(
     }
   }
 
-  auto result = matchContextImpl(request, normalized, party);
+  const auto schemeCandidates = selectSchemeWildcards(normalized);
+  auto result = matchContextImpl(request, normalized, party, schemeCandidates);
   std::uint64_t budget = MAX_REGEX_OPERATIONS;
   bool exhausted = false;
   const auto matchRegex = [&](const Ruleset &ruleset) {
@@ -3194,8 +3291,7 @@ Match Ruleset::matchRequestWithSite(
       const auto bit = std::countr_zero(pending);
       const auto group = word * SCOPE_WORD_BITS + bit;
 
-      result = combineMatch(result, scopedRules[group].matchContextImpl(
-                                      request, normalized, party));
+      result = combineMatch(result, scopedRules[group].matchContextImpl(request, normalized, party, schemeCandidates));
       matchRegex(scopedRules[group]);
       pending &= pending - 1;
     }
@@ -3208,8 +3304,8 @@ Match Ruleset::matchRequestWithSite(
   return result;
 }
 
-Match Ruleset::matchContextImpl(Request request, std::string_view url,
-                                Party party) const noexcept {
+Match Ruleset::matchContextImpl(Request request, std::string_view url, Party party,
+                                const SchemeCandidates &schemeCandidates) const noexcept {
   if (singletonLiteral) {
     const auto &rule = *singletonLiteral;
 
@@ -3229,8 +3325,7 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url,
 
   return combineMatch(
     combineMatch(hostMatch, matchFragments(url, request.resource, party)),
-    combineMatch(matchFixedHostRules(url, request, party),
-                 matchNetwork(url, request, party)));
+    combineMatch(matchFixedHostRules(url, request, party), matchNetwork(url, request, party, schemeCandidates)));
 }
 
 Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {

@@ -114,4 +114,4 @@ that installed it. The tag workflow repeats qualification before publishing
 the XPI packages and SHA-256 checksums. See the [build commands](docs/manual.md#build-and-verification) and
 [loopback test](docs/manual.md#developer-tools) for local reproduction.
 
-Copyright 2026 ttldtor. [Boost Software License 1.0](LICENSE).
+[Boost Software License 1.0](LICENSE).
