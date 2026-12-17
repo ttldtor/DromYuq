@@ -4776,6 +4776,17 @@ void sampleNetworkCost() {
       replay->countLimited == 0 && replay->stateLimited == 1,
     "Replaying an expanded count still rejects candidates over the state cap");
 
+  const auto scoped =
+    importFilters(source + "@@$websocket,domain=owner.test\n$websocket,domain=owner.test,important\n", dispositions);
+  check(dispositions[PATTERNS] == 5 && dispositions[PATTERNS + 1] == 1 && dispositions[PATTERNS + 2] == 1,
+        "Scoped WebSocket wildcards use their own budget after all automaton states are used");
+  expectSite(scoped, Decision::BLOCK, PATTERNS + 3, "wss://asset.test/socket", dromyuq::Party::THIRD, "owner.test",
+             "asset.test", Resource::WEBSOCKET);
+  for (const std::string_view invalid : {"", "wss://asset.test/fragment#marker"}) {
+    expectSite(scoped, Decision::NO_MATCH, 0, invalid, dromyuq::Party::THIRD, "owner.test", "asset.test",
+               Resource::WEBSOCKET);
+  }
+
   const auto url = "https://site.test/" + std::string(16000, 'a');
   const auto begin = Clock::now();
   for (int index = 0; index < MATCHES; ++index) {
