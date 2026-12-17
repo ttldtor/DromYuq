@@ -229,9 +229,11 @@ Write an internal slash as `\/`. HTTP resource types, party conditions,
 
 The matcher supports literals, character classes, anchors, groups,
 alternation and greedy quantifiers. Lookaround, backreferences, Unicode
-classes, word boundaries, lazy quantifiers and `$match-case` are skipped.
+classes, word boundaries and lazy quantifiers are skipped.
 Navigation types, cosmetic exceptions and `$badfilter` are also unsupported
-on regular-expression rules. Patterns are ASCII case-insensitive.
+on regular-expression rules. Patterns are ASCII case-insensitive by default. Add `$match-case` to a
+regular expression to match the original spelling of the escaped URL.
+A `$match-case` modifier on a literal or hostname-anchored rule is skipped.
 
 An import can use up to 64 expressions, 4,096 total compiled states and
 512 KiB of program storage. An expression can have up to 256 source bytes,

@@ -2721,7 +2721,10 @@ def check_regex_import(args, stand, profile_root, probe, report):
              r"@@/\/rx\/banner07\.js(?:\?|$)/$script" "\n"
              r"/\/rx\/encoded%2Ftag(?:\?|$)/$image" "\n"
              r"/\/rx\/scoped\.js(?:\?|$)/$script,domain=127.0.0.1" "\n"
-             r"/\/rx\/invalid(?=\.js)/$script" "\n")
+             r"/\/rx\/invalid(?=\.js)/$script" "\n"
+             r"/\/rx\/Case[0-9]\.js(?:\?|$)/$script,match-case" "\n"
+             r"@@/\/rx\/Case7\.js(?:\?|$)/$match-case,script" "\n"
+             "/rx/plain-case.js$script,match-case\n")
     (profile / "dromyuq-imported-filters.txt").write_bytes(rules.encode("ascii"))
     (profile / "import-probe").touch()
     run = stand.new_run("regex-import")
@@ -2735,6 +2738,10 @@ def check_regex_import(args, stand, profile_root, probe, report):
         ("decoded-near", "/rx/encoded/tag", True, False),
         ("source-scoped", "/rx/scoped.js", False, True),
         ("unsupported", "/rx/invalid.js", False, False),
+        ("case-exact", "/rx/Case8.js", False, True),
+        ("case-near", "/rx/case8.js", False, False),
+        ("case-excepted", "/rx/Case7.js", False, False),
+        ("literal-case", "/rx/plain-case.js", False, False),
     )
     requests = [{"name": name, "url": f"http://127.0.0.1:{stand.server_port}{path}?run={run}&pattern={name}",
                  "image": image, "blocked": blocked}
@@ -2749,7 +2756,7 @@ def check_regex_import(args, stand, profile_root, probe, report):
         if "error" in status:
             raise RuntimeError(status["error"])
         row["status"] = status["import"]
-        if row["status"]["imported"] != "4 active rules" or row["status"]["skipped"] != "1":
+        if row["status"]["imported"] != "6 active rules" or row["status"]["skipped"] != "2":
             raise RuntimeError(f"Unexpected regex import status: {row['status']!r}")
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout

@@ -414,7 +414,7 @@ void regexImportFilters() {
 /path/asset$script
 /unsupported(?=x)/$script
 /abc/$script,badfilter
-/abc/$script,match-case
+/abc/$script,match-case,match-case
 )",
     dispositions);
 
@@ -500,6 +500,39 @@ void regexImportFilters() {
   check(exception.decision == Decision::EXCEPTION,
         "A known exception remains effective when regex matching exhausts its "
         "budget");
+}
+
+void regexMatchCase() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/ABC[0-9]+/$script,match-case,third-party
+@@/ABC42/$script,match-case,domain=example.test
+/plain$match-case
+||site.test^$match-case
+/abc/$match-case,match-case
+/abc/$match-case,badfilter
+/abc/$badfilter,match-case
+/xyz/$~match-case
+/abc/$match-case=1
+)",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 2, 2, 2, 2, 2, 2, 2}),
+        "Match-case is accepted once only on regex rules");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/ABC41",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/abc41",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/ABC41",
+                Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/ABC41",
+                Party::THIRD, "site.test", Resource::IMAGE);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/ABC42",
+             Party::THIRD, "example.test");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/ABC42", Party::THIRD,
+             "other.test");
 }
 
 void contextualPriority() {
@@ -3707,6 +3740,7 @@ int main() {
   contextualFilters();
   hyphenLedUrlFragments();
   regexImportFilters();
+  regexMatchCase();
   contextualPriority();
   subdocumentFilters();
   contextualGrammarAndLimits();
