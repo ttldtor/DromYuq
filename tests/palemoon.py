@@ -1862,7 +1862,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
-    too_many_alternatives = "|".join(["広告"] * 33)
+    alternatives = "|".join(["Sponsorisé", "Anzeige"] + [f"広告{index}" for index in range(31)])
+    too_long_expression = "|".join(["広告"] * 172)
     (profile / "import-1.txt").write_text(
         "##.generic-ad\n##.generic-except\n#@#.generic-except\n"
         "dromyuq.test##.domain-ad\n"
@@ -1903,13 +1904,13 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test###nested-deep:has(.a:has(.b:has(.c:has(> .hit))))\n"
         "##.unrelated:has(.child:has(.hit))\n"
         "dromyuq.test##.unrelated:has(.a:has(.b:has(.c:has(.d:has(.e)))))\n"
-        "dromyuq.test#?#.unicode-card:has-text(/Sponsorisé|Anzeige/)\n"
+        f"dromyuq.test#?#.unicode-card:has-text(/{alternatives}/)\n"
         "dromyuq.test##div#unicode-except:has-text(/Sponsorisé|Anzeige/)\n"
         "site.dromyuq.test#@#div#unicode-except:has-text(/Sponsorisé|Anzeige/)\n"
         "dromyuq.test#?#div#unicode-parent:has(.label:has-text(/広告|Sponsored/))\n"
         "dromyuq.test#?#.unrelated:has-text(/Sponsorisé|Anzeige/i)\n"
         "dromyuq.test#?#.unrelated:has-text(/Sponsorisé.*広告/)\n"
-        f"dromyuq.test#?#.unrelated:has-text(/{too_many_alternatives}/)\n"
+        f"dromyuq.test#?#.unrelated:has-text(/{too_long_expression}/)\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'

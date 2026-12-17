@@ -412,11 +412,10 @@ at most 17,000 bytes.
 
 For Unicode text, use a literal argument or a case-sensitive expression
 such as `example.test#?#.card:has-text(/Sponsorisé|Anzeige|広告/)`.
-A Unicode expression supports up to 32 non-empty literal alternatives
-inside the 512 UTF-16 code unit argument limit. The `|` separator is the
-only regex operator supported in this form. Matches can span adjacent
-text nodes. Each alternative counts separately against the document's
-text work budget.
+A Unicode expression supports non-empty literal alternatives within the
+512 UTF-16 code unit argument limit. The `|` separator is the only regex
+operator supported in this form. Matches can span adjacent text nodes.
+Each alternative counts separately against the document's text work budget.
 
 `example.test#?#.card:min-text-length(40)` hides matching cards with 40 or
 more UTF-16 code units of text. Text from descendant elements counts towards

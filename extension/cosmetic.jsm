@@ -12,7 +12,6 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
-const MAX_LITERAL_ALTERNATIVES = 32;
 const MAX_HAS_LEVELS = 4;
 const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
@@ -180,7 +179,7 @@ function parseUnicodeAlternatives({ pattern, ignoreCase }) {
     return null;
   }
   const values = pattern.split("|");
-  if (values.length > MAX_LITERAL_ALTERNATIVES || values.some(value => !value)) {
+  if (values.some(value => !value)) {
     return null;
   }
   const longest = Math.max(...values.map(value => value.length));
