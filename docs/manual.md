@@ -310,6 +310,12 @@ the Regular expressions section. This form is case-sensitive
 by default and accepts only the `i` flag. Its input must be ASCII text with
 at most 17,000 bytes.
 
+`example.test#?#.card:min-text-length(40)` hides matching cards with 40 or
+more UTF-16 code units of text. Text from descendant elements counts towards
+the total. A threshold of zero matches every element selected by the subject.
+This operator is supported in the terminal position of a domain-scoped rule
+with a CSS subject and accepts an unsigned decimal integer below 2,147,483,647.
+
 A single terminal relation such as
 `example.test#?#.card:has(.label:has-text(Sponsored))` hides the outer element
 when a descendant matches the text condition. A leading `>` narrows the

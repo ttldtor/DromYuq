@@ -736,11 +736,20 @@ PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="except-css" class="except-css">Sponsored item</div>
 <div id="except-procedural" class="except-procedural">Sponsored item</div>
 <div id="changed" class="card">Ordinary item</div>
+<div id="min-equal" class="minimum"><span>A</span><span>&#128522;</span></div>
+<div id="min-short" class="minimum">AB</div>
+<div id="min-zero" class="min-zero"></div>
+<div id="min-except" class="min-except">ABC</div>
+<div id="min-changed" class="min-change">Ordinary item</div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
 function snapshot() {
   var result = {};
-  ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"].forEach(function(id) {
+  var ids = ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"];
+  if (new URLSearchParams(location.search).has("min")) {
+    ids = ids.concat(["min-equal", "min-short", "min-zero", "min-except", "min-changed"]);
+  }
+  ids.forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -759,7 +768,10 @@ function poll() {
     var job = JSON.parse(request.responseText);
     if (job.index <= seen) return;
     seen = job.index;
-    if (job.text !== undefined) document.getElementById("changed").textContent = job.text;
+    if (job.text !== undefined) {
+      document.getElementById("changed").textContent = job.text;
+      document.getElementById("min-changed").textContent = job.text;
+    }
     if (job.large === true) {
       var large = document.createElement("div");
       large.id = "large-procedural";
@@ -1954,24 +1966,44 @@ def check_procedural_text(args, stand, profile_root, probe, report):
              "site.dromyuq.test##.except-css:has-text(Sponsored)\n"
              "site.dromyuq.test#@#.except-css:has-text(Sponsored)\n"
              "site.dromyuq.test#?#.except-procedural:has-text(Sponsored)\n"
-             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n")
+             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n"
+             "site.dromyuq.test#?#.minimum:min-text-length(3)\n"
+             "site.dromyuq.test##.min-change:min-text-length(14)\n"
+             "site.dromyuq.test##.min-zero:min-text-length(0)\n"
+             "site.dromyuq.test#?#.min-except:min-text-length(3)\n"
+             "site.dromyuq.test#@?#.min-except:min-text-length(03)\n")
+    invalid = ["site.dromyuq.test#?#.minimum:min-text-length(-1)",
+               "site.dromyuq.test#?#.minimum:min-text-length(2147483647)"]
+    unsupported = invalid + [
+        "site.dromyuq.test#?#.card:has-text(Sponsored):min-text-length(3)",
+        "site.dromyuq.test#?#.card:min-text-length(3):has-text(Sponsored)",
+        "site.dromyuq.test#?#.card:has(.minimum:min-text-length(3))",
+    ]
+    rules += "\n".join(unsupported) + "\n"
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "procedural-text", "snapshots": [], "sessions": [],
-           "oracle": {"rules": rules, "elements": [
+           "oracle": {"rules": rules, "unsupported": unsupported,
+                      "invalid": invalid, "elements": [
                {"id": "exact", "classes": ["card"], "text": "Sponsored item"},
                {"id": "split", "classes": ["card"], "text": "Sponsored item"},
                {"id": "case", "classes": ["card"], "text": "sponsored item"},
                {"id": "other", "classes": [], "text": "Sponsored item"},
                {"id": "except-css", "classes": ["except-css"], "text": "Sponsored item"},
                {"id": "except-procedural", "classes": ["except-procedural"], "text": "Sponsored item"},
-               {"id": "changed", "classes": ["card"], "text": "Ordinary item"}]}, "errors": []}
+               {"id": "changed", "classes": ["card"], "text": "Ordinary item"},
+               {"id": "min-equal", "classes": ["minimum"], "text": "A\U0001f60a"},
+               {"id": "min-short", "classes": ["minimum"], "text": "AB"},
+               {"id": "min-zero", "classes": ["min-zero"], "text": ""},
+               {"id": "min-except", "classes": ["min-except"], "text": "ABC"},
+               {"id": "min-changed", "classes": ["min-change"], "text": "Ordinary item"}]}, "errors": []}
     report["procedural_text"] = row
-    keys = ("exact", "split", "case", "other", "except-css", "except-procedural", "changed")
+    keys = tuple(element["id"] for element in row["oracle"]["elements"])
 
     def wanted(active, changed=False):
         result = dict.fromkeys(keys, False)
-        result["exact"] = result["split"] = active
-        result["changed"] = active and changed
+        for key in ("exact", "split", "min-equal", "min-zero"):
+            result[key] = active
+        result["changed"] = result["min-changed"] = active and changed
         return result
 
     def wait_page(browser, run, label, expected):
@@ -2009,7 +2041,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
     def navigate(browser, current, host, label, active):
         following = stand.new_run(label)
         with stand.lock:
-            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}"
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}&min=1"
         wait_page(browser, following, label, wanted(active))
         return following
 
@@ -2029,7 +2061,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
     try:
         initial = stand.new_run("procedural-baseline")
         browser = Browser(args.browser, profile,
-                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}")
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}&min=1")
         row["sessions"].append({"pid": browser.process.pid})
         ready = read_status_probe(browser, args.timeout)
         if "error" in ready:
@@ -2038,7 +2070,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         status = read_status_probe(browser, args.timeout, "import-1.json")
         row["import_status"] = status
-        if status["imported"] != "5 active rules" or status["skipped"] != "0":
+        if status["imported"] != "10 active rules" or status["skipped"] != str(len(unsupported)):
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
@@ -2056,10 +2088,10 @@ def check_procedural_text(args, stand, profile_root, probe, report):
         (profile / "status-probe.json").unlink()
         restored = stand.new_run("procedural-restored")
         browser = Browser(args.browser, profile,
-                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}&min=1")
         row["sessions"].append({"pid": browser.process.pid})
         status = read_status_probe(browser, args.timeout)
-        if "error" in status or status["import"]["imported"] != "5 active rules":
+        if "error" in status or status["import"]["imported"] != "10 active rules":
             raise RuntimeError(f"Unexpected procedural restore: {status!r}")
         wait_page(browser, restored, "restored", wanted(True))
         (profile / "import-1.remove").touch()

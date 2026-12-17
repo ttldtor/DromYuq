@@ -22,17 +22,26 @@ const MAX_REGEX_OPERATIONS = 1000000;
 const sessions = new WeakMap();
 
 function matchesText(document, element, rule, budget) {
-  const { match, needle } = rule;
-  if (!match && !needle) {
+  const { match, needle, minimum } = rule;
+  if (minimum === 0 || (minimum === undefined && !match && !needle)) {
     return true;
   }
   const walker = document.createTreeWalker(element, SHOW_ALL, null, false);
+  let remaining = minimum;
   let tail = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
       return null;
     }
     if (node.nodeType !== TEXT_NODE && node.nodeType !== CDATA_SECTION_NODE) {
+      continue;
+    }
+    if (minimum !== undefined) {
+      // CharacterData.length counts UTF-16 code units without copying the text.
+      remaining -= node.length;
+      if (remaining <= 0) {
+        return true;
+      }
       continue;
     }
     budget.text -= node.length;
