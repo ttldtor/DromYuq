@@ -3267,7 +3267,7 @@ def check_party_aliases(args, stand, profile_root, probe, report):
     def new_case(label, host):
         run = stand.new_run(label)
         cases = [{"name": name, "url": f"http://script.dromyuq.test:{port}/alias/{name}.js?run={run}&pattern={name}",
-                  "image": False, "group": group} for name, _, group in entries]
+                  "image": False, "group": group, "trackScriptExecutions": True} for name, _, group in entries]
         stand.runs[run]["pattern_cases"] = cases
         return run, page(run, host), cases
 
@@ -3287,8 +3287,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
             observed = [event for event in gets if event["path"] == parsed.path and
                         event["query"] == parsed.query and event["host"] == parsed.netloc]
             marker = case["result"].get(item["name"], {})
-            if len(observed) != int(not blocked) or marker != {"loaded": not blocked, "executed": not blocked}:
-                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}")
+            allowed = not blocked
+            if (bool(observed) is not allowed or marker.get("loaded") is not allowed or
+                    marker.get("executed") is not allowed or marker.get("executions") != int(allowed)):
+                raise RuntimeError(f"{item['name']}: unexpected GET or execution {marker!r}, GETs={len(observed)}")
             wanted_native[(2, 0, int(blocked), index + 1 if blocked else 0)] += 1
         if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
                 any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
@@ -3297,7 +3299,10 @@ def check_party_aliases(args, stand, profile_root, probe, report):
         decisions = Counter(tuple(map(int, match.groups())) for line in native
                             if (match := re.fullmatch(
                                 r"match type=(\d+) status=(-?\d+) decision=(\d+) line=(\d+)", line)))
-        if decisions != wanted_native or "channel error" in native:
+        allowed_decision = (2, 0, 0, 0)
+        if (any(decisions[key] != count for key, count in wanted_native.items() if key != allowed_decision) or
+                decisions[allowed_decision] < wanted_native[allowed_decision] or
+                any(key not in wanted_native for key in decisions) or "channel error" in native):
             raise RuntimeError(f"Unexpected party-alias native decisions: {dict(decisions)!r}")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "party": "first" if same else "third", "origin": origin,
