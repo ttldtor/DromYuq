@@ -2688,7 +2688,7 @@ void fixedHostCoverageAndBudgets() {
                 Party::UNKNOWN, "long.test");
 }
 
-void keyedNetworkBudgets() {
+void anchoredNetworkBudgets() {
   using dromyuq::ImportLimitReason;
   using dromyuq::MAX_KEYED_NETWORK_PATTERNS;
   using dromyuq::MAX_KEYED_REQUEST_PATTERNS;
@@ -2700,7 +2700,7 @@ void keyedNetworkBudgets() {
     const auto rules = Ruleset::importFilters(source, dispositions, lines, reasons);
     check(rules && lines == count && dispositions.back() == 5 &&
             std::ranges::count(dispositions, 1) == static_cast<std::ptrdiff_t>(count - 1),
-          "The keyed budget refuses only the final rule");
+          "The hostname budget refuses only the final rule");
     return reasons.back();
   };
 
@@ -2742,6 +2742,27 @@ void keyedNetworkBudgets() {
   }
   check(lastReason(stored, count) == ImportLimitReason::KEYED_NETWORK_STATES,
         "Unrelated hostnames also share the stored state budget");
+
+  std::string labels;
+  for (std::size_t index = 0; index <= dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+    labels += "||seed.*/label-" + std::to_string(index) + "^$domain=~ignored" +
+              std::to_string(index) + ".test\n";
+  }
+  check(lastReason(labels, dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1) ==
+          ImportLimitReason::LABEL_NETWORK_COUNT,
+        "First-label wildcard rule count is shared across scopes");
+
+  constexpr std::string_view LABEL_START = "long.*/";
+  constexpr std::size_t STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  const auto body = std::string(LABEL_START) +
+                    std::string(STATES_PER_RULE - LABEL_START.size() - 2, 'p') + '^';
+  std::string labelStates;
+  const auto labelCount = (dromyuq::MAX_LABEL_NETWORK_STATES / STATES_PER_RULE) + 1;
+  for (std::size_t index = 0; index < labelCount; ++index) {
+    labelStates += "||" + body + '\n';
+  }
+  check(lastReason(labelStates, labelCount) == ImportLimitReason::LABEL_NETWORK_STATES,
+        "First-label wildcard state exhaustion does not depend on rule count");
 }
 
 void firstLabelWildcards() {
@@ -4582,7 +4603,7 @@ int main() {
   fixedHostSemantics();
   keyedNetworkPriority();
   firstLabelWildcards();
-  keyedNetworkBudgets();
+  anchoredNetworkBudgets();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
