@@ -698,6 +698,40 @@ void stylesheetExclusionFilters() {
                 "https://site.test/manager/path", Party::UNKNOWN);
 }
 
+void hyphenLedUrlFragments() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("-ad-sidebar.$image\n-ad.jpg.pagespeed.$image\n"
+                  "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n"
+                  "ad-sidebar.$image\n---$image\n-ad-sidebar.*$image\n",
+                  dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 2, 2}),
+        "Only eligible literal hyphen-led fragments must import");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a-AD-SIDEBAR.png",
+                Party::UNKNOWN, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a-ad-sidebar-png", Party::UNKNOWN,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a-ad-sidebar.png", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 2,
+                "https://site.test/img?name=a-ad.jpg.pagespeed.webp",
+                Party::UNKNOWN, "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 3,
+                "https://site.test/a-banner-ads-large.png", Party::UNKNOWN,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a-banner-ads-large.png", Party::UNKNOWN);
+  expectContext(rules, Decision::BLOCK, 4,
+                "https://site.test/a-contrib-ads.css", Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/a-contrib-ads.css", Party::UNKNOWN,
+                "site.test", Resource::STYLESHEET);
+}
+
 void stylesheetAndXhrFilters() {
   using dromyuq::Party;
 
@@ -3573,6 +3607,7 @@ int main() {
   importBoundaries();
   importedIndex();
   contextualFilters();
+  hyphenLedUrlFragments();
   contextualPriority();
   subdocumentFilters();
   contextualGrammarAndLimits();
