@@ -1,0 +1,175 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: Qualify additional Pale Moon platforms
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/platform-qualification.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'extension/**'
+      - 'include/**'
+      - 'src/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-15
+            machine: ARM64
+            platform: Darwin_aarch64-gcc3
+            browser_file: palemoon-35.1.0.arm64.dmg
+            browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
+            browser_sha256: f658034aee97fe1a6e8fe7578a90f746b5dd97a060c567054028d17ca3db5922
+          - target: macos-x64
+            runner: macos-15-intel
+            machine: AMD64
+            platform: Darwin_x86_64-gcc3
+            browser_file: palemoon-35.1.0.intel64.dmg
+            browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.intel64.dmg
+            browser_sha256: e65d31dcf058a7c9608c254109ce5365d71d85db157635d26214e0155fc9109b
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            machine: ARM64
+            platform: Linux_aarch64-gcc3
+            browser_file: palemoon_35.1.0-0wmlive0_arm64.deb
+            browser_url: https://wmlive.rumbero.org/repo/pool/main/p/palemoon/palemoon_35.1.0-0wmlive0_arm64.deb
+            browser_sha256: f51852419aa3c0478acd139b417548bceef367996d0958853e0e4aef88dd0331
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build tools and browser test dependencies
+        run: |
+          tools="$RUNNER_TEMP/dromyuq-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/python" -m pip install --disable-pip-version-check cmake==4.4.2 ninja
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          if [[ $RUNNER_OS == macOS ]]; then
+            brew list --versions llvm@22 >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm@22
+            llvm="$(brew --prefix llvm@22)/bin"
+            {
+              echo "CC=$llvm/clang"
+              echo "CXX=$llvm/clang++"
+              echo "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=$llvm/clang-scan-deps"
+            } >> "$GITHUB_ENV"
+          else
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-               install -y --no-install-recommends clang-20 clang-tools-20 g++-14 libgtk2.0-0t64 libdbus-glib-1-2               libasound2t64 libavcodec60 libxt6t64 openbox wmctrl xauth xvfb
+            { echo CC=clang-20; echo CXX=clang++-20; } >> "$GITHUB_ENV"
+          fi
+      - name: Build, test and package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cmake -S . -B build -G 'Ninja Multi-Config' -DBUILD_TESTING=ON
+          for config in Debug Release; do
+            cmake --build build --config "$config"
+            ctest --test-dir build -C "$config" --output-on-failure --no-tests=error
+          done
+          cmake --build build --config Release --target package_xpi
+          shopt -s nullglob
+          packages=(build/DromYuq-*-Release.xpi)
+          (("${#packages[@]}" == 1))
+          mkdir dist
+          name=$(basename "${packages[0]}")
+          cp "${packages[0]}" "dist/${name%-Release.xpi}-$TARGET.xpi"
+      - name: Fetch and verify the Pale Moon build
+        env:
+          BROWSER_FILE: ${{ matrix.browser_file }}
+          BROWSER_URL: ${{ matrix.browser_url }}
+          BROWSER_SHA256: ${{ matrix.browser_sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/$BROWSER_FILE"
+          curl --fail --location --retry 3 "$BROWSER_URL" --output "$archive"
+          echo "$BROWSER_SHA256  $archive" | shasum -a 256 --check
+          if [[ $RUNNER_OS == macOS ]]; then
+            mount="$RUNNER_TEMP/palemoon-mount"
+            mkdir "$mount"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$archive"
+            trap 'hdiutil detach "$mount"' EXIT
+            apps=("$mount"/*.app)
+            (("${#apps[@]}" == 1))
+            app="$RUNNER_TEMP/Pale Moon.app"
+            ditto "${apps[0]}" "$app"
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            browser="$app/Contents/MacOS/$executable"
+          else
+            mkdir "$RUNNER_TEMP/browser"
+            dpkg-deb --extract "$archive" "$RUNNER_TEMP/browser"
+            browser=$(find "$RUNNER_TEMP/browser/usr/lib" -type f -name palemoon -print)
+          fi
+          [[ -x "$browser" ]]
+          file "$browser"
+          echo "PALEMOON_BROWSER=$browser" >> "$GITHUB_ENV"
+      - name: Install and exercise the XPI in Pale Moon
+        run: |
+          args=(--browser "$PALEMOON_BROWSER" --xpi dist/*.xpi --profiles "$RUNNER_TEMP/palemoon-profiles"
+                --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui --timeout 90)
+          if [[ $RUNNER_OS == macOS ]]; then
+            python3 tests/palemoon.py "${args[@]}"
+          else
+            xvfb-run -a bash -euo pipefail -c '
+              openbox --sm-disable >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              for _ in {1..20}; do
+                if wmctrl -m >/dev/null 2>&1; then break; fi
+                sleep 0.25
+              done
+              wmctrl -m
+              python3 tests/palemoon.py "$@"
+            ' bash "${args[@]}"
+          fi
+      - name: Verify the browser architecture and manifest ABI
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          from zipfile import ZipFile
+
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "palemoon-evidence" / "matrix.json"
+          report = json.loads(evidence.read_text(encoding="utf-8"))
+          (package,) = Path("dist").glob("*.xpi")
+          with ZipFile(package) as archive:
+              manifest = ElementTree.fromstring(archive.read("install.rdf"))
+          platform = os.environ["EXPECTED_PLATFORM"]
+          install_target = manifest.findtext(".//{http://www.mozilla.org/2004/em-rdf#}targetPlatform")
+          loaded = next(row for row in report["status_dialogs"] if row["scenario"] == "loaded-rules")
+          actual = loaded["dialog"]["platform"]
+          if (report["browser"]["machine"] != os.environ["EXPECTED_MACHINE"] or
+                  report["browser"]["Version"] != "35.1.0" or install_target != platform or
+                  actual != platform or loaded["errors"] or not loaded["graceful_exit"]):
+              raise SystemExit(f"Unexpected manifest/browser platform: {install_target=}, {actual=}")
+          print(f"Installed and tested in Pale Moon 35.1.0 on {platform}")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: palemoon-${{ matrix.target }}-evidence
+          path: ${{ runner.temp }}/palemoon-evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: palemoon-${{ matrix.target }}
+          path: dist/*.xpi
+          if-no-files-found: error

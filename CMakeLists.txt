@@ -4,8 +4,15 @@
 cmake_minimum_required(VERSION 4.4)
 project(DromYuq VERSION 0.1.0 LANGUAGES C CXX)
 
-if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "DromYuq supports Windows and Linux x64.")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "DromYuq requires a supported 64-bit platform.")
+endif()
+
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES architecture_count)
+  if(NOT architecture_count EQUAL 1)
+    message(FATAL_ERROR "Build one macOS architecture per XPI.")
+  endif()
 endif()
 
 include(CheckCXXSourceCompiles)
@@ -15,8 +22,18 @@ check_cxx_source_compiles([=[
   #endif
   int main() {}
 ]=] DROMYUQ_TARGET_X64)
-if(NOT DROMYUQ_TARGET_X64)
-  message(FATAL_ERROR "The Pale Moon native library requires the x64 compiler target.")
+check_cxx_source_compiles([=[
+  #if !defined(__aarch64__) && !defined(__arm64__)
+  #error aarch64 required
+  #endif
+  int main() {}
+]=] DROMYUQ_TARGET_ARM64)
+if(DROMYUQ_TARGET_X64 AND NOT DROMYUQ_TARGET_ARM64)
+  set(DROMYUQ_ARCH x86_64)
+elseif(DROMYUQ_TARGET_ARM64 AND NOT DROMYUQ_TARGET_X64 AND NOT WIN32)
+  set(DROMYUQ_ARCH aarch64)
+else()
+  message(FATAL_ERROR "Unsupported or ambiguous compiler architecture.")
 endif()
 
 set(CMAKE_CXX_STANDARD 26)
@@ -39,8 +56,10 @@ target_include_directories(dromyuq PUBLIC include)
 target_compile_definitions(dromyuq PRIVATE DROMYUQ_BUILD_DLL)
 if(WIN32)
   set(DROMYUQ_TARGET_PLATFORM WINNT_x86_64-msvc)
+elseif(APPLE)
+  set(DROMYUQ_TARGET_PLATFORM Darwin_${DROMYUQ_ARCH}-gcc3)
 else()
-  set(DROMYUQ_TARGET_PLATFORM Linux_x86_64-gcc3)
+  set(DROMYUQ_TARGET_PLATFORM Linux_${DROMYUQ_ARCH}-gcc3)
 endif()
 
 configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
