@@ -64,16 +64,14 @@ endif()
 
 configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
 set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
-find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-  add_custom_target(package_xpi
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/Pack.py"
-      "${PROJECT_SOURCE_DIR}"
-      "${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
-      "$<TARGET_FILE:dromyuq>"
-      "${xpi}"
-    DEPENDS dromyuq VERBATIM)
-endif()
+add_custom_target(package_xpi
+  COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+    "-DMANIFEST=${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
+    "-DNATIVE_LIBRARY=$<TARGET_FILE:dromyuq>"
+    "-DOUTPUT=${xpi}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/Pack.cmake"
+  DEPENDS dromyuq VERBATIM)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -94,6 +92,15 @@ if(BUILD_TESTING)
   target_link_libraries(abi_test PRIVATE dromyuq)
   add_test(NAME abi COMMAND abi_test)
 
+  add_test(NAME package_xpi_contract
+    COMMAND "${CMAKE_COMMAND}"
+      "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+      "-DMANIFEST=${CMAKE_CURRENT_BINARY_DIR}/extension/install.rdf"
+      "-DNATIVE_LIBRARY=$<TARGET_FILE:dromyuq>"
+      "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/package-contract-$<CONFIG>.xpi"
+      -P "${PROJECT_SOURCE_DIR}/tests/check_package.cmake")
+
+  find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME palemoon_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/palemoon.py" --help)
