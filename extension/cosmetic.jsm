@@ -229,11 +229,13 @@ function isTextSubject(fragment, subject, compound = false) {
 function parseTextRelation(fragment, relative, level = 1) {
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
-  const separator = direct ? selectorTokenAt(selector, ">", true) : -1;
+  const child = direct ? selectorTokenAt(selector, ">", true) : -1;
+  const descendant = direct ? selectorTokenAt(selector, " ", true) : -1;
+  const separator = descendant >= 0 && (child < 0 || descendant < child) ? descendant : child;
   const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
   const lastChild = ":last-child";
   const structuralSubject = subject.endsWith(lastChild) ? subject.slice(0, -lastChild.length) : subject;
-  if (!isTextSubject(fragment, structuralSubject, direct) ||
+  if (subject.length > MAX_TEXT_SUBJECT_LENGTH || !isTextSubject(fragment, structuralSubject, direct) ||
       (structuralSubject !== subject && !isValidSelector(fragment, subject))) {
     return null;
   }
@@ -243,7 +245,7 @@ function parseTextRelation(fragment, relative, level = 1) {
   if (level >= MAX_HAS_LEVELS) {
     return null;
   }
-  const relation = parseTextRelation(fragment, selector.slice(separator), level + 1);
+  const relation = parseTextRelation(fragment, selector.slice(separator).trimStart(), level + 1);
   return relation ? { subject, direct, relation } : null;
 }
 

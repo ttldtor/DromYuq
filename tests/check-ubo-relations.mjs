@@ -39,6 +39,10 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
+  const relation = /^((?:(?::scope\s*)?>\s*)?\.[a-z][a-z-]*)\s+(\.[a-z][a-z-]*)$/.exec(selector);
+  if (relation) {
+    return Array.from(new Set(this.querySelectorAll(relation[1]).flatMap(node => node.querySelectorAll(relation[2]))));
+  }
   const match = /^(?:(:scope\s*>\s*)|(>\s*))?([a-z][a-z-]*)?(?:\.([a-z][a-z-]*))?(:last-child)?$/.exec(selector);
   assert.ok(match && (match[3] || match[4]), `Unsupported synthetic DOM selector ${selector}`);
   const nodes = match[1] || match[2] ? this.children : descendants(this);
@@ -147,7 +151,7 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
   return { compiled, domains };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 3);
+assert.equal(terminalRules.length, 4);
 
 const terminalElements = [
   { id: "has-yes", classes: ["terminal"], children: [{ tag: "ul", classes: ["product"] }] },
@@ -158,11 +162,20 @@ const terminalElements = [
   { id: "self-child", classes: ["self-text"], children: [{ tag: "span", classes: [], text: "Supported by" }] },
   { id: "self-no", classes: ["self-text"], text: "Ordinary" },
 ];
-documentNode.children = terminalElements.map(spec => element(spec, ""));
+const mixedElements = [
+  { id: "mixed-yes", classes: ["item"], children: [{ classes: ["goods"], children: [{ classes: ["label"], text: "AD" }] }] },
+  { id: "mixed-deep", classes: ["item"], children: [{ classes: [], children: [
+    { classes: ["goods"], children: [{ classes: ["label"], text: "AD" }] },
+  ] }] },
+  { id: "mixed-wrong", classes: ["item"], children: [{ classes: ["goods"], children: [{ classes: ["label"], text: "Other" }] }] },
+];
+documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements }].map(spec => element(spec, ""));
+const terminalIds = [...terminalElements, ...mixedElements].map(({ id }) => id);
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
   const hidden = new Set(terminalRules.filter(rule => applies(rule, host))
     .flatMap(rule => new Selector(rule.compiled).exec(documentNode)).map(node => node.id));
-  const reference = Object.fromEntries(terminalElements.map(({ id }) => [id, hidden.has(id)]));
+  assert.ok(Array.from(hidden).every(id => terminalIds.includes(id)), "Upstream task selected a non-subject node");
+  const reference = Object.fromEntries(terminalIds.map(id => [id, hidden.has(id)]));
   return { host, observed: page, reference, agrees: Object.keys(reference).length === Object.keys(page).length &&
     Object.entries(reference).every(([name, value]) => page[name] === value) };
 });

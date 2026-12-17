@@ -1313,11 +1313,14 @@ setTimeout(function() {
 <div id="self-yes" class="self-text">Supported by</div>
 <div id="self-child" class="self-text"><span>Supported by</span></div>
 <div id="self-no" class="self-text">Ordinary</div>
+<div class="mixed"><div id="mixed-yes" class="item"><div class="goods"><span class="label">AD</span></div></div>
+<div id="mixed-deep" class="item"><div><div class="goods"><span class="label">AD</span></div></div></div>
+<div id="mixed-wrong" class="item"><div class="goods"><span class="label">Other</span></div></div></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no"].forEach(function(id) {
+  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -2645,7 +2648,8 @@ def check_terminal_has(args, stand, profile_root, report):
     row = report["terminal_has"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test#?#.terminal:has(ul.product)\n"
              "site.dromyuq.test#?#a.structural:has(div:last-child:has-text(Hide))\n"
-             "site.dromyuq.test#?#.self-text:has(:has-text(Supported by))\n")
+             "site.dromyuq.test#?#.self-text:has(:has-text(Supported by))\n"
+             "site.dromyuq.test#?#.mixed .item:has(> .goods .label:has-text(/^AD$/))\n")
     row["oracleRules"] = rules
     for host in ("site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "terminal-has-" + host)
@@ -2668,7 +2672,8 @@ def check_terminal_has(args, stand, profile_root, report):
                     raise RuntimeError(f"No terminal has result for {host}")
             active = host == "site.dromyuq.test"
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
-                        "self-yes": active, "self-child": active, "self-no": False}
+                        "self-yes": active, "self-child": active, "self-no": False,
+                        "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
