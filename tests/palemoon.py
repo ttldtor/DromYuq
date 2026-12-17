@@ -2697,6 +2697,134 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_badfilter_import(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "badfilter-import")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"app.dromyuq.test,script.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    anchor = f"||script.dromyuq.test:{port}/bad40/"
+    seed = anchor + "seed^$script\n"
+    mixed = (anchor + "dup^$script,badfilter\n" + anchor + "dup^$script\n" + anchor + "dup^$script\n" +
+             anchor + "partial^$image,script\n" + anchor + "partial^$script,badfilter\n" +
+             anchor + "scope^$script,domain=app.dromyuq.test\n" +
+             anchor + "scope^$script,domain=other.test,badfilter\n" +
+             anchor + "except^$script\n@@" + anchor + "except^$script\n@@" +
+             anchor + "except^$script,badfilter\n")
+    empty = anchor + "empty^$script\n" + anchor + "empty^$badfilter,script\n"
+    row = {"scenario": "badfilter-import", "stages": [], "errors": []}
+    report["badfilter_import"] = row
+    specs = (("seed", "seed", False), ("dup", "dup", False),
+             ("partial-script", "partial", False), ("partial-image", "partial", True),
+             ("scope", "scope", False), ("except", "except", False),
+             ("empty", "empty", False), ("control", "control", False))
+
+    def new_page(label):
+        run = stand.new_run(label)
+        requests = [{"name": name, "image": image,
+                     "url": f"http://script.dromyuq.test:{port}/bad40/{path}?run={run}&pattern={name}"}
+                    for name, path, image in specs]
+        stand.runs[run]["pattern_cases"] = requests
+        return run, f"http://app.dromyuq.test:{port}/pattern-test?run={run}", requests
+
+    def check(browser, run, requests, blocked, label, status=None, report_text=None):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No badfilter page result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        gets = [event for event in events if event["method"] == "GET"]
+        for item in requests:
+            allowed = item["name"] not in blocked
+            parsed = urlsplit(item["url"])
+            found = [event for event in gets if event["path"] == parsed.path and
+                     event["query"] == parsed.query and event["host"] == parsed.netloc]
+            marker = case["result"].get(item["name"], {})
+            if len(found) != int(allowed) or marker.get("loaded") is not allowed or marker.get("executed") is not allowed:
+                raise RuntimeError(f"{label}/{item['name']}: unexpected GET or execution {marker!r}")
+        if (sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1 or
+                any(event["status"] != 200 or event["bytes"] == 0 for event in events)):
+            raise RuntimeError(f"{label}: unexpected HTTP response")
+        entry = {"scenario": label, "run": run, "pid": browser.process.pid,
+                 "http": events, "page": case["result"], "errors": []}
+        if status is not None:
+            entry["status"] = status
+        if report_text is not None:
+            entry["report"] = report_text
+            entry["cancelled"] = int(re.search(r"(?m)^Cancelled by badfilter: (\d+)$", report_text).group(1))
+            entry["directives"] = int(re.search(r"(?m)^Badfilter directives: (\d+)$", report_text).group(1))
+        row["stages"].append(entry)
+
+    initial, origin, requests = new_page("badfilter-baseline")
+    browser = Browser(args.browser, profile, origin)
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        check(browser, initial, requests, set(), "baseline")
+        current = initial
+        stages = (("seed", seed, "1 active rule", 0, 0, {"seed"}),
+                  ("mixed", mixed, "3 active rules", 3, 4, {"partial-image", "scope", "except"}),
+                  ("empty", empty, "0 active rules", 1, 1, set()))
+        for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
+            (profile / f"import-{index}.txt").write_text(text, encoding="utf-8")
+            (profile / f"import-{index}.go").touch()
+            status = read_status_probe(browser, args.timeout, f"import-{index}.json")
+            if status["imported"] != active or status["skipped"] != "0":
+                raise RuntimeError(f"{label}: unexpected import status: {status!r}")
+            if (profile / "dromyuq-imported-filters.txt").read_bytes() != text.encode("utf-8"):
+                raise RuntimeError(f"{label}: active import was not replaced")
+            report_text = None
+            if directives:
+                if not status["reportEnabled"]:
+                    raise RuntimeError(f"{label}: badfilter report unavailable")
+                report_text = (profile / f"import-report-{index}.txt").read_text(encoding="utf-8")
+                expected_lines = [2, 3, 9] if label == "mixed" else [1]
+                reported_lines = [int(number) for number in re.findall(
+                    r"(?m)^Cancelled line (\d+): Cancelled by badfilter \|", report_text)]
+                wanted_header = (f"Compatible: {active.split()[0]}\nSkipped: 0\nIgnored: 0\n"
+                                 f"Cancelled by badfilter: {cancelled}\nBadfilter directives: {directives}\n\n")
+                if not report_text.startswith(wanted_header) or reported_lines != expected_lines:
+                    raise RuntimeError(f"{label}: unexpected badfilter report: {report_text!r}")
+            following, origin, requests = new_page("badfilter-" + label)
+            with stand.lock:
+                stand.runs[current]["next"] = origin
+            check(browser, following, requests, blocked, label, status, report_text)
+            current = following
+        (profile / "import-4.remove").touch()
+        (profile / "import-4.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-4.json")
+        if (status["imported"] != "None" or status["removeEnabled"] or status["reportEnabled"] or
+                (profile / "dromyuq-imported-filters.txt").exists()):
+            raise RuntimeError(f"removed: unexpected import status: {status!r}")
+        following, origin, requests = new_page("badfilter-removed")
+        with stand.lock:
+            stand.runs[current]["next"] = origin
+        check(browser, following, requests, set(), "removed", status)
+    except (OSError, RuntimeError, KeyError, AttributeError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
@@ -4064,6 +4192,7 @@ def main():
         check_popup_site_switch(args, stand, profiles, probe, report)
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
+        check_badfilter_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
             check_upgrade(args, stand, profiles, probe, report)
         check_party_filter(args, stand, profiles, probe, report)
@@ -4123,6 +4252,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
+    if "badfilter_import" in report:
+        checks.append(report["badfilter_import"])
     if "strict_site_switch" in report:
         checks.append(report["strict_site_switch"])
     if "dynamic_rules" in report:

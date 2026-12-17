@@ -3199,6 +3199,222 @@ void cosmeticExceptionBudgets() {
         "A skipped literal never contributes cosmetic kind bits");
 }
 
+void badfilterAtoms() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||ad.test^$image,script\n||ad.test^$script,badfilter\n"
+    "||ad.test^$script\n@@||allow.test^$script\n"
+    "@@||allow.test^$badfilter,script\n||allow.test^$script\n"
+    "/typeless\n/typeless$script,badfilter\n"
+    "/typed$script,image,media,font\n/typed$font,badfilter,image\n"
+    "@@/cosmetic$elemhide\n@@/cosmetic$ghide,badfilter\n"
+    "@@/allcosmetic$elemhide\n@@/allcosmetic$elemhide,badfilter\n"
+    "/unmatched$script,badfilter\n",
+    dispositions);
+
+  check(dispositions == std::vector<std::uint8_t>(
+                          {1, 8, 7, 7, 8, 1, 1, 8, 1, 8, 1, 8, 7, 8, 8}),
+        "Controls cancel duplicate and partial atoms independently of source "
+        "order");
+  check(rules.cosmeticExceptions() == 2,
+        "Only surviving cosmetic atoms contribute accepted-kind bits");
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool image = resource == Resource::IMAGE;
+    const bool script = resource == Resource::SCRIPT;
+    const bool typed = script || resource == Resource::MEDIA;
+    const bool unqualified = typed || image || resource == Resource::FONT;
+    expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH,
+                  image ? 1 : 0, {}, Party::UNKNOWN, "ad.test", resource);
+    expectContext(rules, script ? Decision::BLOCK : Decision::NO_MATCH,
+                  script ? 6 : 0, {}, Party::UNKNOWN, "allow.test", resource);
+    expectContext(rules, unqualified ? Decision::BLOCK : Decision::NO_MATCH,
+                  unqualified ? 7 : 0, "https://site.test/typeless",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, typed ? Decision::BLOCK : Decision::NO_MATCH,
+                  typed ? 9 : 0, "https://site.test/typed", Party::UNKNOWN,
+                  "site.test", resource);
+    const bool specific = resource == Resource::SPECIFICHIDE;
+    expectContext(rules, specific ? Decision::EXCEPTION : Decision::NO_MATCH,
+                  specific ? 11 : 0, "https://site.test/cosmetic",
+                  Party::UNKNOWN, "site.test", resource);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/allcosmetic",
+                  Party::UNKNOWN, "site.test", resource);
+  }
+}
+
+void badfilterIdentity() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "||fixed.test/path^$script,domain=OWNER.test|other.test|~blocked.test\n"
+    "||fixed.test/"
+    "path^$domain=~blocked.test|other.test|owner.test,badfilter,script\n"
+    "/duplicates$script,domain=owner.test|owner.test\n"
+    "/duplicates$script,domain=owner.test,badfilter\n"
+    "/same-duplicates$script,domain=owner.test|owner.test\n"
+    "/same-duplicates$badfilter,script,domain=OWNER.test|owner.test\n"
+    "/party$script,first-party\n/party$badfilter,script,~3p\n"
+    "/other-party$script,3p\n/other-party$badfilter,script,1p\n"
+    "/negative-unit$script\n/negative-unit$script,~image,badfilter\n"
+    "/same-negative$script,~image\n/same-negative$~image,badfilter,script\n"
+    "*/longpattern*|$script\n/longpattern$script,badfilter\n"
+    "/a**$script\n/a*$badfilter,script\n"
+    "/internal*tail|$xhr\n/internal*tail|$badfilter,xmlhttprequest\n"
+    "@@/realm$script\n/realm$badfilter,script\n",
+    dispositions);
+  check(dispositions ==
+          std::vector<std::uint8_t>(
+            {7, 8, 1, 8, 7, 8, 7, 8, 1, 8, 1, 8, 7, 8, 7, 8, 7, 8, 7, 8, 1, 8}),
+        "Cancellation preserves compiled domain/party/type/unit and pattern "
+        "identity");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://fixed.test/path",
+             Party::UNKNOWN, "owner.test", "fixed.test");
+  expectSite(rules, Decision::BLOCK, 3, "https://site.test/duplicates",
+             Party::UNKNOWN, "owner.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/same-duplicates",
+             Party::UNKNOWN, "owner.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/party",
+                Party::FIRST);
+  expectContext(rules, Decision::BLOCK, 9, "https://site.test/other-party",
+                Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 11, "https://site.test/negative-unit");
+  expectContext(rules, Decision::NO_MATCH, 0,
+                "https://site.test/same-negative");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/longpattern");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/internal-tail",
+                Party::UNKNOWN, "site.test", Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::EXCEPTION, 21, "https://site.test/realm");
+}
+
+void badfilterGrammarAndLines() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    "\xEF\xBB\xBF! list\r\n||site.test^$script\r\n"
+    "||site.test^$script,badfilter,unknown\n"
+    "||site.test^$script,badfilter,badfilter\n"
+    "||site.test^$script,~badfilter\n||site.test^$script,badfilter=value\n"
+    "!#if hidden\n||site.test^$script,badfilter\n!#if nested\n"
+    "||site.test^$badfilter,script\n!#endif\n!#else\n"
+    "||site.test^$script,badfilter\n!#endif\n"
+    "||site.test^$script,badfilter\xFF\n"
+    "!#if\xFF\n||site.test^$script,badfilter\n!#endif\n",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+                                                   3, 3, 3, 3, 4, 4, 3, 3}),
+        "Both passes share BOM, CRLF, invalid bytes and nested conditional "
+        "classification");
+  expectContext(rules, Decision::BLOCK, 2, {}, Party::UNKNOWN, "site.test");
+
+  const std::string longPattern = "/" + std::string(1024, 'a');
+  const auto bounded =
+    importFilters(longPattern + "$script\n" + longPattern + "$script,badfilter",
+                  dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 2}),
+        "Controls outside the pinned normalized-pattern bound are unsupported");
+  expectContext(bounded, Decision::BLOCK, 1, "https://site.test" + longPattern);
+
+  const std::string networkPattern = "/" + std::string(256, 'n') + "*tail";
+  importFilters(networkPattern + "$script\n" + networkPattern +
+                  "$script,badfilter",
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({5, 5}),
+        "Individual native pattern limits also apply to cancellation controls");
+
+  std::string scopedControl = "||site.test^$script,badfilter,domain=";
+  for (std::size_t index = 0; index <= dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+    scopedControl += (index == 0 ? "" : "|") + std::string("scope") +
+                     std::to_string(index) + ".test";
+  }
+  importFilters(scopedControl + "\n||site.test^$script", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({5, 1}),
+        "A scope-limited control has no cancellation effect");
+
+  const auto domains = scopedControl.substr(scopedControl.find("domain=") + 7);
+  importFilters("||site.test^$script,domain=" + domains +
+                  "\n||site.test^$script,badfilter,domain=" +
+                  domains.substr(0, domains.rfind('|')),
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({5, 8}),
+        "A target with a truncated scope stays LIMIT rather than canceled by a "
+        "prefix key");
+
+  const auto justOrigin =
+    importFilters("|https://$script,domain=owner.test|other.test\n"
+                  "|HTTPS://$script,domain=other.test|owner.test,badfilter\n"
+                  "|http://$script,domain=owner.test\n"
+                  "|http://$script,badfilter,domain=owner.test\n",
+                  dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 2, 1, 2}),
+        "Just-origin shapes retain ordinary matching but cannot act as control "
+        "or target");
+  expectSite(justOrigin, Decision::BLOCK, 1, "https://site.test/path",
+             Party::UNKNOWN, "owner.test");
+
+  const auto legacy = importHosts(
+    "||site.test^$script\n||site.test^$script,badfilter", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 2}),
+        "Legacy host import never executes cancellation");
+  expect(legacy, Decision::BLOCK, 1, "site.test");
+  check(!Ruleset::parse("||site.test^$script,badfilter"),
+        "Strict manual rules keep their existing option grammar");
+}
+
+void badfilterBudgets() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES;
+       ++index) {
+    source += "/cancel-" + std::to_string(index) + "$script,badfilter\n";
+  }
+  source += "/overflow$script,badfilter\n/cancel-0$script,badfilter\n"
+            "/cancel-0$script\n/overflow$script\n";
+  const auto countLimited = importFilters(source, dispositions);
+  check(dispositions[4096] == 5 && dispositions[4097] == 8 &&
+          dispositions[4098] == 7 && dispositions[4099] == 1,
+        "Control identity cap has no partial effects and still accepts "
+        "duplicate controls");
+  expectContext(countLimited, Decision::BLOCK, 4100,
+                "https://site.test/overflow");
+  expectContext(countLimited, Decision::NO_MATCH, 0,
+                "https://site.test/cancel-0");
+
+  source.clear();
+  const std::string prefix = "/" + std::string(980, 'a');
+  constexpr std::size_t CONTROL_ROWS = 1100;
+  for (std::size_t index = 0; index < CONTROL_ROWS; ++index) {
+    source += prefix + std::to_string(index) + "$image,badfilter\n";
+  }
+  source += prefix + "0$image\n" + prefix + "1099$image\n";
+  const auto bytesLimited = importFilters(source, dispositions);
+  check(std::ranges::count(dispositions, 5) != 0 &&
+          dispositions[CONTROL_ROWS] == 7 && dispositions.back() == 1,
+        "Serialized key payload cap bounds temporary memory without truncated "
+        "cancellation");
+  expectContext(bytesLimited, Decision::BLOCK, CONTROL_ROWS + 2,
+                "https://site.test" + prefix + "1099", Party::UNKNOWN,
+                "site.test", Resource::IMAGE);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/network-" + std::to_string(index) + "*tail|$script\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/network-" + std::to_string(index) + "*tail|$script,badfilter\n";
+  }
+  source += "/released*tail|$script\n";
+  const auto released = importFilters(source, dispositions);
+  check(std::ranges::count(dispositions, 7) == 128 &&
+          std::ranges::count(dispositions, 8) == 128 &&
+          dispositions.back() == 1,
+        "Cancellation runs before runtime budgets so later genuine NFA rules "
+        "can load");
+  expectContext(released, Decision::BLOCK, 257,
+                "https://site.test/released-tail");
+}
+
 void samplePopupCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -3388,6 +3604,10 @@ int main() {
   cosmeticExceptionFilters();
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();
+  badfilterAtoms();
+  badfilterIdentity();
+  badfilterGrammarAndLines();
+  badfilterBudgets();
   sampleCost();
   sampleNetworkCost();
   sampleSourceCost();

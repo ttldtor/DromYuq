@@ -46,12 +46,17 @@
     const count = status.importedCount || 0;
     const skipped = status.importSkipped || 0;
     document.getElementById("imported-rules").value =
-      count ? count + (count === 1 ? " active rule" : " active rules") : "None";
+      status.hasImportedList ? count + (count === 1 ? " active rule" : " active rules") : "None";
     document.getElementById("import-skipped").value =
       typeof status.importSkipped === "number" ? String(skipped) : "";
     const importDetail = document.getElementById("import-detail");
     importDetail.textContent = status.importDetail || "";
     importDetail.hidden = !status.importDetail;
+    const outcomes = document.getElementById("import-outcomes");
+    const controls = status.importControls || 0;
+    const cancelled = status.importCancelled || 0;
+    outcomes.textContent = "Cancelled by badfilter: " + cancelled + ". Badfilter directives: " + controls + ".";
+    outcomes.hidden = !controls && !cancelled;
     const preview = document.getElementById("import-preview");
     const previousPreview = preview.value;
     preview.value = status.importPreview || "";
@@ -61,8 +66,8 @@
     }
     document.getElementById("import-note").hidden = !skipped;
     document.getElementById("import-list").disabled = !status.canReload;
-    document.getElementById("remove-import").disabled = !count;
-    document.getElementById("save-import-report").disabled = !skipped;
+    document.getElementById("remove-import").disabled = !status.hasImportedList;
+    document.getElementById("save-import-report").disabled = !status.canSaveImportReport;
     window.sizeToContent();
   }
 
@@ -79,11 +84,11 @@
   function pickFile(save) {
     const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
     const mode = save ? Ci.nsIFilePicker.modeSave : Ci.nsIFilePicker.modeOpen;
-    picker.init(window, save ? "Save skipped rules" : "Import filter list", mode);
+    picker.init(window, save ? "Save import report" : "Import filter list", mode);
     picker.appendFilter("Text files", "*.txt");
     picker.appendFilters(Ci.nsIFilePicker.filterAll);
     if (save) {
-      picker.defaultString = "dromyuq-skipped-rules.txt";
+      picker.defaultString = "dromyuq-import-report.txt";
       picker.defaultExtension = "txt";
     }
     picker.open({

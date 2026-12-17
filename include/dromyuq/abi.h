@@ -73,7 +73,12 @@ enum DromYuqImportDisposition {
   DROMYUQ_IMPORT_UNSUPPORTED = 2, /**< Unsupported pattern or option. */
   DROMYUQ_IMPORT_DIRECTIVE = 3,   /**< Directive or conditional section. */
   DROMYUQ_IMPORT_INVALID = 4,     /**< Invalid UTF-8, NUL, or bare CR. */
-  DROMYUQ_IMPORT_LIMIT = 5 /**< Pattern exceeds index/automaton limits. */
+  DROMYUQ_IMPORT_LIMIT =
+    5, /**< Pattern or cancellation exceeds import limits. */
+  DROMYUQ_IMPORT_CANCELLED =
+    7, /**< All supported atoms canceled before compilation. */
+  DROMYUQ_IMPORT_BADFILTER =
+    8 /**< Accepted compile-time cancellation control. */
 };
 
 /**
@@ -190,6 +195,22 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * and entity domains, and repeated domain= options are unsupported. Scoped
  * rules require dromyuqMatchWithSite and a valid source host; existing matching
  * functions apply only unscoped rules.
+ * The nonnegated, valueless badfilter option may occur only once. It
+ * cancels equal compiled atoms before building indexes,
+ * regardless of source order. Explicit types cancel independently; typeless
+ * rules, action realms, party conditions and negative-type units are distinct.
+ * Signed domain entries are sorted with duplicate multiplicity preserved for
+ * cancellation identity. Existing matcher domain normalization is unchanged.
+ * Supported ASCII patterns follow pinned uBO 1.77.4 normalization and are
+ * bounded to 1024 normalized bytes for cancellation; unsupported control shapes
+ * are skipped. Scoped just-origin HTTP(S) prefix controls are unsupported;
+ * ordinary rules retain their matching behavior and cannot be canceled.
+ * The temporary table holds at most 4096 distinct identities and
+ * 1 MiB of serialized keys, plus container overhead and per-line temporaries.
+ * Excess controls receive LIMIT and have no effect. Controls do not consume
+ * runtime index budgets. Fully canceled rows receive CANCELLED; partial
+ * survivors keep IMPORTED and their original physical line. Accepted controls
+ * receive BADFILTER and never become runtime exceptions or blocking rules.
  * @param bytes Input borrowed for this call. Null is valid only with size 0.
  * @param size Input bytes excluding a terminator, at most 8388608.
  * @param dispositions Writable byte array with capacity for each physical
