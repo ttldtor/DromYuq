@@ -188,7 +188,13 @@ function readRuleSource(ctypes) {
 function openNative(data) {
   const { ctypes } = Cu.import("resource://gre/modules/ctypes.jsm", {});
   const dll = data.installPath.clone();
-  dll.append(Services.appinfo.OS === "WINNT" ? "dromyuq.dll" : "libdromyuq.so");
+  const nativeNames = { WINNT: "dromyuq.dll", Linux: "libdromyuq.so",
+                        Darwin: "libdromyuq.dylib" };
+  const nativeName = nativeNames[Services.appinfo.OS];
+  if (!nativeName) {
+    throw new StartupError("Unsupported operating system.");
+  }
+  dll.append(nativeName);
   if (!dll.exists() || !dll.isFile()) {
     throw new StartupError("Installed native library is missing.");
   }

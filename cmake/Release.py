@@ -14,8 +14,11 @@ from zipfile import BadZipFile, ZipFile
 
 
 PLATFORMS = {
-    "windows": ("WINNT_x86_64-msvc", "dromyuq.dll"),
-    "linux": ("Linux_x86_64-gcc3", "libdromyuq.so"),
+    "windows-x64": ("WINNT_x86_64-msvc", "dromyuq.dll", "AMD64", True),
+    "linux-x64": ("Linux_x86_64-gcc3", "libdromyuq.so", "AMD64", True),
+    "linux-arm64": ("Linux_aarch64-gcc3", "libdromyuq.so", "ARM64", False),
+    "macos-arm64": ("Darwin_aarch64-gcc3", "libdromyuq.dylib", "ARM64", False),
+    "macos-x64": ("Darwin_x86_64-gcc3", "libdromyuq.dylib", "AMD64", False),
 }
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 NAMESPACES = {
@@ -26,13 +29,13 @@ PALE_MOON = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}"
 ADDON_ID = "dromyuq@ttldtor"
 
 
-def checked_package(artifacts, platform, expected_platform, native):
-    (package,) = (artifacts / f"palemoon-{platform}-x64").glob("*.xpi")
+def checked_package(artifacts, platform, expected_platform, native, machine, needs_upgrade):
+    (package,) = (artifacts / f"palemoon-{platform}").glob("*.xpi")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     with ZipFile(package) as archive:
         names = archive.namelist()
         if (len(names) != len(set(names)) or native not in names or
-                any(other_native in names for _, other_native in PLATFORMS.values()
+                any(other_native in names for _, other_native, _, _ in PLATFORMS.values()
                     if other_native != native) or archive.testzip() is not None):
             raise ValueError(f"Invalid archive contents in {package.name}")
         parts = {name: archive.read(name) for name in ("install.rdf", "bootstrap.js", native)}
@@ -49,31 +52,41 @@ def checked_package(artifacts, platform, expected_platform, native):
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
     if (re.fullmatch(VERSION, version or "") is None or target != expected_platform or
             settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "true"} or app_id != PALE_MOON or
-            package.name != f"DromYuq-{version}-{platform}-x64.xpi"):
+            package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
     evidence = artifacts / f"palemoon-{platform}-evidence" / "matrix.json"
     tested = json.loads(evidence.read_text(encoding="utf-8"))
-    upgrade = tested["upgrade"]
-    old, candidate = upgrade["stages"]
     installed = {name: hashlib.sha256(data).hexdigest() for name, data in parts.items()}
-    status = candidate["status"]["snapshots"][0]
+    (loaded,) = [row for row in tested["status_dialogs"] if row["scenario"] == "loaded-rules"]
+    dialog = loaded["dialog"]
+    status = dialog["snapshots"][0]
     if ("error" in tested or tested["xpi_sha256"] != digest or
-            tested["browser"]["Version"] != minimum or tested["browser"]["machine"] != "AMD64" or
-            not maximum or upgrade["candidate_sha256"] != digest or upgrade["errors"] or
-            old["stage"] != "old" or candidate["stage"] != "candidate" or
-            any(stage["errors"] or not stage["graceful_exit"] or
-                stage["manual_rules_sha256"] != upgrade["manual_rules_sha256"]
-                for stage in (old, candidate)) or
-            candidate["installed"]["files"] != installed or
+            tested["browser"]["Version"] != minimum or tested["browser"]["machine"] != machine or
+            not maximum or loaded["errors"] or not loaded["graceful_exit"] or
+            "error" in dialog or dialog["platform"] != expected_platform or
+            loaded["installed"]["files"] != installed or
             status["filtering"] != "Active" or status["rules"] != "Loaded"):
         raise ValueError(f"Browser evidence does not qualify {package.name}")
+
+    if needs_upgrade:
+        upgrade = tested["upgrade"]
+        old, candidate = upgrade["stages"]
+        if (upgrade["candidate_sha256"] != digest or upgrade["errors"] or
+                old["stage"] != "old" or candidate["stage"] != "candidate" or
+                any(stage["errors"] or not stage["graceful_exit"] or
+                    stage["manual_rules_sha256"] != upgrade["manual_rules_sha256"]
+                    for stage in (old, candidate)) or
+                candidate["installed"]["files"] != installed or
+                candidate["status"]["snapshots"][0]["filtering"] != "Active" or
+                candidate["status"]["snapshots"][0]["rules"] != "Loaded"):
+            raise ValueError(f"Upgrade evidence does not qualify {package.name}")
     return version, minimum, maximum, package, digest
 
 
 def assemble(artifacts, output, tag):
     rows = [checked_package(artifacts, platform, *settings) for platform, settings in PLATFORMS.items()]
-    if rows[0][:3] != rows[1][:3]:
+    if any(row[:3] != rows[0][:3] for row in rows[1:]):
         raise ValueError("Packages disagree on extension version or Pale Moon version range")
     if tag:
         match = re.fullmatch(rf"v({VERSION})(?:-test\.[0-9]+)?", tag)
@@ -90,12 +103,12 @@ def assemble(artifacts, output, tag):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Verify Windows and Linux XPI manifests and browser CI evidence, then assemble release assets.",
-        epilog="Reads local CI artifacts. Creates the destination only after verification, then copies the two XPIs and writes SHA256SUMS. Exits 0 on success, 1 for invalid evidence or file errors, and 2 for invalid arguments.",
+        description="Verify all five platform XPI manifests and browser CI evidence, then assemble release assets.",
+        epilog="Reads local CI artifacts. Creates the destination only after verification, then copies the five XPIs and writes SHA256SUMS. Exits 0 on success, 1 for invalid evidence or file errors, and 2 for invalid arguments.",
     )
     parser.add_argument("--artifacts", required=True, type=Path, help="directory with downloaded CI artifacts")
     parser.add_argument("--output", required=True, type=Path, help="new directory for verified assets")
-    parser.add_argument("--tag", help="optional release tag. The default checks that both XPI versions agree")
+    parser.add_argument("--tag", help="optional release tag. The default checks that all XPI versions agree")
     args = parser.parse_args()
     try:
         assemble(args.artifacts, args.output, args.tag)

@@ -9,9 +9,14 @@ applies imported cosmetic selectors in web documents.
 See the [DromYuq 0.1.0 compatibility table](https://github.com/ttldtor/DromYuq/blob/v0.1.0/README.md#compatibility)
 for the rule families and browser versions in the stable release.
 
-The XPI declares **Pale Moon 35.1.x x64**, starting at **35.1.0**. GitHub CI
-tests both packages using **Pale Moon 35.1.0**, with Windows x64 and Linux x64
-runners. [Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+The XPI declares **Pale Moon 35.1.x**, starting at **35.1.0**. The stable
+release ships Windows x64 and Linux x64 packages. The development CI also
+qualifies separate XPIs for macOS ARM64, macOS Intel x64, and Linux ARM64.
+These checks use official macOS browser packages and the endorsed Window
+Maker Live Linux ARM64 build of Pale Moon 35.1.0.
+[Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+· [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
+· [Platform CI](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml)
 
 [uBlock Origin 1.77.4](https://github.com/gorhill/uBlock/releases/tag/1.77.4)
 is the reference for expanding filter compatibility. The table describes
