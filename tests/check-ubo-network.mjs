@@ -144,6 +144,7 @@ try {
 
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
+  matrix.scheme_fragments_oracle = await checkReferenceCases(engine, "scheme-fragments", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
     ...dynamicDecisions, ...urlDecisions, ...regexDecisions]
@@ -152,7 +153,8 @@ try {
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
   console.log(`Matched uBlock Origin network decisions for ${partyDecisions.length} party cases and ${dynamicDecisions.length} dynamic requests.`);
   console.log(`Matched uBlock Origin network decisions for ${urlDecisions.length} dynamic URL requests.`);
-  for (const [name, reference] of [["badfilter", matrix.badfilter_oracle], ["regex", matrix.regex_oracle]]) {
+  for (const [name, reference] of [["badfilter", matrix.badfilter_oracle], ["regex", matrix.regex_oracle],
+    ["scheme-fragments", matrix.scheme_fragments_oracle]]) {
     assert.deepEqual(reference.decisions.filter(item => !item.agrees), [], `Unexpected uBlock Origin ${name} behavior`);
     console.log(`Matched ${reference.decisions.length} uBlock Origin ${name} decisions.`);
   }
