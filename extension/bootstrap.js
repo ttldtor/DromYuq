@@ -5,6 +5,7 @@
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
+const NO_SCRIPTING_CSP = "script-src http: https:";
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
@@ -568,18 +569,25 @@ function topPageHost(window) {
   }
 }
 
-function topDocumentHost(channel) {
+function topDocumentHost(channel, requireConsistent = false) {
+  let selected = "";
   for (const top of topWindows(channel)) {
     try {
       const host = pageHost(top.document.nodePrincipal.URI);
       if (host) {
-        return host;
+        if (!requireConsistent) {
+          return host;
+        }
+        if (selected && selected !== host) {
+          return "";
+        }
+        selected = host;
       }
     } catch (error) {
       // The window can go away while a request is being initialized.
     }
   }
-  return "";
+  return selected;
 }
 
 function initialPopup(channel, info) {
@@ -662,10 +670,33 @@ function filterURL(uri) {
   }
 }
 
+function appendCspPolicies(channel, policies, type, path) {
+  if (!policies.length) {
+    return;
+  }
+  const header = "Content-Security-Policy";
+  let existing = "";
+  try {
+    existing = channel.getResponseHeader(header);
+  } catch (error) {
+    // A response without a Content-Security-Policy header is valid.
+  }
+  // Cached and network notifications can visit the same response.
+  const applied = new Set(existing.split(",").map(value => value.trim()));
+  const additions = policies.filter(policy => !applied.has(policy));
+  if (additions.length) {
+    channel.setResponseHeader(header, additions.join(", "), true);
+    if (diagnostics && path.startsWith("/csp-product/")) {
+      writeTestLog("csp-append type=" + type + " policies=" + additions.length);
+    }
+  }
+}
+
 const responseObserver = {
   observe(subject) {
     const state = engine;
-    if (!state || !state.imported || !state.csp.length) {
+    const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
+    if (!state || ((!state.imported || !state.csp.length) && !scriptingSwitch)) {
       return;
     }
     try {
@@ -680,9 +711,14 @@ const responseObserver = {
         return;
       }
       const host = uri.asciiHost;
+      const topHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : topDocumentHost(channel, true);
+      const scriptingDisabled = scriptingSwitch && dynamicTools.disablesScripting(state.dynamic, topHost);
+      const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
       const path = requestPath(uri);
       const spec = filterURL(uri);
-      if (!spec || !host || host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
+      if (!state.imported || !state.csp.length || !spec || !host ||
+          host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
+        appendCspPolicies(channel, policies, type, path);
         return;
       }
       const sourceHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : loadingHost(info);
@@ -695,7 +731,6 @@ const responseObserver = {
       const resource = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? RESOURCE_DOCUMENT : RESOURCE_SUBDOCUMENT;
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
-      const policies = [];
       for (const group of state.csp) {
         const result = state.matchWithSite(group.handle, scheme, scheme.length - 1,
           destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
@@ -706,30 +741,15 @@ const responseObserver = {
                        " line=" + line.value);
         }
         if (result !== 0) {
-          return;
+          // A static matcher error cannot undo the independent tab switch.
+          policies.length = scriptingDisabled ? 1 : 0;
+          break;
         }
         if (decision.value === BLOCK && group.policy) {
           policies.push(group.policy);
         }
       }
-      if (policies.length) {
-        const header = "Content-Security-Policy";
-        let existing = "";
-        try {
-          existing = channel.getResponseHeader(header);
-        } catch (error) {
-          // A response without a Content-Security-Policy header is valid.
-        }
-        // Cached and network notifications can visit the same response.
-        const applied = new Set(existing.split(",").map(value => value.trim()));
-        const additions = policies.filter(policy => !applied.has(policy));
-        if (additions.length) {
-          channel.setResponseHeader(header, additions.join(", "), true);
-          if (diagnostics && path.startsWith("/csp-product/")) {
-            writeTestLog("csp-append type=" + type + " policies=" + additions.length);
-          }
-        }
-      }
+      appendCspPolicies(channel, policies, type, path);
     } catch (error) {
       writeTestLog("CSP response error " + (error.name || "Error") + " " + (error.result || 0));
     }
@@ -744,7 +764,8 @@ const observer = {
     const dynamic = policy && (policy.hosts.size || policy.urls.size);
     const popupSwitch = policy && policy.popupSwitches.size;
     const remoteFontSwitch = policy && policy.remoteFontSwitches.size;
-    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch && !remoteFontSwitch)) {
+    const scriptingSwitch = policy && policy.scriptingSwitches.size;
+    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch && !remoteFontSwitch && !scriptingSwitch)) {
       return;
     }
     try {
@@ -760,6 +781,11 @@ const observer = {
         return;
       }
       const type = info.externalContentPolicyType;
+      if (type === Ci.nsIContentPolicy.TYPE_SCRIPT && scriptingSwitch &&
+          dynamicTools.disablesScripting(policy, topDocumentHost(channel, true))) {
+        blockRequest(state, channel);
+        return;
+      }
       if (type === Ci.nsIContentPolicy.TYPE_FONT && remoteFontSwitch &&
           dynamicTools.blocksRemoteFonts(policy, topDocumentHost(channel))) {
         blockRequest(state, channel);
