@@ -155,6 +155,7 @@ int32_t dromyuqMatch(const DromYuqRules *rules, const char *scheme,
   *line = result.line;
 
   switch (result.decision) {
+  case dromyuq::Decision::INDETERMINATE:
   case dromyuq::Decision::NO_MATCH:
     break;
   case dromyuq::Decision::BLOCK:
@@ -228,9 +229,14 @@ int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
     {{scheme, schemeSize}, {host, hostSize}, {path, pathSize}, type}, fullUrl,
     context, source);
 
+  if (result.decision == dromyuq::Decision::INDETERMINATE) {
+    return DROMYUQ_INDETERMINATE;
+  }
+
   *line = result.line;
 
   switch (result.decision) {
+  case dromyuq::Decision::INDETERMINATE:
   case dromyuq::Decision::NO_MATCH:
     break;
   case dromyuq::Decision::BLOCK:

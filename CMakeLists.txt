@@ -29,7 +29,7 @@ set_target_properties(dromyuq_rules PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES)
-target_sources(dromyuq_rules PUBLIC FILE_SET CXX_MODULES FILES src/rules.cppm)
+target_sources(dromyuq_rules PUBLIC FILE_SET CXX_MODULES FILES src/rules.cppm src/regex.cppm)
 add_library(dromyuq SHARED src/bridge.cpp)
 set_target_properties(dromyuq PROPERTIES
   CXX_VISIBILITY_PRESET hidden
@@ -61,6 +61,10 @@ if(BUILD_TESTING)
   add_executable(core_test tests/core.cpp)
   target_link_libraries(core_test PRIVATE dromyuq_rules)
   add_test(NAME core COMMAND core_test)
+
+  add_executable(regex_test tests/regex.cpp)
+  target_link_libraries(regex_test PRIVATE dromyuq_rules)
+  add_test(NAME regex COMMAND regex_test)
 
   add_executable(abi_test tests/abi.c)
   target_link_libraries(abi_test PRIVATE dromyuq)

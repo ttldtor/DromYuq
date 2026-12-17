@@ -112,7 +112,7 @@ beginning with `/`, `?`, `&`, `http://` or `https://`. Path-like
 substrings can also start with an ASCII letter, digit, `-`, `_` or `.`
 when they contain a slash. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
-reserved for regular expressions and are skipped.
+interpreted as regular expressions during list import.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, and `font`. The aliases `frame`, `css` and `xhr` are
@@ -211,12 +211,32 @@ Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unsupported options, regexes, procedural cosmetics, scriptlets, includes
+Unsupported options and regex constructs, procedural cosmetics, scriptlets, includes
 and rules inside conditional blocks are skipped. Blank lines, comments and
 known headers are ignored. The dialog shows the active rule count, skipped
 count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
+
+### Regular expressions
+
+Imported network rules can use a slash-delimited ASCII regular expression.
+For example, `/banner[0-9]{2}\.js(?:\?|$)/$script` matches a numbered script
+filename at the end of the escaped URL or immediately before its query.
+Write an internal slash as `\/`. HTTP resource types, party conditions,
+`domain=` and `@@` use the same rules as other imported network filters.
+
+The matcher supports literals, character classes, anchors, groups,
+alternation and greedy quantifiers. Lookaround, backreferences, Unicode
+classes, word boundaries, lazy quantifiers and `$match-case` are skipped.
+Navigation types, cosmetic exceptions and `$badfilter` are also unsupported
+on regular-expression rules. Patterns are ASCII case-insensitive.
+
+An import can use up to 64 expressions, 4,096 total compiled states and
+512 KiB of program storage. An expression can have up to 256 source bytes,
+16 nested groups and a maximum explicit repeat of 256. Matching shares one
+operation budget across applicable expressions. On exhaustion, an unresolved
+static blocking decision allows the request.
 
 ### Cancelling filters with badfilter
 
