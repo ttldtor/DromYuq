@@ -3591,14 +3591,22 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
              anchor + "scope^$script,domain=app.dromyuq.test\n" +
              anchor + "scope^$script,domain=other.test,badfilter\n" +
              anchor + "except^$script\n@@" + anchor + "except^$script\n@@" +
-             anchor + "except^$script,badfilter\n")
+             anchor + "except^$script,badfilter\n" +
+             anchor + "priority^$script,important\n@@" + anchor + "priority^$script\n" +
+             anchor + "ordinary^$script\n@@" + anchor + "ordinary^$script\n" +
+             anchor + "source-miss^$script,important,domain=other.test\n@@" + anchor + "source-miss^$script\n" +
+             anchor + "party-miss^$script,important,third-party\n@@" + anchor + "party-miss^$script\n" +
+             anchor + "type-miss^$image,important\n@@" + anchor + "type-miss^$script\n")
     empty = anchor + "empty^$script\n" + anchor + "empty^$badfilter,script\n"
     row = {"scenario": "badfilter-import", "stages": [], "errors": []}
     report["badfilter_import"] = row
     specs = (("seed", "seed", False), ("dup", "dup", False),
              ("partial-script", "partial", False), ("partial-image", "partial", True),
              ("scope", "scope", False), ("except", "except", False),
-             ("empty", "empty", False), ("control", "control", False))
+             ("empty", "empty", False), ("control", "control", False),
+             ("priority", "priority", False), ("ordinary", "ordinary", False),
+             ("source-miss", "source-miss", False), ("party-miss", "party-miss", False),
+             ("type-miss", "type-miss", False))
 
     def new_page(label):
         run = stand.new_run(label)
@@ -3651,7 +3659,7 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
         check(browser, initial, requests, set(), "baseline")
         current = initial
         stages = (("seed", seed, "1 active rule", 0, 0, {"seed"}),
-                  ("mixed", mixed, "3 active rules", 3, 4, {"partial-image", "scope", "except"}),
+                  ("mixed", mixed, "13 active rules", 3, 4, {"partial-image", "scope", "except", "priority"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
             source = text.encode("utf-8")

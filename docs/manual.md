@@ -248,6 +248,16 @@ An import can use up to 64 expressions, 4,096 total compiled states and
 operation budget across applicable expressions. On exhaustion, an unresolved
 static blocking decision allows the request.
 
+### Static block priority
+
+`$important` gives an imported network block priority over matching static
+`@@` exceptions. It applies to supported request types, scopes and patterns,
+including regular expressions. The importer skips `$important` on exceptions.
+For example, `||ads.example/banner.js$script,important` still blocks that script
+when the imported list also contains `@@||ads.example/banner.js$script`.
+Dynamic decisions and site switches retain their existing priority over static
+filtering. A known important block remains effective if the regex budget expires.
+
 ### Cancelling filters with badfilter
 
 `$badfilter` cancels matching compiled rules in the imported list, regardless
@@ -258,8 +268,9 @@ can use up to 1,024 bytes. The temporary cancellation table allows up to
 4,096 distinct keys with 1 MiB of combined key data. For example, when a rule
 uses `$script,image`, an otherwise matching directive with
 `$script,badfilter` cancels the script part and leaves the image part active.
-Use the same action and scope as the target rule. A directive beginning with
-`@@` cancels a matching exception. Manual rules and dynamic rules are
+Use the same action and scope as the target rule. Include `important` when
+cancelling an important block. A directive beginning with `@@` cancels a matching
+exception. Manual rules and dynamic rules are
 configured independently.
 
 The import report counts recognised directives and wholly cancelled source
