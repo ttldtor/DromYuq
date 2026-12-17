@@ -57,6 +57,35 @@ function selectorBytes(selector) {
   return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
 }
 
+function isSafeSelector(selector) {
+  if (!selector || /[\x00-\x1F\x7F]/.test(selector)) {
+    return false;
+  }
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < selector.length; ++index) {
+    const character = selector.charAt(index);
+    // String values can contain punctuation that would change the sheet
+    // structure outside a string. Keep the existing guard outside strings.
+    if (!quote && ("{};@".includes(character) ||
+        (character === "/" && selector.charAt(index + 1) === "*"))) {
+      return false;
+    }
+    if (escaped) {
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    }
+  }
+  return !quote && !escaped;
+}
+
 function parseCosmetic(text, fragment) {
   const exceptionAt = text.indexOf("#@#");
   const hideAt = text.indexOf("##");
@@ -72,8 +101,7 @@ function parseCosmetic(text, fragment) {
   const selector = text.slice(separator + (exception ? 3 : 2)).trim();
   // Keep the generated sheet a selector followed by our declaration. Native
   // qSA rejects procedural filters and pseudo selectors unsupported by UXP.
-  if (!selector || /[\x00-\x1F\x7F{};@]/.test(selector) ||
-      selector.includes("/*") || selector.endsWith("\\")) {
+  if (!isSafeSelector(selector)) {
     return null;
   }
   const bytes = selectorBytes(selector);

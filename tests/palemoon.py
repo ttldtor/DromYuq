@@ -668,13 +668,17 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="domain-ad" class="domain-ad">Domain rule</p>
 <p id="domain-excluded" class="domain-excluded">Excluded subdomain</p>
 <p id="domain-except" class="domain-except">Domain exception</p>
+<p id="quoted-ad" data-filter="partner@ads;{slot}/*literal*/">Quoted selector</p>
+<p id="quoted-near" data-filter="partner@ads;{other}/*literal*/">Quoted selector control</p>
+<p id="quoted-except" data-filter="sponsor's; @ads">Quoted selector exception</p>
 <p id="unrelated" class="unrelated">Unrelated content</p>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
 function snapshot() {
   var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
-             "domain-except", "unrelated", "dynamic-ad"];
+             "domain-except", "quoted-ad", "quoted-near", "quoted-except",
+             "unrelated", "dynamic-ad"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -1557,6 +1561,11 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test,~blocked.dromyuq.test##.domain-excluded\n"
         "dromyuq.test##.domain-except\nsite.dromyuq.test#@#.domain-except\n"
         "##.dynamic-ad\n"
+        '##[data-filter="partner@ads;{slot}/*literal*/"]\n'
+        "##[data-filter='sponsor\\'s; @ads']\n"
+        "#@#[data-filter='sponsor\\'s; @ads']\n"
+        '##[data-filter="unterminated;@{value}\n'
+        '##.unrelated[data-filter="safe"]/* outside string */\n'
         "##.unrelated { display:none !important }\n"
         "!#if ext_ublock\n##.unrelated\n!#endif\n"
         "##.unrelated\\\n", encoding="utf-8")
@@ -1569,7 +1578,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
     def expected(generic=False, domain=False, excluded=False, exception=False, dynamic=None):
         return {"document": True, "generic-ad": generic, "generic-except": False,
                 "domain-ad": domain, "domain-excluded": excluded,
-                "domain-except": exception, "unrelated": False, "dynamic-ad": dynamic}
+                "domain-except": exception, "quoted-ad": generic, "quoted-near": False,
+                "quoted-except": False, "unrelated": False, "dynamic-ad": dynamic}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -1653,7 +1663,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "8 active rules" or imported["skipped"] != "5":
+        if imported["imported"] != "11 active rules" or imported["skipped"] != "7":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -1673,7 +1683,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "8 active rules":
+        if restored["imported"] != "11 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
