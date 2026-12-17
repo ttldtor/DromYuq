@@ -1336,6 +1336,24 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/escaped-text-test":
+            body = ('''<!doctype html><link rel="icon" href="data:,">
+<div id="escaped" class="escaped&gt;">Advertisement</div>
+<div id="control" class="escaped">Advertisement</div>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+setTimeout(function() {
+  var result = {};
+  ["escaped", "control"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(result));
+}, 1500);
+</script>''').encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/terminal-has-test":
             body = ('''<!doctype html><link rel="icon" href="data:,">
 <div id="has-yes" class="terminal"><ul class="product"></ul></div>
@@ -1345,6 +1363,8 @@ setTimeout(function() {
 <div id="self-yes" class="self-text">Supported by</div>
 <div id="self-child" class="self-text"><span>Supported by</span></div>
 <div id="self-no" class="self-text">Ordinary</div>
+<div class="video-holder"><center><div id="implicit-yes">Advertisement</div><div id="implicit-no">Ordinary</div><div id="implicit-exception" class="implicit-exception">Advertisement</div></center><div id="implicit-sibling">Advertisement</div></div>
+<div id="implicit-parent" class="video-holder">Advertisement<center><div id="implicit-deep"><span>Advertisement</span></div></center></div>
 <div class="mixed"><div id="mixed-yes" class="item"><div class="goods"><span class="label">AD</span></div></div>
 <div id="mixed-deep" class="item"><div><div class="goods"><span class="label">AD</span></div></div></div>
 <div id="mixed-wrong" class="item"><div class="goods"><span class="label">Other</span></div></div></div>
@@ -1353,7 +1373,7 @@ setTimeout(function() {
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary"].forEach(function(id) {
+  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -2677,15 +2697,43 @@ def check_large_cosmetic_scope(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
+def check_escaped_text_subject(args, stand, profile_root, report):
+    row = report["escaped_text_subject"] = {"errors": []}
+    profile = create_profile(profile_root, "escaped-text-subject")
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(
+        r"127.0.0.1#?#.escaped\>:has-text(Advertisement)" + "\n", encoding="utf-8")
+    run = stand.new_run("escaped-text-subject")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/escaped-text-test?run={run}")
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No escaped text subject result")
+        row["page"] = case["result"]
+        if row["page"] != {"escaped": True, "control": False}:
+            raise RuntimeError(f"Unexpected escaped text subject result {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_terminal_has(args, stand, profile_root, report):
     row = report["terminal_has"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test#?#.terminal:has(ul.product)\n"
              "site.dromyuq.test#?#a.structural:has(div:last-child:has-text(Hide))\n"
              "site.dromyuq.test#?#.self-text:has(:has-text(Supported by))\n"
+             "site.dromyuq.test#?#.video-holder > center > :has-text(/^Advertisement$/)\n"
+             "except.site.dromyuq.test#@?#.video-holder > center > :has-text(/^Advertisement$/)\n"
              "site.dromyuq.test#?#.mixed .item:has(> .goods .label:has-text(/^AD$/))\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
-    for host in ("site.dromyuq.test", "other.test"):
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "terminal-has-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -2704,10 +2752,13 @@ def check_terminal_has(args, stand, profile_root, report):
             while not case["ready"].wait(0.2):
                 if browser.process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"No terminal has result for {host}")
-            active = host == "site.dromyuq.test"
+            active = host == "site.dromyuq.test" or host == "except.site.dromyuq.test"
+            implicit_active = host == "site.dromyuq.test"
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
                         "self-yes": active, "self-child": active, "self-no": False,
-                        "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False}
+                        "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
+                        "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,
+                        "implicit-sibling": False, "implicit-parent": False, "implicit-deep": implicit_active}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
@@ -6097,6 +6148,7 @@ def main():
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_terminal_has(args, stand, profiles, report)
+        check_escaped_text_subject(args, stand, profiles, report)
         check_large_cosmetic_scope(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
@@ -6140,6 +6192,8 @@ def main():
         checks.append(report["stylesheet_exclusion_filter"])
     if "large_cosmetic_scope" in report:
         checks.append(report["large_cosmetic_scope"])
+    if "escaped_text_subject" in report:
+        checks.append(report["escaped_text_subject"])
     if "terminal_has" in report:
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:

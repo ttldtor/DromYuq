@@ -188,7 +188,7 @@ function parseUnicodeAlternatives({ pattern, ignoreCase }) {
   return { alternatives: { values, longest } };
 }
 
-function selectorTokenAt(selector, operator, topLevel = false) {
+function selectorTokenAt(selector, operator, topLevel = false, minimumIndex = 0) {
   let quote = "";
   let attribute = false;
   let depth = 0;
@@ -207,7 +207,7 @@ function selectorTokenAt(selector, operator, topLevel = false) {
     } else if (character === "]") {
       attribute = false;
     } else if (!attribute) {
-      if ((!topLevel || depth === 0) && character === operator.charAt(0) &&
+      if (index >= minimumIndex && (!topLevel || depth === 0) && character === operator.charAt(0) &&
           selector.startsWith(operator, index)) {
         return index;
       }
@@ -268,7 +268,12 @@ function parseTextSelector(selector, fragment, operator, separator) {
   if (!textSelector.endsWith(")")) {
     return null;
   }
-  const subject = nested ? prefix.slice(0, relationAt) : prefix;
+  let subject = nested ? prefix.slice(0, relationAt) : prefix;
+  const trimmedSubject = subject.trimEnd();
+  if (!nested && operator === TEXT_OPERATOR && trimmedSubject &&
+      selectorTokenAt(trimmedSubject, ">", true, trimmedSubject.length - 1) === trimmedSubject.length - 1) {
+    subject = subject.trimEnd() + " *";
+  }
   if (!isTextSubject(fragment, subject)) {
     return null;
   }
