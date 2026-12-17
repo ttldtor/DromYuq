@@ -5604,7 +5604,7 @@ def check_upgrade(args, stand, profile_root, probe, report):
                 if "error" in status:
                     raise RuntimeError(status["error"])
                 require_status(status["snapshots"][0], ("Active", "Loaded", "", True))
-                expected_import = "1 active rules" if has_import else "None"
+                expected_import = "1 active rule" if has_import else "None"
                 if status["import"]["imported"] != expected_import:
                     raise RuntimeError("Unexpected imported list after upgrade")
             evidence = {"scenarios": []}
