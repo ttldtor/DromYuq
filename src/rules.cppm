@@ -735,7 +735,10 @@ std::string_view withoutRootDot(std::string_view host) noexcept {
 
 bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
 
-bool validHost(std::string_view host) noexcept {
+enum class HostSyntax { COMPLETE, PREFIX };
+
+bool validHost(std::string_view host,
+               HostSyntax syntax = HostSyntax::COMPLETE) noexcept {
   if (host.empty() || host.size() >= MAX_HOST_BYTES) {
     return false;
   }
@@ -744,7 +747,8 @@ bool validHost(std::string_view host) noexcept {
   constexpr std::size_t IPV4_LABELS = 4;
   constexpr unsigned int MAX_OCTET = 255;
 
-  const bool numeric = host.find_first_not_of("0123456789.") == host.npos;
+  const bool numeric = syntax == HostSyntax::COMPLETE &&
+                       host.find_first_not_of("0123456789.") == host.npos;
 
   if (numeric && std::ranges::count(host, '.') != IPV4_LABELS - 1) {
     return false;
@@ -1087,7 +1091,7 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
       const auto firstDot = host.find('.');
 
       if (!syntax.end && firstDot != host.npos &&
-          validHost(withoutRootDot(host))) {
+          validHost(withoutRootDot(host), HostSyntax::PREFIX)) {
         syntax.domainBytes = static_cast<std::uint16_t>(firstDot);
         syntax.hostPrefix = true;
         return syntax;
