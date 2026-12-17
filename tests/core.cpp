@@ -2612,9 +2612,11 @@ void fixedHostCoverageAndBudgets() {
         dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT - 1] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 5 &&
-        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 5,
-      "Fixed rules bypass exhausted NFA capacity without widening the "
-      "remaining NFA cap");
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 1,
+      "Fixed and hostname-indexed automata retain independent capacities");
+    expectContext(
+      rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 2,
+      "https://fixed.test/internal/separator", Party::UNKNOWN, "fixed.test");
     expectContext(
       rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT,
       "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
@@ -2686,6 +2688,62 @@ void fixedHostCoverageAndBudgets() {
                 Party::UNKNOWN, "long.test");
 }
 
+void keyedNetworkBudgets() {
+  using dromyuq::ImportLimitReason;
+  using dromyuq::MAX_KEYED_NETWORK_PATTERNS;
+  using dromyuq::MAX_KEYED_REQUEST_PATTERNS;
+
+  const auto lastReason = [](const std::string &source, std::size_t count) {
+    std::vector<std::uint8_t> dispositions(count);
+    std::vector<ImportLimitReason> reasons(count);
+    std::uint32_t lines = 0;
+    const auto rules = Ruleset::importFilters(source, dispositions, lines, reasons);
+    check(rules && lines == count && dispositions.back() == 5 &&
+            std::ranges::count(dispositions, 1) == static_cast<std::ptrdiff_t>(count - 1),
+          "The keyed budget refuses only the final rule");
+    return reasons.back();
+  };
+
+  std::string descendants;
+  for (std::size_t index = 0; index < MAX_KEYED_REQUEST_PATTERNS; ++index) {
+    descendants += "||child.ads.test/*late^$domain=~page" +
+                   std::to_string(index) + ".test\n";
+  }
+  check(lastReason(descendants + "||ads.test/*late^\n",
+                   MAX_KEYED_REQUEST_PATTERNS + 1) == ImportLimitReason::KEYED_REQUEST_WORK,
+        "A late parent cannot overcommit simultaneously selected descendants and scopes");
+  check(lastReason("||ads.test/*late^\n" + descendants,
+                   MAX_KEYED_REQUEST_PATTERNS + 1) == ImportLimitReason::KEYED_REQUEST_WORK,
+        "A new descendant includes the selected work of its ancestors");
+
+  std::string distinct;
+  for (std::size_t index = 0; index <= MAX_KEYED_NETWORK_PATTERNS; ++index) {
+    distinct += "||ad" + std::to_string(index) + ".test/*late^\n";
+  }
+  check(lastReason(distinct, MAX_KEYED_NETWORK_PATTERNS + 1) ==
+          ImportLimitReason::KEYED_NETWORK_COUNT,
+        "Unrelated hostnames share the stored automaton count budget");
+
+  const auto longTail = "/" + std::string(230, 'p') + "*tail^\n";
+  std::string shared;
+  for (std::size_t index = 0; index < 4; ++index) {
+    shared += "||ads.test" + longTail;
+  }
+  check(lastReason(shared, 4) == ImportLimitReason::KEYED_REQUEST_WORK,
+        "The selected state budget can be reached before the pattern count");
+
+  std::string stored;
+  std::size_t charged = 0;
+  std::size_t count = 0;
+  while (charged <= dromyuq::MAX_KEYED_NETWORK_STATES) {
+    const auto body = "ad" + std::to_string(count++) + ".test" + longTail;
+    charged += body.size(); // The newline takes the place of the accepting state.
+    stored += "||" + body;
+  }
+  check(lastReason(stored, count) == ImportLimitReason::KEYED_NETWORK_STATES,
+        "Unrelated hostnames also share the stored state budget");
+}
+
 void keyedNetworkPriority() {
   using dromyuq::Party;
 
@@ -2724,8 +2782,10 @@ void sampleKeyedNetworkCost() {
                    std::string(PATH_BYTES, 'x') + "tailx";
 
   for (const bool sharedHost : {false, true}) {
+    const auto limit = sharedHost ? dromyuq::MAX_KEYED_REQUEST_PATTERNS
+                                  : dromyuq::MAX_KEYED_NETWORK_PATTERNS;
     std::string source;
-    for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    for (std::size_t index = 0; index < limit; ++index) {
       const auto key = sharedHost ? std::string(HOST)
                                   : "h" + std::to_string(index) + ".t";
       source += "||" + key + "/*tail^$script\n";
@@ -2733,15 +2793,15 @@ void sampleKeyedNetworkCost() {
 
     std::vector<std::uint8_t> dispositions;
     const auto rules = importFilters(source, dispositions);
-    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_NETWORK_PATTERNS, 1),
-          "Hostname automaton fixture reaches the shared pattern count cap");
+    check(dispositions == std::vector<std::uint8_t>(limit, 1),
+          "Hostname automaton fixture reaches its stored or per-request cap");
     const auto begin = Clock::now();
     for (int index = 0; index < MATCHES; ++index) {
       expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
                     HOST);
     }
     const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
-    std::cout << "keyed_network_patterns=" << dromyuq::MAX_NETWORK_PATTERNS
+    std::cout << "keyed_network_patterns=" << limit
               << " shared_host=" << sharedHost << " url_bytes=" << url.size()
               << " match_calls=" << MATCHES
               << " match_ns=" << elapsed.count() / MATCHES << '\n';
@@ -4485,6 +4545,7 @@ int main() {
   literalHostPrefixes();
   fixedHostSemantics();
   keyedNetworkPriority();
+  keyedNetworkBudgets();
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();

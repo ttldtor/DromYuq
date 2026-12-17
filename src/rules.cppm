@@ -8,6 +8,7 @@ module;
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -44,12 +45,20 @@ inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 192;
 /// Sum of network token and accepting states, independent of literal indexing.
 inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
+/// Stored hostname-indexed automata across all scopes.
+inline constexpr std::size_t MAX_KEYED_NETWORK_PATTERNS = 256;
+/// Raw state charge for stored hostname-indexed automata.
+inline constexpr std::size_t MAX_KEYED_NETWORK_STATES = 9216;
+/// Selected hostname-indexed automata across the hostname suffix chain.
+inline constexpr std::size_t MAX_KEYED_REQUEST_PATTERNS = 16;
+/// Raw state charge for selected hostname-indexed automata.
+inline constexpr std::size_t MAX_KEYED_REQUEST_STATES = 768;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
-inline constexpr std::size_t MAX_SOURCE_SCOPES = 400;
+inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum imported regex rules across all scopes.
@@ -139,7 +148,10 @@ enum class ImportLimitReason : std::uint8_t {
   REGEX_STATES,     ///< Shared compiled regex state budget is exhausted.
   REGEX_STORAGE,    ///< Shared compiled regex storage budget is exhausted.
   BADFILTER_KEYS,   ///< Temporary cancellation identity count is exhausted.
-  BADFILTER_KEY_BYTES ///< Temporary cancellation key bytes are exhausted.
+  BADFILTER_KEY_BYTES, ///< Temporary cancellation key bytes are exhausted.
+  KEYED_NETWORK_COUNT, ///< Stored hostname-indexed automaton count is exhausted.
+  KEYED_NETWORK_STATES, ///< Stored hostname-indexed state budget is exhausted.
+  KEYED_REQUEST_WORK ///< Per-request hostname-indexed automaton budget is exhausted.
 };
 
 /** Generic network admission observations for one successful import.
@@ -248,7 +260,7 @@ public:
    * normalize to unqualified; the same side stays restricted. One from= or
    * domain= option scopes the source and one to= option scopes the destination.
    * A rule has up to 64 combined ASCII DNS or IPv4 entries separated by pipes.
-   * A tilde excludes an entry. Up to 400 normalized scope groups are indexed.
+   * A tilde excludes an entry. Up to 448 normalized scope groups are indexed.
    * Empty entries, entity/regex scopes and repeated hostname scope options
    * are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
@@ -512,8 +524,8 @@ private:
   // bytes, excluding input text and the separately owned parsed rules.
   // Explicit payload reserves four bytes per state and 64 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
-  // At least three literal bytes per accepted rule and at most 802 roots give
-  // 4 * (262144 + 802) + 64 * floor(262144 / 3) = 6,644,168 payload bytes.
+  // At least three literal bytes per accepted rule and at most 898 roots give
+  // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
   static_assert(sizeof(FragmentNode) <= 124);
   static_assert(sizeof(FragmentEdge) <= 8);
 
@@ -535,6 +547,54 @@ private:
     std::uint16_t literalLength = 0;
   };
 
+  /// Import-time accounting shared by all scopes for complete hostname anchors.
+  struct KeyedNetworkBudget {
+    /// A count and raw state charge for a set of automata.
+    struct Charge {
+      std::size_t patterns = 0; ///< Number of automata.
+      std::size_t states = 0; ///< Raw body lengths plus one accepting state each.
+
+      /// Add another charge to this total.
+      /// @param other Contribution to add.
+      void include(Charge other) noexcept {
+        patterns += other.patterns;
+        states += other.states;
+      }
+
+      /// Check whether one additional automaton fits the request budget.
+      /// @param cost Raw state charge of the new automaton.
+      /// @return Whether both request limits permit the automaton.
+      bool fitsRequest(std::size_t cost) const noexcept {
+        return patterns < MAX_KEYED_REQUEST_PATTERNS &&
+               cost <= MAX_KEYED_REQUEST_STATES - states;
+      }
+    };
+
+    /// Charges at one complete hostname key.
+    struct Entry {
+      Charge local; ///< Charges from rules with exactly this key.
+      Charge selected; ///< Charges at this key plus its matching suffixes.
+      bool exact; ///< Whether the key excludes subdomains.
+    };
+
+    /// Check the global storage and per-request admission limits.
+    /// @param host Canonical complete hostname key.
+    /// @param exact Whether the key represents an exact IPv4 address.
+    /// @param cost Raw state charge of the new automaton.
+    /// @return The first exceeded limit, or NONE if the pattern fits.
+    ImportLimitReason limit(std::string_view host, bool exact,
+                            std::size_t cost) const noexcept;
+
+    /// Charge an automaton after its rule and scope have been admitted.
+    /// @param host Canonical complete hostname key.
+    /// @param exact Whether the key represents an exact IPv4 address.
+    /// @param cost Raw state charge of the admitted automaton.
+    void add(std::string_view host, bool exact, std::size_t cost);
+
+    std::map<std::string, Entry, std::less<>> hosts; ///< Admitted hostname keys.
+    Charge stored; ///< Aggregate charge of all stored keyed automata.
+  };
+
   struct UrlAuthority {
     std::size_t hostBegin = 0;
     std::size_t hostEnd = 0;
@@ -546,6 +606,9 @@ private:
   // Live payload <= 253*1040 + 192*96 + 4096 = 285648 bytes on x64,
   // excluding allocator metadata and spare container capacity. Offline trials
   // use their separate count cap while retaining the same shared state cap.
+  // Keyed storage allows at most floor((9216 + 63*256)/64) = 396 word blocks
+  // and 396*1040 + 256*96 + 9216 = 445632 additional live payload bytes.
+  // The per-destination keyed limit selects at most 27 additional word blocks.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
@@ -1856,6 +1919,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ScopeBuilder> scopes;
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
+  KeyedNetworkBudget keyedNetwork;
   std::size_t networkCount = 0;
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
@@ -1922,12 +1986,17 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       }
       const bool fixed = rule && isFixedHostRule(*rule);
+      const bool keyed = rule && rule->isNetwork() && !fixed && rule->domainBytes != 0;
       const bool networkLimited =
         rule && rule->isNetwork() &&
         (rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
-         (!fixed &&
+         (!fixed && !keyed &&
           (networkCount >= patternLimit ||
            rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates)));
+      const auto keyedLimit = keyed && !networkLimited
+        ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost,
+                             rule->pattern.size() + 1)
+        : ImportLimitReason::NONE;
       const bool fixedLimited =
         fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
                   rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
@@ -1949,7 +2018,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
       } else if (scope.limited || networkLimited || fixedLimited ||
-                 literalLimited) {
+                 literalLimited || keyedLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
         if (scope.limited) {
           limitReason = ImportLimitReason::SCOPE_ENTRIES;
@@ -1981,6 +2050,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           } else {
             limitReason = ImportLimitReason::NETWORK_STATES;
           }
+        } else if (keyedLimit != ImportLimitReason::NONE) {
+          limitReason = keyedLimit;
         } else if (fixedLimited) {
           limitReason = fixedCount >= MAX_FIXED_HOST_RULES
                           ? ImportLimitReason::FIXED_HOST_COUNT
@@ -2040,8 +2111,13 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           index.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else if (rule->isNetwork()) {
-          networkStates += rule->pattern.size() + 1;
-          ++networkCount;
+          const auto cost = rule->pattern.size() + 1;
+          if (keyed) {
+            keyedNetwork.add(fixedHostKey(*rule), rule->exactHost, cost);
+          } else {
+            networkStates += cost;
+            ++networkCount;
+          }
           matcher->addNetworkPattern(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else {
@@ -2209,6 +2285,52 @@ Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
   }
 
   return included;
+}
+
+ImportLimitReason Ruleset::KeyedNetworkBudget::limit(
+  std::string_view host, bool exact, std::size_t cost) const noexcept {
+  if (stored.patterns >= MAX_KEYED_NETWORK_PATTERNS) {
+    return ImportLimitReason::KEYED_NETWORK_COUNT;
+  }
+  if (cost > MAX_KEYED_NETWORK_STATES - stored.states) {
+    return ImportLimitReason::KEYED_NETWORK_STATES;
+  }
+
+  Charge selected;
+  for (const auto &[name, entry] : hosts) {
+    if (matchesHost(host, name, entry.exact)) {
+      selected.include(entry.local);
+    }
+    if (name != host && matchesHost(name, host, exact) &&
+        !entry.selected.fitsRequest(cost)) {
+      return ImportLimitReason::KEYED_REQUEST_WORK;
+    }
+  }
+
+  // A destination can select all matching scopes. Charge them together.
+  return selected.fitsRequest(cost) ? ImportLimitReason::NONE
+                                    : ImportLimitReason::KEYED_REQUEST_WORK;
+}
+
+void Ruleset::KeyedNetworkBudget::add(std::string_view host, bool exact,
+                                     std::size_t cost) {
+  auto [entry, inserted] = hosts.try_emplace(std::string(host), Entry{{}, {}, exact});
+  if (inserted) {
+    for (const auto &[name, ancestor] : hosts) {
+      if (matchesHost(host, name, ancestor.exact)) {
+        entry->second.selected.include(ancestor.local);
+      }
+    }
+  }
+
+  const Charge charge{1, cost};
+  entry->second.local.include(charge);
+  stored.include(charge);
+  for (auto &[name, descendant] : hosts) {
+    if (matchesHost(name, host, exact)) {
+      descendant.selected.include(charge);
+    }
+  }
 }
 
 bool Ruleset::isFixedHostRule(const Rule &rule) noexcept {

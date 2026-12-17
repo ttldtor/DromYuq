@@ -57,6 +57,12 @@ std::string_view reasonName(ImportLimitReason reason) noexcept {
     return "network_count";
   case ImportLimitReason::NETWORK_STATES:
     return "network_states";
+  case ImportLimitReason::KEYED_NETWORK_COUNT:
+    return "keyed_network_count";
+  case ImportLimitReason::KEYED_NETWORK_STATES:
+    return "keyed_network_states";
+  case ImportLimitReason::KEYED_REQUEST_WORK:
+    return "keyed_request_work";
   case ImportLimitReason::FIXED_HOST_COUNT:
     return "fixed_host_count";
   case ImportLimitReason::FIXED_HOST_BYTES:
