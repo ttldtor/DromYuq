@@ -3,10 +3,11 @@
 
 import json
 import subprocess
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from palemoon import diagnose_network_limits, skipped_syntax_shape
+from palemoon import Browser, diagnose_network_limits, skipped_syntax_shape
 
 
 class FilterListDiagnosticsTest(unittest.TestCase):
@@ -62,3 +63,24 @@ class FilterListDiagnosticsTest(unittest.TestCase):
                         [], 0, stdout=json.dumps(output).encode())):
                     with self.assertRaisesRegex(RuntimeError, "lines differ"):
                         diagnose_network_limits("probe", b"a\nb", 2, expected_lines, 10)
+
+
+class LinuxBrowserCloseTest(unittest.TestCase):
+    def test_retries_listing_and_targets_only_the_owned_window(self):
+        browser = Browser.__new__(Browser)
+        browser.process = SimpleNamespace(pid=4321, poll=lambda: None)
+        scan = subprocess.CompletedProcess(
+            ["wmctrl", "-lp"], 0,
+            stdout="0x1 0 999 another-app Window\n0x2 0 4321 runner Pale Moon\n")
+        listed = subprocess.CalledProcessError(1, ["wmctrl", "-lp"])
+        closed = subprocess.CalledProcessError(1, ["wmctrl", "-ic", "0x2"])
+        success = subprocess.CompletedProcess(["wmctrl", "-ic", "0x2"], 0)
+
+        with patch.multiple("palemoon", WINDOWS=False, MACOS=False), \
+                patch("palemoon.time.sleep"), \
+                patch("palemoon.subprocess.run", side_effect=(listed, scan, closed, scan, success)) as run:
+            self.assertEqual(browser.request_close(), "0x2")
+
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["wmctrl", "-lp"], ["wmctrl", "-lp"], ["wmctrl", "-ic", "0x2"],
+                          ["wmctrl", "-lp"], ["wmctrl", "-ic", "0x2"]])
