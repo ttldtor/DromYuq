@@ -39,6 +39,119 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int cosmeticContract(void) {
+  const char source[] =
+    "! synthetic cosmetic contexts\n@@/generic$ghide\n@@/specific$shide\n"
+    "@@/both$elemhide\n@@||127.0.0.1:8080/fixed^$generichide\n"
+    "@@*/cosmetic-net*|$specifichide\n"
+    "@@/scoped$ehide,1p,domain=owner.test|~blocked.owner.test\n"
+    "/network-default\n/network-negative$~script\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[9] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_GENERICHIDE == 10 && DROMYUQ_SPECIFICHIDE == 11 &&
+        dromyuqAbiVersion() == 1);
+  CHECK(dromyuqCosmeticExceptions(NULL) == 0);
+  CHECK(dromyuqImportFilters(NULL, 0, NULL, 0, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && dromyuqCosmeticExceptions(rules) == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 9,
+                             &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 9 && dispositions[0] == DROMYUQ_IMPORT_IGNORED &&
+        dromyuqCosmeticExceptions(rules) == 3);
+  for (uint32_t index = 1; index < lines; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_IMPORTED);
+  }
+
+  for (uint32_t resource = DROMYUQ_SCRIPT; resource <= DROMYUQ_SPECIFICHIDE;
+       ++resource) {
+    const int generic = resource == DROMYUQ_GENERICHIDE;
+    const int specific = resource == DROMYUQ_SPECIFICHIDE;
+    const int cosmetic = generic || specific;
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/GENERIC",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (generic ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (generic ? 2 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/SPECIFIC",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (specific ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (specific ? 3 : 0));
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/BOTH",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == (cosmetic ? DROMYUQ_EXCEPTION : DROMYUQ_NO_MATCH) &&
+          line == (cosmetic ? 4 : 0));
+  }
+
+  CHECK(matchContext(rules, DROMYUQ_GENERICHIDE, "http://127.0.0.1:8080/fixed",
+                     DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 5);
+  CHECK(matchContext(rules, DROMYUQ_SPECIFICHIDE,
+                     "http://127.0.0.1/cosmetic-net", DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 6);
+  for (uint32_t resource = DROMYUQ_GENERICHIDE;
+       resource <= DROMYUQ_SPECIFICHIDE; ++resource) {
+    CHECK(matchSite(rules, resource, "http://127.0.0.1/scoped",
+                    DROMYUQ_PARTY_FIRST, "sub.owner.test", &decision,
+                    &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_EXCEPTION && line == 7);
+    CHECK(matchSite(rules, resource, "http://127.0.0.1/scoped",
+                    DROMYUQ_PARTY_UNKNOWN, "owner.test", &decision,
+                    &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+    CHECK(matchSite(rules, resource, "http://127.0.0.1/scoped",
+                    DROMYUQ_PARTY_FIRST, "blocked.owner.test", &decision,
+                    &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+    CHECK(matchSite(rules, resource, "http://127.0.0.1/scoped",
+                    DROMYUQ_PARTY_FIRST, NULL, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/network-default",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+    CHECK(matchContext(rules, resource, "http://127.0.0.1/network-negative",
+                       DROMYUQ_PARTY_UNKNOWN, &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+    CHECK(match(rules, resource, "/both", &decision, &line) == DROMYUQ_OK);
+    CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  }
+  dromyuqRelease(rules);
+  rules = NULL;
+
+  const char genericHost[] = "@@||127.0.0.1^$ghide";
+  CHECK(dromyuqImportFilters(genericHost, sizeof(genericHost) - 1, dispositions,
+                             1, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && dromyuqCosmeticExceptions(rules) == 1);
+  CHECK(matchContext(rules, DROMYUQ_GENERICHIDE, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_SPECIFICHIDE, NULL, DROMYUQ_PARTY_UNKNOWN,
+                     &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqImportHosts(genericHost, sizeof(genericHost) - 1, dispositions,
+                           1, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && dispositions[0] == DROMYUQ_IMPORT_UNSUPPORTED &&
+        dromyuqCosmeticExceptions(rules) == 0);
+  dromyuqRelease(rules);
+  rules = NULL;
+  CHECK(dromyuqCreate(genericHost, sizeof(genericHost) - 1, &rules, &line) ==
+        DROMYUQ_BAD_RULE);
+  CHECK(!rules && line == 1);
+
+  const char manual[] = "||127.0.0.1^";
+  CHECK(dromyuqCreate(manual, sizeof(manual) - 1, &rules, &line) == DROMYUQ_OK);
+  CHECK(rules && dromyuqCosmeticExceptions(rules) == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int fontContract(void) {
   const char source[] = "! font source\n/typed-font$font\n"
                         "@@/typed-font?allowed$font\n"
@@ -383,7 +496,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, 10, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
+  CHECK(matchContext(rules, 12, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN,
                      &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
@@ -1048,6 +1161,7 @@ int main(void) {
   CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(documentContract() == EXIT_SUCCESS);
   CHECK(fontContract() == EXIT_SUCCESS);
+  CHECK(cosmeticContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

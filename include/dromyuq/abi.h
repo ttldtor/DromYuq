@@ -53,8 +53,10 @@ enum DromYuqResource {
   DROMYUQ_POPUP = 6, /**< Verified initial popup navigation, contextual only. */
   DROMYUQ_MEDIA = 7, /**< HTTP media request in contextual matching only. */
   DROMYUQ_DOCUMENT =
-    8,             /**< Explicit top-level HTTP(S) document, contextual only. */
-  DROMYUQ_FONT = 9 /**< HTTP remote font request, contextual only. */
+    8, /**< Explicit top-level HTTP(S) document, contextual only. */
+  DROMYUQ_FONT = 9,         /**< HTTP remote font request, contextual only. */
+  DROMYUQ_GENERICHIDE = 10, /**< Synthetic generic-hiding exception lookup. */
+  DROMYUQ_SPECIFICHIDE = 11 /**< Synthetic specific-hiding exception lookup. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -67,7 +69,7 @@ enum DromYuqParty {
 /** Values written for physical lines by the filter import functions. */
 enum DromYuqImportDisposition {
   DROMYUQ_IMPORT_IGNORED = 0,     /**< Blank, comment, or known list header. */
-  DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported network rule was compiled. */
+  DROMYUQ_IMPORT_IMPORTED = 1,    /**< Supported rule was compiled. */
   DROMYUQ_IMPORT_UNSUPPORTED = 2, /**< Unsupported pattern or option. */
   DROMYUQ_IMPORT_DIRECTIVE = 3,   /**< Directive or conditional section. */
   DROMYUQ_IMPORT_INVALID = 4,     /**< Invalid UTF-8, NUL, or bare CR. */
@@ -79,6 +81,18 @@ enum DromYuqImportDisposition {
  * @return ABI version, currently 1.
  */
 DROMYUQ_API uint32_t dromyuqAbiVersion(void) DROMYUQ_NOEXCEPT;
+
+/**
+ * Report which cosmetic exception kinds were compiled into this ruleset.
+ * The caller may query once after import and skip unused synthetic contexts.
+ * Only accepted rules count; skipped scope and pattern limits add no bits.
+ * This call allocates no storage, retains no buffers and mutates no state.
+ * @param rules Live borrowed ruleset handle, or null.
+ * @return Bit 0 for generic hiding, bit 1 for specific hiding, both bits for
+ *         elemhide, or zero for null and lists without cosmetic exceptions.
+ */
+DROMYUQ_API uint32_t dromyuqCosmeticExceptions(const DromYuqRules *rules)
+  DROMYUQ_NOEXCEPT;
 
 /**
  * Build an immutable ruleset from UTF-8.
@@ -158,7 +172,13 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * excluding popup and document. Navigation requires a positive popup or
  * document/doc option, which may be mixed with other positive types. The two
  * navigation types are distinct. Negated navigation and positive navigation
- * mixed with negated HTTP type options are unsupported. Rules without a
+ * mixed with negated HTTP type options are unsupported. Cosmetic exceptions
+ * accept ghide/generichide, shide/specifichide and ehide/elemhide for both
+ * kinds. They require two leading at-signs and match only GENERICHIDE and
+ * SPECIFICHIDE synthetic contexts. Party and domain options remain available.
+ * Negations, overlapping aliases and mixtures with network or navigation
+ * resource options are unsupported. Accepted cosmetic exception lines retain
+ * IMPORTED disposition 1 and never affect HTTP requests. Rules without a
  * resource option apply to scripts, images, media and fonts. Prefixing a
  * pattern with two at-signs creates an exception. A tilde reverses a party
  * condition. A condition for one party requires known context. Both parties
@@ -199,11 +219,12 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * The bounded literal index uses at most approximately 33 MiB on the supported
  * x64 targets, with approximately 4 MiB of temporary index-building storage,
  * in addition to the input text and parsed rules.
- * Lists with explicit navigation literals add lazy sparse output metadata.
- * Its payload bound is 4*(262144+514) + 32*floor(262144/3) = 3846824 bytes
- * (approximately 3.67 MiB) at the shared literal-byte cap, excluding allocator
- * overhead. Lists without navigation literals allocate no navigation payload.
- * HTTP trie nodes remain at most 124 bytes; navigation/type mixes share trie
+ * Lists with explicit navigation or cosmetic-exception literals add lazy
+ * sparse output metadata. Its payload bound is
+ * 4*(262144+514) + 64*floor(262144/3) = 6643016 bytes (approximately 6.34 MiB)
+ * at the shared literal-byte cap, excluding allocator overhead. Lists without
+ * such literals allocate no sparse output payload.
+ * HTTP trie nodes remain at most 124 bytes; explicit/type mixes share trie
  * states instead of duplicating their
  * pattern. The separate network automata add less than approximately 224 KiB of
  * owned storage on x64. Matching uses bounded bitsets without regex
@@ -233,8 +254,8 @@ DROMYUQ_API int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
  * @param path UTF-8 path and query, without fragment; borrowed.
  * @param pathSize Path length in bytes, 1 to 16384.
  * @param resource DROMYUQ_SCRIPT or DROMYUQ_IMAGE. Other values, including
- * contextual-only frame, CSS, XHR, popup, media, document and font types, pass
- * through in this legacy entry point.
+ * contextual-only frame, CSS, XHR, popup, media, document, font and synthetic
+ * cosmetic types, pass through in this legacy entry point.
  * @param decision Required writable output. A nonnegative DromYuqResult
  * decision.
  * @param line Required writable output. One-based effective rule line or 0.

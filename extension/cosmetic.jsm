@@ -19,7 +19,11 @@ const HIDE_DECLARATION = "{display:none!important;}\n";
 const DOCUMENT_TOPIC = "document-element-inserted";
 
 let active = null;
-let disablesCosmetics = null;
+let cosmeticPolicy = null;
+// These are also the bits returned by dromyuqCosmeticExceptions.
+const GENERIC = 1;
+const SPECIFIC = 2;
+const ALL_HIDING = GENERIC | SPECIFIC;
 let observing = false;
 let documents = new WeakMap();
 const live = new Set();
@@ -116,10 +120,12 @@ function compile(lines) {
       selectors.push(parsed.selector);
     }
     const id = rules.length;
-    rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative });
+    const isGeneric = !parsed.domains.positive.length;
+    rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative,
+                 mode: isGeneric ? GENERIC : SPECIFIC });
     hasHidingRules = hasHidingRules || !parsed.exception;
     acceptedLines.push(source.line);
-    if (!parsed.domains.positive.length) {
+    if (isGeneric) {
       generic.push(id);
     }
     for (const domain of parsed.domains.positive) {
@@ -167,10 +173,10 @@ function sheetChunks(selectors) {
   return sheets;
 }
 
-function sheetsForHost(host) {
+function sheetsForHost(host, modes) {
   const labels = suffixes(host);
   // Include negative domains in the key: they can change generic rules too.
-  const key = labels.filter(domain => active.domains.has(domain) ||
+  const key = modes + ":" + labels.filter(domain => active.domains.has(domain) ||
     active.excludedDomains.has(domain)).join(",");
   if (cache.has(key)) {
     const entry = cache.get(key);
@@ -188,8 +194,13 @@ function sheetsForHost(host) {
   const exceptions = new Set();
   for (const id of applicable) {
     const rule = active.rules[id];
-    if (!rule.excluded.some(domain => labels.includes(domain))) {
-      (rule.exception ? exceptions : hidden).add(rule.selector);
+    if (rule.excluded.some(domain => labels.includes(domain))) {
+      continue;
+    }
+    if (rule.exception) {
+      exceptions.add(rule.selector);
+    } else if (modes & rule.mode) {
+      hidden.add(rule.selector);
     }
   }
   for (const selector of exceptions) {
@@ -261,11 +272,12 @@ function apply(state) {
     return;
   }
   try {
-    if (disablesCosmetics(document)) {
+    const modes = cosmeticPolicy(document);
+    if (!modes) {
       return;
     }
     const utils = windowUtils(document);
-    for (const sheet of sheetsForHost(host)) {
+    for (const sheet of sheetsForHost(host, modes)) {
       utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
       state.sheets.push(sheet);
     }
@@ -381,7 +393,7 @@ function stop() {
     observing = false;
   }
   active = null;
-  disablesCosmetics = null;
+  cosmeticPolicy = null;
   for (const state of live) {
     forget(state);
   }
@@ -396,13 +408,13 @@ function refresh() {
   }
 }
 
-function replace(cosmetics, isDisabled) {
+function replace(cosmetics, policy) {
   if (!cosmetics || !cosmetics.hasHidingRules) {
     stop();
     return;
   }
   active = cosmetics;
-  disablesCosmetics = isDisabled;
+  cosmeticPolicy = policy;
   cache.clear();
   cacheBytes = 0;
   if (!observing) {
@@ -413,4 +425,4 @@ function replace(cosmetics, isDisabled) {
   visitExisting();
 }
 
-var CosmeticFilters = Object.freeze({ compile, refresh, replace, stop });
+var CosmeticFilters = Object.freeze({ ALL_HIDING, compile, refresh, replace, stop });

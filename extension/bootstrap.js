@@ -18,6 +18,7 @@ const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
+const MAX_PATH_BYTES = 16 * 1024;
 const MAX_FILTER_URL_BYTES = 17000;
 const ABI_VERSION = 1;
 const BLOCK = 1;
@@ -31,6 +32,9 @@ const RESOURCE_POPUP = 6;
 const RESOURCE_MEDIA = 7;
 const RESOURCE_DOCUMENT = 8;
 const RESOURCE_FONT = 9;
+const RESOURCE_GENERICHIDE = 10;
+const RESOURCE_SPECIFICHIDE = 11;
+const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
   [RESOURCE_IMAGE]: "image",
@@ -208,7 +212,9 @@ function openNative(data) {
     const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
+    const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
+             getCosmeticExceptions, cosmeticExceptionTypes: 0,
              handle: null, imported: null, importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
@@ -309,9 +315,52 @@ function cosmeticsDisabled(document) {
   return dynamicTools.disablesCosmetics(index, topPageHost(document.defaultView));
 }
 
+function cosmeticModes(document) {
+  if (cosmeticsDisabled(document)) {
+    return 0;
+  }
+  const state = engine;
+  let modes = cosmeticTools.ALL_HIDING;
+  if (!state || !state.imported || !state.cosmeticExceptionTypes) {
+    return modes;
+  }
+
+  try {
+    const uri = document.documentURIObject || Services.io.newURI(document.documentURI, null, null);
+    const spec = filterURL(uri);
+    const host = pageHost(uri);
+    const path = requestPath(uri);
+    if (!spec || !host || host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
+      return modes;
+    }
+    const { ctypes } = state;
+    const schemeBytes = ctypes.char.array()(uri.scheme);
+    const hostBytes = ctypes.char.array()(host);
+    const pathBytes = ctypes.char.array()(path);
+    const urlBytes = ctypes.char.array()(spec);
+    const decision = ctypes.int32_t();
+    const line = ctypes.uint32_t();
+    for (const [mode, resource] of COSMETIC_CONTEXTS) {
+      if (!(state.cosmeticExceptionTypes & mode)) {
+        continue;
+      }
+      const result = state.matchWithSite(
+        state.imported, schemeBytes, schemeBytes.length - 1, hostBytes, hostBytes.length - 1,
+        pathBytes, pathBytes.length - 1, resource, urlBytes, urlBytes.length - 1, PARTY_FIRST,
+        hostBytes, hostBytes.length - 1, decision.address(), line.address());
+      if (result === 0 && decision.value === EXCEPTION) {
+        modes &= ~mode;
+      }
+    }
+  } catch (error) {
+    // A closing document may lose its URI while the current sheets are refreshed.
+  }
+  return modes;
+}
+
 function replaceCosmetics(rules) {
   try {
-    cosmeticTools.replace(rules, cosmeticsDisabled);
+    cosmeticTools.replace(rules, cosmeticModes);
     return true;
   } catch (error) {
     Cu.reportError(error);
@@ -333,6 +382,7 @@ function loadImport(state, file, persist) {
       return;
     }
 
+    const cosmeticExceptionTypes = state.getCosmeticExceptions(candidate.handle);
     if (persist) {
       try {
         listTools.saveList(bytes);
@@ -346,6 +396,7 @@ function loadImport(state, file, persist) {
     state.imported = candidate.handle;
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
+    state.cosmeticExceptionTypes = cosmeticExceptionTypes;
     adopted = true;
     if (previous) {
       state.release(previous);
@@ -387,6 +438,7 @@ function removeImport() {
     state.imported = null;
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
+  state.cosmeticExceptionTypes = 0;
     state.importReport = null;
     state.release(previous);
     state.importDetail = "Imported list removed.";
@@ -561,6 +613,12 @@ function blockRequest(state, channel) {
   return false;
 }
 
+function requestPath(uri) {
+  const path = uri.path;
+  const fragment = path.indexOf("#");
+  return fragment < 0 ? path : path.slice(0, fragment);
+}
+
 function filterURL(uri) {
   try {
     const spec = uri.asciiSpec;
@@ -639,10 +697,8 @@ const observer = {
       }
 
       const host = uri.asciiHost;
-      const escapedPath = uri.path;
-      const fragment = escapedPath.indexOf("#");
-      const path = fragment < 0 ? escapedPath : escapedPath.slice(0, fragment);
-      if (host.length > MAX_HOST_BYTES || path.length > 16 * 1024) {
+      const path = requestPath(uri);
+      if (host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         return;
       }
       if (dynamic && !popup && !navigation) {
@@ -782,6 +838,8 @@ function closeNative(state) {
     state.create = null;
     state.importFilters = null;
     state.matchWithSite = null;
+    state.getCosmeticExceptions = null;
+    state.cosmeticExceptionTypes = 0;
     state.match = null;
     state.release = null;
     state.library.close();

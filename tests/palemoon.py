@@ -553,6 +553,50 @@ setTimeout(send, 2500);
 
 # The test-owned page reports computed styles from its current DOM, and can
 # take further snapshots without navigating after an import or removal.
+STATIC_COSMETIC_EXCEPTION_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<p id="generic" class="generic-ad">Generic</p>
+<p id="scoped" class="scoped-ad">Scoped</p>
+<p id="exception" class="except-ad">Selector exception</p>
+<script>
+var params = new URLSearchParams(location.search), run = params.get("run");
+function snapshot(doc) {
+  var output = {};
+  ["generic", "scoped", "exception"].forEach(function (id) {
+    var style = doc.defaultView.getComputedStyle(doc.getElementById(id));
+    output[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return output;
+}
+if (window === window.top) {
+  var network = "pending", frame = null, frameReady = params.get("frame") !== "1";
+  var script = document.createElement("script");
+  script.onload = function () { network = "loaded"; };
+  script.onerror = function () { network = "blocked"; };
+  script.src = "/cosmetic-exception/network.js?run=" + run; document.head.appendChild(script);
+  if (!frameReady) {
+    frame = document.createElement("iframe");
+    frame.onload = function () { frameReady = true; };
+    frame.src = "/cosmetic-exception/specific?run=" + run + "&child=1";
+    document.documentElement.appendChild(frame);
+  }
+  function finish() {
+    if (network === "pending" || !frameReady) { setTimeout(finish, 50); return; }
+    setTimeout(function () {
+      var result = {top: snapshot(document), frame: frame ? snapshot(frame.contentDocument) : null, network: network};
+      var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
+      request.onload = function () { setInterval(function () {
+        var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+        next.onload = function () { if (next.status === 200) location.replace(next.responseText); };
+        next.send();
+      }, 300); };
+      request.send(JSON.stringify(result));
+    }, 350);
+  }
+  finish();
+}
+</script>"""
+
 COSMETIC_SWITCH_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><p id="switch-ad" class="switch-ad">Top ad</p>
 <script>
@@ -784,6 +828,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/cosmetic-exception/network.js":
+            body, mime = b"window.cosmeticExceptionNetworkLoaded = true;", "application/javascript"
+        elif path in ("/cosmetic-exception/generic", "/cosmetic-exception/specific",
+                      "/cosmetic-exception/all", "/cosmetic-exception/control"):
+            body, mime = STATIC_COSMETIC_EXCEPTION_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/strict35/target":
             body, mime = STRICT_SWITCH_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/strict35/source":
@@ -1227,6 +1276,96 @@ def require_status(result, expected):
         raise RuntimeError(result["error"])
     if status_values(result) != expected:
         raise RuntimeError(f"Expected status {expected!r}, got {status_values(result)!r}")
+
+
+def check_static_cosmetic_exceptions(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "static-cosmetic-exceptions")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    anchor = f"||site.dromyuq.test:{port}/cosmetic-exception/"
+    rules = ("##.generic-ad\nsite.dromyuq.test##.scoped-ad\n##.except-ad\n"
+             "site.dromyuq.test#@#.except-ad\n" +
+             "@@" + anchor + "generic^$generichide\n" +
+             "@@" + anchor + "specific^$specifichide\n" +
+             "@@" + anchor + "all^$elemhide\n" +
+             "/cosmetic-exception/network.js$script\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "static-cosmetic-exceptions", "scenarios": [], "errors": []}
+    report["static_cosmetic_exceptions"] = row
+    generic = {"generic": False, "scoped": True, "exception": False}
+    specific = {"generic": True, "scoped": False, "exception": False}
+    both = {"generic": False, "scoped": False, "exception": False}
+    control = {"generic": True, "scoped": True, "exception": False}
+
+    def page(run, path, frame=False):
+        suffix = "&frame=1" if frame else ""
+        return f"http://site.dromyuq.test:{port}/cosmetic-exception/{path}?run={run}{suffix}"
+
+    def check(browser, run, label, path, top, child=None):
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"No static cosmetic exception result for {label}")
+        with stand.lock:
+            events = list(case["requests"])
+        wanted = Counter({f"/cosmetic-exception/{path}": 1})
+        if child is not None:
+            wanted["/cosmetic-exception/specific"] += 1
+        gets = Counter(event["path"] for event in events if event["method"] == "GET")
+        if gets != wanted or any(event["status"] != 200 or event["bytes"] == 0 for event in events):
+            raise RuntimeError(f"{label}: unexpected HTTP requests {dict(gets)!r}")
+        expected = {"top": top, "frame": child, "network": "blocked"}
+        if case["result"] != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {case['result']!r}")
+        row["scenarios"].append({"scenario": label, "run": run, "pid": browser.process.pid,
+                                 "document_url": page(run, path, child is not None),
+                                 "http": events, "page": case["result"], "errors": []})
+
+    initial = stand.new_run("static-generichide")
+    browser = Browser(args.browser, profile, page(initial, "generic"))
+    row["pid"] = browser.process.pid
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        row["status"] = status
+        if status["import"]["imported"] != "8 active rules" or status["import"]["skipped"] != "0":
+            raise RuntimeError(f"Unexpected cosmetic exception import status: {status!r}")
+        check(browser, initial, "generichide", "generic", generic)
+        current = initial
+        cases = (("control-after-generic", "control", control, None),
+                 ("specifichide", "specific", specific, None),
+                 ("control-after-specific", "control", control, None),
+                 ("elemhide", "all", both, None),
+                 ("control-after-elemhide", "control", control, None),
+                 ("frame-own-url", "generic", generic, specific))
+        for label, path, top, child in cases:
+            following = stand.new_run(label)
+            with stand.lock:
+                stand.runs[current]["next"] = page(following, path, child is not None)
+            check(browser, following, label, path, top, child)
+            current = following
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
 
 
 def check_cosmetic_site_switch(args, stand, profile_root, probe, report):
@@ -3834,6 +3973,7 @@ def main():
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
+        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
@@ -3863,6 +4003,8 @@ def main():
         checks.append(report["cosmetic_filter"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
+    if "static_cosmetic_exceptions" in report:
+        checks.append(report["static_cosmetic_exceptions"])
     if "resource_type_filter" in report:
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:
