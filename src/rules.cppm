@@ -101,19 +101,20 @@ enum class Resource {
   FONT,
   GENERICHIDE,
   SPECIFICHIDE,
-  OBJECT
+  OBJECT,
+  PING
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
 inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
                                                Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
-                                               Resource::FONT,       Resource::OBJECT};
+                                               Resource::FONT,       Resource::OBJECT,         Resource::PING};
 
 /// Contextual resource types, in stable zero-based ABI order.
-inline constexpr std::array SUPPORTED_RESOURCES{Resource::SCRIPT,      Resource::IMAGE,          Resource::SUBDOCUMENT,
-                                                Resource::STYLESHEET,  Resource::XMLHTTPREQUEST, Resource::POPUP,
-                                                Resource::MEDIA,       Resource::DOCUMENT,       Resource::FONT,
-                                                Resource::GENERICHIDE, Resource::SPECIFICHIDE,   Resource::OBJECT};
+inline constexpr std::array SUPPORTED_RESOURCES{
+  Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
+  Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
+  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -422,7 +423,8 @@ private:
     (1u << static_cast<unsigned>(Resource::IMAGE));
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
-    (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT));
+    (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT)) |
+    (1u << static_cast<unsigned>(Resource::PING));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -548,7 +550,7 @@ private:
   static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 37 MiB plus 140 bytes per possible root, including both party indexes in
+  // 41 MiB plus 156 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -556,7 +558,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
   // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 140);
+  static_assert(sizeof(FragmentNode) <= 156);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -718,13 +720,20 @@ private:
     bool badfilter = false;
   };
 
+  // Newly supported types use remaining import capacity in this order.
+  enum class ImportPriority : std::size_t {
+    BASE,
+    OBJECT,
+    PING
+  };
+
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
   static std::expected<Rule, std::uint32_t> parseFilterRule(std::string_view text, std::uint32_t line,
                                                             FilterScopes &scopes,
                                                             CancellationIdentity *identity = nullptr,
                                                             bool *matchCase = nullptr,
-                                                            bool *requiresObjectType = nullptr);
+                                                            ImportPriority *priority = nullptr);
   static std::optional<HostScope>
   parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
                  std::string *identity);
@@ -1325,6 +1334,8 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"font", Resource::FONT},
                                Option{"object", Resource::OBJECT},
                                Option{"object-subrequest", Resource::OBJECT},
+                               Option{"ping", Resource::PING},
+                               Option{"beacon", Resource::PING},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},
@@ -1433,7 +1444,7 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
 std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                                                                      FilterScopes &scopes,
                                                                      CancellationIdentity *identity, bool *matchCase,
-                                                                     bool *requiresObjectType) {
+                                                                     ImportPriority *priority) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -1606,8 +1617,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  if (requiresObjectType) {
-    *requiresObjectType = ((included | excluded) & resourceBit(Resource::OBJECT)) != 0;
+  if (priority) {
+    const auto explicitTypes = included | excluded;
+    if ((explicitTypes & resourceBit(Resource::PING)) != 0) {
+      *priority = ImportPriority::PING;
+    } else if ((explicitTypes & resourceBit(Resource::OBJECT)) != 0) {
+      *priority = ImportPriority::OBJECT;
+    }
   }
 
   if (denyallow) {
@@ -1940,23 +1956,24 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING)>;
 
   if (extended) {
-    std::vector<ImportLine> objectCancellations;
-    const auto cancel = [&](ImportLine line, bool deferObjectOptions) {
+    DeferredImports deferredCancellations;
+    const auto cancel = [&](ImportLine line, bool deferNewTypes) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
       }
 
       CancellationIdentity identity;
       FilterScopes scope;
-      bool requiresObjectType = false;
-      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &requiresObjectType);
+      auto priority = ImportPriority::BASE;
+      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
         return;
       }
-      if (rule && requiresObjectType && deferObjectOptions) {
-        objectCancellations.push_back(line);
+      if (rule && deferNewTypes && priority != ImportPriority::BASE) {
+        deferredCancellations[static_cast<std::size_t>(priority) - 1].push_back(line);
         return;
       }
 
@@ -2003,8 +2020,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     while (!remaining.empty()) {
       cancel(nextImportLine(remaining, controlLine, controlDepth), true);
     }
-    for (const auto &line : objectCancellations) {
-      cancel(line, false);
+    for (const auto &group : deferredCancellations) {
+      for (const auto &line : group) {
+        cancel(line, false);
+      }
     }
   }
 
@@ -2031,9 +2050,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
-  std::vector<ImportLine> objectOptions;
+  DeferredImports deferredRules;
 
-  const auto admit = [&](ImportLine classified, bool deferObjectOptions) {
+  const auto admit = [&](ImportLine classified, bool deferNewTypes) {
     const auto number = classified.number;
     const auto line = classified.text;
     auto disposition = classified.disposition;
@@ -2045,13 +2064,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool identify =
         !cancellations.empty() || line.contains("badfilter");
       bool matchCase = false;
-      bool requiresObjectType = false;
-      auto rule =
-        extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &requiresObjectType)
-                 : parseRule(line, number);
-      // Preserve the existing admission order and capacities for syntax that predates object options.
-      if (rule && requiresObjectType && deferObjectOptions) {
-        objectOptions.push_back(classified);
+      auto priority = ImportPriority::BASE;
+      auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
+                           : parseRule(line, number);
+      // Earlier syntax retains its admission priority. Matching still uses physical line order.
+      if (rule && deferNewTypes && priority != ImportPriority::BASE) {
+        deferredRules[static_cast<std::size_t>(priority) - 1].push_back(classified);
         return;
       }
 
@@ -2291,8 +2309,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   while (!text.empty()) {
     admit(nextImportLine(text, number, conditionalDepth), true);
   }
-  for (const auto &line : objectOptions) {
-    admit(line, false);
+  for (const auto &group : deferredRules) {
+    for (const auto &line : group) {
+      admit(line, false);
+    }
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);

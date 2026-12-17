@@ -3494,7 +3494,7 @@ void mediaUnionsAndDefaults() {
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool active = resource == Resource::SCRIPT || resource == Resource::IMAGE || resource == Resource::MEDIA ||
-                        resource == Resource::FONT || resource == Resource::OBJECT;
+                        resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING;
     const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
 
     expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
@@ -4001,6 +4001,40 @@ void objectFilters() {
   expectContext(preserved, Decision::NO_MATCH, 0, "https://site.test/previous-control", Party::THIRD);
 }
 
+void pingFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/send$ping\n"
+                                   "@@/send/allowed$beacon,from=owner.test\n"
+                                   "/negative$~beacon\n"
+                                   "/cancel$beacon\n"
+                                   "/cancel$ping,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8}),
+        "Ping and beacon share a resource and badfilter atom");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/send", Party::THIRD, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/send", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/send/allowed", Party::THIRD, "owner.test", "site.test",
+             Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/negative", Party::THIRD, "site.test", Resource::PING);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/negative", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel", Party::THIRD, "site.test", Resource::PING);
+
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index) {
+    source += "/ping-control-" + std::to_string(index) + "$ping,badfilter\n";
+  }
+  source += "/object-control$object\n/object-control$object,badfilter\n";
+  const auto saturated = importFilters(source, dispositions);
+  check(dispositions[dispositions.size() - 3] == 5 && dispositions[dispositions.size() - 2] == 7 &&
+          dispositions.back() == 8,
+        "Ping directives leave existing object cancellations available");
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/object-control", Party::THIRD, "site.test",
+                Resource::OBJECT);
+}
+
 void cosmeticExceptionFilters() {
   using dromyuq::Party;
 
@@ -4261,7 +4295,8 @@ void badfilterAtoms() {
     const bool image = resource == Resource::IMAGE;
     const bool script = resource == Resource::SCRIPT;
     const bool typed = script || resource == Resource::MEDIA;
-    const bool unqualified = typed || image || resource == Resource::FONT || resource == Resource::OBJECT;
+    const bool unqualified =
+      typed || image || resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING;
     expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH,
                   image ? 1 : 0, {}, Party::UNKNOWN, "ad.test", resource);
     expectContext(rules, script ? Decision::BLOCK : Decision::NO_MATCH,
@@ -4892,6 +4927,7 @@ int main() {
   fontFilters();
   fontUnionsAndLegacy();
   objectFilters();
+  pingFilters();
   cosmeticExceptionFilters();
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();
