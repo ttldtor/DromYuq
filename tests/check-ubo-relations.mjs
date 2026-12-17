@@ -170,7 +170,7 @@ const mixedElements = [
   { id: "mixed-wrong", classes: ["item"], children: [{ classes: ["goods"], children: [{ classes: ["label"], text: "Other" }] }] },
 ];
 documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements }].map(spec => element(spec, ""));
-const terminalIds = [...terminalElements, ...mixedElements].map(({ id }) => id);
+const terminalIds = [...terminalElements, ...mixedElements].map(({ id }) => id).concat("mixed-boundary");
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
   const hidden = new Set(terminalRules.filter(rule => applies(rule, host))
     .flatMap(rule => new Selector(rule.compiled).exec(documentNode)).map(node => node.id));
