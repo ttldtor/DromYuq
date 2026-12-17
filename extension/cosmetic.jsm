@@ -126,11 +126,32 @@ function parseTextArgument(argument) {
       }
       needle += escaped;
     }
-  } else if (/[(),"'\\]/.test(argument)) {
+  } else if (!argument.startsWith("/") && /[(),"'\\]/.test(argument)) {
     return null;
   }
-  // The reference also interprets quoted regex literals as expressions.
-  return needle.startsWith("/") ? null : needle;
+  return needle;
+}
+
+function parseTextRegex(argument) {
+  let escaped = false;
+  let inClass = false;
+  for (let index = 1; index < argument.length; ++index) {
+    const character = argument.charAt(index);
+    if (escaped) {
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (character === "[") {
+      inClass = true;
+    } else if (character === "]") {
+      inClass = false;
+    } else if (character === "/" && !inClass) {
+      const flags = argument.slice(index + 1);
+      return flags === "" || flags === "i" ?
+        { pattern: argument.slice(1, index), ignoreCase: flags === "i" } : null;
+    }
+  }
+  return null;
 }
 
 function parseTextSelector(selector, fragment) {
@@ -149,7 +170,14 @@ function parseTextSelector(selector, fragment) {
     return null;
   }
   const needle = parseTextArgument(argument);
-  return needle === null ? null : { subject, needle };
+  if (needle === null) {
+    return null;
+  }
+  if (needle.startsWith("/")) {
+    const regex = parseTextRegex(needle);
+    return regex ? { subject, regex } : null;
+  }
+  return { subject, needle };
 }
 
 function parseCosmetic(text, fragment) {
@@ -183,7 +211,7 @@ function parseCosmetic(text, fragment) {
   return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 
-function compile(lines) {
+function compile(lines, compileRegex) {
   // The import is restored before Pale Moon has a hidden or visible window.
   const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
   const fragment = parser.parseFromString("<!doctype html>", "text/html").createDocumentFragment();
@@ -208,15 +236,23 @@ function compile(lines) {
       limitedLines.push(source.line);
       continue;
     }
-    totalBytes += parsed.bytes;
     const key = typeof parsed.selector === "string" ? "css:" + parsed.selector :
       "text:" + JSON.stringify(parsed.selector);
     let selector = selectorIds.get(key);
     if (selector === undefined) {
+      let compiled = parsed.selector;
+      if (compiled.regex) {
+        const match = compileRegex(compiled.regex.pattern, compiled.regex.ignoreCase);
+        if (!match) {
+          continue;
+        }
+        compiled = { subject: compiled.subject, match };
+      }
       selector = selectors.length;
       selectorIds.set(key, selector);
-      selectors.push(parsed.selector);
+      selectors.push(compiled);
     }
+    totalBytes += parsed.bytes;
     const id = rules.length;
     const isGeneric = !parsed.domains.positive.length;
     rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative,
@@ -332,7 +368,7 @@ function effectsForHost(host, modes) {
   const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string"));
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
-    procedural.reduce((sum, rule) => sum + rule.subject.length + rule.needle.length, 0);
+    procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length, 0);
   const effects = { sheets, procedural, bytes };
   if (bytes <= MAX_CACHE_BYTES) {
     while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||

@@ -45,6 +45,12 @@ enum DromYuqResult {
     -4 /**< Contextual regex matching exhausted its budget. */
 };
 
+/** Flags for compiling a procedural text regular expression. */
+enum DromYuqTextRegexFlag {
+  DROMYUQ_TEXT_REGEX_IGNORE_CASE =
+    1 /**< Enable ASCII case-insensitive matching. */
+};
+
 /** Values used in the uint32_t resource field. */
 enum DromYuqResource {
   DROMYUQ_SCRIPT = 1,      /**< Script subresource. */
@@ -88,6 +94,62 @@ enum DromYuqImportDisposition {
  * @return ABI version, currently 1.
  */
 DROMYUQ_API uint32_t dromyuqAbiVersion(void) DROMYUQ_NOEXCEPT;
+
+/**
+ * Append an owning ASCII text regex to a live ruleset before publication.
+ * Programs use the existing bounded NFA, with the same supported ASCII grammar.
+ * This mutation requires exclusive access to the handle. Finish all additions
+ * before publishing the handle to network or text matchers. No addition may
+ * overlap another addition, any handle query/match, or release. A failed call
+ * preserves all earlier programs, their indices and the existing network rules.
+ * @param rules Live owning handle returned by a creation/import function.
+ * @param pattern Required readable buffer borrowed only for this call. Contains
+ * the exact regex body without delimiters, flags or a terminator. It may have
+ * size 0. No pointer is retained after this call.
+ * @param size Pattern length in bytes, excluding any terminator. The existing
+ * compiler accepts at most 256 ASCII bytes and bounded syntax/nesting/repeats.
+ * @param flags Zero for case-sensitive matching, or bit 0
+ * DROMYUQ_TEXT_REGEX_IGNORE_CASE. Other bits are invalid.
+ * @param index Required writable output. Receives the zero-based program index
+ * on success, zero on failure. Must not alias pattern, rules or their storage.
+ * @return OK on success; BAD_RULE for unsupported/malformed patterns or the
+ * per-handle cap of 64 programs and 4096 total states; INVALID for null
+ * required pointers or unsupported flags; INTERNAL on native
+ * exception/allocation failure. The owning handle releases every program
+ * through dromyuqRelease.
+ */
+DROMYUQ_API int32_t dromyuqAddTextRegex(DromYuqRules *rules,
+                                        const char *pattern, uint32_t size,
+                                        uint32_t flags,
+                                        uint32_t *index) DROMYUQ_NOEXCEPT;
+
+/**
+ * Search ASCII text using an already compiled procedural text regex.
+ * This call allocates no storage and retains no pointers. A published handle
+ * supports concurrent read-only matches with independent outputs and budgets.
+ * An addition or release must never overlap matching. The caller must keep the
+ * owning handle and all borrowed buffers live until this synchronous call ends.
+ * @param rules Live borrowed ruleset handle with completed program additions.
+ * @param index Zero-based index returned by dromyuqAddTextRegex for this
+ * handle.
+ * @param text Required readable ASCII buffer borrowed only during this call.
+ * May contain zero bytes. A null pointer is invalid even with size 0.
+ * @param size Text length in bytes, excluding any terminator, at most 17000.
+ * @param budget Required writable remaining state-visit budget, from 0 through
+ * 1000000. Receives the unused remainder after matching. A zero input budget is
+ * valid and returns INDETERMINATE. Invalid arguments preserve its incoming
+ * value. Callers may share the remainder across sequential matches and scopes.
+ * @param matched Required writable output. Receives 1 on match, 0 on no match
+ * or any failure. Outputs must not alias each other, text or handle storage.
+ * @return OK for a definitive Boolean outcome; INDETERMINATE for exhausted
+ * budget; INVALID for null pointers, invalid index/budget, non-ASCII text or
+ * oversized input. Callers must fail open when exhaustion leaves a possible
+ * exception unchecked. No release may overlap this call.
+ */
+DROMYUQ_API int32_t dromyuqMatchTextRegex(const DromYuqRules *rules,
+                                          uint32_t index, const char *text,
+                                          uint32_t size, uint32_t *budget,
+                                          int32_t *matched) DROMYUQ_NOEXCEPT;
 
 /**
  * Report which cosmetic exception kinds were compiled into this ruleset.
@@ -189,18 +251,18 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * without a resource option apply to scripts, images, media and fonts.
  * Prefixing a pattern with two at-signs creates an exception. A tilde reverses
  * a party condition. A condition for one party requires known context. Both
- * parties together are equivalent to an unqualified rule. One from= or domain= option
- * restricts the initiating document hostname. Its nonempty pipe-separated
- * entries are ASCII DNS names or exact IPv4 addresses, with optional tilde
- * exclusions. Names match DNS label suffixes; any matching exclusion vetoes the
- * scope. Entries are case-insensitive. Empty entries, schemes, ports, Unicode,
- * regex and entity domains, and repeated source-domain options are unsupported.
- * Scoped rules require dromyuqMatchWithSite and a valid source host; existing
- * matching functions apply only unscoped rules. The nonnegated, valueless
- * badfilter option may occur only once. It cancels equal compiled atoms before
- * building indexes, regardless of source order. Explicit types cancel
- * independently; typeless rules, action realms, party conditions and
- * negative-type units are distinct. Signed domain entries are sorted with
+ * parties together are equivalent to an unqualified rule. One from= or domain=
+ * option restricts the initiating document hostname. Its nonempty
+ * pipe-separated entries are ASCII DNS names or exact IPv4 addresses, with
+ * optional tilde exclusions. Names match DNS label suffixes; any matching
+ * exclusion vetoes the scope. Entries are case-insensitive. Empty entries,
+ * schemes, ports, Unicode, regex and entity domains, and repeated source-domain
+ * options are unsupported. Scoped rules require dromyuqMatchWithSite and a
+ * valid source host; existing matching functions apply only unscoped rules. The
+ * nonnegated, valueless badfilter option may occur only once. It cancels equal
+ * compiled atoms before building indexes, regardless of source order. Explicit
+ * types cancel independently; typeless rules, action realms, party conditions
+ * and negative-type units are distinct. Signed domain entries are sorted with
  * duplicate multiplicity preserved for cancellation identity. Existing matcher
  * domain normalization is unchanged. Supported ASCII patterns follow pinned
  * uBO 1.77.4 normalization and are bounded to 1024 normalized bytes for
@@ -233,16 +295,16 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * most 256 body bytes per pattern and 4096 combined body-byte-plus-one states.
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
- * At most 64 entries per from= or domain= option and 256 normalized source-domain sets
- * are accepted; further supported rows receive DROMYUQ_IMPORT_LIMIT. Reordered
- * or repeated entries in an accepted option share the same normalized scope.
- * Literal and automaton budgets are global across unscoped and scoped rules.
- * Conditional sections and include directives are skipped without evaluation.
- * All borrowed buffers are consumed synchronously and never retained.
- * The bounded literal index uses at most approximately 33 MiB on the supported
- * x64 targets, with approximately 4 MiB of temporary index-building storage,
- * in addition to the input text and parsed rules.
- * Lists with explicit navigation or cosmetic-exception literals add lazy
+ * At most 64 entries per from= or domain= option and 256 normalized
+ * source-domain sets are accepted; further supported rows receive
+ * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
+ * share the same normalized scope. Literal and automaton budgets are global
+ * across unscoped and scoped rules. Conditional sections and include directives
+ * are skipped without evaluation. All borrowed buffers are consumed
+ * synchronously and never retained. The bounded literal index uses at most
+ * approximately 33 MiB on the supported x64 targets, with approximately 4 MiB
+ * of temporary index-building storage, in addition to the input text and parsed
+ * rules. Lists with explicit navigation or cosmetic-exception literals add lazy
  * sparse output metadata. Its payload bound is
  * 4*(262144+514) + 64*floor(262144/3) = 6643016 bytes (approximately 6.34 MiB)
  * at the shared literal-byte cap, excluding allocator overhead. Lists without
@@ -367,7 +429,9 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
   uint32_t *line) DROMYUQ_NOEXCEPT;
 
 /**
- * Release one owned handle after its final use, before unloading the library.
+ * Release one owned handle and all appended text programs after their final
+ * use, before unloading the library. All concurrent matches and additions must
+ * have completed before release.
  * @param rules Handle from dromyuqCreate, or null. A released handle is
  * invalid.
  */

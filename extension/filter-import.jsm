@@ -118,6 +118,44 @@ function* cosmeticCandidates(bytes, dispositions, lines) {
   }
 }
 
+const TEXT_REGEX_IGNORE_CASE = 1;
+
+function asciiBuffer(engine, text) {
+  const bytes = new Uint8Array(Math.max(1, text.length));
+  for (let index = 0; index < text.length; ++index) {
+    bytes[index] = text.charCodeAt(index);
+  }
+  return engine.ctypes.uint8_t.array(bytes.length)(bytes);
+}
+
+function compileTextRegex(engine, handle, pattern, ignoreCase) {
+  if (/[^\x00-\x7F]/.test(pattern)) {
+    return null;
+  }
+  const { ctypes } = engine;
+  const id = ctypes.uint32_t();
+  const buffer = asciiBuffer(engine, pattern);
+  const flags = ignoreCase ? TEXT_REGEX_IGNORE_CASE : 0;
+  if (engine.addTextRegex(handle, buffer, pattern.length, flags, id.address()) !== 0) {
+    return null;
+  }
+  const program = id.value;
+  return (text, budget) => {
+    // All imported programs belong to the published ruleset. An older
+    // session must not call through its handle after replacement or shutdown.
+    if (engine.imported !== handle || !engine.matchTextRegex) {
+      return null;
+    }
+    const input = asciiBuffer(engine, text);
+    const remaining = ctypes.uint32_t(budget.regex);
+    const matched = ctypes.int32_t();
+    const status = engine.matchTextRegex(handle, program, input, text.length,
+                                         remaining.address(), matched.address());
+    budget.regex = remaining.value;
+    return status === 0 ? matched.value === 1 : null;
+  };
+}
+
 function compile(engine, bytes) {
   const lines = countLines(bytes);
   const { ctypes } = engine;
@@ -135,7 +173,8 @@ function compile(engine, bytes) {
     if (actualLines.value !== lines) {
       throw new ImportError("Could not read the filter list report.");
     }
-    const compiled = CosmeticFilters.compile(cosmeticCandidates(bytes, dispositions, lines));
+    const compiled = CosmeticFilters.compile(cosmeticCandidates(bytes, dispositions, lines),
+      (pattern, ignoreCase) => compileTextRegex(engine, handle, pattern, ignoreCase));
     for (const line of compiled.acceptedLines) {
       dispositions[line - 1] = IMPORTED;
     }
