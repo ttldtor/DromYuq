@@ -246,7 +246,7 @@ public:
    * negations. Distinct tokens union their effective sides: both sides
    * normalize to unqualified; the same side stays restricted. One from= or
    * domain= option permits 64 ASCII DNS or IPv4 names separated by pipes. A
-   * tilde excludes a domain; exclusions veto positive matches. Up to 256
+   * tilde excludes a domain; exclusions veto positive matches. Up to 384
    * normalized source-domain sets are indexed. Empty entries, entity/regex
    * scopes and repeated source-domain options are unsupported. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all

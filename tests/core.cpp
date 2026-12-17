@@ -1704,16 +1704,25 @@ void sourceGrammarAndLimits() {
 
   source.clear();
 
-  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
-    source += "/neg.js$domain=~excluded" + std::to_string(index) + ".test\n";
+  for (std::size_t index = 0; index < scopeLimit; ++index) {
+    const auto suffix = std::to_string(index);
+    const auto domainOption = "$domain=~excluded" + suffix + ".test\n";
+    source += "/neg.js" + domainOption;
+    source += "/neg-" + suffix + ".js" + domainOption;
   }
 
   const auto lastExcluded = "excluded" + std::to_string(scopeLimit - 1) + ".test";
   source += "@@/neg.js$domain=~" + lastExcluded + '\n';
 
   const auto negative = importFilters(source, dispositions);
+  for (std::size_t index = 0; index < scopeLimit; ++index) {
+    const auto suffix = std::to_string(index);
+    const auto url = "https://site.test/neg-" + suffix + ".js";
+    expectSite(negative, Decision::BLOCK, index * 2 + 2, url, Party::UNKNOWN, "origin.test");
+    expectSite(negative, Decision::NO_MATCH, 0, url, Party::UNKNOWN, "excluded" + suffix + ".test");
+  }
 
-  expectSite(negative, Decision::EXCEPTION, scopeLimit + 1, "https://site.test/neg.js",
+  expectSite(negative, Decision::EXCEPTION, scopeLimit * 2 + 1, "https://site.test/neg.js",
              Party::UNKNOWN, "excluded0.test");
   expectSite(negative, Decision::BLOCK, 1, "https://site.test/neg.js",
              Party::UNKNOWN, lastExcluded);
