@@ -2622,6 +2622,13 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("capacity-hit", base + "/capacity-hit" + query("capacity-hit"), False, True),
             ("capacity-near", base + "/capacity-hitX" + query("capacity-near"), False, False),
             ("capacity-exception", base + "/capacity-exception" + query("capacity-exception"), False, False),
+            ("sidebar-image", base + "/wide-ad-sidebar.png" + query("sidebar-image"), True, True),
+            ("sidebar-script", base + "/wide-ad-sidebar.png" + query("sidebar-script"), False, False),
+            ("sidebar-near", base + "/wide-ad-sidebar-png" + query("sidebar-near"), True, False),
+            ("pagespeed-image", base + "/wide-ad.jpg.pagespeed.webp" + query("pagespeed-image"), True, True),
+            ("banner-image", base + "/wide-banner-ads-large.png" + query("banner-image"), True, True),
+            ("banner-script", base + "/wide-banner-ads-large.png" + query("banner-script"), False, False),
+            ("contrib-script", base + "/wide-contrib-ads.js" + query("contrib-script"), False, True),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked}
                 for name, url, image, blocked in paths]
@@ -2637,7 +2644,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "".join(f"||script.dromyuq.test:{port}/capacity-filler-{index}^$script\n"
                      for index in range(fixed_rule_count)) +
              f"||script.dromyuq.test:{port}/capacity-hit^$script\n"
-             f"@@||script.dromyuq.test:{port}/capacity-exception^$script\n")
+             f"@@||script.dromyuq.test:{port}/capacity-exception^$script\n"
+             "-ad-sidebar.$image\n-ad.jpg.pagespeed.$image\n"
+             "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -2682,7 +2691,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 8} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 12} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:

@@ -108,9 +108,10 @@ dialog. For example, use the [official EasyList text file](https://easylist.to/e
 The importer accepts lists up to 8 MiB and 250,000 physical lines.
 
 Supported lines include domain-anchored rules and literal URL substrings
-beginning with `/`, `?`, `&`, `http://` or `https://`. Path-like
-substrings can also start with an ASCII letter, digit, `-`, `_` or `.`
-when they contain a slash. Matching uses the escaped URL, including its query
+beginning with `/`, `?`, `&`, `-`, `http://` or `https://`. Path-like
+substrings can also start with an ASCII letter, digit, `_` or `.` when
+they contain a slash. For example, `-ad-sidebar.$image` applies to an
+image URL containing the literal substring `-ad-sidebar.`. Matching uses the escaped URL, including its query
 string, and is ASCII case-insensitive. Patterns enclosed in slashes are
 reserved for regular expressions and are skipped.
 Both forms can use the exception prefix `@@`, a party condition,
