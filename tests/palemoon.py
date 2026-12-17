@@ -28,7 +28,8 @@ import zlib
 
 ADDON = "dromyuq@ttldtor"
 WINDOWS = platform.system() == "Windows"
-NATIVE_ENTRY = "dromyuq.dll" if WINDOWS else "libdromyuq.so"
+MACOS = platform.system() == "Darwin"
+NATIVE_ENTRY = "dromyuq.dll" if WINDOWS else "libdromyuq.dylib" if MACOS else "libdromyuq.so"
 BLOCK_RULE = "/promo/$script\n"
 BOTH_RULES = BLOCK_RULE + "@@/promo/ok.js$script\n"
 RESOURCES = {
@@ -1054,6 +1055,16 @@ class Browser:
                             "-Command", command], check=True, timeout=8)
             return "Windows close request sent"
 
+        if MACOS:
+            # Target only the browser process created for this profile.
+            command = (
+                'ObjC.import("AppKit"); '
+                f'const browser = $.NSRunningApplication.runningApplicationWithProcessIdentifier({self.process.pid}); '
+                'if (!browser.terminate) throw Error("Pale Moon did not accept the quit request");'
+            )
+            subprocess.run(["osascript", "-l", "JavaScript", "-e", command], check=True, timeout=8)
+            return "macOS close request sent"
+
         # Send an EWMH close request only to a window owned by this process.
         for _ in range(25):
             if self.process.poll() is not None:
@@ -1091,6 +1102,21 @@ def stage(profile, package, slot="dromyuq-test"):
     incoming.mkdir(parents=True)
     shutil.copyfile(package, incoming / package.name)
 
+
+def package_parts(path):
+    with zipfile.ZipFile(path) as package:
+        native = [name for name in package.namelist() if name.split("/")[-1] == NATIVE_ENTRY]
+        if len(native) != 1:
+            raise RuntimeError(f"Expected one native library in {path.name}")
+        return {name: hashlib.sha256(package.read(name)).hexdigest()
+                for name in ("install.rdf", "bootstrap.js", native[0])}
+
+def installed_parts(profile, expected):
+    installed = profile / "extensions" / ADDON
+    actual = {name: sha(installed / name) for name in expected}
+    if actual != expected:
+        raise RuntimeError("Installed extension contents differ from the selected package")
+    return {"path": str(installed), "files": actual}
 
 def diagnostic_lines(profile):
     path = profile / "dromyuq-diagnostics.log"
@@ -1179,20 +1205,35 @@ def sha(path):
 
 def browser_info(path):
     with path.open("rb") as binary:
+        header = binary.read(20)
         if WINDOWS:
             binary.seek(0x3C)
             offset, = struct.unpack("<I", binary.read(4))
             binary.seek(offset)
             signature, machine = struct.unpack("<4sH", binary.read(6))
-            valid = signature == b"PE\0\0" and machine == 0x8664
+            machines = {0x8664: "AMD64", 0xAA64: "ARM64"}
+            architecture = machines.get(machine) if signature == b"PE\0\0" else None
+        elif MACOS:
+            # Thin 64-bit Mach-O. Universal binaries require explicit slice selection.
+            if header[:4] == b"\xcf\xfa\xed\xfe":
+                cpu, = struct.unpack("<I", header[4:8])
+                architecture = {0x01000007: "AMD64", 0x0100000C: "ARM64"}.get(cpu)
+            else:
+                architecture = None
         else:
-            header = binary.read(20)
-            valid = header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
-    if not valid:
-        raise RuntimeError("The browser must be a native x64 executable for this platform.")
-    ini = (path.parent / "application.ini").read_text(encoding="utf-8")
+            if header.startswith(b"\x7fELF\x02\x01"):
+                machine, = struct.unpack("<H", header[18:20])
+                architecture = {0x3E: "AMD64", 0xB7: "ARM64"}.get(machine)
+            else:
+                architecture = None
+    if not architecture:
+        raise RuntimeError("The browser executable has an unsupported platform or architecture.")
+    ini_path = path.parent / "application.ini"
+    if MACOS and not ini_path.is_file():
+        ini_path = path.parent.parent / "Resources" / "application.ini"
+    ini = ini_path.read_text(encoding="utf-8")
     fields = dict(re.findall(r"^(Version|BuildID|ID)=(.+)$", ini, re.MULTILINE))
-    return {**fields, "machine": "AMD64", "sha256": sha(path), "executable": str(path)}
+    return {**fields, "machine": architecture, "sha256": sha(path), "executable": str(path)}
 
 
 def without_library(source, destination):
@@ -1256,6 +1297,8 @@ def check_status_dialogs(args, profile_root, report):
                 errors.append(result["error"])
                 errors.extend(result.get("scriptErrors", []))
             else:
+                if name == "loaded-rules":
+                    row["installed"] = installed_parts(profile, package_parts(xpi))
                 actual = [status_values(entry) for entry in result["snapshots"]]
                 if actual != expected:
                     errors.append(f"Expected {expected!r}, got {actual!r}")
@@ -3974,21 +4017,6 @@ def check_upgrade(args, stand, profile_root, probe, report):
            "stages": [], "errors": []}
     report["upgrade"] = row
 
-    def package_parts(path):
-        with zipfile.ZipFile(path) as package:
-            native = [name for name in package.namelist() if name.split("/")[-1] == NATIVE_ENTRY]
-            if len(native) != 1:
-                raise RuntimeError(f"Expected one native library in {path.name}")
-            return {name: hashlib.sha256(package.read(name)).hexdigest()
-                    for name in ("install.rdf", "bootstrap.js", native[0])}
-
-    def installed_parts(expected):
-        installed = profile / "extensions" / ADDON
-        actual = {name: sha(installed / name) for name in expected}
-        if actual != expected:
-            raise RuntimeError("Installed extension contents differ from the selected package")
-        return {"path": str(installed), "files": actual}
-
     def run_stage(name, package, status_probe):
         stage(profile, package, "upgrade-" + name)
         if status_probe:
@@ -4011,7 +4039,7 @@ def check_upgrade(args, stand, profile_root, probe, report):
             evidence = {"scenarios": []}
             check_run(stand, run, browser, offset, ({"ad"}, True), evidence, args.timeout)
             item["http"] = evidence["scenarios"][0]
-            item["installed"] = installed_parts(package_parts(package))
+            item["installed"] = installed_parts(profile, package_parts(package))
             if rules.read_bytes() != original:
                 raise RuntimeError("Manual rules changed during upgrade")
             item["manual_rules_sha256"] = sha(rules)
@@ -4156,11 +4184,11 @@ def exercise(args, stand, profile_root, report):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Exercise an installed DromYuq XPI in a separate Pale Moon x64 profile.",
+        description="Exercise an installed DromYuq XPI in a separate Pale Moon 64-bit profile.",
         epilog=("Creates new evidence and browser profile directories, uses only a local HTTP "
                 "test server, and closes its own browser instances. Exit 0 means every "
                 "selected check passed; exit 1 is a test/runtime failure; exit 2 is invalid input."))
-    parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon x64 executable for Windows or Linux")
+    parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon executable for Windows, Linux or macOS")
     parser.add_argument("--xpi", type=Path, required=True, help="Release DromYuq XPI")
     parser.add_argument("--profiles", type=Path, required=True, help="base for a new run directory")
     parser.add_argument("--evidence", type=Path, required=True, help="new directory for JSON and logs")
@@ -4174,9 +4202,9 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     args = parser.parse_args()
-    if platform.system() not in ("Windows", "Linux"):
-        parser.error("this harness supports Windows and Linux")
-    if not WINDOWS and not shutil.which("wmctrl"):
+    if platform.system() not in ("Windows", "Linux", "Darwin"):
+        parser.error("this harness supports Windows, Linux and macOS")
+    if platform.system() == "Linux" and not shutil.which("wmctrl"):
         parser.error("Linux requires wmctrl and an EWMH-compatible window manager")
     if min(args.timeout, args.ui_timeout, args.samples) <= 0:
         parser.error("timeouts and samples must be positive")

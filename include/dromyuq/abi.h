@@ -3,7 +3,7 @@
  */
 
 /** @file abi.h
- *  @brief Versioned x64 C interface to the native ruleset.
+ *  @brief Versioned 64-bit C interface to the native ruleset.
  */
 
 #ifndef DROMYUQ_ABI_H
