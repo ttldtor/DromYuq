@@ -836,10 +836,10 @@ void hyphenLedUrlFragments() {
   const auto rules =
     importFilters("-ad-sidebar.$image\n-ad.jpg.pagespeed.$image\n"
                   "-banner-ads-$~script\n-contrib-ads.$~stylesheet\n"
-                  "ad-sidebar.$image\n---$image\n-ad-sidebar.*$image\n",
+                  "ad-sidebar.$image\n---$image\n",
                   dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 2, 2}),
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 2}),
         "Only eligible literal hyphen-led fragments must import");
   expectContext(rules, Decision::BLOCK, 1, "https://site.test/a-AD-SIDEBAR.png",
                 Party::UNKNOWN, "site.test", Resource::IMAGE);
@@ -1147,9 +1147,11 @@ void networkSeparatorsAndGlobs() {
   expectContext(pathGlob, Decision::BLOCK, 1,
                 "https://site.test/vendor-ad-manager/asset", Party::UNKNOWN);
 
-  const auto dashPatterns = importFilters(
-    "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script", dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1}),
+  const auto dashPatterns =
+    importFilters("-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n-ad-"
+                  "sidebar.*$image",
+                  dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1}),
         "Unanchored dash patterns import without a slash");
   expectContext(dashPatterns, Decision::BLOCK, 1,
                 "https://site.test/vendor-ad-slot?x", Party::THIRD);
@@ -1167,6 +1169,10 @@ void networkSeparatorsAndGlobs() {
   expectContext(dashPatterns, Decision::NO_MATCH, 0,
                 "https://site.test/vendor-promo/child/beacon.png",
                 Party::THIRD);
+
+  expectContext(dashPatterns, Decision::BLOCK, 4,
+                "https://site.test/vendor-ad-sidebar.png", Party::THIRD,
+                "site.test", Resource::IMAGE);
 
   // Exercise shifts crossing every bitset-word boundary and the final word.
   for (const auto offset : {62, 63, 64, 126, 127, 128, 254}) {
