@@ -260,6 +260,9 @@ including the query. They require a contiguous literal of at least six bytes
 and have a separate list-wide limit of 64 automata and 2,048 states. The index
 selects possible matches from the literal, then the automaton checks the full
 pattern and its anchors.
+When the generic automaton budget fills, unscoped patterns with a contiguous
+literal of at least six bytes can use a separate budget of 64 automata and
+2,048 states. The two indexed groups share the same URL scan.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 

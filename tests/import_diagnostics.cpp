@@ -71,6 +71,10 @@ std::string_view reasonName(ImportLimitReason reason) noexcept {
     return "scheme_wildcard_count";
   case ImportLimitReason::SCHEME_WILDCARD_STATES:
     return "scheme_wildcard_states";
+  case ImportLimitReason::INDEXED_OVERFLOW_COUNT:
+    return "indexed_overflow_count";
+  case ImportLimitReason::INDEXED_OVERFLOW_STATES:
+    return "indexed_overflow_states";
   case ImportLimitReason::FIXED_HOST_COUNT:
     return "fixed_host_count";
   case ImportLimitReason::FIXED_HOST_BYTES:

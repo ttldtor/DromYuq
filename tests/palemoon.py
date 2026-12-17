@@ -3606,6 +3606,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("scheme-wild-near", base + "/wild-scopes/hit.js" + query("scheme-wild-near"), False, False),
             ("scheme-wild-type", base + "/wild-scope/hit.js" + query("scheme-wild-type"), True, False),
             ("scheme-wild-exception", base + "/wild-scope/allow.js" + query("scheme-wild-exception"), False, False),
+            ("overflow-hit", base + "/overflow-witness/hit/end.js" + query("overflow-hit"), False, True),
+            ("overflow-near", base + "/overflow-witness/hit/end.png" + query("overflow-near"), False, False),
+            ("overflow-type", base + "/overflow-witness/hit/end.js" + query("overflow-type"), True, False),
+            ("overflow-exception", base + "/overflow-witness/allow/end.js" + query("overflow-exception"), False, False),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked,
                  "trackScriptExecutions": not image}
@@ -3615,6 +3619,8 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         stand.runs[run]["pattern_cases"] = cases(run)
     exact = cases(after)[0]["url"]
     fixed_rule_count = 160
+    generic_rule_count = 192
+    first_overflow_witness = fixed_rule_count + 25 + generic_rule_count + 1
     rules = (f"|{exact}|\n||script.dromyuq.test:{port}/banner^$script\n"
              f"*/promo/*pixel.gif|\n||script.dromyuq.test:{port}/except^\n"
              f"@@||script.dromyuq.test:{port}/except^$script\n"
@@ -3631,7 +3637,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "||label.edge.*/slot/$script\n@@||label.edge.*/slot/allow.js$script\n" +
              f"://script.dromyuq.test:{port}/scheme-fragment?$script\n"
              "://script.*.test:*/wild-scope/*$script\n"
-             "@@://script.*.test:*/wild-scope/allow.js$script\n")
+             "@@://script.*.test:*/wild-scope/allow.js$script\n" +
+             "".join(f"/pad{index:02x}*gap|$script\n" for index in range(generic_rule_count)) +
+             "/overflow-witness/*/end.js$script\n"
+             "@@/overflow-witness/allow*/end.js$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -3667,6 +3676,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             expected_exception = f"match type=2 status=0 decision=2 line={fixed_rule_count + 8}"
             if native.count(expected_hit) != 1 or expected_exception not in native:
                 raise RuntimeError("Late fixed rule or exception missing from native decisions")
+            overflow_hit = f"match type=2 status=0 decision=1 line={first_overflow_witness}"
+            overflow_exception = f"match type=2 status=0 decision=2 line={first_overflow_witness + 1}"
+            if overflow_hit not in native or overflow_exception not in native:
+                raise RuntimeError("Indexed overflow rule or exception missing from native decisions")
         row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                  "pid": browser.process.pid, "page": case["result"],
                                  "http": events, "native_log": native, "errors": []})
@@ -3679,7 +3692,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 25} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{first_overflow_witness + 1} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:

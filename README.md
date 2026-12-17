@@ -62,9 +62,9 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-The development build imported 82,234 rules from EasyList snapshot
-`202612171406` and reported 168 skipped lines in the
-[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50143244391).
+The development build imported 82,298 rules from EasyList snapshot
+`202612171406` and reported 104 skipped lines in the
+[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50146634677).
 
 | Rule family | Implemented behavior |
 | --- | --- |
