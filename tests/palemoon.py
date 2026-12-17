@@ -1758,6 +1758,17 @@ def check_cosmetic_site_switch(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def validate_cosmetic_visit(events, run, address, path, label):
+    requests = Counter((event["method"], event["path"]) for event in events)
+    # Pale Moon can retry a successful transfer before executing the document.
+    visits = requests.pop(("GET", path), 0)
+    if not visits or requests != {("POST", "/result"): 1}:
+        raise RuntimeError(f"{label}: document GETs={visits}, remaining requests={dict(requests)}")
+    if any(event["host"] != address or event["query"] != f"run={run}" or
+           event["status"] != 200 or event["bytes"] == 0 for event in events):
+        raise RuntimeError(f"{label}: unexpected request identity or response")
+
+
 def check_cosmetic_entities(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "cosmetic-entities")
     aliases = ("example.com", "example.co.uk", "sub.example.com",
@@ -1798,9 +1809,7 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             raise RuntimeError(f"No entity page result for {label}")
         with stand.lock:
             events = list(case["requests"])
-        gets = [event for event in events if event["method"] == "GET"]
-        if len(gets) != 1 or gets[0]["path"] != "/cosmetic-entity-test" or gets[0]["host"] != f"{host}:{port}":
-            raise RuntimeError(f"{label}: unexpected document request")
+        validate_cosmetic_visit(events, run, f"{host}:{port}", "/cosmetic-entity-test", label)
         expected = wanted(host, active)
         if case["result"] != expected:
             raise RuntimeError(f"{label}: expected {expected!r}, got {case['result']!r}")
@@ -1935,14 +1944,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 raise RuntimeError(f"No cosmetic page result for {label}")
         with stand.lock:
             events = list(case["requests"])
-        gets = Counter(event["path"] for event in events if event["method"] == "GET")
-        if gets != {"/cosmetic-test": 1}:
-            raise RuntimeError(f"{label}: unexpected document requests: {dict(gets)}")
-        if sum(event["method"] == "POST" and event["path"] == "/result" for event in events) != 1:
-            raise RuntimeError(f"{label}: expected one page report")
-        for event in events:
-            if event["host"] != f"{host}:{stand.server_port}" or event["status"] != 200 or event["bytes"] == 0:
-                raise RuntimeError(f"{label}: unexpected response or origin")
+        validate_cosmetic_visit(events, run, f"{host}:{stand.server_port}", "/cosmetic-test", label)
         if case["result"] != want:
             raise RuntimeError(f"{label}: expected DOM {want!r}, got {case['result']!r}")
         row["snapshots"].append({"scenario": label, "run": run, "pid": browser.process.pid,
