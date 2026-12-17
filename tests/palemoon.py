@@ -1092,6 +1092,30 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/csp-product/top", "/csp-product/frame", "/csp-product/control"):
+            kind = path.rsplit("/", 1)[-1]
+            asset = f"/csp-product/asset?run={run}&amp;kind={kind}&amp;type="
+            frame = f'<iframe src="/csp-product/frame?run={run}"></iframe>' if kind == "top" else ""
+            body = (f'<!DOCTYPE html><link rel="icon" href="data:,">'
+                    f'<link rel="stylesheet" href="{asset}style"><script src="{asset}script"></script>'
+                    f'<img src="{asset}image">{frame}').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "img-src 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/csp-product/asset":
+            kind = parse_qs(urlsplit(self.path).query)["type"][0]
+            body, mime = {
+                "script": (b"window.cspScriptLoaded = true;", "application/javascript"),
+                "style": (b"body { color: green; }", "text/css"),
+                "image": (pixel(), "image/png"),
+            }[kind]
         elif path == "/scope-only-test":
             asset = f"/scope-only/asset?run={run}"
             cross_site = f"http://asset.scope-only.test:{self.server.server_port}{asset}&kind=cross"
@@ -3020,6 +3044,67 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_imported_csp(args, stand, profile_root, probe, report):
+    row = report["imported_csp"] = {"scenarios": [], "errors": []}
+    profile = create_profile(profile_root, "imported-csp")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    rules = ("$csp=script-src 'none',domain=127.0.0.1\n"
+             f"|{origin}/csp-product/*$csp=style-src 'none'\n"
+             f"@@|{origin}/csp-product/frame?$csp=script-src 'none',subdocument\n"
+             f"@@|{origin}/csp-product/control?$csp\n")
+    imported_path = profile / "dromyuq-imported-filters.txt"
+    imported_path.write_text(rules, encoding="utf-8")
+    (profile / "import-probe").touch()
+
+    def check(label, kind, expected_assets, expect_active):
+        run = stand.new_run("csp-" + label)
+        browser = Browser(args.browser, profile, f"{origin}/csp-product/{kind}?run={run}")
+        item = {"scenario": label, "expected": sorted(expected_assets)}
+        row["scenarios"].append(item)
+        try:
+            dialog = read_status_probe(browser, args.timeout)
+            count = dialog.get("import", {}).get("imported")
+            if count != ("4 active rules" if expect_active else "None"):
+                raise RuntimeError(f"{label}: unexpected CSP import status {dialog!r}")
+            item["status"] = dialog["import"]
+            deadline = time.monotonic() + args.timeout
+            asset_path = "/csp-product/asset"
+            expected_docs = {"/csp-product/top", "/csp-product/frame"} if kind == "top" else {"/csp-product/control"}
+            stable_since = None
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    events = list(stand.runs[run]["requests"])
+                docs = {event["path"] for event in events if event["path"] != asset_path}
+                queries = [parse_qs(event["query"]) for event in events if event["path"] == asset_path]
+                assets = {(query["kind"][0], query["type"][0]) for query in queries}
+                item.update({"http": events, "assets": sorted(assets)})
+                if assets - expected_assets:
+                    raise RuntimeError(f"{label}: CSP allowed unexpected requests {sorted(assets - expected_assets)}")
+                if docs == expected_docs and assets == expected_assets:
+                    if stable_since is None:
+                        stable_since = time.monotonic()
+                    elif time.monotonic() - stable_since >= 0.5:
+                        return
+                time.sleep(0.1)
+            raise RuntimeError(f"{label}: missing CSP document or asset results: {item!r}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+    try:
+        check("both-policies-and-exact-exception", "top", {("frame", "script")}, True)
+        check("broad-exception-after-restart", "control", {("control", "script"), ("control", "style")}, True)
+        imported_path.unlink()
+        check("absent-import-retains-server-csp", "top",
+              {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
 
 
 def check_scoped_request_types(args, stand, profile_root, report):
@@ -5845,6 +5930,7 @@ def main():
         check_font_resource(args, stand, profiles, probe, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
+        check_imported_csp(args, stand, profiles, probe, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -5892,6 +5978,8 @@ def main():
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:
         checks.append(report["static_cosmetic_exceptions"])
+    if "imported_csp" in report:
+        checks.append(report["imported_csp"])
     if "scoped_request_types" in report:
         checks.append(report["scoped_request_types"])
     if "resource_type_filter" in report:

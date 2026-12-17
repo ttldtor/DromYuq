@@ -119,6 +119,118 @@ function* cosmeticCandidates(bytes, dispositions, lines) {
 }
 
 const TEXT_REGEX_IGNORE_CASE = 1;
+const MAX_CSP_POLICIES = 16;
+const MAX_CSP_RULES = 128;
+const MAX_CSP_POLICY_BYTES = 1024;
+const MAX_CSP_RULE_BYTES = 4096;
+const NETWORK_LIMIT = 5;
+
+function parseCsp(source) {
+  if (source.length > MAX_CSP_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
+    return null;
+  }
+  const at = source.lastIndexOf("$");
+  if (at < 0) {
+    return null;
+  }
+  const options = source.slice(at + 1).split(",");
+  const modifiers = options.filter(option => option === "csp" || option.startsWith("csp="));
+  if (modifiers.length !== 1) {
+    return null;
+  }
+  const exception = source.startsWith("@@");
+  const policy = modifiers[0] === "csp" ? "" : modifiers[0].slice(4);
+  if ((!exception && !policy) || policy.length > MAX_CSP_POLICY_BYTES ||
+      (policy && (!/^[a-z][a-z-]*(?:\s|$)/.test(policy) || /report-uri|report-to/i.test(policy)))) {
+    return null;
+  }
+  const conditions = options.filter(option => option !== modifiers[0]);
+  // CSP is a document modifier. Resource restrictions are supported on exceptions.
+  const types = conditions.filter(option => ["document", "doc", "subdocument", "frame"].includes(option));
+  if ((!exception && types.length) || types.length > 1 || conditions.some(option =>
+      !["document", "doc", "subdocument", "frame", "third-party", "first-party", "~third-party", "~first-party",
+        "3p", "1p", "~3p", "~1p"].includes(option) &&
+      !option.startsWith("domain=") && !option.startsWith("from="))) {
+    return null;
+  }
+  if (!types.length) {
+    conditions.push("document", "subdocument");
+  }
+  let pattern = source.slice(exception ? 2 : 0, at);
+  if (!pattern) {
+    pattern = "|http*";
+  }
+  return { policy, exception, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
+}
+
+function releaseCsp(engine, groups) {
+  while (groups && groups.length) {
+    engine.release(groups.pop().handle);
+  }
+}
+
+function compileCsp(engine, bytes, dispositions, lines) {
+  const candidates = [];
+  const policies = new Set();
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseCsp(source.text);
+    if (parsed) {
+      candidates.push({ ...parsed, line: source.line });
+      if (parsed.policy) {
+        policies.add(parsed.policy);
+      }
+    }
+  }
+  if (!candidates.length) {
+    return [];
+  }
+  if (candidates.length > MAX_CSP_RULES || policies.size > MAX_CSP_POLICIES) {
+    for (const row of candidates) {
+      dispositions[row.line - 1] = NETWORK_LIMIT;
+    }
+    return [];
+  }
+  // Keep exception-only lists reportable and ready for later list replacement.
+  if (!policies.size) {
+    policies.add("");
+  }
+  const groups = [];
+  try {
+    for (const policy of policies) {
+      const selected = candidates.filter(row => row.policy === policy || (row.exception && !row.policy));
+      const text = selected.map(row => row.rule).join("\n") + "\n";
+      const buffer = asciiBuffer(engine, text);
+      const outcomes = engine.ctypes.uint8_t.array(selected.length)();
+      const handle = engine.pointer();
+      const actual = engine.ctypes.uint32_t();
+      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+                                         handle.address(), actual.address());
+      if (!handle.isNull()) {
+        groups.push({ policy, handle });
+      }
+      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+        throw new ImportError("Could not compile CSP filter groups.");
+      }
+      for (let index = 0; index < selected.length; ++index) {
+        if (outcomes[index] !== IMPORTED) {
+          // A refused exception must never leave the corresponding policy active.
+          releaseCsp(engine, groups);
+          for (const row of candidates) {
+            dispositions[row.line - 1] = outcomes[index] === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED;
+          }
+          return [];
+        }
+      }
+    }
+    for (const row of candidates) {
+      dispositions[row.line - 1] = IMPORTED;
+    }
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
 
 function asciiBuffer(engine, text) {
   const bytes = new Uint8Array(Math.max(1, text.length));
@@ -169,6 +281,7 @@ function compile(engine, bytes) {
     throw new ImportError("Could not compile the filter list.");
   }
 
+  let csp = [];
   try {
     if (actualLines.value !== lines) {
       throw new ImportError("Could not read the filter list report.");
@@ -181,12 +294,14 @@ function compile(engine, bytes) {
     for (const line of compiled.limitedLines) {
       dispositions[line - 1] = COSMETIC_LIMIT;
     }
+    csp = compileCsp(engine, bytes, dispositions, lines);
     const report = makeReport(bytes, dispositions, lines);
     report.cosmeticCount = compiled.acceptedLines.length;
     report.networkCount = report.accepted - report.cosmeticCount;
     report.preview = preview(report);
-    return { handle, report, cosmetics: compiled.cosmetics };
+    return { handle, report, cosmetics: compiled.cosmetics, csp };
   } catch (error) {
+    releaseCsp(engine, csp);
     engine.release(handle);
     throw error;
   }
@@ -276,4 +391,4 @@ function saveReport(file, report) {
   });
 }
 
-var FilterImport = Object.freeze({ storedFile, read, compile, saveList, saveReport, ImportError });
+var FilterImport = Object.freeze({ storedFile, read, compile, saveList, saveReport, releaseCsp, ImportError });

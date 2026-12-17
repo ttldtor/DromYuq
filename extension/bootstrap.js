@@ -5,6 +5,7 @@
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
+const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
 const RELOAD_RULES = "dromyuq-reload-rules";
@@ -233,7 +234,7 @@ function openNative(data) {
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
-             handle: null, imported: null, importedCount: 0, importReport: null,
+             handle: null, imported: null, csp: [], cspResponses: new WeakSet(), importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -411,7 +412,9 @@ function loadImport(state, file, persist) {
 
     // Publish the replacement on the main thread after the file commit.
     const previous = state.imported;
+    const previousCsp = state.csp;
     state.imported = candidate.handle;
+    state.csp = candidate.csp;
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
@@ -422,6 +425,7 @@ function loadImport(state, file, persist) {
         state.importDetail += " Could not update element hiding.";
       }
     } finally {
+      listTools.releaseCsp(state, previousCsp);
       if (previous) {
         state.release(previous);
       }
@@ -432,6 +436,7 @@ function loadImport(state, file, persist) {
     state.importDetail = state.imported ? message + " Previous import kept." : message;
   } finally {
     if (candidate && !adopted) {
+      listTools.releaseCsp(state, candidate.csp);
       state.release(candidate.handle);
     }
   }
@@ -456,7 +461,9 @@ function removeImport() {
       file.remove(false);
     }
     const previous = state.imported;
+    const previousCsp = state.csp;
     state.imported = null;
+    state.csp = [];
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
@@ -467,6 +474,7 @@ function removeImport() {
         state.importDetail += " Could not clear element hiding.";
       }
     } finally {
+      listTools.releaseCsp(state, previousCsp);
       state.release(previous);
     }
   } catch (error) {
@@ -654,6 +662,62 @@ function filterURL(uri) {
   }
 }
 
+const responseObserver = {
+  observe(subject) {
+    const state = engine;
+    if (!state || !state.imported || !state.csp.length || state.cspResponses.has(subject)) {
+      return;
+    }
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+      const uri = channel.URI;
+      if (uri.scheme !== "http" && uri.scheme !== "https") {
+        return;
+      }
+      const info = channel.loadInfo;
+      const type = info && info.externalContentPolicyType;
+      if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT && type !== Ci.nsIContentPolicy.TYPE_SUBDOCUMENT) {
+        return;
+      }
+      const host = uri.asciiHost;
+      const path = requestPath(uri);
+      const spec = filterURL(uri);
+      if (!spec || !host || host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
+        return;
+      }
+      const sourceHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : loadingHost(info);
+      const { ctypes } = state;
+      const scheme = ctypes.char.array()(uri.scheme);
+      const destination = ctypes.char.array()(host);
+      const requestPathBytes = ctypes.char.array()(path);
+      const url = ctypes.char.array()(spec);
+      const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
+      const resource = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? RESOURCE_DOCUMENT : RESOURCE_SUBDOCUMENT;
+      const decision = ctypes.int32_t();
+      const line = ctypes.uint32_t();
+      const policies = [];
+      for (const group of state.csp) {
+        const result = state.matchWithSite(group.handle, scheme, scheme.length - 1,
+          destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
+          resource, url, url.length - 1, requestParty(host, sourceHost), source, source ? source.length - 1 : 0,
+          decision.address(), line.address());
+        if (result !== 0) {
+          return;
+        }
+        if (decision.value === BLOCK && group.policy) {
+          policies.push(group.policy);
+        }
+      }
+      state.cspResponses.add(subject);
+      if (policies.length) {
+        channel.setResponseHeader("Content-Security-Policy", policies.join(", "), true);
+      }
+    } catch (error) {
+      writeTestLog("CSP response error");
+    }
+  }
+};
+
 const observer = {
   observe(subject) {
     const state = engine;
@@ -833,6 +897,8 @@ function startup(data) {
   statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
   let state;
+  const responseTopics = [];
+  let requestRegistered = false;
   try {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
@@ -841,7 +907,18 @@ function startup(data) {
     state = openNative(data);
     documentTools.start();
     Services.obs.addObserver(observer, REQUEST, false);
+    requestRegistered = true;
+    for (const topic of RESPONSES) {
+      Services.obs.addObserver(responseObserver, topic, false);
+      responseTopics.push(topic);
+    }
   } catch (error) {
+    for (const topic of responseTopics) {
+      Services.obs.removeObserver(responseObserver, topic);
+    }
+    if (requestRegistered) {
+      Services.obs.removeObserver(observer, REQUEST);
+    }
     if (documentTools) {
       documentTools.stop();
     }
@@ -871,6 +948,8 @@ function closeNative(state) {
   const imported = state.imported;
   state.imported = null;
   try {
+    listTools.releaseCsp(state, state.csp);
+    state.csp = [];
     try {
       if (imported && cosmeticTools) {
         replaceCosmetics(null);
@@ -917,6 +996,9 @@ function shutdown() {
     if (state) {
       try {
         Services.obs.removeObserver(observer, REQUEST);
+        for (const topic of RESPONSES) {
+          Services.obs.removeObserver(responseObserver, topic);
+        }
       } finally {
         closeNative(state);
       }
