@@ -4065,6 +4065,56 @@ void websocketFilters() {
              Resource::XMLHTTPREQUEST);
   expectSite(rules, Decision::BLOCK, 4, "https://asset.test/negative", Party::THIRD, "owner.test", "asset.test",
              Resource::XMLHTTPREQUEST);
+
+  std::string saturated;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    saturated += "/open" + std::to_string(index) + "*guard^\n";
+  }
+  const auto genericOnly = saturated;
+  saturated += "$websocket,domain=owner.test\n";
+  saturated += "@@$websocket,domain=except.test\n";
+  saturated += "$websocket,domain=cancel.test\n$websocket,domain=cancel.test,badfilter\n";
+  const auto bounded = importFilters(saturated, dispositions);
+  const auto first = dromyuq::MAX_NETWORK_PATTERNS + 1;
+  check(dispositions[first - 1] == 1 && dispositions[first] == 1 && dispositions[first + 1] == 7,
+        "Scoped WebSocket wildcard admission and cancellation survive a full generic index");
+  expectSite(bounded, Decision::BLOCK, first, "https://asset.test/socket", Party::THIRD, "owner.test", "asset.test",
+             Resource::WEBSOCKET);
+  expectSite(bounded, Decision::EXCEPTION, first + 1, "https://asset.test/socket", Party::THIRD, "except.test",
+             "asset.test", Resource::WEBSOCKET);
+  expectSite(bounded, Decision::NO_MATCH, 0, "https://asset.test/socket", Party::THIRD, "cancel.test", "asset.test",
+             Resource::WEBSOCKET);
+  expectSite(bounded, Decision::NO_MATCH, 0, "https://asset.test/socket", Party::THIRD, "owner.test", "asset.test",
+             Resource::XMLHTTPREQUEST);
+  expectSite(bounded, Decision::NO_MATCH, 0, "https://asset.test/socket", Party::THIRD, "other.test", "asset.test",
+             Resource::WEBSOCKET);
+
+  saturated = genericOnly;
+  for (std::size_t index = 0; index <= dromyuq::MAX_SCOPED_WEBSOCKET_WILDCARDS; ++index) {
+    saturated += "$websocket,domain=owner.test\n";
+  }
+  dispositions.resize(dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_SCOPED_WEBSOCKET_WILDCARDS + 1);
+  std::vector<dromyuq::ImportLimitReason> reasons(dispositions.size());
+  std::uint32_t importedLines = 0;
+  dromyuq::GenericNetworkCapacity capacity;
+  const auto atLimit = dromyuq::Ruleset::importFilters(saturated, dispositions, importedLines, reasons, capacity);
+  check(atLimit && importedLines == dispositions.size() && dispositions[dispositions.size() - 2] == 1 &&
+          dispositions.back() == 5 && reasons.back() == dromyuq::ImportLimitReason::SCOPED_WEBSOCKET_COUNT &&
+          capacity.admittedPatterns == dromyuq::MAX_NETWORK_PATTERNS && capacity.countRejectedFittingStates == 0,
+        "The separate scoped WebSocket limit preserves the generic capacity accounting");
+  expectSite(*atLimit, Decision::BLOCK, first, "https://asset.test/socket", Party::THIRD, "owner.test", "asset.test",
+             Resource::WEBSOCKET);
+
+  saturated = genericOnly + "$websocket,domain=overflow.test\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    saturated += "/socket$websocket,domain=owner" + std::to_string(index) + ".test\n";
+  }
+  const auto fullScopes = importFilters(saturated, dispositions);
+  check(dispositions[first - 1] == 5 && dispositions.back() == 1,
+        "An overflow wildcard cannot claim the last scope group before ordinary WebSocket rules");
+  const auto lastOwner = "owner" + std::to_string(dromyuq::MAX_SOURCE_SCOPES - 1) + ".test";
+  expectSite(fullScopes, Decision::BLOCK, first + dromyuq::MAX_SOURCE_SCOPES, "https://asset.test/socket", Party::THIRD,
+             lastOwner, "asset.test", Resource::WEBSOCKET);
 }
 
 void cosmeticExceptionFilters() {
