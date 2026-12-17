@@ -534,8 +534,9 @@ void popupRegexFilters() {
              Resource::POPUP);
   expectSite(rules, Decision::NO_MATCH, 0, "https://35.1.2.3/", Party::FIRST, "else.test", "35.1.2.3",
              Resource::POPUP);
-  expectSite(rules, Decision::BLOCK, 2, "http://146.59.211.17/path", Party::THIRD, "else.test", "146.59.211.17",
-             Resource::POPUP);
+  const auto http = rules.matchRequestWithSite({"http", "146.59.211.17", "/path", Resource::POPUP},
+                                              "http://146.59.211.17/path", Party::THIRD, "else.test");
+  check(http.decision == Decision::BLOCK && http.line == 2, "Popup regexes recognize an HTTP request with an IP host");
   expectSite(rules, Decision::BLOCK, 3, "https://asset.club/", Party::THIRD, "owner.test", "asset.club",
              Resource::POPUP);
   expectSite(rules, Decision::EXCEPTION, 4, "https://safe.club/", Party::THIRD, "owner.test", "safe.club",
