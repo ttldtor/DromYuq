@@ -169,7 +169,7 @@ explicit `from=`, `domain=` or `to=` scope. For example,
 subdomains. The pattern uses the same network pattern and state limits as
 other wildcards. Entity and regex destination entries are skipped.
 One rule accepts up to 64 combined entries across source and destination. The
-list accepts up to 400 distinct combinations; rules with the same combination
+list accepts up to 448 distinct combinations; rules with the same combination
 share one group. The skipped-rule report identifies lines outside these limits.
 [uBlock Origin's source-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#domain)
 [uBlock Origin's destination-domain syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#to)
@@ -244,9 +244,11 @@ label boundary and can match the start of a longer hostname, such as
 With an option such as `$image`, uBlock Origin 1.77.4 treats the complete
 hostname as it would `||example.test^$image`.
 Fixed patterns and dotted hostname prefixes share a limit of 4,096 rules
-and 256 KiB of pattern text per list. Other extended URL patterns accept up to
-192 rules and 4,096 matching
-states. Both groups accept up to 256 pattern bytes per rule. The skip report
+and 256 KiB of pattern text per list. Automata with a complete hostname key
+use a separate limit of 256 patterns and 9,216 states. At most 16 such patterns
+and 768 states may apply across the destination's hostname suffixes and all
+scopes. Unkeyed automata retain the 192-pattern and 4,096-state limits.
+Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 
 Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
