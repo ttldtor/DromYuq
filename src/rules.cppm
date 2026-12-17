@@ -102,19 +102,20 @@ enum class Resource {
   GENERICHIDE,
   SPECIFICHIDE,
   OBJECT,
-  PING
+  PING,
+  WEBSOCKET
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
-inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
-                                               Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
-                                               Resource::FONT,       Resource::OBJECT,         Resource::PING};
+inline constexpr std::array ALL_HTTP_RESOURCES{
+  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
+  Resource::MEDIA,  Resource::FONT,  Resource::OBJECT,      Resource::PING,       Resource::WEBSOCKET};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
   Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING};
+  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -424,7 +425,7 @@ private:
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
     (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT)) |
-    (1u << static_cast<unsigned>(Resource::PING));
+    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -550,7 +551,7 @@ private:
   static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 41 MiB plus 156 bytes per possible root, including both party indexes in
+  // 45 MiB plus 172 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -558,7 +559,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
   // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 156);
+  static_assert(sizeof(FragmentNode) <= 172);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -724,7 +725,8 @@ private:
   enum class ImportPriority : std::size_t {
     BASE,
     OBJECT,
-    PING
+    PING,
+    WEBSOCKET
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1105,12 +1107,14 @@ bool control(char character) noexcept {
 }
 
 bool validRequest(Request request) noexcept {
-  return (request.scheme == "http" || request.scheme == "https") &&
-         std::ranges::contains(SUPPORTED_RESOURCES, request.resource) &&
-         validHost(withoutRootDot(request.host)) &&
-         request.path.size() <= MAX_PATH_BYTES &&
-         request.path.starts_with('/') && !request.path.contains('#') &&
-         validUtf8(request.path) && !std::ranges::any_of(request.path, control);
+  const bool validScheme = request.resource == Resource::WEBSOCKET
+                             ? request.scheme == "ws" || request.scheme == "wss"
+                             : request.scheme == "http" || request.scheme == "https";
+
+  return validScheme && std::ranges::contains(SUPPORTED_RESOURCES, request.resource) &&
+         validHost(withoutRootDot(request.host)) && request.path.size() <= MAX_PATH_BYTES &&
+         request.path.starts_with('/') && !request.path.contains('#') && validUtf8(request.path) &&
+         !std::ranges::any_of(request.path, control);
 }
 
 // Set the spare high bit on ordinary blocks so a minimum over a block slot
@@ -1336,6 +1340,7 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"object-subrequest", Resource::OBJECT},
                                Option{"ping", Resource::PING},
                                Option{"beacon", Resource::PING},
+                               Option{"websocket", Resource::WEBSOCKET},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},
@@ -1619,11 +1624,17 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
 
   if (priority) {
     const auto explicitTypes = included | excluded;
-    if ((explicitTypes & resourceBit(Resource::PING)) != 0) {
+    if ((explicitTypes & resourceBit(Resource::WEBSOCKET)) != 0) {
+      *priority = ImportPriority::WEBSOCKET;
+    } else if ((explicitTypes & resourceBit(Resource::PING)) != 0) {
       *priority = ImportPriority::PING;
     } else if ((explicitTypes & resourceBit(Resource::OBJECT)) != 0) {
       *priority = ImportPriority::OBJECT;
     }
+  }
+
+  if (pattern.empty() && scopes.hasHostnameScope() && (included & resourceBit(Resource::WEBSOCKET)) != 0) {
+    pattern = "*";
   }
 
   if (denyallow) {
@@ -1956,7 +1967,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::WEBSOCKET)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
