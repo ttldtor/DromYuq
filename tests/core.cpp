@@ -636,7 +636,7 @@ void subdocumentFilters() {
 void contextualGrammarAndLimits() {
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
-    "token\n/promo/\n/ad[0-9]/\n||bad.test^$third-party,third-party\n"
+    "token\n/promo(?=x)/\n/ad(?<=x)/\n||bad.test^$third-party,third-party\n"
     "/x.js$script,unknown-type\n&x=$~unknown-party\n&&?\n"
     "!#if condition\n&rb=&uuid=$third-party\n!#endif\n",
     dispositions);
@@ -765,7 +765,7 @@ void stylesheetExclusionFilters() {
     "-ad-manager/$~stylesheet,subdocument,\n"
     "-ad-manager/$~stylesheet,~stylesheet\n"
     "-ad-manager/$~\n"
-    "admanager\nexample.test\n/ad-manager/\n"
+    "admanager\nexample.test\n/ad-manager(?=x)/\n"
     "-ad-manager/##.advert\n-ad-manager\\/\n",
     dispositions);
 
