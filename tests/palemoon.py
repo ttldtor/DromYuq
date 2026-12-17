@@ -4551,6 +4551,7 @@ def check_real_list(args, profile_root, probe, report):
         syntax_families = Counter()
         syntax_options = Counter()
         browser_limits = set()
+        skipped_lines = []
         previous_line = 0
         with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
             for entry in skipped:
@@ -4563,12 +4564,15 @@ def check_real_list(args, profile_root, probe, report):
                     raise RuntimeError("External skipped-rule report has an invalid entry")
                 previous_line = number
                 counts[category] += 1
+                details = {"line": number, "category": category}
                 if category == "syntax":
                     family, options = skipped_syntax_shape(source_lines[number - 1])
                     syntax_families[family] += 1
                     syntax_options.update(options)
+                    details.update(family=family, options=sorted(options))
                 elif category == "network_limit":
                     browser_limits.add(number)
+                skipped_lines.append(details)
                 if number in positions:
                     if category != "conditional":
                         raise RuntimeError("A known filter was skipped unexpectedly")
@@ -4576,6 +4580,7 @@ def check_real_list(args, profile_root, probe, report):
         if sum(counts.values()) != row["skipped"]:
             raise RuntimeError("External skipped-rule report disagrees with the status dialog")
         row["skipped_reasons"] = counts
+        row["skipped_lines"] = skipped_lines
         row["syntax_rule_families"] = dict(sorted(syntax_families.items()))
         row["syntax_rule_options"] = dict(sorted(syntax_options.items()))
         if args.import_diagnostics is not None:
