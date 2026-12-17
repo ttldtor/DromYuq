@@ -931,8 +931,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const bool pathInitial = digit(initial) ||
                              (initial >= 'a' && initial <= 'z') ||
                              initial == '-' || initial == '_' || initial == '.';
+    const bool dashPattern =
+      initial == '-' && !syntax.start && body.find_first_of("*^") != body.npos;
     const bool safePrefix = rest.starts_with('/') || rest.starts_with('?') ||
-                            rest.starts_with('&') ||
+                            rest.starts_with('&') || dashPattern ||
                             (pathInitial && rest.contains('/'));
 
     if (!safePrefix) {

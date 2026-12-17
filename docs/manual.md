@@ -202,7 +202,11 @@ A single vertical bar pins the start or end of the escaped URL.
 matches the path. Use the actual port in the URL pattern when the port must
 match literally. A caret matches a separator or the end of the URL.
 Letters, digits, dot, underscore, hyphen and percent are part of tokens.
-An asterisk matches zero or more URL characters.
+An asterisk matches zero or more URL characters. An unanchored pattern
+beginning with a hyphen can use these operators without a slash. For example,
+`-ad-slot^` matches `-ad-slot?x` but leaves `-ad-slot.png` available, and
+`-promo*beacon.js$script` matches a script URL containing
+`-promo/child/beacon.js`.
 
 Domain-anchored URL patterns with a fixed suffix after the hostname use a
 hostname index. These patterns can have one final `^` separator and a trailing
