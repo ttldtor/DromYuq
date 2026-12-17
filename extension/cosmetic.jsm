@@ -27,6 +27,8 @@ const STYLE_FUNCTIONS = new Set([
 const TEXT_LENGTH_UPPER_BOUND = 0x7FFFFFFF;
 const MAX_TOTAL_SELECTOR_BYTES = 2 * 1024 * 1024;
 const MAX_DOMAINS = 64;
+const MAX_EXPANDED_DOMAINS = 320;
+const MAX_EXPANDED_MEMBERSHIPS = 4096;
 const MAX_SHEET_URI_BYTES = 96 * 1024;
 const MAX_CACHE_ENTRIES = 32;
 const MAX_CACHE_BYTES = 8 * 1024 * 1024;
@@ -52,7 +54,7 @@ function parseDomains(text) {
     return { positive: [], negative: [] };
   }
   const entries = text.split(",");
-  if (entries.length > MAX_DOMAINS) {
+  if (entries.length > MAX_EXPANDED_DOMAINS) {
     return { limit: true };
   }
   const positive = [];
@@ -471,12 +473,31 @@ function compile(lines, compileRegex) {
   const limitedLines = [];
   let totalBytes = 0;
   let hasHidingRules = false;
-  for (const source of lines) {
+  let expandedMemberships = 0;
+  function* byScopeBudget(sources) {
+    const expanded = [];
+    for (const source of sources) {
+      const separator = source.text.indexOf("#");
+      const domainCount = separator < 0 ? 0 : source.text.slice(0, separator).split(",").length;
+      if (domainCount <= MAX_DOMAINS) {
+        yield source;
+      } else {
+        expanded.push(source);
+      }
+    }
+    yield* expanded;
+  }
+
+  const sourceLines = [];
+  for (const source of byScopeBudget(lines)) {
     const parsed = parseCosmetic(source.text, fragment, declaration);
     if (!parsed) {
       continue;
     }
-    if (parsed.limit || rules.length >= MAX_RULES ||
+    const memberships = parsed.limit ? 0 : parsed.domains.positive.length + parsed.domains.negative.length;
+    const expanded = memberships > MAX_DOMAINS;
+    if (parsed.limit || (expanded && expandedMemberships + memberships > MAX_EXPANDED_MEMBERSHIPS) ||
+        rules.length >= MAX_RULES ||
         totalBytes + parsed.bytes > MAX_TOTAL_SELECTOR_BYTES) {
       limitedLines.push(source.line);
       continue;
@@ -498,6 +519,10 @@ function compile(lines, compileRegex) {
       selectors.push(compiled);
     }
     totalBytes += parsed.bytes;
+    if (expanded) {
+      expandedMemberships += memberships;
+    }
+    sourceLines.push(source.line);
     const id = rules.length;
     const isGeneric = !parsed.domains.positive.length;
     rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative,
@@ -519,8 +544,22 @@ function compile(lines, compileRegex) {
       hasEntityScopes = hasEntityScopes || domain.endsWith(ENTITY_SUFFIX);
     }
   }
+  // Restore physical rule order after admitting existing-size scopes first.
+  const order = sourceLines.map((line, id) => ({ line, id })).sort((left, right) => left.line - right.line);
+  const remap = [];
+  const sortedRules = order.map(({ id }, index) => {
+    remap[id] = index;
+    return rules[id];
+  });
+  const remapIds = ids => ids.map(id => remap[id]).sort((left, right) => left - right);
+  const sortedGeneric = remapIds(generic);
+  for (const [domain, ids] of domains) {
+    domains.set(domain, remapIds(ids));
+  }
+  acceptedLines.sort((left, right) => left - right);
+  limitedLines.sort((left, right) => left - right);
   const cosmetics = rules.length ?
-    { selectors, rules, generic, domains, excludedDomains, hasEntityScopes, hasHidingRules } : null;
+    { selectors, rules: sortedRules, generic: sortedGeneric, domains, excludedDomains, hasEntityScopes, hasHidingRules } : null;
   return { cosmetics, acceptedLines, limitedLines };
 }
 

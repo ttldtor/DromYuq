@@ -1285,6 +1285,25 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/large-cosmetic-scope":
+            body = ('''<!doctype html><link rel="icon" href="data:,">
+<div id="hidden" class="large-hidden">Hidden</div>
+<div id="exception" class="large-exception">Exception</div>
+<div id="over-limit" class="large-over-limit">Limit</div>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+setTimeout(function() {
+  var result = {};
+  ["hidden", "exception", "over-limit"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(result));
+}, 1500);
+</script>''').encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/terminal-has-test":
             body = ('''<!doctype html><link rel="icon" href="data:,">
 <div id="has-yes" class="terminal"><ul class="product"></ul></div>
@@ -2573,6 +2592,53 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
                             "Prefix Sponsored item" if label == "anchor-control" else "Ordinary item"),
             "budgetExhausted": label == "budget-exhausted",
         }
+
+
+def check_large_cosmetic_scope(args, stand, profile_root, probe, report):
+    row = report["large_cosmetic_scope"] = {"scenarios": [], "errors": []}
+    allowed = ["site.dromyuq.test"] + [f"scope{index}.test" for index in range(64)]
+    scope = ",".join(allowed + ["~excluded.site.dromyuq.test"])
+    over_limit = ",".join(["site.dromyuq.test"] + [f"over{index}.test" for index in range(320)])
+    rules = (scope + "##.large-hidden\n" + scope + "#@#.large-exception\n"
+             "##.large-exception\n" + over_limit + "##.large-over-limit\n")
+    for host in ("site.dromyuq.test", "excluded.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "large-cosmetic-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("large-cosmetic-" + host)
+        url = f"http://{host}:{stand.server_port}/large-cosmetic-scope?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if status["import"]["imported"] != "3 active rules" or status["import"]["skipped"] != "1":
+                raise RuntimeError(f"{host}: unexpected import status {status!r}")
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No large cosmetic result for {host}")
+            active = host == "site.dromyuq.test"
+            expected = {"hidden": active, "exception": not active, "over-limit": False}
+            item["page"] = case["result"]
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
 
 
 def check_terminal_has(args, stand, profile_root, report):
@@ -5934,6 +6000,7 @@ def main():
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_terminal_has(args, stand, profiles, report)
+        check_large_cosmetic_scope(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
@@ -5973,6 +6040,8 @@ def main():
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:
         checks.append(report["stylesheet_exclusion_filter"])
+    if "large_cosmetic_scope" in report:
+        checks.append(report["large_cosmetic_scope"])
     if "terminal_has" in report:
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:

@@ -85,6 +85,8 @@ std::string_view reasonName(ImportLimitReason reason) noexcept {
     return "scope_entries";
   case ImportLimitReason::SCOPE_SETS:
     return "scope_sets";
+  case ImportLimitReason::SCOPE_MEMBERSHIPS:
+    return "scope_memberships";
   case ImportLimitReason::REGEX_COMPILE:
     return "regex_compile";
   case ImportLimitReason::REGEX_COUNT:

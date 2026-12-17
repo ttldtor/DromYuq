@@ -1698,7 +1698,7 @@ void destinationDomains() {
 
   std::string domains;
 
-  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
     domains += (index ? "|" : "") + std::string("to") +
                std::to_string(index) + ".test";
   }
@@ -1760,6 +1760,40 @@ void destinationDomains() {
     expectSite(groups, Decision::NO_MATCH, 0, url, Party::THIRD,
                "source" + std::to_string(index + 1) + ".test", host);
   }
+}
+
+void extendedScopeBudgets() {
+  using dromyuq::Party;
+  constexpr auto extraPerGroup = dromyuq::MAX_EXTENDED_SOURCE_DOMAINS - dromyuq::MAX_SOURCE_DOMAINS;
+  constexpr auto fittingGroups = dromyuq::MAX_EXTRA_SCOPE_MEMBERSHIPS / extraPerGroup;
+  constexpr std::uint32_t groupCount = fittingGroups + 2;
+  std::string source;
+  for (std::size_t group = 0; group < groupCount; ++group) {
+    source += "/large" + std::to_string(group) + "$script,domain=";
+    for (std::size_t index = 0; index < dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
+      source += (index ? "|" : "") + std::string("g") + std::to_string(group) + "n" + std::to_string(index) + ".test";
+    }
+    source += "\n";
+  }
+  source += "/small$script,domain=owner.test|~blocked.owner.test\n";
+  std::string duplicates = "owner.test|~blocked.owner.test";
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+    duplicates += "|OWNER.TEST";
+  }
+  source += "/duplicates$script,domain=" + duplicates + "\n";
+  source += "/cancel-large$script,domain=" + duplicates + "\n";
+  source += "/cancel-large$script,badfilter,domain=" + duplicates + "\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[0] == 1 && dispositions[fittingGroups - 1] == 1 && dispositions[fittingGroups] == 5 &&
+          dispositions[groupCount] == 1 && dispositions[groupCount + 1] == 1 && dispositions[groupCount + 2] == 7,
+        "Extended memberships have an aggregate budget and reuse normalized scopes without charging duplicates");
+  expectSite(rules, Decision::BLOCK, groupCount + 1, "https://site.test/small", Party::THIRD, "owner.test",
+             "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/small", Party::THIRD, "blocked.owner.test", "site.test");
+  expectSite(rules, Decision::BLOCK, groupCount + 2, "https://site.test/duplicates", Party::THIRD, "owner.test",
+             "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/cancel-large", Party::THIRD, "owner.test", "site.test");
 }
 
 void denyallowScopes() {
@@ -1902,7 +1936,7 @@ void sourceGrammarAndLimits() {
 
   std::string domains;
 
-  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
     domains += (index ? "|" : "") + std::string("source") +
                std::to_string(index) + ".test";
   }
@@ -4582,7 +4616,7 @@ void badfilterGrammarAndLines() {
         "Individual native pattern limits also apply to cancellation controls");
 
   std::string scopedControl = "||site.test^$script,badfilter,domain=";
-  for (std::size_t index = 0; index <= dromyuq::MAX_SOURCE_DOMAINS; ++index) {
+  for (std::size_t index = 0; index <= dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
     scopedControl += (index == 0 ? "" : "|") + std::string("scope") +
                      std::to_string(index) + ".test";
   }
@@ -5036,6 +5070,7 @@ int main() {
   networkPriorityAndLimits();
   sourceDomains();
   destinationDomains();
+  extendedScopeBudgets();
   denyallowScopes();
   scopedWildcards();
   sourcePriority();
