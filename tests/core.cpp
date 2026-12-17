@@ -3988,6 +3988,17 @@ void objectFilters() {
     std::vector<std::uint8_t>(1 + dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS, 1);
   expected.front() = 5;
   check(dispositions == expected, "New object options leave previous wildcard admissions available");
+
+  std::string controls;
+  for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index) {
+    controls += "/object-control-" + std::to_string(index) + "$object,badfilter\n";
+  }
+  controls += "/previous-control$script\n/previous-control$script,badfilter\n";
+  const auto preserved = importFilters(controls, dispositions);
+  check(dispositions[dispositions.size() - 3] == 5 && dispositions[dispositions.size() - 2] == 7 &&
+          dispositions.back() == 8,
+        "Object cancellation keys leave the previous badfilter budget available");
+  expectContext(preserved, Decision::NO_MATCH, 0, "https://site.test/previous-control", Party::THIRD);
 }
 
 void cosmeticExceptionFilters() {

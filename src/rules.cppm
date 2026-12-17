@@ -1942,22 +1942,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t cancellationBytes = 0;
 
   if (extended) {
-    auto remaining = text;
-    std::uint32_t controlLine = 0;
-    std::uint32_t controlDepth = 0;
-
-    while (!remaining.empty()) {
-      const auto line = nextImportLine(remaining, controlLine, controlDepth);
+    std::vector<ImportLine> objectCancellations;
+    const auto cancel = [&](ImportLine line, bool deferObjectOptions) {
       if (!line.candidate || !line.text.contains("badfilter")) {
-        continue;
+        return;
       }
 
       CancellationIdentity identity;
       FilterScopes scope;
-      const auto rule =
-        parseFilterRule(line.text, line.number, scope, &identity);
+      bool requiresObjectType = false;
+      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &requiresObjectType);
       if (!identity.badfilter) {
-        continue;
+        return;
+      }
+      if (rule && requiresObjectType && deferObjectOptions) {
+        objectCancellations.push_back(line);
+        return;
       }
 
       auto disposition = ImportDisposition::UNSUPPORTED;
@@ -1995,6 +1995,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (!limitReasons.empty()) {
         limitReasons[line.number - 1] = limitReason;
       }
+    };
+
+    auto remaining = text;
+    std::uint32_t controlLine = 0;
+    std::uint32_t controlDepth = 0;
+    while (!remaining.empty()) {
+      cancel(nextImportLine(remaining, controlLine, controlDepth), true);
+    }
+    for (const auto &line : objectCancellations) {
+      cancel(line, false);
     }
   }
 
