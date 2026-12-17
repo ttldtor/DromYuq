@@ -6,6 +6,35 @@ const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
 const NO_SCRIPTING_CSP = "script-src http: https:";
+// Replacements are code-owned. Imported rules select a token, never a URI.
+const SCRIPT_REPLACEMENT = "data:application/javascript,void%200;";
+// Fixed generated MP4 payload. An empty value falls back to request blocking.
+const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
+  "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAA" +
+  "AAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAA" +
+  "Att0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAA" +
+  "AAAAAAAAAAAAAABAAAAAACAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAIAAABAAAAAAJTbWRpYQAAACBtZGhk" +
+  "AAAAAAAAAAAAAAAAAAAoAAAAKABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB/m1p" +
+  "bmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAb5zdGJsAAAAvnN0c2QA" +
+  "AAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAACAAIABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGli" +
+  "eDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2UlsBEAAAAMAQAAABQPEiWWAAQAGaOvjyyLA/fj4AAAAABBw" +
+  "YXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAABowAAAaMAAAABhzdHRzAAAAAAAAAAEAAAAKAAAEAAAAABRzdHNzAAAAAAAAAAEAAAAB" +
+  "AAAAYGN0dHMAAAAAAAAACgAAAAEAAAgAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAA" +
+  "AQAAAAAAAAABAAAEAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAKAAAAAQAAADxzdHN6AAAAAAAAAAAAAAAKAAACygAA" +
+  "AA0AAAAMAAAADAAAAAwAAAATAAAADgAAAAwAAAAMAAAAEgAAABRzdGNvAAAAAAAAAAEAAAPhAAAAYnVkdGEAAABabWV0YQAAAAAA" +
+  "AAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2MC4xNi4x" +
+  "MDAAAAAIZnJlZQAAA05tZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0g" +
+  "SC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQu" +
+  "aHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9" +
+  "NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhk" +
+  "Y3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2Fo" +
+  "ZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0w" +
+  "IGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWln" +
+  "aHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTEwIHNjZW5lY3V0PTQwIGludHJhX3JlZnJl" +
+  "c2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBx" +
+  "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
+  "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
+  "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
@@ -235,7 +264,7 @@ function openNative(data) {
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
-             handle: null, imported: null, csp: [], importedCount: 0, importReport: null,
+             handle: null, imported: null, csp: [], redirects: [], importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -414,8 +443,10 @@ function loadImport(state, file, persist) {
     // Publish the replacement on the main thread after the file commit.
     const previous = state.imported;
     const previousCsp = state.csp;
+    const previousRedirects = state.redirects;
     state.imported = candidate.handle;
     state.csp = candidate.csp;
+    state.redirects = candidate.redirects;
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
@@ -427,6 +458,7 @@ function loadImport(state, file, persist) {
       }
     } finally {
       listTools.releaseCsp(state, previousCsp);
+      listTools.releaseCsp(state, previousRedirects);
       if (previous) {
         state.release(previous);
       }
@@ -438,6 +470,7 @@ function loadImport(state, file, persist) {
   } finally {
     if (candidate && !adopted) {
       listTools.releaseCsp(state, candidate.csp);
+      listTools.releaseCsp(state, candidate.redirects);
       state.release(candidate.handle);
     }
   }
@@ -463,8 +496,10 @@ function removeImport() {
     }
     const previous = state.imported;
     const previousCsp = state.csp;
+    const previousRedirects = state.redirects;
     state.imported = null;
     state.csp = [];
+    state.redirects = [];
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
@@ -476,6 +511,7 @@ function removeImport() {
       }
     } finally {
       listTools.releaseCsp(state, previousCsp);
+      listTools.releaseCsp(state, previousRedirects);
       state.release(previous);
     }
   } catch (error) {
@@ -651,6 +687,26 @@ function blockRequest(state, channel) {
     return true;
   }
   return false;
+}
+
+function replacementMatch(state, request, spec, sourceHost, party) {
+  const resource = request[request.length - 1];
+  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" : "";
+  const group = state.redirects.find(candidate => candidate.resource === type);
+  if (!group || !spec) {
+    return null;
+  }
+  const { ctypes } = state;
+  const url = ctypes.char.array()(spec);
+  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
+  const decision = ctypes.int32_t();
+  const line = ctypes.uint32_t();
+  const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
+                                    source, source ? source.length - 1 : 0, decision.address(), line.address());
+  if (result !== 0 || decision.value !== BLOCK) {
+    return null;
+  }
+  return { uri: type === "script" ? SCRIPT_REPLACEMENT : MEDIA_REPLACEMENT, line: group.lines[line.value - 1] };
 }
 
 function requestPath(uri) {
@@ -852,14 +908,18 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         return;
       }
+      let dynamicBlocked = false;
       if (dynamic && !popup && !navigation) {
         if (requestURL === undefined && policy.urls.size) {
           requestURL = filterURL(uri);
         }
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
-          blockRequest(state, channel);
-          return;
+          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA)) {
+            blockRequest(state, channel);
+            return;
+          }
+          dynamicBlocked = true;
         }
         if (action === "allow") {
           return;
@@ -867,6 +927,9 @@ const observer = {
       }
       const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
       if ((!state.handle || !manualResource) && !imported) {
+        if (dynamicBlocked) {
+          blockRequest(state, channel);
+        }
         return;
       }
       const ctypes = state.ctypes;
@@ -900,7 +963,28 @@ const observer = {
       }
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
         (path === "/document34-target" || path.startsWith("/document34-target?"));
-      if (result === 0 && decision.value === BLOCK && blockRequest(state, channel)) {
+      let redirected = false;
+      if (result === 0 && (dynamicBlocked || decision.value !== EXCEPTION)) {
+        const spec = requestURL === undefined ? filterURL(uri) : requestURL;
+        const sourceHost = loadingHost(info);
+        const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
+        if (replacement) {
+          decision.value = BLOCK;
+          line.value = replacement.line;
+          if (replacement.uri && channel.status === Cr.NS_OK) {
+            try {
+              channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
+              ++state.blockedRequests;
+              redirected = true;
+            } catch (error) {
+              // A failed replacement retains the blocking decision.
+              writeTestLog("replacement redirect failed");
+            }
+          }
+        }
+      }
+      if (!redirected && (dynamicBlocked || (result === 0 && decision.value === BLOCK)) &&
+          blockRequest(state, channel)) {
         if (popup) {
           closeBlockedPopup(popup);
         } else if (navigation) {
@@ -993,7 +1077,9 @@ function closeNative(state) {
   state.imported = null;
   try {
     listTools.releaseCsp(state, state.csp);
+    listTools.releaseCsp(state, state.redirects);
     state.csp = [];
+    state.redirects = [];
     try {
       if (imported && cosmeticTools) {
         replaceCosmetics(null);
