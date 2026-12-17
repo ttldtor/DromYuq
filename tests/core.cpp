@@ -898,17 +898,25 @@ void punctuationLedUrlFragments() {
                 "https://site.test/b.js?safe=336x280,1", Party::UNKNOWN);
   expectContext(rules, Decision::BLOCK, 5, "https://site.test/x.php?ad=1",
                 Party::UNKNOWN);
-  expectContext(rules, Decision::BLOCK, 10, "http://adsrv.example.test/promo.js",
-                Party::UNKNOWN);
+
+  const auto httpMatch = rules.matchRequestWithContext(
+    {"http", "adsrv.example.test", "/promo.js", Resource::SCRIPT},
+    "http://adsrv.example.test/promo.js", Party::UNKNOWN);
+
+  check(httpMatch.decision == Decision::BLOCK && httpMatch.line == 10,
+        "Scheme-delimiter literals match HTTP requests");
+
   expectContext(rules, Decision::BLOCK, 10, "https://adsrv.example.test/promo.js",
-                Party::UNKNOWN);
+                Party::UNKNOWN, "adsrv.example.test");
   expectContext(rules, Decision::BLOCK, 10,
                 "https://site.test/promo.js?target=https://adsrv.example.test",
                 Party::UNKNOWN);
   expectContext(rules, Decision::NO_MATCH, 0,
-                "https://near-adsrv.example.test/promo.js", Party::UNKNOWN);
+                "https://near-adsrv.example.test/promo.js", Party::UNKNOWN,
+                "near-adsrv.example.test");
   expectContext(rules, Decision::EXCEPTION, 11,
-                "https://adsrv.example.test/allowed.js", Party::UNKNOWN);
+                "https://adsrv.example.test/allowed.js", Party::UNKNOWN,
+                "adsrv.example.test");
 }
 
 void stylesheetAndXhrFilters() {
