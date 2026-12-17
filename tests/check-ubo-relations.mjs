@@ -39,20 +39,22 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
-  const match = /^(?:(:scope\s*>\s*)|(?:(>\s*)))?\.([a-z][a-z-]*)$/.exec(selector);
-  assert.ok(match, `Unsupported synthetic DOM selector ${selector}`);
+  const match = /^(?:(:scope\s*>\s*)|(>\s*))?([a-z][a-z-]*)?(?:\.([a-z][a-z-]*))?(:last-child)?$/.exec(selector);
+  assert.ok(match && (match[3] || match[4]), `Unsupported synthetic DOM selector ${selector}`);
   const nodes = match[1] || match[2] ? this.children : descendants(this);
-  return nodes.filter(node => node.classes.includes(match[3]));
+  return nodes.filter(node => (!match[3] || node.tag === match[3]) &&
+    (!match[4] || node.classes.includes(match[4])) && (!match[5] || node.parent.children.at(-1) === node));
 }
-function element(spec, changedText) {
+function element(spec, changedText, parent = documentNode) {
   assert.ok(Array.isArray(spec.classes));
   const node = {
-    id: spec.id, classes: spec.classes,
-    children: (spec.children || []).map(child => element(child, changedText)),
+    id: spec.id, classes: spec.classes, tag: spec.tag || "div", parent,
+    children: [],
     ownText: spec.id === "changed-label" ? changedText : (spec.text || ""),
     querySelectorAll,
     get textContent() { return this.ownText + this.children.map(child => child.textContent).join(""); },
   };
+  node.children = (spec.children || []).map(child => element(child, changedText, node));
   return node;
 }
 const documentNode = { children: [], classes: [], querySelectorAll };
@@ -134,6 +136,39 @@ fixture.reference = {
   parser_sha256: sha(parserSource), task_source_sha256: sha(taskSource),
   compiled_rules: rules, decisions: rows,
 };
+const terminal = matrix.terminal_has;
+assert.ok(terminal && !terminal.errors.length, "Missing successful terminal has fixture");
+const terminalParser = new AstFilterParser();
+const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
+  terminalParser.parse(rule);
+  assert.ok(terminalParser.isCosmeticFilter() && !terminalParser.hasError());
+  const compiled = JSON.parse(terminalParser.result.compiled);
+  const domains = Array.from(terminalParser.getExtFilterDomainIterator(), domain => ({ ...domain }));
+  return { compiled, domains };
+});
+terminalParser.finish();
+assert.equal(terminalRules.length, 3);
+
+const terminalElements = [
+  { id: "has-yes", classes: ["terminal"], children: [{ tag: "ul", classes: ["product"] }] },
+  { id: "has-no", classes: ["terminal"], children: [{ tag: "ul", classes: ["other"] }] },
+  { id: "last-yes", tag: "a", classes: ["structural"], children: [{ classes: [], text: "Other" }, { classes: [], text: "Hide" }] },
+  { id: "last-no", tag: "a", classes: ["structural"], children: [{ classes: [], text: "Hide" }, { classes: [], text: "Other" }] },
+  { id: "self-yes", classes: ["self-text"], text: "Supported by" },
+  { id: "self-child", classes: ["self-text"], children: [{ tag: "span", classes: [], text: "Supported by" }] },
+  { id: "self-no", classes: ["self-text"], text: "Ordinary" },
+];
+documentNode.children = terminalElements.map(spec => element(spec, ""));
+const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
+  const hidden = new Set(terminalRules.filter(rule => applies(rule, host))
+    .flatMap(rule => new Selector(rule.compiled).exec(documentNode)).map(node => node.id));
+  const reference = Object.fromEntries(terminalElements.map(({ id }) => [id, hidden.has(id)]));
+  return { host, observed: page, reference, agrees: Object.keys(reference).length === Object.keys(page).length &&
+    Object.entries(reference).every(([name, value]) => page[name] === value) };
+});
+assert.equal(terminalDecisions.length, 2);
+terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions };
+assert.deepEqual(terminalDecisions.filter(row => !row.agrees), [], "Terminal has behavior differs from upstream");
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);
