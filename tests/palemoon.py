@@ -5452,9 +5452,10 @@ def check_popup_filter(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     port = stand.server_port
     base = f"||127.0.0.1:{port}/popup27-target"
-    (profile / "import-1.txt").write_text(
-        base + "^$popup\n@@" + base + "?case=exception^$popup\n", encoding="utf-8")
-    row = {"scenario": "popup-filter", "scenarios": [], "errors": []}
+    regex = rf"/^http:\/\/127\.0\.0\.1:{port}\/popup27-target\?case=(direct|exception)&run=/$popup"
+    rules = regex + "\n" + base + "?case=blank^$popup\n@@" + base + "?case=exception^$popup\n"
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "popup-filter", "scenarios": [], "errors": [], "oracleRules": rules}
     report["popup_filter"] = row
     initial = stand.new_run("popup-filter-ready")
     browser = Browser(args.browser, profile, stand.url(initial))
@@ -5470,7 +5471,7 @@ def check_popup_filter(args, stand, profile_root, probe, report):
             if imported:
                 (profile / "import-1.go").touch()
                 row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-                if row["status"]["imported"] != "2 active rules" or row["status"]["skipped"] != "0":
+                if row["status"]["imported"] != "3 active rules" or row["status"]["skipped"] != "0":
                     raise RuntimeError(f"Unexpected popup import status: {row['status']!r}")
             run = stand.new_run("popup-filter-cases")
             case = stand.runs[run]
@@ -5505,6 +5506,12 @@ def check_popup_filter(args, stand, profile_root, probe, report):
             row["scenarios"].append({"scenario": "after-import" if imported else "baseline",
                                      "http": events, "page": case["result"], "target_markers": markers,
                                      "native_log": diagnostic_lines(profile)})
+            if imported:
+                origin = f"http://127.0.0.1:{port}"
+                row["oracleOrigin"] = f"{origin}/popup27-test?run={run}"
+                row["oracleRequests"] = [
+                    {"name": name, "url": f"{origin}/popup27-target?case={name}&run={run}", "observed": name in gets}
+                    for name in ("direct", "blank", "exception")]
             current = run
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))

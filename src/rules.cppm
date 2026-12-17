@@ -738,7 +738,8 @@ private:
     OBJECT,
     PING,
     WEBSOCKET,
-    TYPED_EMPTY
+    TYPED_EMPTY,
+    POPUP_REGEX
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1642,7 +1643,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
 
   if (priority) {
     const auto explicitTypes = included | excluded;
-    if (typedEmpty) {
+    if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
+      *priority = ImportPriority::POPUP_REGEX;
+    } else if (typedEmpty) {
       *priority = ImportPriority::TYPED_EMPTY;
     } else if ((explicitTypes & resourceBit(Resource::WEBSOCKET)) != 0) {
       *priority = ImportPriority::WEBSOCKET;
@@ -1989,7 +1992,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::TYPED_EMPTY)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::POPUP_REGEX)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2126,7 +2129,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto regexLimit = ImportLimitReason::NONE;
       const bool regexSyntax = rule && rule->regex;
       if (regexSyntax) {
-        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0) {
+        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX) {
           rule = std::unexpected(number);
         } else {
           auto compiled = regex::Program::compile(rule->pattern, matchCase);
@@ -2388,13 +2391,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   while (!text.empty()) {
     admit(nextImportLine(text, number, conditionalDepth), true, true, true);
   }
-  for (const auto &group : std::span(deferredRules).first(deferredRules.size() - 1)) {
+  for (const auto &group : std::span(deferredRules).first(deferredRules.size() - 2)) {
     for (const auto &line : group) {
       admit(line, false, true, false);
     }
   }
   for (const auto &line : deferredScopedWebsocketRules) {
     admit(line, false, false, false);
+  }
+  for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::TYPED_EMPTY) - 1]) {
+    admit(line, false, false);
   }
   for (const auto &line : deferredRules.back()) {
     admit(line, false, false, false);
