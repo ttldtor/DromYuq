@@ -77,7 +77,7 @@ const input = fixture.oracle.rules.trim().split("\n");
 const excluded = new Set(fixture.oracle.unsupported || []);
 assert.ok(Array.from(excluded).every(rule => input.includes(rule)));
 const rules = input.filter(rule => !excluded.has(rule)).map(compiledRule);
-assert.equal(rules.length, fixtureName === "procedural_regex" ? 4 : 5);
+assert.equal(rules.length, 5);
 assert.equal(excluded.size, fixtureName === "procedural_regex" ? 2 : 0);
 const separators = ["##", "#?#", "#@#", "#@?#"];
 const syntax = separators.map(separator => compiledRule(

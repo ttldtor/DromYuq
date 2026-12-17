@@ -173,7 +173,8 @@ function parseTextSelector(selector, fragment) {
   if (needle === null) {
     return null;
   }
-  if (needle.startsWith("/")) {
+  // uBO only treats a slash-delimited needle with a nonempty body as regex.
+  if (needle.startsWith("/") && needle.lastIndexOf("/") > 1) {
     const regex = parseTextRegex(needle);
     return regex ? { subject, regex } : null;
   }

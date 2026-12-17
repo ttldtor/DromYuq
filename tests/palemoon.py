@@ -2038,6 +2038,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     rules = ("site.dromyuq.test#?#.card:has-text(/^Sponsored/i)\n"
              "site.dromyuq.test##.except-css:has-text(/^sponsored/)\n"
+             "site.dromyuq.test##.except-css:has-text(//)\n"
              "site.dromyuq.test#?#.except-procedural:has-text(/^Sponsored/i)\n"
              "site.dromyuq.test#@?#.except-procedural:has-text(/^Sponsored/i)\n"
              "site.dromyuq.test#?#.other:has-text(/^Sponsored/m)\n"
@@ -2125,7 +2126,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         status = read_status_probe(browser, args.timeout, "import-1.json")
         row["import_status"] = status
-        if status["imported"] != "4 active rules" or status["skipped"] != "2":
+        if status["imported"] != "5 active rules" or status["skipped"] != "2":
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
@@ -2145,7 +2146,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
                           f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
         row["sessions"].append({"pid": browser.process.pid})
         status = read_status_probe(browser, args.timeout)
-        if "error" in status or status["import"]["imported"] != "4 active rules":
+        if "error" in status or status["import"]["imported"] != "5 active rules":
             raise RuntimeError(f"Unexpected procedural restore: {status!r}")
         wait_page(browser, restored, "restored", wanted(True))
         (profile / "import-1.remove").touch()
