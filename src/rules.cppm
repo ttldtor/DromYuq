@@ -1438,7 +1438,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   }
 
   const bool literal = validFragment(pattern);
-  const auto syntax = literal ? std::nullopt : networkSyntax(pattern);
+  const auto syntax = pattern == "*" && scopes.active()
+                        ? std::optional{NetworkSyntax{pattern}}
+                        : literal ? std::nullopt : networkSyntax(pattern);
 
   if (!literal && !syntax) {
     return std::unexpected(line);
