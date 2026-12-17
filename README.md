@@ -40,6 +40,7 @@ reported 1,525 skipped lines in the [quoted selector qualification run](https://
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic and domain-scoped `##` and `#@#` with selectors that Pale Moon understands, including punctuation in quoted CSS values. Selector exceptions use the same selector as the hiding rule. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
+| Procedural text hiding | Domain-scoped terminal `:has-text()` with a literal text argument and matching exceptions. |
 | Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
 | Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Inline-script rules and other site switches are planned. |
 

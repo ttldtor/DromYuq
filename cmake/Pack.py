@@ -23,6 +23,7 @@ def package(source, manifest, library, destination):
         "status.js": source / "extension/status.js",
         "filter-import.jsm": source / "extension/filter-import.jsm",
         "cosmetic.jsm": source / "extension/cosmetic.jsm",
+        "procedural-text.jsm": source / "extension/procedural-text.jsm",
         "dynamic.jsm": source / "extension/dynamic.jsm",
         "document-blocking.jsm": source / "extension/document-blocking.jsm",
         "blocked-document.xul": source / "extension/blocked-document.xul",

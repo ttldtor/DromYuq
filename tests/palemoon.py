@@ -727,6 +727,62 @@ setTimeout(function () {
 </script>"""
 
 
+PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,">
+<div id="exact" class="card">Sponsored item</div>
+<div id="split" class="card"><span>Spon</span><span>sored item</span></div>
+<div id="case" class="card">sponsored item</div>
+<div id="other">Sponsored item</div>
+<div id="except-css" class="except-css">Sponsored item</div>
+<div id="except-procedural" class="except-procedural">Sponsored item</div>
+<div id="changed" class="card">Ordinary item</div>
+<script>
+var run = new URLSearchParams(location.search).get("run"), seen = 0;
+function snapshot() {
+  var result = {};
+  ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"].forEach(function(id) {
+    var style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === "none" || style.visibility === "hidden";
+  });
+  return result;
+}
+function post(path, value) {
+  var request = new XMLHttpRequest();
+  request.open("POST", path + "?run=" + run);
+  request.send(JSON.stringify(value));
+}
+function poll() {
+  var request = new XMLHttpRequest();
+  request.open("GET", "/cosmetic-command?run=" + run);
+  request.onload = function() {
+    if (request.status !== 200) return;
+    var job = JSON.parse(request.responseText);
+    if (job.index <= seen) return;
+    seen = job.index;
+    if (job.text !== undefined) document.getElementById("changed").textContent = job.text;
+    if (job.large === true) {
+      var large = document.createElement("div");
+      large.id = "large-procedural";
+      large.className = "card";
+      large.textContent = "x".repeat(512 * 1024 + 1);
+      document.body.appendChild(large);
+    }
+    if (job.large === false) {
+      var largeNode = document.getElementById("large-procedural");
+      if (largeNode) largeNode.remove();
+    }
+    setTimeout(function() {
+      post("/cosmetic-observation", {index: job.index, page: snapshot()});
+    }, 1000);
+  };
+  request.send();
+  var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
+  next.onload = function() { if (next.status === 200) location.replace(next.responseText); };
+  next.send();
+}
+setTimeout(function() { post("/result", snapshot()); setInterval(poll, 300); }, 1000);
+</script>"""
+
 def pixel():
     def chunk(name, content):
         return (struct.pack(">I", len(content)) + name + content +
@@ -945,6 +1001,8 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PARTY_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/frame-test":
             body, mime = FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/procedural-text-test":
+            body, mime = PROCEDURAL_TEXT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/cosmetic-test":
             body, mime = COSMETIC_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/page-ad-manager/view":
@@ -1700,6 +1758,150 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
             close_browser(browser)
     if row["errors"]:
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
+
+
+def check_procedural_text(args, stand, profile_root, probe, report):
+    profile = create_profile(profile_root, "procedural-text")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", '
+                     '"site.dromyuq.test,sub.site.dromyuq.test,other.test");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    rules = ("site.dromyuq.test#?#.card:has-text(Sponsored)\n"
+             "site.dromyuq.test##.except-css:has-text(Sponsored)\n"
+             "site.dromyuq.test#@#.except-css:has-text(Sponsored)\n"
+             "site.dromyuq.test#?#.except-procedural:has-text(Sponsored)\n"
+             "site.dromyuq.test#@?#.except-procedural:has-text(Sponsored)\n")
+    (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+    row = {"scenario": "procedural-text", "snapshots": [], "sessions": [],
+           "oracle": {"rules": rules, "elements": [
+               {"id": "exact", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "split", "classes": ["card"], "text": "Sponsored item"},
+               {"id": "case", "classes": ["card"], "text": "sponsored item"},
+               {"id": "other", "classes": [], "text": "Sponsored item"},
+               {"id": "except-css", "classes": ["except-css"], "text": "Sponsored item"},
+               {"id": "except-procedural", "classes": ["except-procedural"], "text": "Sponsored item"},
+               {"id": "changed", "classes": ["card"], "text": "Ordinary item"}]}, "errors": []}
+    report["procedural_text"] = row
+    keys = ("exact", "split", "case", "other", "except-css", "except-procedural", "changed")
+
+    def wanted(active, changed=False):
+        result = dict.fromkeys(keys, False)
+        result["exact"] = result["split"] = active
+        result["changed"] = active and changed
+        return result
+
+    def wait_page(browser, run, label, expected):
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No procedural text page for {label}")
+        value = case["result"]
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def observe(browser, run, label, expected, index, text=None, large=None):
+        case = stand.runs[run]
+        command = {"index": index}
+        if text is not None:
+            command["text"] = text
+        if large is not None:
+            command["large"] = large
+        with stand.lock:
+            case["cosmetic_command"] = command
+        deadline = time.monotonic() + args.timeout
+        value = None
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            with stand.lock:
+                value = case["cosmetic_observations"].get(index)
+            if value is not None:
+                break
+            time.sleep(0.1)
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                 "run": run, "page": value})
+
+    def navigate(browser, current, host, label, active):
+        following = stand.new_run(label)
+        with stand.lock:
+            stand.runs[current]["next"] = f"http://{host}:{stand.server_port}/procedural-text-test?run={following}"
+        wait_page(browser, following, label, wanted(active))
+        return following
+
+    def close(browser):
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(done["error"])
+        finally:
+            browser.close()
+            row["sessions"][-1]["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+
+    browser = None
+    try:
+        initial = stand.new_run("procedural-baseline")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={initial}")
+        row["sessions"].append({"pid": browser.process.pid})
+        ready = read_status_probe(browser, args.timeout)
+        if "error" in ready:
+            raise RuntimeError(ready["error"])
+        wait_page(browser, initial, "baseline", wanted(False))
+        (profile / "import-1.go").touch()
+        status = read_status_probe(browser, args.timeout, "import-1.json")
+        row["import_status"] = status
+        if status["imported"] != "5 active rules" or status["skipped"] != "0":
+            raise RuntimeError(f"Unexpected procedural import: {status!r}")
+        observe(browser, initial, "after-import", wanted(True), 1)
+        observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
+        observe(browser, initial, "budget-exhausted", wanted(False), 4, large=True)
+        observe(browser, initial, "budget-recovered", wanted(True), 5, large=False)
+        current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
+        current = navigate(browser, current, "other.test", "other-domain", False)
+        close(browser)
+        browser = None
+        for pattern in ("import-*.go", "import-*.json"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+        restored = stand.new_run("procedural-restored")
+        browser = Browser(args.browser, profile,
+                          f"http://site.dromyuq.test:{stand.server_port}/procedural-text-test?run={restored}")
+        row["sessions"].append({"pid": browser.process.pid})
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status or status["import"]["imported"] != "5 active rules":
+            raise RuntimeError(f"Unexpected procedural restore: {status!r}")
+        wait_page(browser, restored, "restored", wanted(True))
+        (profile / "import-1.remove").touch()
+        (profile / "import-1.go").touch()
+        removed = read_status_probe(browser, args.timeout, "import-1.json")
+        if removed["imported"] != "None":
+            raise RuntimeError(f"Unexpected procedural removal: {removed!r}")
+        observe(browser, restored, "removed", wanted(False), 1)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            close(browser)
+    for snapshot in row["snapshots"]:
+        label = snapshot["scenario"]
+        snapshot["oracleContext"] = {
+            "host": ("sub.site.dromyuq.test" if label == "subdomain" else
+                     "other.test" if label == "other-domain" else "site.dromyuq.test"),
+            "active": label not in ("baseline", "removed", "budget-exhausted"),
+            "changedText": "Sponsored item" if label == "text-add" else "Ordinary item",
+            "budgetExhausted": label == "budget-exhausted",
+        }
 
 
 def check_source_domains(args, stand, profile_root, probe, report):
@@ -4401,6 +4603,7 @@ def main():
         check_subdocument_filter(args, stand, profiles, probe, report)
         check_stylesheet_exclusion(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
+        check_procedural_text(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
         check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
         check_resource_types(args, stand, profiles, probe, report)
@@ -4429,6 +4632,8 @@ def main():
         checks.append(report["subdocument_filter"])
     if "stylesheet_exclusion_filter" in report:
         checks.append(report["stylesheet_exclusion_filter"])
+    if "procedural_text" in report:
+        checks.append(report["procedural_text"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
     if "cosmetic_site_switch" in report:

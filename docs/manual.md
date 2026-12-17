@@ -287,6 +287,25 @@ The add-on applies cosmetic rules to HTTP(S) documents using Pale Moon's
 user stylesheet API. Replacing or removing the imported list updates open
 documents too. The blocked-request counter measures network cancellation.
 
+### Procedural text hiding
+
+`example.test#?#.card:has-text(Sponsored)` hides a matching element when its
+text or descendant text contains the case-sensitive phrase. Use either
+`##` or `#?#` for hiding and `#@#` or `#@?#` for a matching exception.
+Each rule needs a positive hostname scope. The subject can be a simple
+CSS selector with combinators and attributes. Text can be unquoted or
+quoted. A quoted empty string matches every element selected by the subject.
+Regular-expression arguments, selector lists, pseudo-classes in the subject,
+and chained procedural operators remain unsupported.
+
+The matcher coalesces DOM changes and uses bounded node, selector and text
+work for each document. When a pass exceeds its budget, procedural elements
+remain visible until a later change can be evaluated within budget. Replacing
+or removing the list, disabling the add-on, and leaving the page clear the
+document's procedural hiding effects.
+
+[Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
+
 ## Build and verification
 
 ### Windows
