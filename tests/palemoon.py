@@ -2775,12 +2775,13 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
                   ("mixed", mixed, "3 active rules", 3, 4, {"partial-image", "scope", "except"}),
                   ("empty", empty, "0 active rules", 1, 1, set()))
         for index, (label, text, active, cancelled, directives, blocked) in enumerate(stages, 1):
-            (profile / f"import-{index}.txt").write_text(text, encoding="utf-8")
+            source = text.encode("utf-8")
+            (profile / f"import-{index}.txt").write_bytes(source)
             (profile / f"import-{index}.go").touch()
             status = read_status_probe(browser, args.timeout, f"import-{index}.json")
             if status["imported"] != active or status["skipped"] != "0":
                 raise RuntimeError(f"{label}: unexpected import status: {status!r}")
-            if (profile / "dromyuq-imported-filters.txt").read_bytes() != text.encode("utf-8"):
+            if (profile / "dromyuq-imported-filters.txt").read_bytes() != source:
                 raise RuntimeError(f"{label}: active import was not replaced")
             report_text = None
             if directives:
