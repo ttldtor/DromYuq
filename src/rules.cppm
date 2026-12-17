@@ -318,10 +318,10 @@ private:
     bool exception;
     bool host;
     bool exactHost;
+    bool regex = false;
     ResourceMask resources;
     PartyRestriction party = PartyRestriction::ANY;
     bool network = false;
-    bool regex = false;
     bool startAnchor = false;
     bool endAnchor = false;
     std::uint16_t domainBytes = 0;
@@ -1077,7 +1077,8 @@ Ruleset::parseRule(std::string_view text, std::uint32_t line) {
                          : type == "$image" ? resourceBit(Resource::IMAGE)
                                             : LEGACY_DEFAULT_RESOURCES;
 
-  Rule rule{std::string(pattern), line, exception, host, exactHost, resources};
+  Rule rule{
+    std::string(pattern), line, exception, host, exactHost, false, resources};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -1220,9 +1221,9 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
               exception,
               false,
               false,
+              true,
               resources,
               party};
-    rule.regex = true;
     return rule;
   }
 
@@ -1248,6 +1249,7 @@ Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
   Rule rule{std::string(literal ? pattern : syntax->body),
             line,
             exception,
+            false,
             false,
             false,
             resources,

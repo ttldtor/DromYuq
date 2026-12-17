@@ -434,7 +434,8 @@ void regexImportFilters() {
   const auto missingUrl = importFilters(
     "||site.test^$script\n@@/ad[0-9]+/$script,domain=example.test\n",
     dispositions);
-  const Request request{"https", "site.test", "/asset", Resource::SCRIPT};
+  const dromyuq::Request request{"https", "site.test", "/asset",
+                                 Resource::SCRIPT};
   const auto absent = missingUrl.matchRequestWithSite(
     request, {}, Party::UNKNOWN, "example.test");
   check(absent.decision == Decision::INDETERMINATE && absent.line == 0,
