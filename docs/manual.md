@@ -378,7 +378,23 @@ accepts math functions such as `calc()`, `min()`, `max()`, and `clamp()`,
 color functions such as `rgb()` and `hsl()` and their alpha variants,
 and CSS transform functions such as `translate()` or `rotate()`.
 Style actions currently require native CSS selectors. Procedural style
-actions and DOM removal are planned.
+actions are planned.
+
+### Removing page elements
+
+`example.test##.banner:remove()` removes matching nodes from the page.
+`example.test#$#.banner { remove: true; }` is equivalent. Both forms
+require a hostname or entity scope and a selector supported by Pale Moon.
+`shop.example.test#@#.banner:remove()` cancels that action on the shop subdomain.
+
+The extension checks for matching nodes as the page changes and stops
+removing nodes when the list is removed. Reload the page to recover
+elements that were already removed.
+
+DOM removal and procedural hiding share the 64-rule limit for each
+document and the same scan budget. If the scan runs out of budget,
+DromYuq leaves the nodes for that pass and tries again after a later
+document change.
 
 ### Procedural text hiding
 

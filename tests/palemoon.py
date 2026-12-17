@@ -680,6 +680,9 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="style-except" class="style-except">Style exception</p>
 <p id="style-cascade" class="style-cascade">Style cascade</p>
 <p id="style-entity" class="style-entity">Style entity scope</p>
+<p id="remove-initial" class="remove-initial">Remove action</p>
+<p id="remove-brace" class="remove-brace">Remove braces</p>
+<p id="remove-except" class="remove-except">Remove exception</p>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
@@ -699,6 +702,9 @@ function snapshot() {
     result[id] = getComputedStyle(document.getElementById(id)).color === "rgb(255, 0, 0)";
   });
   result["style-except-bold"] = getComputedStyle(document.getElementById("style-except")).fontWeight === "700";
+  ["remove-initial", "remove-brace", "remove-except", "remove-dynamic"].forEach(function (id) {
+    result[id] = document.getElementById(id) === null;
+  });
   return result;
 }
 function post(path, value, done) {
@@ -721,6 +727,22 @@ function poll() {
           node.className = "dynamic-ad";
           node.textContent = "Added after import";
           document.body.appendChild(node);
+          var removable = document.createElement("p");
+          removable.id = "remove-dynamic";
+          removable.className = "remove-dynamic";
+          document.body.appendChild(removable);
+        }
+        if (job.removalBudget === true) {
+          var candidate = document.createElement("p");
+          candidate.id = "remove-dynamic";
+          candidate.className = "remove-dynamic";
+          var large = document.createElement("div");
+          large.id = "removal-budget";
+          large.innerHTML = "<i></i>".repeat(33000);
+          document.body.appendChild(candidate);
+          document.body.appendChild(large);
+        } else if (job.removalBudget === false) {
+          document.getElementById("removal-budget").remove();
         }
         setTimeout(function () {
           post("/cosmetic-observation", {index: job.index, page: snapshot()}, function () {});
@@ -1851,6 +1873,13 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         r"site.dromyuq.test#@#.filter\@slot" "\n"
         "##.filter@slot\n"
         r"##.unrelated\{color:red;} body" "\n"
+        "dromyuq.test##.remove-initial:remove()\n"
+        "dromyuq.test#$#.remove-brace { remove: true; }\n"
+        "dromyuq.*##.remove-except:remove()\n"
+        "site.dromyuq.test#@#.remove-except {remove:true;}\n"
+        "dromyuq.test##.remove-dynamic:remove()\n"
+        "##.unrelated:remove()\n"
+        "dromyuq.test##.unrelated:remove(true)\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'
@@ -1867,7 +1896,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
     def page_url(run, host):
         return f"http://{host}:{stand.server_port}/cosmetic-test?run={run}"
 
-    def expected(generic=False, domain=False, excluded=False, exception=False, dynamic=None):
+    def expected(generic=False, domain=False, excluded=False, exception=False, dynamic=None,
+                 after_remove=False):
         return {"document": True, "generic-ad": generic, "generic-except": False,
                 "domain-ad": domain, "domain-excluded": excluded,
                 "domain-except": exception, "quoted-ad": generic, "quoted-near": False,
@@ -1875,7 +1905,9 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "style-action": domain, "style-brace": domain, "style-adguard": domain,
                 "style-except": exception, "style-except-bold": domain,
                 "style-cascade": domain and not exception, "style-entity": domain,
-                "escaped-ad": generic, "escaped-except": generic and (exception or not domain)}
+                "escaped-ad": generic, "escaped-except": generic and (exception or not domain),
+                "remove-initial": domain or after_remove, "remove-brace": domain or after_remove,
+                "remove-except": exception, "remove-dynamic": not after_remove}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -1899,10 +1931,12 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                                  "document_host": host, "page": case["result"], "errors": []})
         print(f"Cosmetic filter {label}: passed", flush=True)
 
-    def observe(browser, run, label, host, want, index, add_dynamic=False):
+    def observe(browser, run, label, host, want, index, add_dynamic=False, removal_budget=None):
         case = stand.runs[run]
         with stand.lock:
             case["cosmetic_command"] = {"index": index, "addDynamic": add_dynamic}
+            if removal_budget is not None:
+                case["cosmetic_command"]["removalBudget"] = removal_budget
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline and browser.process.poll() is None:
             with stand.lock:
@@ -1959,10 +1993,16 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "24 active rules" or imported["skipped"] != "17":
+        if imported["imported"] != "29 active rules" or imported["skipped"] != "19":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
+        overwhelmed = expected(True, True, True, False, True)
+        overwhelmed["remove-dynamic"] = False
+        observe(browser, current, "remove-budget-exhausted", "site.dromyuq.test",
+                overwhelmed, 2, removal_budget=True)
+        observe(browser, current, "remove-budget-recovered", "site.dromyuq.test",
+                expected(True, True, True, False, True), 3, removal_budget=False)
         current = advance(browser, current, "new-same-site", "site.dromyuq.test",
                           expected(True, True, True, False))
         current = advance(browser, current, "excluded-subdomain", "blocked.dromyuq.test",
@@ -1979,7 +2019,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "24 active rules":
+        if restored["imported"] != "29 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
@@ -1988,7 +2028,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         if removed["imported"] != "None":
             raise RuntimeError(f"Cosmetic rules were not removed: {removed!r}")
         observe(browser, current, "same-document-after-remove", "site.dromyuq.test",
-                expected(dynamic=False), 1, add_dynamic=True)
+                expected(dynamic=False, after_remove=True), 1, add_dynamic=True)
+        advance(browser, current, "new-document-after-remove", "site.dromyuq.test", expected())
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:

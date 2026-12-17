@@ -92,8 +92,9 @@ function matchesRule(document, element, rule, budget) {
   return false;
 }
 
-function collect(document, rules) {
+function collect(document, rules, hasRemoval) {
   const hidden = new Set();
+  const removed = new Set();
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
@@ -116,12 +117,19 @@ function collect(document, rules) {
         return null;
       }
       if (match) {
+        if (rule.remove) {
+          removed.add(node);
+          hidden.delete(node);
+          break;
+        }
         hidden.add(node);
-        break;
+        if (!hasRemoval) {
+          break;
+        }
       }
     }
   }
-  return hidden;
+  return { hidden, removed };
 }
 
 function setHidden(session, hidden) {
@@ -171,10 +179,24 @@ function schedule(reference, session) {
         return;
       }
       try {
-        // An incomplete pass must never leave stale or partially applied hiding.
-        setHidden(session, collect(document, session.rules) || new Set());
+        // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
+        const effects = collect(document, session.rules, session.hasRemoval);
+        setHidden(session, effects ? effects.hidden : new Set());
+        if (effects) {
+          for (const node of effects.removed) {
+            // Legacy mutation events can stop this session during remove().
+            if (sessions.get(document) !== session) {
+              return;
+            }
+            if (document.contains(node)) {
+              node.remove();
+            }
+          }
+        }
       } catch (error) {
-        stop(document);
+        if (sessions.get(document) === session) {
+          stop(document);
+        }
       }
     },
   }, UPDATE_DELAY_MS, Ci.nsITimer.TYPE_ONE_SHOT);
@@ -190,6 +212,7 @@ function start(document, rules) {
     const reference = new WeakRef(document);
     const session = {
       rules, attribute, marked: new Set(), pending: false,
+      hasRemoval: rules.some(rule => rule.remove),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {

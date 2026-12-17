@@ -15,6 +15,7 @@ const MAX_TEXT_ARGUMENT_LENGTH = 512;
 const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const STYLE_OPERATOR = ":style(";
+const REMOVE_OPERATOR = ":remove(";
 const STYLE_FUNCTIONS = new Set([
   "calc", "min", "max", "clamp", "rgb", "rgba", "hsl", "hsla",
   "matrix", "matrix3d", "perspective", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
@@ -300,9 +301,9 @@ function styleDeclarations(source, declaration) {
   return declaration.cssText || null;
 }
 
-function parseStyle(selector, position, operator, marker, domains, fragment, declaration) {
+function parseAction(selector, position, operator, marker, domains, fragment, declaration) {
   const subject = selector.slice(0, position).trim();
-  const end = operator === STYLE_OPERATOR ? ")" : "}";
+  const end = operator === "{" ? "}" : ")";
   if (marker.includes("?") || !selector.endsWith(end) ||
       (marker.includes("$") && operator !== "{") ||
       (!domains.limit && !domains.positive.length) ||
@@ -313,9 +314,16 @@ function parseStyle(selector, position, operator, marker, domains, fragment, dec
   if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
     return { limit: true };
   }
-  const style = styleDeclarations(selector.slice(position + operator.length, -1), declaration);
-  return style ? { domains, selector: { subject, style }, bytes, exception: marker.includes("@") } :
-    null;
+  const value = selector.slice(position + operator.length, -1).trim();
+  const exception = marker.includes("@");
+  if (operator === REMOVE_OPERATOR) {
+    return value ? null : { domains, selector: { subject, remove: true }, bytes, exception };
+  }
+  if (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value)) {
+    return { domains, selector: { subject, remove: true }, bytes, exception };
+  }
+  const style = styleDeclarations(value, declaration);
+  return style ? { domains, selector: { subject, style }, bytes, exception } : null;
 }
 
 function parseCosmetic(text, fragment, declaration) {
@@ -329,13 +337,13 @@ function parseCosmetic(text, fragment, declaration) {
     return null;
   }
   const selector = text.slice(separator[0].length).trim();
-  const styleAt = selector.includes(STYLE_OPERATOR) ?
-    selectorTokenAt(selector, STYLE_OPERATOR, true) : -1;
-  const braceAt = selector.includes("{") ? selectorTokenAt(selector, "{", true) : -1;
-  if (styleAt >= 0 || braceAt >= 0) {
-    const operator = styleAt >= 0 && (braceAt < 0 || styleAt < braceAt) ? STYLE_OPERATOR : "{";
-    return parseStyle(selector, operator === STYLE_OPERATOR ? styleAt : braceAt,
-                      operator, marker, domains, fragment, declaration);
+  for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR]) {
+    if (selector.includes(operator)) {
+      const position = selectorTokenAt(selector, operator, true);
+      if (position >= 0) {
+        return parseAction(selector, position, operator, marker, domains, fragment, declaration);
+      }
+    }
   }
   if (marker.includes("$")) {
     return null;
