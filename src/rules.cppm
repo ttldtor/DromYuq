@@ -100,21 +100,20 @@ enum class Resource {
   DOCUMENT,
   FONT,
   GENERICHIDE,
-  SPECIFICHIDE
+  SPECIFICHIDE,
+  OBJECT
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
-inline constexpr std::array ALL_HTTP_RESOURCES{
-  Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
-  Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
-  Resource::FONT};
+inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+                                               Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
+                                               Resource::FONT,       Resource::OBJECT};
 
 /// Contextual resource types, in stable zero-based ABI order.
-inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT,      Resource::IMAGE,          Resource::SUBDOCUMENT,
-  Resource::STYLESHEET,  Resource::XMLHTTPREQUEST, Resource::POPUP,
-  Resource::MEDIA,       Resource::DOCUMENT,       Resource::FONT,
-  Resource::GENERICHIDE, Resource::SPECIFICHIDE};
+inline constexpr std::array SUPPORTED_RESOURCES{Resource::SCRIPT,      Resource::IMAGE,          Resource::SUBDOCUMENT,
+                                                Resource::STYLESHEET,  Resource::XMLHTTPREQUEST, Resource::POPUP,
+                                                Resource::MEDIA,       Resource::DOCUMENT,       Resource::FONT,
+                                                Resource::GENERICHIDE, Resource::SPECIFICHIDE,   Resource::OBJECT};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -423,7 +422,7 @@ private:
     (1u << static_cast<unsigned>(Resource::IMAGE));
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
-    (1u << static_cast<unsigned>(Resource::FONT));
+    (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -1311,24 +1310,25 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
     Resource resource;
   };
 
-  constexpr std::array OPTIONS{
-    Option{"script", Resource::SCRIPT},
-    Option{"image", Resource::IMAGE},
-    Option{"subdocument", Resource::SUBDOCUMENT},
-    Option{"frame", Resource::SUBDOCUMENT},
-    Option{"stylesheet", Resource::STYLESHEET},
-    Option{"css", Resource::STYLESHEET},
-    Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
-    Option{"xhr", Resource::XMLHTTPREQUEST},
-    Option{"popup", Resource::POPUP},
-    Option{"media", Resource::MEDIA},
-    Option{"document", Resource::DOCUMENT},
-    Option{"doc", Resource::DOCUMENT},
-    Option{"font", Resource::FONT},
-    Option{"ghide", Resource::GENERICHIDE},
-    Option{"generichide", Resource::GENERICHIDE},
-    Option{"shide", Resource::SPECIFICHIDE},
-    Option{"specifichide", Resource::SPECIFICHIDE}};
+  constexpr std::array OPTIONS{Option{"script", Resource::SCRIPT},
+                               Option{"image", Resource::IMAGE},
+                               Option{"subdocument", Resource::SUBDOCUMENT},
+                               Option{"frame", Resource::SUBDOCUMENT},
+                               Option{"stylesheet", Resource::STYLESHEET},
+                               Option{"css", Resource::STYLESHEET},
+                               Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
+                               Option{"xhr", Resource::XMLHTTPREQUEST},
+                               Option{"popup", Resource::POPUP},
+                               Option{"media", Resource::MEDIA},
+                               Option{"document", Resource::DOCUMENT},
+                               Option{"doc", Resource::DOCUMENT},
+                               Option{"font", Resource::FONT},
+                               Option{"object", Resource::OBJECT},
+                               Option{"object-subrequest", Resource::OBJECT},
+                               Option{"ghide", Resource::GENERICHIDE},
+                               Option{"generichide", Resource::GENERICHIDE},
+                               Option{"shide", Resource::SPECIFICHIDE},
+                               Option{"specifichide", Resource::SPECIFICHIDE}};
 
   const auto found = std::ranges::find(OPTIONS, option, &Option::name);
 

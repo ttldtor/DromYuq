@@ -3493,9 +3493,8 @@ void mediaUnionsAndDefaults() {
                   dispositions);
 
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool active =
-      resource == Resource::SCRIPT || resource == Resource::IMAGE ||
-      resource == Resource::MEDIA || resource == Resource::FONT;
+    const bool active = resource == Resource::SCRIPT || resource == Resource::IMAGE || resource == Resource::MEDIA ||
+                        resource == Resource::FONT || resource == Resource::OBJECT;
     const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
 
     expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
@@ -3945,6 +3944,33 @@ void fontUnionsAndLegacy() {
                 Party::UNKNOWN, "site.test", Resource::FONT);
 }
 
+void objectFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/object-slot$object,third-party\n"
+                                   "@@/object-slot/allowed$object-subrequest,from=owner.test\n"
+                                   "/non-object-slot$~object\n"
+                                   "/cancel-object$object\n"
+                                   "/cancel-object$object-subrequest,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8}),
+        "Object aliases share matching and badfilter identity");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/object-slot", Party::THIRD, "site.test",
+                Resource::OBJECT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/object-slot", Party::FIRST, "site.test",
+                Resource::OBJECT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/object-slot", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/object-slot/allowed", Party::THIRD, "owner.test",
+             "site.test", Resource::OBJECT);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/non-object-slot", Party::THIRD, "site.test",
+                Resource::SUBDOCUMENT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/non-object-slot", Party::THIRD, "site.test",
+                Resource::OBJECT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel-object", Party::THIRD, "site.test",
+                Resource::OBJECT);
+}
+
 void cosmeticExceptionFilters() {
   using dromyuq::Party;
 
@@ -4205,7 +4231,7 @@ void badfilterAtoms() {
     const bool image = resource == Resource::IMAGE;
     const bool script = resource == Resource::SCRIPT;
     const bool typed = script || resource == Resource::MEDIA;
-    const bool unqualified = typed || image || resource == Resource::FONT;
+    const bool unqualified = typed || image || resource == Resource::FONT || resource == Resource::OBJECT;
     expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH,
                   image ? 1 : 0, {}, Party::UNKNOWN, "ad.test", resource);
     expectContext(rules, script ? Decision::BLOCK : Decision::NO_MATCH,
@@ -4835,6 +4861,7 @@ int main() {
   documentDefaultsAndGrammar();
   fontFilters();
   fontUnionsAndLegacy();
+  objectFilters();
   cosmeticExceptionFilters();
   cosmeticExceptionGrammar();
   cosmeticExceptionBudgets();

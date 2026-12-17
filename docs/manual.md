@@ -8,8 +8,9 @@ For HTTP(S) script and image requests, it passes the scheme, ASCII host,
 and escaped path with query to the manual matcher. The imported matcher also
 receives the full escaped URL without the URL fragment and a party classification.
 The imported matcher alone handles embedded documents (`TYPE_SUBDOCUMENT`),
-stylesheets (`TYPE_STYLESHEET`) and XHR and Fetch requests
-(`TYPE_XMLHTTPREQUEST` and `TYPE_FETCH`). The observer skips top-level
+stylesheets (`TYPE_STYLESHEET`), XHR and Fetch requests
+(`TYPE_XMLHTTPREQUEST` and `TYPE_FETCH`), and embedded object requests
+(`TYPE_OBJECT` and `TYPE_OBJECT_SUBREQUEST`). The observer skips top-level
 document navigation.
 The host excludes the port. C++ evaluates the immutable rulesets and returns
 a decision and the one-based line of the effective rule. The observer calls
@@ -119,15 +120,17 @@ case-insensitive. Patterns enclosed in slashes are interpreted as regular
 expressions during list import.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
-`xmlhttprequest`, `media`, and `font`. The aliases `frame`, `css` and `xhr` are
-also accepted. Both `xmlhttprequest` and `xhr` cover XMLHttpRequest and Fetch.
+`xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
+`xhr`, and `object-subrequest` are also accepted. Both `xmlhttprequest` and
+`xhr` cover XMLHttpRequest and Fetch. Object rules cover embedded `<object>`
+and `<embed>` requests that Pale Moon classifies as objects.
 
 Combine positive options to match any of those types. Prefix a type with
 `~` to exclude it. A rule with only negative types applies to the remaining
 types DromYuq filters. For example, `$script,image` matches either type,
 and `$~script,~image` matches embedded documents, stylesheets, XHR/Fetch,
-media, and fonts. An imported filter without type options matches scripts,
-images, media, and fonts. Use each type once per rule. Aliases and negated forms count as
+media, fonts, and objects. An imported filter without type options matches
+scripts, images, media, fonts, and objects. Use each type once per rule. Aliases and negated forms count as
 the same type.
 
 For example, `&rb=&uuid=$third-party` matches a URL containing

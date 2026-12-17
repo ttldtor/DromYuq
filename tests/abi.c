@@ -319,6 +319,37 @@ static int fontContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int objectContract(void) {
+  const char source[] = "/typed$object\n@@/typed?allowed$object-subrequest\n"
+                        "/negative$~object\n/unqualified\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[4] = {0};
+  uint32_t lines = 0;
+  uint32_t line = 0;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_OBJECT == 12 && DROMYUQ_SPECIFICHIDE == 11 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 4, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 4 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED && dispositions[2] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchContext(rules, DROMYUQ_OBJECT, "http://127.0.0.1/typed", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchContext(rules, DROMYUQ_OBJECT, "http://127.0.0.1/typed?allowed", DROMYUQ_PARTY_UNKNOWN, &decision,
+                     &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
+  CHECK(matchContext(rules, DROMYUQ_OBJECT, "http://127.0.0.1/negative", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchContext(rules, DROMYUQ_OBJECT, "http://127.0.0.1/unqualified", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
+        DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 4);
+  CHECK(match(rules, DROMYUQ_OBJECT, "/typed", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int documentContract(void) {
   const char source[] = "! document source\n/typed-document$document\n"
                         "@@/typed-document?allowed$doc\n"
@@ -1423,6 +1454,7 @@ int main(void) {
   CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(documentContract() == EXIT_SUCCESS);
   CHECK(fontContract() == EXIT_SUCCESS);
+  CHECK(objectContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
   CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);

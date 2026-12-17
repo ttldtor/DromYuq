@@ -1066,6 +1066,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/object-resource-test":
+            asset = f"/object-resource/asset?run={run}&amp;kind="
+            body = ('<!DOCTYPE html><title>Object resource type</title>'
+                    f'<object data="{asset}object" type="image/svg+xml"></object>'
+                    f'<embed src="{asset}embed" type="image/svg+xml">'
+                    f'<img src="{asset}image" alt="Image control">'
+                    f'<iframe src="{asset}frame" title="Frame control"></iframe>'
+                    '<script>window.addEventListener("load", () => {'
+                    f'fetch("/result?run={run}", {{method: "POST", body: "{{}}"}});'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/object-resource/asset":
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            if kind == "frame":
+                body, mime = b"<!DOCTYPE html><title>Frame control</title>", "text/html; charset=utf-8"
+            else:
+                body = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
+                mime = "image/svg+xml"
         elif path == "/cosmetic-exception/network.js":
             body, mime = b"window.cosmeticExceptionNetworkLoaded = true;", "application/javascript"
         elif path in ("/cosmetic-exception/generic", "/cosmetic-exception/specific",
@@ -2862,6 +2880,56 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_object_resource(args, stand, profile_root, report):
+    row = report["object_resource"] = {"scenarios": [], "errors": []}
+    rule = "/object-resource/asset?"
+    cases = (
+        ("baseline", "", {"object", "embed", "image", "frame"}),
+        ("object-with-exception", rule + "*$object\n@@" + rule + "*kind=embed$object-subrequest\n",
+         {"embed", "image", "frame"}),
+        ("negated-object", rule + "*$~object\n", {"object", "embed"}),
+    )
+    for label, rules, expected in cases:
+        profile = create_profile(profile_root, label)
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run(label)
+        url = f"http://127.0.0.1:{stand.server_port}/object-resource-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "pid": browser.process.pid}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No object resource page result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            actual = {parse_qs(event["query"])["kind"][0] for event in events
+                      if event["method"] == "GET" and event["path"] == "/object-resource/asset"}
+            native = diagnostic_lines(profile)
+            item.update({"http": events, "native_log": native, "requested": sorted(actual)})
+            if actual != expected:
+                raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(actual)}")
+            if label == "object-with-exception" and any(
+                    witness not in native for witness in
+                    ("match type=12 status=0 decision=1 line=1", "match type=12 status=0 decision=2 line=2")):
+                raise RuntimeError("Object block or typed exception did not reach the native matcher")
+            if label == "negated-object" and any(
+                    witness not in native for witness in
+                    ("match type=2 status=0 decision=1 line=1", "match type=3 status=0 decision=1 line=1")):
+                raise RuntimeError("Negated object rule did not block both control resource types")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_media_resource(args, stand, profile_root, probe, report):
@@ -5454,6 +5522,7 @@ def main():
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
+        check_object_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
         check_network_patterns(args, stand, profiles, probe, report)
@@ -5469,6 +5538,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "object_resource" in report:
+        checks.append(report["object_resource"])
     if "party_filter" in report:
         checks.append(report["party_filter"])
     if "party_alias_filter" in report:
