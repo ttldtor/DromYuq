@@ -62,13 +62,13 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-The development build imported 82,298 rules from EasyList snapshot
-`202612171406` and reported 104 skipped lines in the
-[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50146634677).
+The development build imported 82,307 rules from EasyList snapshot
+`202612171406` and reported 95 skipped lines in the
+[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50172340584).
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, source hostname restrictions with `from=` or `domain=`, and destination hostname restrictions with `to=`. `$important` gives matching static blocks priority over static exceptions. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, remote fonts, and embedded objects. Imported `$badfilter` directives cancel matching supported network rules. Imported HTTP rules accept a bounded subset of ASCII regular expressions. Regex patterns also accept `$match-case`. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, source hostname restrictions with `from=` or `domain=`, and destination hostname restrictions with `to=`. `$important` gives matching static blocks priority over static exceptions. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, remote fonts, and embedded objects. Development builds also cover HTTP link pings and Beacon requests with `$ping` or `$beacon`, and WebSocket handshakes with `$websocket`. Imported `$badfilter` directives cancel matching supported network rules. Imported HTTP rules accept a bounded subset of ASCII regular expressions. Regex patterns also accept `$match-case`. |
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic, hostname-scoped and entity-scoped `##` and `#@#` with selectors that Pale Moon understands. The parser accepts punctuation in quoted values and escaped identifiers. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
