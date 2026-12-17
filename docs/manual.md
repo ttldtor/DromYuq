@@ -448,7 +448,7 @@ ctest --test-dir ../dromyuq-build -C Release --output-on-failure --no-tests=erro
 cmake --build ../dromyuq-build --config Release --target package_xpi
 ~~~
 
-Packaging uses Python 3.10+ and creates a flat XPI. The local package is
+CMake creates a flat XPI. The local package is
 `DromYuq-0.2.0-Release.xpi` in the build directory. CI adds a platform suffix.
 The generated documentation starts at `docs/html/index.html` in the build
 directory.
