@@ -547,34 +547,52 @@ private:
     std::uint16_t literalLength = 0;
   };
 
+  /// Import-time accounting shared by all scopes for complete hostname anchors.
   struct KeyedNetworkBudget {
+    /// A count and raw state charge for a set of automata.
     struct Charge {
-      std::size_t patterns = 0;
-      std::size_t states = 0;
+      std::size_t patterns = 0; ///< Number of automata.
+      std::size_t states = 0; ///< Raw body lengths plus one accepting state each.
 
+      /// Add another charge to this total.
+      /// @param other Contribution to add.
       void include(Charge other) noexcept {
         patterns += other.patterns;
         states += other.states;
       }
 
+      /// Check whether one additional automaton fits the request budget.
+      /// @param cost Raw state charge of the new automaton.
+      /// @return Whether both request limits permit the automaton.
       bool fitsRequest(std::size_t cost) const noexcept {
         return patterns < MAX_KEYED_REQUEST_PATTERNS &&
                cost <= MAX_KEYED_REQUEST_STATES - states;
       }
     };
 
+    /// Charges at one complete hostname key.
     struct Entry {
-      Charge local;
-      Charge selected;
-      bool exact;
+      Charge local; ///< Charges from rules with exactly this key.
+      Charge selected; ///< Charges at this key plus its matching suffixes.
+      bool exact; ///< Whether the key excludes subdomains.
     };
 
+    /// Check the global storage and per-request admission limits.
+    /// @param host Canonical complete hostname key.
+    /// @param exact Whether the key represents an exact IPv4 address.
+    /// @param cost Raw state charge of the new automaton.
+    /// @return The first exceeded limit, or NONE if the pattern fits.
     ImportLimitReason limit(std::string_view host, bool exact,
                             std::size_t cost) const noexcept;
+
+    /// Charge an automaton after its rule and scope have been admitted.
+    /// @param host Canonical complete hostname key.
+    /// @param exact Whether the key represents an exact IPv4 address.
+    /// @param cost Raw state charge of the admitted automaton.
     void add(std::string_view host, bool exact, std::size_t cost);
 
-    std::map<std::string, Entry, std::less<>> hosts;
-    Charge stored;
+    std::map<std::string, Entry, std::less<>> hosts; ///< Admitted hostname keys.
+    Charge stored; ///< Aggregate charge of all stored keyed automata.
   };
 
   struct UrlAuthority {
