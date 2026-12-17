@@ -158,7 +158,7 @@ jobs:
           from xml.etree import ElementTree
           from zipfile import ZipFile
 
-          evidence = Path(os.environ["RUNNER_TEMP"]) / "palemoon-evidence" / "inputs.json"
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "palemoon-evidence" / "matrix.json"
           report = json.loads(evidence.read_text(encoding="utf-8"))
           (package,) = Path("dist").glob("*.xpi")
           with ZipFile(package) as archive:
