@@ -13,10 +13,11 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
-const [matrixPath, referenceRoot] = process.argv.slice(2);
+const [matrixPath, referenceRoot, fixtureName = "procedural_text"] = process.argv.slice(2);
 assert.ok(matrixPath && referenceRoot, "Expected matrix path and pinned reference directory");
+assert.ok(["procedural_text", "procedural_regex"].includes(fixtureName));
 const matrix = JSON.parse(await readFile(matrixPath, "utf8"));
-const fixture = matrix.procedural_text;
+const fixture = matrix[fixtureName];
 assert.ok(fixture && !fixture.errors.length, "Missing successful procedural fixture");
 const root = resolve(referenceRoot);
 const parserPath = join(root, "js/static-filtering-parser.js");
@@ -72,8 +73,12 @@ function applies(rule, host) {
     (!positives.length || positives.some(matches));
 }
 
-const rules = fixture.oracle.rules.trim().split("\n").map(compiledRule);
+const input = fixture.oracle.rules.trim().split("\n");
+const excluded = new Set(fixture.oracle.unsupported || []);
+assert.ok(Array.from(excluded).every(rule => input.includes(rule)));
+const rules = input.filter(rule => !excluded.has(rule)).map(compiledRule);
 assert.equal(rules.length, 5);
+assert.equal(excluded.size, fixtureName === "procedural_regex" ? 2 : 0);
 const separators = ["##", "#?#", "#@#", "#@?#"];
 const syntax = separators.map(separator => compiledRule(
   `site.dromyuq.test${separator}.card:has-text(Sponsored)`));
@@ -123,6 +128,7 @@ fixture.reference = {
   parser_sha256: createHash("sha256").update(parserSource).digest("hex"),
   task_source_sha256: createHash("sha256").update(taskSource).digest("hex"),
   compiled_rules: rules, separator_variants: syntax, decisions: rows, product_only: productOnly,
+  unsupported_in_dromyuq: Array.from(excluded),
 };
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Procedural text differs from pinned upstream task");

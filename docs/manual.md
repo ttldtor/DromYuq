@@ -300,8 +300,12 @@ text or descendant text contains the case-sensitive phrase. Use either
 Each rule needs a positive hostname scope. The subject can be a simple
 CSS selector with combinators and attributes. Text can be unquoted or
 quoted. A quoted empty string matches every element selected by the subject.
-Regular-expression arguments, selector lists, pseudo-classes in the subject,
-and chained procedural operators remain unsupported.
+Use `example.test#?#.card:has-text(/^Sponsored/i)` for a regular-expression
+argument. The native matcher uses the ASCII syntax documented under
+the Regular expressions section. This form is case-sensitive
+by default and accepts only the `i` flag. Its input must be ASCII text with
+at most 17,000 bytes. Selector lists, pseudo-classes in the subject, and
+chained procedural operators remain unsupported.
 
 The matcher coalesces DOM changes and uses bounded node, selector and text
 work for each document. When a pass exceeds its budget, procedural elements

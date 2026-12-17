@@ -15,11 +15,15 @@ const MAX_RULES_PER_DOCUMENT = 64;
 const MAX_NODE_VISITS = 32768;
 const MAX_SELECTOR_CHECKS = 65536;
 const MAX_TEXT_UNITS = 512 * 1024;
+// Match the native text regex ABI limits for ASCII subjects.
+const MAX_REGEX_TEXT_UNITS = 17000;
+const MAX_REGEX_OPERATIONS = 1000000;
 
 const sessions = new WeakMap();
 
-function containsText(document, element, needle, budget) {
-  if (!needle) {
+function matchesText(document, element, rule, budget) {
+  const { match, needle } = rule;
+  if (!match && !needle) {
     return true;
   }
   const walker = document.createTreeWalker(element, SHOW_ALL, null, false);
@@ -35,6 +39,13 @@ function containsText(document, element, needle, budget) {
     if (budget.text < 0) {
       return null;
     }
+    if (match) {
+      if (tail.length + node.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(node.data)) {
+        return false;
+      }
+      tail += node.data;
+      continue;
+    }
     const text = tail + node.data;
     if (text.includes(needle)) {
       return true;
@@ -42,12 +53,13 @@ function containsText(document, element, needle, budget) {
     // Preserve matches spanning adjacent text nodes without retaining the subtree.
     tail = needle.length > 1 ? text.slice(1 - needle.length) : "";
   }
-  return false;
+  return match ? match(tail, budget) : false;
 }
 
 function collect(document, rules) {
   const hidden = new Set();
-  const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS, text: MAX_TEXT_UNITS };
+  const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -63,7 +75,7 @@ function collect(document, rules) {
       if (!node.matches(rule.subject)) {
         continue;
       }
-      const match = containsText(document, node, rule.needle, budget);
+      const match = matchesText(document, node, rule, budget);
       if (match === null) {
         return null;
       }
