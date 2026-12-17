@@ -651,6 +651,7 @@ private:
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
+  // Indexed generic overflow adds the same independent bounds and shares the request candidate mask.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;

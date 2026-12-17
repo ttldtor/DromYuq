@@ -2891,6 +2891,7 @@ void indexedGenericOverflow() {
   for (std::size_t index = 0; index < LEGACY; ++index) {
     source += "/b" + std::to_string(index) + "*/a^\n";
   }
+  const auto fullLegacy = source;
   source += "/overflow*ad^$script,third-party\n"
             "@@/overflow/ad$script,from=owner.test\n"
             "/overflow*ad/force^$important,script\n"
@@ -2908,6 +2909,32 @@ void indexedGenericOverflow() {
   expectSite(rules, Decision::EXCEPTION, LEGACY + 2, "https://site.test/overflow/ad", Party::THIRD, "owner.test");
   expectSite(rules, Decision::BLOCK, LEGACY + 3, "https://site.test/overflow/ad/force", Party::THIRD, "owner.test");
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancelled/ad", Party::THIRD);
+
+  source = fullLegacy;
+  for (std::size_t index = 0; index <= dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  source += "://seed*/a\n";
+  const auto countLimited = importFilters(source, dispositions);
+  check(dispositions[dispositions.size() - 2] == 5 && dispositions.back() == 1,
+        "Exhausting indexed overflow leaves room for scheme-delimiter wildcard rules");
+  expectContext(countLimited, Decision::BLOCK, dispositions.size(), "https://seed.test/a", Party::THIRD, "seed.test");
+
+  constexpr auto STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  constexpr auto FITTING = dromyuq::MAX_INDEXED_OVERFLOW_STATES / STATES_PER_RULE;
+  source = fullLegacy;
+  for (std::size_t index = 0; index <= FITTING; ++index) {
+    auto pattern = "/extra-" + std::to_string(index) + "*";
+    pattern.resize(STATES_PER_RULE - 1, 'a');
+    source += pattern + "\n";
+  }
+  std::vector<std::uint8_t> states(LEGACY + FITTING + 1);
+  std::vector<dromyuq::ImportLimitReason> reasons(states.size());
+  std::uint32_t lines = 0;
+  const auto stateLimited = Ruleset::importFilters(source, states, lines, reasons);
+  check(stateLimited && lines == states.size() && states[states.size() - 2] == 1 &&
+          reasons.back() == dromyuq::ImportLimitReason::INDEXED_OVERFLOW_STATES,
+        "The indexed overflow state cap applies before the count cap");
 }
 
 void keyedNetworkPriority() {
@@ -4630,6 +4657,46 @@ void sampleSchemeWildcardCost() {
   }
 }
 
+void sampleGenericOverflowCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr std::size_t MATCHES = 5;
+  constexpr auto LEGACY = dromyuq::MAX_NETWORK_PATTERNS;
+  constexpr auto EXPANDED = LEGACY + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS;
+  constexpr std::string_view ORIGIN = "https://site.test/?a=";
+
+  std::string source;
+  auto dense = std::string(ORIGIN);
+  for (std::size_t index = 0; index < EXPANDED; ++index) {
+    auto key = std::string("/ctx-");
+    key += static_cast<char>('a' + index / 26);
+    key += static_cast<char>('a' + index % 26);
+    key += '/';
+    source += key + "*99^\n";
+    dense += key;
+
+    if (index + 1 != LEGACY && index + 1 != EXPANDED) {
+      continue;
+    }
+
+    std::vector<std::uint8_t> dispositions;
+    const auto rules = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(index + 1, 1),
+          "The generic overflow cost fixture fits both independent budgets");
+    const auto sample = [&](std::string url, std::string_view shape) {
+      url.resize(dromyuq::MAX_URL_BYTES, 'z');
+      const auto begin = Clock::now();
+      for (std::size_t match = 0; match < MATCHES; ++match) {
+        expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::THIRD);
+      }
+      const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+      std::cout << "generic_overflow_cost=" << (index + 1) << " shape=" << shape << " url_bytes=" << url.size()
+                << " match_ns=" << elapsed.count() / MATCHES << '\n';
+    };
+    sample(std::string(ORIGIN), "missing-keys");
+    sample(dense, "all-keys");
+  }
+}
+
 void sampleNetworkCandidateCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -4780,6 +4847,7 @@ int main() {
   sampleNetworkCost();
   sampleNetworkCandidateCost();
   sampleSchemeWildcardCost();
+  sampleGenericOverflowCost();
   sampleSourceCost();
   sampleFixedHostCost();
   sampleHostPrefixCost();
