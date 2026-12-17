@@ -376,6 +376,22 @@ contains an invalid declaration, a resource URL, a custom property,
 or a function outside the supported math, color, and transform subset.
 Procedural selectors and DOM removal actions have separate syntax support.
 
+### Removing page elements
+
+`example.test##.banner:remove()` removes matching nodes from the page.
+`example.test#$#.banner { remove: true; }` is equivalent. Both forms
+require a hostname or entity scope and a selector supported by Pale Moon.
+`shop.example.test#@#.banner:remove()` cancels that action on the shop subdomain.
+
+The extension checks for matching nodes as the page changes and stops
+removing nodes when the list is removed. Reload the page to recover
+elements that were already removed.
+
+DOM removal and procedural hiding share the 64-rule limit for each
+document and the same scan budget. If the scan runs out of budget,
+DromYuq leaves the nodes for that pass and tries again after a later
+document change.
+
 ### Procedural text hiding
 
 `example.test#?#.card:has-text(Sponsored)` hides a matching element when its
