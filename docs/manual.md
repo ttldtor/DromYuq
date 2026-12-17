@@ -369,10 +369,14 @@ only the hiding rule. For declarations with equal cascade priority,
 matching style rules follow list order. Removing the imported list removes
 its styles from open pages.
 
-DromYuq checks the declarations with Pale Moon. A rule is skipped if it
-contains an invalid declaration, a resource URL, a custom property,
-or a function outside the supported math, color, and transform subset.
-Procedural selectors and DOM removal actions have separate syntax support.
+DromYuq checks every declaration with Pale Moon. It skips rules containing
+invalid declarations, comments, CSS escapes in declarations, custom
+properties, resource URLs, or external bindings. Within declarations it
+accepts math functions such as `calc()`, `min()`, `max()`, and `clamp()`,
+color functions such as `rgb()` and `hsl()` and their alpha variants,
+and CSS transform functions such as `translate()` or `rotate()`.
+Style actions currently require native CSS selectors. Procedural style
+actions and DOM removal are planned.
 
 ### Procedural text hiding
 
