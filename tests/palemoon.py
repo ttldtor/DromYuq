@@ -3522,6 +3522,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("underscore-near", base + "/a_728x90-b.js" + query("underscore-near"), False, False),
             ("equals-hit", base + "/asset.js" + query("equals-hit") + "&size=336x280,1", False, True),
             ("equals-near", base + "/asset.js" + query("equals-near") + "&size=336x280_1", False, False),
+            ("scheme-fragment", base + "/scheme-fragment" + query("scheme-fragment"), False, True),
+            ("scheme-near", base + "/scheme-fragment-2" + query("scheme-near"), False, False),
+            ("scheme-in-query", base + "/asset.js" + query("scheme-in-query") +
+             f"&text=https://script.dromyuq.test:{port}/scheme-fragment?", False, True),
             ("prefix-host", f"http://prefix.dromyuq.test:{port}/img" + query("prefix-host"), True, True),
             ("prefix-subdomain", f"http://sub.prefix.dromyuq.test:{port}/img" + query("prefix-subdomain"), True, True),
             ("prefix-extension", f"http://prefix.dromyuq.test-suffix.test:{port}/img" + query("prefix-extension"), True, False),
@@ -3555,7 +3559,8 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "-ad-slot^\n@@-ad-slot^$image\n-promo*beacon.js$script\n"
              ".120x600.$image\n_728x90_$script\n=336x280,\n"
              "||prefix.dromyuq.test$image\n||plainprefix.dromyuq.test\n"
-             "||label.edge.*/slot/$script\n@@||label.edge.*/slot/allow.js$script\n")
+             "||label.edge.*/slot/$script\n@@||label.edge.*/slot/allow.js$script\n" +
+             f"://script.dromyuq.test:{port}/scheme-fragment?$script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -3603,7 +3608,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{fixed_rule_count + 22} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{fixed_rule_count + 23} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:

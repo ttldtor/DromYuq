@@ -1105,7 +1105,8 @@ bool validFragment(std::string_view pattern) noexcept {
   const auto initial = asciiLower(pattern.front());
   constexpr std::string_view LITERAL_PREFIXES = "/?&-._=";
   const bool pathInitial = digit(initial) || (initial >= 'a' && initial <= 'z');
-  const bool prefix = LITERAL_PREFIXES.contains(initial) ||
+  const bool prefix = pattern.starts_with("://") ||
+                      LITERAL_PREFIXES.contains(initial) ||
                       (pathInitial && pattern.contains('/'));
 
   if (!prefix) {

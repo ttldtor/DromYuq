@@ -109,12 +109,14 @@ dialog. For example, use the [official EasyList text file](https://easylist.to/e
 The importer accepts lists up to 8 MiB and 250,000 physical lines.
 
 Supported lines include domain-anchored rules and literal URL substrings
-beginning with `/`, `?`, `&`, `-`, `.`, `_` or `=`. Substrings beginning
+beginning with `/`, `?`, `&`, `-`, `.`, `_`, `=` or `://`. Substrings beginning
 with an ASCII letter or digit must contain a slash. For example,
 `-ad-sidebar.$image` applies to an image URL containing `-ad-sidebar.`,
-and `=336x280,` matches that substring in a resource URL. Matching uses
-the escaped URL, including its query string, and is ASCII case-insensitive. Patterns enclosed in slashes are
-interpreted as regular expressions during list import.
+and `=336x280,` matches that substring in a resource URL. A fragment such
+as `://adsrv.` matches anywhere in an HTTP or HTTPS resource URL. Matching
+uses the escaped URL, including its query string, and is ASCII
+case-insensitive. Patterns enclosed in slashes are interpreted as regular
+expressions during list import.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, and `font`. The aliases `frame`, `css` and `xhr` are
