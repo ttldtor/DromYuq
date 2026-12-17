@@ -766,6 +766,7 @@ private:
   std::vector<NetworkPattern> labelNetworkPatterns;
   std::vector<NetworkPattern> schemeWildcards;
   std::vector<SchemeLiteralKey> schemeLiteralKeys;
+  std::bitset<256> schemeKeyEndBytes;
   std::vector<Rule> fixedHostRules;
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
@@ -2510,6 +2511,7 @@ void Ruleset::addNetworkPattern(Rule rule, Ruleset &indexOwner) {
     }
     compiled.schemeIndex = static_cast<std::uint16_t>(indexOwner.schemeLiteralKeys.size());
     indexOwner.schemeLiteralKeys.push_back({prefix, compiled.schemeIndex});
+    indexOwner.schemeKeyEndBytes.set(static_cast<unsigned char>(literal[SCHEME_LITERAL_BYTES - 1]));
     schemeWildcards.push_back(std::move(compiled));
     return;
   }
@@ -2754,18 +2756,28 @@ Ruleset::SchemeCandidates Ruleset::selectSchemeWildcards(std::string_view url) c
   for (const auto byte : url.substr(0, SCHEME_LITERAL_BYTES - 1)) {
     prefix = appendSchemeLiteralByte(prefix, byte);
   }
+  auto lastLookup = SCHEME_LITERAL_MASK + 1;
+  auto remaining = schemeLiteralKeys.size();
+  const auto end = schemeLiteralKeys.end();
   // Share one full URL scan across all scopes and expand each matched key only once.
   for (const auto byte : url.substr(SCHEME_LITERAL_BYTES - 1)) {
     prefix = appendSchemeLiteralByte(prefix, byte);
+    if (!schemeKeyEndBytes[static_cast<unsigned char>(byte)] || prefix == lastLookup) {
+      continue;
+    }
+    lastLookup = prefix;
     auto key = std::ranges::lower_bound(schemeLiteralKeys, prefix, {}, &SchemeLiteralKey::prefix);
-    const auto end = schemeLiteralKeys.end();
     if (key == end || key->prefix != prefix || selected.test(key->index)) {
       continue;
     }
     do {
       selected.set(key->index);
+      --remaining;
       ++key;
     } while (key != end && key->prefix == prefix);
+    if (remaining == 0) {
+      break;
+    }
   }
   return selected;
 }
