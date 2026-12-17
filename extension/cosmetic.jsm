@@ -12,6 +12,8 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
+const MAX_HAS_LEVELS = 4;
+const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const STYLE_OPERATOR = ":style(";
@@ -211,12 +213,11 @@ function isTextSubject(fragment, subject, compound = false) {
 }
 
 function parseTextSelector(selector, fragment, operator, separator) {
-  const relationOperator = ":has(";
   if (separator <= 0) {
     return null;
   }
   const prefix = selector.slice(0, separator);
-  const relationAt = selectorTokenAt(prefix, relationOperator);
+  const relationAt = selectorTokenAt(prefix, HAS_OPERATOR);
   const nested = relationAt >= 0;
   if (!selector.endsWith(")") || (nested && operator !== TEXT_OPERATOR)) {
     return null;
@@ -231,7 +232,7 @@ function parseTextSelector(selector, fragment, operator, separator) {
   }
   const rule = { subject };
   if (nested) {
-    const relative = prefix.slice(relationAt + relationOperator.length).trim();
+    const relative = prefix.slice(relationAt + HAS_OPERATOR.length).trim();
     const direct = relative.startsWith(">");
     const child = direct ? relative.slice(1).trim() : relative;
     if (!isTextSubject(fragment, child, direct)) {
@@ -259,6 +260,36 @@ function parseTextSelector(selector, fragment, operator, separator) {
     return regex ? { ...rule, regex } : null;
   }
   return { ...rule, needle };
+}
+
+function parseHasRelation(relative, fragment, level) {
+  const direct = relative.startsWith(">");
+  const selector = direct ? relative.slice(1).trim() : relative;
+  const position = selectorTokenAt(selector, HAS_OPERATOR, true);
+  const subject = position < 0 ? selector : selector.slice(0, position);
+  if (!isTextSubject(fragment, subject, true)) {
+    return null;
+  }
+  if (position < 0) {
+    return { subject, direct };
+  }
+  if (level >= MAX_HAS_LEVELS || !selector.endsWith(")")) {
+    return null;
+  }
+  const relation = parseHasRelation(
+    selector.slice(position + HAS_OPERATOR.length, -1).trim(), fragment, level + 1);
+  return relation ? { subject, direct, relation } : null;
+}
+
+function parseNestedHas(selector, fragment) {
+  const position = selectorTokenAt(selector, HAS_OPERATOR, true);
+  const subject = selector.slice(0, position);
+  if (position <= 0 || !selector.endsWith(")") || !isTextSubject(fragment, subject)) {
+    return null;
+  }
+  const relation = parseHasRelation(
+    selector.slice(position + HAS_OPERATOR.length, -1).trim(), fragment, 1);
+  return relation && relation.relation ? { subject, relation } : null;
 }
 
 function styleDeclarations(source, declaration) {
@@ -354,7 +385,9 @@ function parseCosmetic(text, fragment, declaration) {
   const useLength = lengthAt >= 0 && (textAt < 0 || lengthAt < textAt);
   const position = useLength ? lengthAt : textAt;
   const staticCandidate = position < 0 && !marker.includes("?") && isSafeSelector(selector);
-  if (!staticCandidate && (position < 0 || (!domains.limit && !domains.positive.length))) {
+  const hasCandidate = position < 0 && selector.includes(HAS_OPERATOR);
+  if (!staticCandidate && ((!hasCandidate && position < 0) ||
+      (!domains.limit && !domains.positive.length))) {
     return null;
   }
   const bytes = selectorBytes(selector);
@@ -368,8 +401,8 @@ function parseCosmetic(text, fragment, declaration) {
   if (!domains.positive.length) {
     return null;
   }
-  const procedural = parseTextSelector(
-    selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position);
+  const procedural = hasCandidate ? parseNestedHas(selector, fragment) :
+    parseTextSelector(selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position);
   return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 
@@ -544,8 +577,13 @@ function effectsForHost(host, modes) {
   const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string").concat(styles));
   const procedural = selectors.filter(selector => typeof selector !== "string");
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
-    procedural.reduce((sum, rule) => sum + rule.subject.length + (rule.needle || "").length +
-      (rule.relation ? rule.relation.subject.length : 0), 0);
+    procedural.reduce((sum, rule) => {
+      sum += rule.subject.length + (rule.needle || "").length;
+      for (let relation = rule.relation; relation; relation = relation.relation) {
+        sum += relation.subject.length;
+      }
+      return sum;
+    }, 0);
   const effects = { sheets, procedural, bytes };
   if (bytes <= MAX_CACHE_BYTES) {
     while (cache.size && (cache.size >= MAX_CACHE_ENTRIES ||

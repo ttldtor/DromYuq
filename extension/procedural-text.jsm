@@ -66,10 +66,12 @@ function matchesText(document, element, rule, budget) {
 }
 
 function matchesRule(document, element, rule, budget) {
-  if (!rule.relation) {
-    return matchesText(document, element, rule, budget);
-  }
-  const { direct, subject } = rule.relation;
+  return rule.relation ? matchesRelation(document, element, rule.relation, rule, budget) :
+    matchesText(document, element, rule, budget);
+}
+
+function matchesRelation(document, element, relation, rule, budget) {
+  const { direct, subject } = relation;
   const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
   for (let child = direct ? element.firstChild : walker.nextNode(); child;
        child = direct ? child.nextSibling : walker.nextNode()) {
@@ -83,7 +85,9 @@ function matchesRule(document, element, rule, budget) {
       return null;
     }
     if (child.matches(subject)) {
-      const match = matchesText(document, child, rule, budget);
+      const match = relation.relation ?
+        matchesRelation(document, child, relation.relation, rule, budget) :
+        matchesText(document, child, rule, budget);
       if (match !== false) {
         return match;
       }

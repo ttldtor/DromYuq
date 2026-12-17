@@ -683,13 +683,18 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="remove-initial" class="remove-initial">Remove action</p>
 <p id="remove-brace" class="remove-brace">Remove braces</p>
 <p id="remove-except" class="remove-except">Remove exception</p>
+<div id="nested-target" class="nested-card"><div class="child"><i class="hit"></i></div></div>
+<div id="nested-control" class="nested-card"><div><div class="child"><i class="hit"></i></div></div></div>
+<div id="nested-except"><div class="child"><i class="hit"></i></div></div>
+<div id="nested-deep"><div class="a"><div class="b"><div class="c"><i class="hit"></i></div></div></div></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 var seen = 0;
 function snapshot() {
   var ids = ["generic-ad", "generic-except", "domain-ad", "domain-excluded",
              "domain-except", "quoted-ad", "quoted-near", "quoted-except",
-             "unrelated", "dynamic-ad", "escaped-ad", "escaped-except"];
+             "unrelated", "dynamic-ad", "escaped-ad", "escaped-except", "nested-target",
+             "nested-control", "nested-except", "nested-dynamic", "nested-deep"];
   var result = {document: true};
   ids.forEach(function (id) {
     var node = document.getElementById(id);
@@ -731,6 +736,11 @@ function poll() {
           removable.id = "remove-dynamic";
           removable.className = "remove-dynamic";
           document.body.appendChild(removable);
+          var nested = document.createElement("div");
+          nested.id = "nested-dynamic";
+          nested.className = "nested-card";
+          nested.innerHTML = '<div class="child"><i class="hit"></i></div>';
+          document.body.appendChild(nested);
         }
         if (job.removalBudget === true) {
           var candidate = document.createElement("p");
@@ -1880,6 +1890,12 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test##.remove-dynamic:remove()\n"
         "##.unrelated:remove()\n"
         "dromyuq.test##.unrelated:remove(true)\n"
+        "dromyuq.test##.nested-card:has(> .child:has(.hit))\n"
+        "dromyuq.test##div#nested-except:has(.child:has(> .hit))\n"
+        "site.dromyuq.test#@#div#nested-except:has(.child:has(> .hit))\n"
+        "dromyuq.test###nested-deep:has(.a:has(.b:has(.c:has(> .hit))))\n"
+        "##.unrelated:has(.child:has(.hit))\n"
+        "dromyuq.test##.unrelated:has(.a:has(.b:has(.c:has(.d:has(.e)))))\n"
         "##.unrelated:style(color: red)\n"
         "dromyuq.test##.unrelated:style(background: url(https://other.test/x))\n"
         'dromyuq.test##.unrelated:style(background: url("data:,resource"))\n'
@@ -1907,7 +1923,9 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "style-cascade": domain and not exception, "style-entity": domain,
                 "escaped-ad": generic, "escaped-except": generic and (exception or not domain),
                 "remove-initial": domain or after_remove, "remove-brace": domain or after_remove,
-                "remove-except": exception, "remove-dynamic": not after_remove}
+                "remove-except": exception, "remove-dynamic": not after_remove,
+                "nested-target": domain, "nested-control": False, "nested-except": exception,
+                "nested-dynamic": domain if dynamic is not None else None, "nested-deep": domain}
 
     def validate_page(browser, run, label, host, want):
         case = stand.runs[run]
@@ -1993,12 +2011,15 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "29 active rules" or imported["skipped"] != "19":
+        if imported["imported"] != "33 active rules" or imported["skipped"] != "21":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
         overwhelmed = expected(True, True, True, False, True)
         overwhelmed["remove-dynamic"] = False
+        overwhelmed["nested-target"] = False
+        overwhelmed["nested-dynamic"] = False
+        overwhelmed["nested-deep"] = False
         observe(browser, current, "remove-budget-exhausted", "site.dromyuq.test",
                 overwhelmed, 2, removal_budget=True)
         observe(browser, current, "remove-budget-recovered", "site.dromyuq.test",
@@ -2019,7 +2040,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "29 active rules":
+        if restored["imported"] != "33 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
