@@ -307,6 +307,8 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
  * A bare star pattern requires a hostname scope and uses the network budget.
+ * Up to 256 overflow rules with a source scope and only the WebSocket type
+ * match without automaton states when their source scope is selected.
  * At most 64 combined source and destination entries per rule and 448 normalized
  * hostname scope groups are accepted; further supported rows receive
  * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
