@@ -1706,7 +1706,7 @@ def check_source_domains(args, stand, profile_root, probe, report):
     port = stand.server_port
     target = f"||127.0.0.1:{port}/source-domain/script.js"
     rules = (target + "$script,domain=site.dromyuq.test|~excluded.site.dromyuq.test\n" +
-             "@@" + target + "$script,domain=allow.site.dromyuq.test\n")
+             "@@" + target + "$script,from=allow.site.dromyuq.test\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     row = {"scenario": "source-domain-filter", "scenarios": [], "errors": []}
     row["oracle"] = {"rules": rules, "url": f"http://127.0.0.1:{port}/source-domain/script.js"}

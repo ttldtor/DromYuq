@@ -110,7 +110,7 @@
       "name": "normalized-domain-order",
       "rules": [
         "||assets.example.test/badfilter-fixture.js^$script,domain=app.example.test|other.test",
-        "||assets.example.test/badfilter-fixture.js^$domain=other.test|app.example.test,badfilter,script"
+        "||assets.example.test/badfilter-fixture.js^$from=other.test|app.example.test,badfilter,script"
       ],
       "requests": [
         {

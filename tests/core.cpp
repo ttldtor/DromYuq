@@ -1363,12 +1363,12 @@ void sourceDomains() {
     "! "
     "scopes\n/"
     "scoped.js$script,domain=example.test|other.test|~blocked.example.test\n"
-    "@@/scoped.js?allowed$domain=example.test,script\n"
+    "@@/scoped.js?allowed$from=example.test,script\n"
     "||ads.test^$domain=example.test,stylesheet\n"
     "@@||ads.test^$stylesheet,domain=allowed.example.test\n"
     "*/api/*|$xhr,domain=example.test|~blocked.example.test,third-party\n"
     "@@*/api/*allowed|$domain=allowed.example.test,third-party,xmlhttprequest\n"
-    "/negative.js$domain=~blocked.test|~bad.test\n",
+    "/negative.js$from=~blocked.test|~bad.test\n",
     dispositions);
 
   check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1}),
@@ -1501,13 +1501,13 @@ void sourceGrammarAndLimits() {
 
   std::vector<std::uint8_t> dispositions;
   const auto unsupported = importFilters(
-    "/ad.js$domain=\n/ad.js$domain=~\n/ad.js$domain=|site.test\n"
+    "/ad.js$from=\n/ad.js$~from=site.test\n/ad.js$domain=|site.test\n"
     "/ad.js$domain=site.test|\n/ad.js$domain=site.test||other.test\n"
     "/ad.js$domain=*.test\n/ad.js$domain=site.*\n/ad.js$domain=/site/\n"
     "/ad.js$domain=~/(site)/\n/ad.js$domain=site.test:80\n"
     "/ad.js$domain=https://site.test\n/ad.js$domain=site.test.\n"
-    "/ad.js$domain=site.test,domain=other.test\n/"
-    "ad.js$domain=site.test,from=other.test\n"
+    "/ad.js$from=site.test,from=other.test\n/"
+    "ad.js$from=site.test,domain=other.test\n"
     "!#if "
     "disabled\n/ad.js$domain=site.test\n!#else\n/"
     "ad.js$domain=other.test\n!#endif\n",
@@ -3414,7 +3414,7 @@ void badfilterIdentity() {
   const auto rules = importFilters(
     "||fixed.test/path^$script,domain=OWNER.test|other.test|~blocked.test\n"
     "||fixed.test/"
-    "path^$domain=~blocked.test|other.test|owner.test,badfilter,script\n"
+    "path^$from=~blocked.test|other.test|owner.test,badfilter,script\n"
     "/duplicates$script,domain=owner.test|owner.test\n"
     "/duplicates$script,domain=owner.test,badfilter\n"
     "/same-duplicates$script,domain=owner.test|owner.test\n"
