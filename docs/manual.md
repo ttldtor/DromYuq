@@ -432,6 +432,16 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### Nested `:has()`
+
+`example.test##.card:has(> .header:has(.sponsored))` hides a card
+when a direct child with class `header` contains a sponsored element.
+Inside the chain, each selector is a compound CSS selector. Use `>`
+for a direct child and omit it to match any descendant. This fallback
+requires a hostname or entity scope and supports up to four levels.
+The same selector in a matching `#@#` rule cancels the effect.
+The procedural document budget also applies to nested matching.
+
 ## Build and verification
 
 CMake builds the flat XPI archive with the `package_xpi` target. This target
