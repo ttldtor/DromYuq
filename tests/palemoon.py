@@ -1667,6 +1667,31 @@ const result = {before:JSON.parse(sessionStorage.getItem('dryq-cookie-before')),
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>''').replace('COOKIE_NAMES', json.dumps(cookie_names)).encode('utf-8')
             mime = "text/html; charset=utf-8"
+        elif path == "/webtracking-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const origin = 'http://resource.other.test:' + location.port;
+  async function script(path, marker) { return new Promise(resolve => {
+    const node = document.createElement('script');
+    node.onload = () => resolve({loaded:true, executed:window[marker] === run});
+    node.onerror = () => resolve({loaded:false, executed:window[marker] === run});
+    node.src = origin + path + '?run=' + run; document.head.appendChild(node);
+  }); }
+  const target = await script('/webtracking/target.js', 'target339');
+  const near = await script('/webtrackings/near.js', 'near339');
+  const frame = await new Promise(resolve => { const node = document.createElement('iframe');
+    node.onload = () => resolve(true); node.onerror = () => resolve(false);
+    node.src = origin + '/webtracking/frame?run=' + run; document.body.appendChild(node);
+  });
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({target, near, frame})});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/webtracking/target.js", "/webtrackings/near.js"):
+            marker = "target339" if path == "/webtracking/target.js" else "near339"
+            body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
+        elif path == "/webtracking/frame":
+            body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -8644,6 +8669,48 @@ def check_dot_js_third_party(args, stand, profile_root, report):
             row["errors"].append("Dot JS browser did not quit gracefully")
 
 
+def check_webtracking_domain(args, stand, profile_root, report):
+    rules = "/webtracking/*$~document,~subdocument,domain=~excluded.dromyuq.test\n"
+    row = report["webtracking_domain"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("active.dromyuq.test", "excluded.dromyuq.test"):
+        profile = create_profile(profile_root, "webtracking-domain-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},resource.other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("webtracking-warm"), stand.new_run("webtracking-domain")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/webtracking-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No webtracking result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            allowed = host == "excluded.dromyuq.test"
+            expected = {"target": {"loaded": allowed, "executed": allowed},
+                        "near": {"loaded": True, "executed": True}, "frame": True}
+            gets = Counter(e["path"] for e in item["http"] if e["method"] == "GET")
+            if (item["page"] != expected or bool(gets["/webtracking/target.js"]) is not allowed or
+                    not gets["/webtrackings/near.js"] or not gets["/webtracking/frame"]):
+                raise RuntimeError(f"Unexpected webtracking behavior for {host}: {item['page']!r}, GETs={gets!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -10865,6 +10932,8 @@ def main():
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--dot-js-third-party-only", action="store_true",
                          help="run dot-led third-party script filtering checks only")
+    focused.add_argument("--webtracking-domain-only", action="store_true",
+                         help="run the scoped webtracking resource checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
@@ -10925,6 +10994,8 @@ def main():
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.webtracking_domain_only:
+            check_webtracking_domain(args, stand, profiles, report)
         elif args.dot_js_third_party_only:
             check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
@@ -11183,6 +11254,8 @@ def main():
         checks.append(report["query_brackets"])
     if "dot_js_third_party" in report:
         checks.append(report["dot_js_third_party"])
+    if "webtracking_domain" in report:
+        checks.append(report["webtracking_domain"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

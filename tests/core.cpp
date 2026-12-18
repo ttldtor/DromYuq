@@ -4194,6 +4194,42 @@ void mediaUnionsAndDefaults() {
                 Resource::MEDIA);
 }
 
+void negativeDocumentPathFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/webtracking/*$~document,~subdocument,domain=~wwwapps.ups.com\n"
+                                   "/cancel/*$~document,~subdocument,domain=~wwwapps.ups.com\n"
+                                   "/cancel/*$~document,~subdocument,domain=~wwwapps.ups.com,badfilter\n"
+                                   "/nope/*$~popup\n/nope/*$~inline-script\n"
+                                   "/nope/*$document,~subdocument\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 7, 8, 2, 2, 2}),
+        "Only the bounded negative document path syntax is admitted");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::SCRIPT);
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::IMAGE);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::SUBDOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "wwwapps.ups.com",
+             "site.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/cancel/a", Party::THIRD, "owner.test", "site.test");
+  std::string source;
+  for (std::size_t index = 1; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "||old" + std::to_string(index) + ".test^$badfilter\n";
+  source += "/later/*$~document,badfilter\n/ordinary$script,badfilter\n"
+            "/ordinary$script\n/later/*$~document\n";
+  const auto saturated = importFilters(source, dispositions);
+  const auto first = dromyuq::MAX_BADFILTER_IDENTITIES - 1;
+  check(dispositions[first] == 5 && dispositions[first + 1] == 8 && dispositions[first + 2] == 7 &&
+          dispositions[first + 3] == 5,
+        "Negative document controls do not displace earlier control families");
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/ordinary", Party::THIRD);
+}
+
 void documentFilters() {
   using dromyuq::Party;
 
@@ -4396,9 +4432,8 @@ void documentDefaultsAndGrammar() {
     "!#if false\n/bad$doc\n!#endif\n",
     dispositions);
   check(dispositions ==
-          std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3}),
-        "Document support preserves conservative negation, duplicate and "
-        "conditional grammar");
+          std::vector<std::uint8_t>({1, 1, 2, 2, 2, 2, 1, 2, 3, 3, 3}),
+        "Document aliases admit bounded path negation and preserve duplicate and conditional grammar");
 
   const auto legacy =
     importHosts("||doc.test^$document\n||doc.test^$doc", dispositions);
@@ -6594,6 +6629,7 @@ int main() {
   mediaFilters();
   mediaUnionsAndDefaults();
   documentFilters();
+  negativeDocumentPathFilters();
   documentNavigationSummaries();
   documentDefaultsAndGrammar();
   fontFilters();
