@@ -212,6 +212,10 @@ The browser must confirm the target has never loaded a non-blank page.
 Development builds also match scoped `|about:$popup,domain=example.test`
 and `|blob:$popup,domain=example.test` rules on verified new tabs or windows.
 These targets have an opener hostname and an unknown destination party.
+Verified JavaScript and data popup attempts accept anchored rules such as
+`|javascript:*setTimeout$popup` and `|data:text$popup,domain=~example.test`.
+Matching exceptions use the same opener and URL conditions. On the tested
+Pale Moon configuration, attempted data windows otherwise stayed blank.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
 can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.

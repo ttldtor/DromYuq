@@ -1300,13 +1300,26 @@ class Handler(BaseHTTPRequestHandler):
                     f'const spec = {json.dumps(spec)}, run = {json.dumps(run)};'
                     'window.addEventListener("load", () => {'
                     f'const blob = URL.createObjectURL(new Blob([{blob_page}], {{type:"text/html"}}));'
-                    'if (spec.same_tab) { location.href = blob; return; }'
+                    'const scriptTarget = label => "javascript:void(setTimeout(function(){"'
+                    '+ "document.documentElement.setAttribute(" + JSON.stringify("data-popup-fixture")'
+                    '+ "," + JSON.stringify(label) + ");}, 1))";'
+                    'if (spec.same_tab && !spec.script) { location.href = blob; return; }'
+                    'if (spec.same_tab) location.href = scriptTarget("same-tab");'
                     'const name = "opaque-popup-fixture";'
                     'const former = spec.reused ? window.open("about:blank", name) : null;'
-                    'const popup = window.open(spec.about ? "about:blank" : blob, name,'
+                    'const dataTarget = "data:text/html,Popup";'
+                    'const target = spec.about ? "about:blank" : spec.data ? dataTarget :'
+                    'spec.script ? scriptTarget("new-popup") : blob;'
+                    'const popup = spec.same_tab ? null : window.open(target, name,'
                     'spec.separate ? "width=460,height=340" : "");'
                     'setTimeout(() => {'
                     'const result = {opened:!!popup, closed:!popup || popup.closed, reused:!!former && former === popup};'
+                    'if (spec.script) result.scriptMarker = spec.same_tab ?'
+                    'document.documentElement.getAttribute("data-popup-fixture") : popup && !popup.closed ?'
+                    'popup.document.documentElement.getAttribute("data-popup-fixture") : null;'
+                    'if (spec.data) {'
+                    'try { result.dataLocation = popup && !popup.closed ? popup.location.href : null; }'
+                    'catch (error) { result.dataLocation = "isolated"; } }'
                     'fetch("/result?run="+run, {method:"POST",body:JSON.stringify(result)}).then(() => {'
                     'if (popup && !popup.closed) { popup.close(); }'
                     'URL.revokeObjectURL(blob);'
@@ -3976,6 +3989,8 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
     site_switch = "no-popups: * on\n"
     site_override = site_switch + "no-popups: 127.0.0.1 off\n"
     except_blob = block + "@@|blob:" + scope
+    script_block = "|javascript:*setTimeout$popup\n"
+    data_block = "|data:text$popup,domain=~clker.com\n"
     cases = (
         ("baseline", "", "", False, False, False, False),
         ("blocked", block, "", False, False, False, True),
@@ -3992,6 +4007,13 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
         ("switch-about", "", site_switch, True, False, False, False),
         ("switch-reused", "", site_switch, False, False, True, False),
         ("switch-same-tab", "", site_switch, False, False, False, False),
+        ("javascript-control", "", "", False, False, False, False),
+        ("javascript-blocked", script_block, "", False, False, False, True),
+        ("javascript-exception", script_block + "@@|javascript:*setTimeout" + scope, "", False, False, False, False),
+        ("javascript-same-tab", script_block, "", False, False, False, False),
+        ("data-control", "", "", False, False, False, False),
+        ("data-blocked", data_block, "", False, False, False, True),
+        ("data-exception", data_block + "@@|data:text^" + scope, "", False, False, False, False),
     )
     for label, rules, dynamic, about, separate, reused, blocked in cases:
         same_tab = label.endswith("same-tab")
@@ -4007,7 +4029,9 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
             (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
         run = stand.new_run("opaque-popup-filter-" + label)
         case = stand.runs[run]
-        case["opaque_popup_spec"] = {"about": about, "separate": separate, "reused": reused, "same_tab": same_tab}
+        script, data = label.startswith("javascript-"), label.startswith("data-")
+        case["opaque_popup_spec"] = {"about": about, "script": script, "data": data,
+                                     "separate": separate, "reused": reused, "same_tab": same_tab}
         url = f"http://127.0.0.1:{stand.server_port}/opaque-popup-test?run={run}"
         browser = Browser(args.browser, profile, url)
         item = {"scenario": label, "pid": browser.process.pid, "oracleRules": rules}
@@ -4021,8 +4045,16 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
                 observed = [request for request in case["requests"] if request["path"] == "/opaque-popup/loaded"]
             result = case["result"]
             item.update({"page": result, "requests": observed, "native": diagnostic_lines(profile)})
-            if len(observed) != (0 if blocked or about else 1):
+            if len(observed) != (0 if blocked or about or script or data else 1):
                 raise RuntimeError(f"{label}: unexpected blob document requests {observed!r}")
+            if script:
+                expected_marker = "same-tab" if same_tab else None if blocked else "new-popup"
+                if result.get("scriptMarker") != expected_marker:
+                    raise RuntimeError(f"{label}: unexpected JavaScript marker {result!r}")
+            if data and result.get("dataLocation") != (None if blocked else "about:blank"):
+                raise RuntimeError(f"{label}: unexpected data target {result!r}")
+            if same_tab and script:
+                continue
             if same_tab:
                 if result != {"sameTab": True}:
                     raise RuntimeError(f"{label}: same-tab blob did not navigate {result!r}")

@@ -4306,9 +4306,13 @@ void opaquePopupRules() {
                                    "|blob:$popup,domain=blocked.test,to=~bad.test\n"
                                    "|blob:$popup,domain=strict.test,strict3p\n"
                                    "@@|about:blank$popup,domain=owner.test\n"
-                                   "@@|about:blank$popup,domain=owner.test,badfilter\n",
+                                   "@@|about:blank$popup,domain=owner.test,badfilter\n"
+                                   "|javascript:*setTimeout$popup\n"
+                                   "@@|javascript:*setTimeout$popup,domain=script-allowed.test\n"
+                                   "|data:text$popup,domain=~clker.test\n"
+                                   "@@|data:text^$popup,domain=allowed.test\n",
                                    dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 7, 8}),
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 7, 8, 1, 1, 1, 1}),
         "Opaque popup rules compile with scoped cancellation");
   check(rules.matchOpaquePopup("about:blank", "owner.test").decision == Decision::BLOCK,
         "About blank matches its scoped blocking rule");
@@ -4334,13 +4338,25 @@ void opaquePopupRules() {
   saturated += "|about:$popup,domain=owner.example.test\n";
   saturated += "|blob:$popup,domain=owner.test|~blocked.owner.test\n";
   saturated += "|about:$popup,domain=cancel.test\n|about:$popup,domain=cancel.test,badfilter\n";
+  saturated += "|data:text$popup,domain=~clker.test\n";
+  saturated += "@@|data:text^$popup,domain=allowed.test\n";
   const auto full = importFilters(saturated, dispositions);
   const auto first = dromyuq::MAX_SOURCE_SCOPES + 1;
   check(dispositions[dromyuq::MAX_SOURCE_SCOPES - 1] == 1 && dispositions[first - 1] == 1 && dispositions[first] == 1 &&
-          dispositions[first + 1] == 7 && dispositions[first + 2] == 8,
+          dispositions[first + 1] == 7 && dispositions[first + 2] == 8 && dispositions[first + 3] == 1 &&
+          dispositions[first + 4] == 1,
         "Opaque scheme fallback preserves existing groups and cancellation");
   check(full.matchOpaquePopup("about:blank", "owner.example.test").decision == Decision::EXCEPTION,
         "An existing broad source exception overrides the reserved prefix");
+  check(rules.matchOpaquePopup("javascript:void(setTimeout(f, 1))", "origin.test").decision == Decision::BLOCK &&
+          rules.matchOpaquePopup("javascript:void(setTimeout(f, 1))", "script-allowed.test").decision ==
+            Decision::EXCEPTION,
+        "JavaScript popup anchors preserve scoped exceptions");
+  check(full.matchOpaquePopup("data:text/html,Example", "origin.test").decision == Decision::BLOCK &&
+          full.matchOpaquePopup("data:text/html,Example", "clker.test").decision == Decision::NO_MATCH &&
+          full.matchOpaquePopup("data:text/html,Example", "allowed.test").decision == Decision::EXCEPTION &&
+          full.matchOpaquePopup("data:textual,Example", "allowed.test").decision == Decision::BLOCK,
+        "Data popup anchors preserve excluded sources and separator exceptions");
   const auto matched = full.matchOpaquePopup("blob:https://site.test/id", "owner.test");
   check(matched.decision == Decision::BLOCK && matched.line == first + 1,
         "Reserved blob prefix matches its source and retains its physical line");

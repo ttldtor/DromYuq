@@ -475,7 +475,7 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
 
 /** Match an opaque popup URL with an authoritative source hostname.
  * @param rules Live borrowed ruleset.
- * @param url Borrowed raw ASCII about:blank or nonempty blob: URL.
+ * @param url Borrowed ASCII about:blank or nonempty blob:, javascript: or data: URL.
  * @param urlSize URL byte count, from 1 through 17000.
  * @param sourceHost Borrowed authoritative ASCII source hostname, without port.
  * @param sourceHostSize Source hostname byte count, from 1 through 254.

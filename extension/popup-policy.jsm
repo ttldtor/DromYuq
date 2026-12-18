@@ -37,11 +37,13 @@ const policy = {
       }
       seen.add(context);
 
-      if (raw !== "about:blank" && location.scheme !== "blob") {
+      const scheme = location.scheme;
+      if (raw !== "about:blank" && scheme !== "blob" && scheme !== "javascript" && scheme !== "data") {
         return Ci.nsIContentPolicy.ACCEPT;
       }
       const top = context.contentWindow;
-      if (top && top === top.top && decide(top, principal, raw)) {
+      const target = scheme === "javascript" || scheme === "data" ? raw.split("#", 1)[0] : raw;
+      if (top && top === top.top && decide(top, principal, target)) {
         return Ci.nsIContentPolicy.REJECT_REQUEST;
       }
     } catch (error) {
