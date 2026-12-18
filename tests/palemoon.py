@@ -3567,7 +3567,7 @@ def check_header_filter(args, stand, profile_root, report):
              rule("script", marker) + rule("ordinary", marker) + rule("ordinary", "$xhr", "@@") +
              rule("exact", marker) + rule("exact", marker + ":marker", "@@") +
              rule("broad", marker) + rule("broad", "$xhr,header", "@@") +
-             rule("dynamic-allow", marker) + rule("repeated-first", marker + ":marker") +
+             rule("dynamic-allow", marker) + rule("repeated-first", "$xhr,responseheader=X-Dromyuq-Sample:marker") +
              rule("repeated-second", marker + ":marker") + rule("single-comma", marker + ":marker") +
              rule("repeated-exception", marker) + rule("repeated-exception", marker + ":marker", "@@"))
     dynamic = f"127.0.0.1 {origin}/header-filter/dynamic-allow xmlhttprequest allow\n"
@@ -3575,7 +3575,7 @@ def check_header_filter(args, stand, profile_root, report):
         ("present", "anything", False), ("absent", None, True),
         ("literal", "prefix-MaRkEr-suffix", False), ("different", "ordinary", True),
         ("out-of-scope", "marker", True), ("script", "marker", True),
-        ("ordinary", "marker", True), ("exact", "marker", True), ("broad", "marker", True),
+        ("ordinary", "marker", True), ("exact", "marker", True), ("broad", "marker", False),
         ("dynamic-allow", "marker", True),
         ("repeated-first", ("marker", "ordinary"), False),
         ("repeated-second", ("ordinary", "marker"), True),

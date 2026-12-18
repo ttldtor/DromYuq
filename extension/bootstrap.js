@@ -873,32 +873,30 @@ function filterResponseHeaders(state, channel, uri, info) {
     if (decision.value !== BLOCK && decision.value !== EXCEPTION) {
       continue;
     }
-    if (group.name) {
-      if (!values.has(group.name)) {
-        let value = null;
-        try {
-          // The ordinary getter can combine repeated fields. Match the first raw value.
-          channel.getOriginalResponseHeader(group.name, {
-            visitHeader(name, originalValue) {
-              if (value === null) {
-                value = originalValue;
-              }
+    if (!values.has(group.name)) {
+      let value = null;
+      try {
+        // The ordinary getter can combine repeated fields. Match the first raw value.
+        channel.getOriginalResponseHeader(group.name, {
+          visitHeader(name, originalValue) {
+            if (value === null) {
+              value = originalValue;
             }
-          });
-        } catch (error) {
-          if (error.result !== Cr.NS_ERROR_NOT_AVAILABLE) {
-            return;
           }
-        }
-        if (value !== null && value.length > MAX_RESPONSE_HEADER_VALUE) {
+        });
+      } catch (error) {
+        if (error.result !== Cr.NS_ERROR_NOT_AVAILABLE) {
           return;
         }
-        values.set(group.name, value === null ? null : value.toLowerCase());
       }
-      const value = values.get(group.name);
-      if (value === null || (group.value && !value.includes(group.value))) {
-        continue;
+      if (value !== null && value.length > MAX_RESPONSE_HEADER_VALUE) {
+        return;
       }
+      values.set(group.name, value === null ? null : value.toLowerCase());
+    }
+    const value = values.get(group.name);
+    if (value === null || (group.value && !value.includes(group.value))) {
+      continue;
     }
     if (decision.value === EXCEPTION) {
       return;

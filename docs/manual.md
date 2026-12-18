@@ -289,6 +289,15 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### Response headers
+
+For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
+for a named response header. Append `:literal` to match a case-insensitive
+substring in its first received value. A named exception can suppress an
+otherwise matching header filter. A bare `$header` exception is unsupported,
+as in the pinned uBlock Origin 1.77.4 compiler. These rules cancel the response
+after the request has reached the server.
+
 ### Regular expressions
 
 Imported network rules can use a slash-delimited ASCII regular expression.

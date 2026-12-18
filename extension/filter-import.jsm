@@ -137,17 +137,16 @@ function parseHeaderRule(source) {
     return null;
   }
   const options = source.slice(at + 1).split(",");
-  const headers = options.filter(option => option === "header" || option.startsWith("header="));
+  const headers = options.filter(option => option.startsWith("header=") || option.startsWith("responseheader="));
   if (headers.length !== 1) {
     return null;
   }
   const exception = source.startsWith("@@");
-  const argument = headers[0] === "header" ? "" : headers[0].slice(7);
+  const argument = headers[0].slice(headers[0].indexOf("=") + 1);
   const colon = argument.indexOf(":");
   const name = (colon < 0 ? argument : argument.slice(0, colon)).toLowerCase();
   const value = colon < 0 ? "" : argument.slice(colon + 1);
-  if ((!name && (!exception || headers[0] !== "header")) ||
-      (name && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) || value.length > 256 ||
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || value.length > 256 ||
       /^[~/]/.test(value) || /[*?\\]/.test(value)) {
     return null;
   }
