@@ -972,6 +972,59 @@ currentScriptFixture.reference = { version: fixture.reference.version, decisions
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };
+const xhrFixture = matrix.xhr_scriptlet;
+assert.ok(xhrFixture && !xhrFixture.errors.length, "Missing successful XHR scriptlet fixture");
+const xhrSource = await readFile(join(root, "js/resources/prevent-xhr.js"), "utf8");
+const xhrImplementation = declaration(xhrSource, "function preventXhrFn(", "registerScriptlet(preventXhrFn,");
+const xhrDecisions = [];
+for (const { scenario, page } of xhrFixture.scenarios) {
+  const xhrInterceptors = new Map();
+  const installXhr = runInNewContext(fetchFunctions.join("\n") + xhrImplementation + "\npreventXhrFn;", {
+    Event, scriptletGlobals: {}, safeSelf: () => safe,
+    proxyApplyFn: (method, implementation) => xhrInterceptors.set(method, implementation),
+  }, { timeout: 1000 });
+  if (scenario === "active") {
+    installXhr(false, "url:/scriptlet-xhr/ad method:/^GET$/");
+  }
+  for (const [field, method] of [["matching", "GET"], ["control", "GET"], ["differentMethod", "POST"]]) {
+    const actual = page[field];
+    const raw = new URL(actual.snapshot.responseURL, "http://127.0.0.1");
+    const path = raw.pathname + raw.search;
+    const upstream = await new Promise((resolve, reject) => {
+      const open = xhrInterceptors.get("XMLHttpRequest.prototype.open");
+      const send = xhrInterceptors.get("XMLHttpRequest.prototype.send");
+      if (!open || !send) {
+        resolve(null);
+        return;
+      }
+      const deadline = setTimeout(() => reject(new Error("Pinned XHR did not complete")), 1000);
+      const observedEvents = [];
+      const instance = {
+        responseType: "",
+        dispatchEvent(event) {
+          observedEvents.push([event.type, this.readyState, event instanceof Event, event.isTrusted]);
+          if (event.type === "loadend") {
+            clearTimeout(deadline);
+            resolve({ events: observedEvents, snapshot: {
+              contents: this.responseText, response: this.response,
+              readyState: this.readyState, status: this.status,
+              statusText: this.statusText, responseURL: this.responseURL,
+            } });
+          }
+        },
+      };
+      open({ thisArg: instance, callArgs: [method, path, true], reflect() {} });
+      send({ thisArg: instance, callArgs: [], reflect() { clearTimeout(deadline); resolve(null); } });
+    });
+    assert.equal(actual.snapshot.contents === "", upstream !== null, scenario + " " + field);
+    if (upstream !== null) {
+      assert.deepEqual(actual.snapshot, upstream.snapshot, scenario + " " + field);
+      assert.deepEqual(actual.events, upstream.events, scenario + " " + field);
+    }
+    xhrDecisions.push({ scenario, field, synthetic: upstream !== null });
+  }
+}
+xhrFixture.reference = { version: fixture.reference.version, decisions: xhrDecisions };
 
 const stackAbortFixture = matrix.stack_abort;
 assert.ok(stackAbortFixture && !stackAbortFixture.errors.length, "Missing stack abort fixture");
