@@ -572,6 +572,24 @@ The filter observes the current script in the top-level document. It excludes
 external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
 code units per inline script and shares a bounded inspection budget per document.
 
+### Aborting property access by call stack
+
+<code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
+writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals.
+The second argument is a nonempty literal of up to 128 characters. For example,
+<code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
+content stack that includes <code>checkBait</code>.
+
+The filter uses Pale Moon's content stack. It covers top-level HTTP and HTTPS
+documents where the original browser descriptors were captured before page
+scripts. If the page changes the captured error constructor or stack getter,
+the filter leaves the access alone. The importer skips regular expressions,
+negated needles, additional arguments, other targets, and competing traps on the
+same property. uBlock Origin's special inline, injected and stack-depth
+markers and line normalization are outside this subset.
+
+[uBlock Origin abort-on-stack-trace](https://github.com/gorhill/uBlock/wiki/Resources-Library#abort-on-stack-tracejs-)
+
 ### Pruning parsed JSON fields
 
 `json-prune` removes named fields from the result of `JSON.parse()` on

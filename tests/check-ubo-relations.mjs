@@ -911,6 +911,36 @@ currentScriptFixture.reference = { version: fixture.reference.version, decisions
   return { scenario: row.scenario, expected };
 }) };
 
+const stackAbortFixture = matrix.stack_abort;
+assert.ok(stackAbortFixture && !stackAbortFixture.errors.length, "Missing stack abort fixture");
+const stackSource = await readFile(join(root, "js/resources/stack-trace.js"), "utf8");
+const refMatchesStack = declaration(stackSource, "function matchesStackTraceFn(", "registerScriptlet(matchesStackTraceFn");
+const refStackAbort = declaration(stackSource, "function abortOnStackTrace(", "registerScriptlet(abortOnStackTrace");
+const stackDecisions = stackAbortFixture.scenarios.filter(row => row.scenario !== "tampered").map(row => {
+  const oracle = [
+    "const self = { location: { href: 'https://page.test/' } };",
+    "const safeSelf = () => ({ Error, String_split: String.prototype.split, RegExp_exec: RegExp.prototype.exec,",
+    "  initPattern: needle => ({needle}), testPattern: (details, stack) => stack.includes(details.needle),",
+    "  parseVarargs: () => ({}), logLevel: 0, uboLog(){} });",
+    "const getExceptionTokenFn = () => 'dryq-stack-reference-token';",
+    "globalThis.ResizeObserver = function ResizeObserver() {};",
+    "const resize = globalThis.ResizeObserver;",
+    refMatchesStack,
+    refStackAbort,
+    row.scenario === "active" ? "abortOnStackTrace('Promise', 'dryqStackReadNeedle');" : "",
+    row.scenario !== "outside-scope" ? "abortOnStackTrace('ResizeObserver', 'dryqStackWriteNeedle');" : "",
+    "const check = action => { try { action(); return 'passed'; } catch (error) { return error.name; } };",
+    "function dryqStackReadNeedle() { return check(() => globalThis.Promise); }",
+    "function dryqStackWriteNeedle() { return check(() => { globalThis.ResizeObserver = resize; }); }",
+    "JSON.stringify([dryqStackReadNeedle(), dryqStackWriteNeedle()]);",
+  ].join("\n");
+  const expected = JSON.parse(runInNewContext(oracle, { URL }, { timeout: 1000, filename: "stack-reference.js" }));
+  assert.deepEqual([row.page.reading.outcome, row.page.writing.outcome], expected, row.scenario);
+  return { scenario: row.scenario, expected };
+});
+assert.equal(stackDecisions.length, 3);
+stackAbortFixture.reference = { version: fixture.reference.version, decisions: stackDecisions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);
