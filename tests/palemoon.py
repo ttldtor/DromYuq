@@ -1559,7 +1559,15 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
     wideNegative: "__dryqLimitExcluded" in window,
   };
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
-                  intervalMatch: false, intervalControl: false, canceled: false, implicitDelay: false};
+                  intervalMatch: false, intervalControl: false, canceled: false, implicitDelay: false,
+                  adjustedTimeout: false, adjustedInterval: false, adjustmentControl: false};
+  const adjustedTimeout = setTimeout(function dryqSpeedTimeout(value) {
+    timers.adjustedTimeout = value === "timeout-argument";
+  }, 1000, "timeout-argument");
+  const adjustedInterval = setInterval(function dryqSpeedInterval(value) {
+    timers.adjustedInterval = value === "interval-argument";
+  }, 1000, "interval-argument");
+  const adjustmentControl = setTimeout(function dryqSpeedTimeout() { timers.adjustmentControl = true; }, 32);
   const match = setTimeout(function dryqBlocked(left, right) { timers.timeoutMatch = true; }, 8);
   const mismatch = setTimeout(function dryqBlocked(left, right) { timers.delayControl = true; }, 32);
   const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
@@ -1568,10 +1576,13 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   const implicitDelay = setTimeout(function dryqNoDelay() { timers.implicitDelay = true; });
   const canceled = setTimeout(() => { timers.canceled = true; }, 30);
   clearTimeout(canceled);
-  timers.nativeIds = [match, mismatch, control, interval, repeatControl, implicitDelay, canceled].every(Number.isInteger);
+  timers.nativeIds = [match, mismatch, control, interval, repeatControl, implicitDelay, canceled,
+                      adjustedTimeout, adjustedInterval, adjustmentControl].every(Number.isInteger);
   await new Promise(resolve => setTimeout(resolve, 200));
   clearInterval(interval);
   clearInterval(repeatControl);
+  clearTimeout(adjustedTimeout);
+  clearInterval(adjustedInterval);
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
@@ -4624,6 +4635,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nostif, dryqNoDelay)\n"
              "site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay,,)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay)\n"
+             "site.dromyuq.test##+js(nano-stb, /DRYQSPEEDTIMEOUT/i, 1000, 0.015)\n"
+             "site.dromyuq.test##+js(nano-sib, dryqSpeedInterval, *, .01)\n"
+             "except.site.dromyuq.test#@#+js(adjust-setTimeout, /DRYQSPEEDTIMEOUT/i, 1000, 0.015)\n"
+             "except.site.dromyuq.test#@#+js(adjust-setInterval, dryqSpeedInterval, *, .01)\n"
              "site.dromyuq.test##+js(aeld, /^dryq-event$/, \"dryqScopedHit()\")\n"
              "except.site.dromyuq.test#@#+js(prevent-addEventListener, /^dryq-event$/, dryqScopedHit())\n"
              "site.dromyuq.test##+js(set, __dryqChainRoot.flag, true)\n"
@@ -4689,7 +4704,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
                                    "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
                                    "intervalControl": True, "canceled": False, "nativeIds": True,
-                                   "implicitDelay": host != "site.dromyuq.test"},
+                                   "implicitDelay": host != "site.dromyuq.test",
+                                   "adjustedTimeout": constant, "adjustedInterval": constant, "adjustmentControl": True},
                         "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
                                              "otherHandler": 1, "toStringReads": 0}
                                       for name in ("window", "document", "element")},

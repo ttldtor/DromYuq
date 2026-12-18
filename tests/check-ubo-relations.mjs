@@ -495,6 +495,31 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
     return { host, field, runs };
   });
 });
+const adjustTimeout = declaration(scriptletsSource, "function adjustSetTimeout(", "builtinScriptlets.push({");
+const adjustInterval = declaration(scriptletsSource, "function adjustSetInterval(", "builtinScriptlets.push({");
+const adjustedTimerDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  const ordinary = (callback, delay, argument) => ({ callback, delay, argument });
+  const self = { setTimeout: ordinary, setInterval: ordinary };
+  const adjust = runInNewContext(adjustTimeout + adjustInterval + "\n[adjustSetTimeout, adjustSetInterval];",
+    { self, safeSelf: () => safe }, { timeout: 1000 });
+  if (host === "site.dromyuq.test") {
+    adjust[0]("/DRYQSPEEDTIMEOUT/i", "1000", "0.015");
+    adjust[1]("dryqSpeedInterval", "*", ".01");
+  }
+  return [
+    ["adjustedTimeout", "setTimeout", "function dryqSpeedTimeout(value) {}", 1000],
+    ["adjustedInterval", "setInterval", "function dryqSpeedInterval(value) {}", 1000],
+    ["adjustmentControl", "setTimeout", "function dryqSpeedTimeout() {}", 32],
+  ].map(([field, method, source, delay]) => {
+    const native = self[method](source, delay, "retained");
+    assert.equal(native.callback, source);
+    assert.equal(native.argument, "retained");
+    assert.equal(page.timers[field], native.delay < 200, host + " " + field);
+    return { host, field, delay: native.delay };
+  });
+});
+constants.adjustedTimerReference = { version: fixture.reference.version, decisions: adjustedTimerDecisions };
+
 const eventSource = await readFile(join(root, "js/resources/prevent-addeventlistener.js"), "utf8");
 const preventEvent = declaration(eventSource, "function preventAddEventListener(", "registerScriptlet(preventAddEventListener");
 const eventInterceptors = new Map();
