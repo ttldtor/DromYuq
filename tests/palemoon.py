@@ -20,7 +20,7 @@ import struct
 import subprocess
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 import uuid
 import wave
 import zipfile
@@ -1092,6 +1092,38 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/no-scripting/top", "/no-scripting/frame"):
+            role = path.rsplit("/", 1)[-1]
+            asset = f"/no-scripting/asset?run={run}&amp;role={role}&amp;kind="
+            marker = f"/no-scripting/asset?run={run}&role={role}&kind="
+            port = self.server.server_port
+            frame = f'<iframe src="http://scripting-frame.test:{port}/no-scripting/frame?run={run}"></iframe>' \
+                if role == "top" else ""
+            data_script = quote(f'fetch("{marker}data");', safe="")
+            body = ('<!DOCTYPE html><link rel="icon" href="data:,">'
+                    f'<script>fetch("{marker}inline");</script>'
+                    f'<script src="data:application/javascript,{data_script}"></script>'
+                    f'<script src="{asset}same-script"></script>'
+                    f'<script src="http://127.0.0.1:{port}{asset}cross-script"></script>'
+                    f'<img src="{asset}image">{frame}').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "img-src 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/no-scripting/asset":
+            kind = parse_qs(urlsplit(self.path).query)["kind"][0]
+            if kind.endswith("-script"):
+                body, mime = b"void 0;", "application/javascript"
+            elif kind == "image":
+                body, mime = pixel(), "image/png"
+            else:
+                body, mime = b"script executed", "text/plain"
         elif path in ("/csp-product/top", "/csp-product/frame", "/csp-product/control"):
             kind = path.rsplit("/", 1)[-1]
             asset = f"/csp-product/asset?run={run}&amp;kind={kind}&amp;type="
@@ -3117,6 +3149,57 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_no_scripting(args, stand, profile_root, report):
+    row = report["no_scripting"] = {"scenarios": [], "errors": []}
+    denied = "script-disabled.test"
+    allowed = "allow.script-disabled.test"
+    frame_host = "scripting-frame.test"
+    rules = (f"no-scripting: {denied} true\nno-scripting: {allowed} false\n"
+             f"no-scripting: {frame_host} false\n* * 1p-script allow\n* * 3p-script allow\n")
+    port = stand.server_port
+    for host in (denied, allowed):
+        profile = create_profile(profile_root, "no-scripting-" + host)
+        stage(profile, args.xpi)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},{frame_host}");\n')
+        (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("no-scripting-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{port}/no-scripting/top?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            expected = {(role, kind) for role in ("top", "frame")
+                        for kind in ("same-script", "cross-script", "inline", "data")} if host == allowed else set()
+            deadline = time.monotonic() + args.timeout
+            stable_since = None
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    events = list(stand.runs[run]["requests"])
+                docs = {event["path"] for event in events if event["path"] != "/no-scripting/asset"}
+                parsed = [parse_qs(event["query"]) for event in events if event["path"] == "/no-scripting/asset"]
+                assets = {(query["role"][0], query["kind"][0]) for query in parsed}
+                item.update({"http": events, "assets": sorted(assets)})
+                if assets - expected:
+                    raise RuntimeError(f"{host}: no-scripting allowed unexpected requests {sorted(assets - expected)}")
+                if docs == {"/no-scripting/top", "/no-scripting/frame"} and assets == expected:
+                    if stable_since is None:
+                        stable_since = time.monotonic()
+                    elif time.monotonic() - stable_since >= 1:
+                        break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"{host}: no-scripting missing expected results {sorted(expected - assets)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_imported_csp(args, stand, profile_root, probe, report):
@@ -6022,6 +6105,7 @@ def main():
         check_font_resource(args, stand, profiles, probe, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
+        check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
@@ -6072,6 +6156,8 @@ def main():
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:
         checks.append(report["static_cosmetic_exceptions"])
+    if "no_scripting" in report:
+        checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
     if "scoped_request_types" in report:

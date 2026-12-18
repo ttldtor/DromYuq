@@ -17,6 +17,7 @@ const COSMETIC_SWITCH = "no-cosmetic-filtering:";
 const POPUP_SWITCH = "no-popups:";
 const STRICT_SWITCH = "no-strict-blocking:";
 const REMOTE_FONT_SWITCH = "no-remote-fonts:";
+const SCRIPTING_SWITCH = "no-scripting:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -79,11 +80,13 @@ function compile(text) {
   const popupSwitches = new Map();
   const strictSwitches = new Map();
   const remoteFontSwitches = new Map();
+  const scriptingSwitches = new Map();
   const siteSwitches = new Map([
     [COSMETIC_SWITCH, cosmeticSwitches],
     [POPUP_SWITCH, popupSwitches],
     [STRICT_SWITCH, strictSwitches],
-    [REMOTE_FONT_SWITCH, remoteFontSwitches]
+    [REMOTE_FONT_SWITCH, remoteFontSwitches],
+    [SCRIPTING_SWITCH, scriptingSwitches]
   ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
@@ -123,8 +126,8 @@ function compile(text) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
   return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size ||
-    strictSwitches.size || remoteFontSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches } : null;
+    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches, scriptingSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -259,6 +262,11 @@ function blocksRemoteFonts(index, topHost) {
   return switchEnabled(index.remoteFontSwitches, topHost);
 }
 
+function disablesScripting(index, topHost) {
+  return switchEnabled(index.scriptingSwitches, topHost);
+}
+
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics, load, match, rulesFile
+  DynamicRuleError, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
+  disablesScripting, load, match, rulesFile
 });
