@@ -4190,7 +4190,7 @@ void lateGenericOverflow() {
   using dromyuq::Party;
   std::string source = "/newfirst*tail$domain=owner.test,third-party\n";
   for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    source += "/b" + std::to_string(index) + "*/a^\n";
+    source += "/b" + std::to_string(index) + "-*/a^\n";
   }
   for (std::size_t index = 0; index < dromyuq::MAX_LATE_GENERIC_PATTERNS; ++index) {
     source += "/late" + std::to_string(index) + "*tail$domain=owner.test,third-party\n";
@@ -4203,7 +4203,7 @@ void lateGenericOverflow() {
   expectSite(rules, Decision::BLOCK, 1, "https://site.test/newfirstXtail", Party::THIRD, "owner.test", "site.test");
   expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::FIRST, "owner.test", "site.test");
   expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::THIRD, "other.test", "site.test");
-  expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1, "https://site.test/b191/x/a?", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1, "https://site.test/b191-/x/a?", Party::THIRD);
 }
 
 void lateIndexedOverflow() {
