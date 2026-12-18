@@ -311,6 +311,27 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### All resource types
+
+Use `$all` to select ordinary requests and the explicit document, popup,
+inline-script and inline-font contexts. An option such as `~script` excludes
+that resource type from the group. Cosmetic exception contexts use their own
+options.
+
+### Inline scripts
+
+An explicit `$inline-script` filter can disable inline scripts for a matching
+HTTP(S) document, including a frame. Its source hostname is that of the document
+being filtered. The applicable exception leaves inline scripts available under
+the website's policies. The filter keeps external, blob and data scripts eligible
+under the website's policies and the ordinary request rules.
+
+### Inline fonts
+
+A matching `$inline-font` rule blocks embedded font sources through the
+document's policy. External font requests retain their usual rules. The
+per-site `no-remote-fonts` switch also covers embedded font sources.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new

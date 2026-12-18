@@ -1520,6 +1520,23 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = b"<!doctype html><meta charset=utf-8><title>Source</title>", "text/html; charset=utf-8"
         elif path == "/strict35/script.js":
             body, mime = b"window.strict35Executed = true;", "application/javascript"
+        elif path == "/inline-font-test":
+            font = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
+            embedded = "data:font/ttf;base64," + base64.b64encode(font).decode("ascii")
+            external = f"/font-resource/control?kind=inline-control&run={run}"
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const fonts = {json.dumps({"inline": embedded, "external": external})};'
+                    'const result = {};'
+                    'Promise.all(Object.entries(fonts).map(([name, url]) => {'
+                    'const style = document.createElement("style");'
+                    'style.textContent = "@font-face{font-family:" + name + "Fixture;src:url(" + url + ")}";'
+                    'document.head.appendChild(style);'
+                    'return document.fonts.load("20px " + name + "Fixture", "ABC").then('
+                    'faces => { result[name] = faces.length === 1 && faces[0].status === "loaded"; },'
+                    '() => { result[name] = false; });'
+                    '})).then(() => fetch("/result?run=" + new URLSearchParams(location.search).get("run"),'
+                    '{method:"POST",body:JSON.stringify(result)}));</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/font-resource-test":
             body, mime = FONT_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/font-resource/match", "/font-resource/control"):
@@ -3698,6 +3715,50 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
             row["errors"].extend(item["errors"])
 
 
+def check_inline_font(args, stand, profile_root, report):
+    row = report["inline_font"] = {"scenarios": [], "errors": []}
+    block = "||127.0.0.1^$inline-font\n"
+    exception = f"@@||127.0.0.1:{stand.server_port}/inline-font-test?$inline-font\n"
+    cases = (
+        ("baseline", "", "", True, True),
+        ("static", block, "", False, True),
+        ("exception", block + exception, "", True, True),
+        ("switch", "", "no-remote-fonts: 127.0.0.1 on\n", False, False),
+    )
+    for label, rules, dynamic, inline, external in cases:
+        profile = create_profile(profile_root, "inline-font-" + label)
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("inline-font-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/inline-font-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "url": url, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No inline-font result for {label}")
+            item["page"] = case["result"]
+            if item["page"] != {"inline": inline, "external": external}:
+                raise RuntimeError(f"{label}: unexpected font load results {item['page']!r}")
+            with stand.lock:
+                requests = [event for event in case["requests"] if event["path"] == "/font-resource/control"]
+            if bool(requests) != external:
+                raise RuntimeError(f"{label}: unexpected external font transfers {requests!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_font_resource(args, stand, profile_root, probe, report):
     font = Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf"
     row = {"scenario": "font-resource", "fixture_sha256": sha(font), "scenarios": [], "errors": []}
@@ -3783,21 +3844,34 @@ def check_no_scripting(args, stand, profile_root, report):
     rules = (f"no-scripting: {denied} true\nno-scripting: {allowed} false\n"
              f"no-scripting: {frame_host} false\n* * 1p-script allow\n* * 3p-script allow\n")
     port = stand.server_port
-    for host in (denied, allowed):
-        profile = create_profile(profile_root, "no-scripting-" + host)
+    static_rules = (f"$inline-script,domain={denied}|{frame_host}\n"
+                    f"@@||{allowed}^$inline-script\n")
+    row["inlineScriptRules"] = static_rules
+    scenarios = (("switch-block", denied, rules, "", {"top", "frame"}, True),
+                 ("switch-off", allowed, rules, "", set(), False),
+                 ("inline-both", denied, "", static_rules, {"top", "frame"}, False),
+                 ("inline-exception", allowed, "", static_rules, {"frame"}, False))
+    for label, host, dynamic, static, removed_inline, all_blocked in scenarios:
+        profile = create_profile(profile_root, "no-scripting-" + label)
         stage(profile, args.xpi)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host},{frame_host}");\n')
-        (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
-        run = stand.new_run("no-scripting-" + host)
-        browser = Browser(args.browser, profile, f"http://{host}:{port}/no-scripting/top?run={run}")
-        item = {"host": host}
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        if static:
+            (profile / "dromyuq-imported-filters.txt").write_text(static, encoding="utf-8")
+        run = stand.new_run("no-scripting-" + label)
+        documents = {"top": f"http://{host}:{port}/no-scripting/top?run={run}",
+                     "frame": f"http://{frame_host}:{port}/no-scripting/frame?run={run}"}
+        browser = Browser(args.browser, profile, documents["top"])
+        item = {"host": host, "scenario": label, "documents": documents}
         row["scenarios"].append(item)
         try:
-            expected = {(role, kind) for role in ("top", "frame")
-                        for kind in ("same-script", "cross-script", "inline", "data")} if host == allowed else set()
+            assets_allowed = {(role, kind) for role in ("top", "frame")
+                              for kind in ("same-script", "cross-script", "inline", "data")}
+            expected = set() if all_blocked else assets_allowed - {(role, "inline") for role in removed_inline}
             deadline = time.monotonic() + args.timeout
             stable_since = None
             while time.monotonic() < deadline and browser.process.poll() is None:
@@ -5368,6 +5442,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("overflow-near", base + "/overflow-witness/hit/end.png" + query("overflow-near"), False, False),
             ("overflow-type", base + "/overflow-witness/hit/end.js" + query("overflow-type"), True, False),
             ("overflow-exception", base + "/overflow-witness/allow/end.js" + query("overflow-exception"), False, False),
+            ("all-script", base + "/all-resources" + query("all-script"), False, True),
+            ("all-image", base + "/all-resources" + query("all-image"), True, True),
+            ("all-excluded-script", base + "/all-excluded" + query("all-excluded-script"), False, False),
+            ("all-excluded-image", base + "/all-excluded" + query("all-excluded-image"), True, True),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked,
                  "trackScriptExecutions": not image}
@@ -5398,7 +5476,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "@@://script.*.test:*/wild-scope/allow.js$script\n" +
              "".join(f"/pad{index:02x}*gap|$script\n" for index in range(generic_rule_count)) +
              "/overflow-witness/*/end.js$script\n"
-             "@@/overflow-witness/allow*/end.js$script\n")
+             "@@/overflow-witness/allow*/end.js$script\n"
+             "/all-resources^$all\n"
+             "/all-excluded^$all,~script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -5450,7 +5530,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{first_overflow_witness + 1} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{first_overflow_witness + 3} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:
@@ -7360,6 +7440,7 @@ def main():
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
+        check_inline_font(args, stand, profiles, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
@@ -7454,6 +7535,8 @@ def main():
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:
         checks.append(report["media_resource"])
+    if "inline_font" in report:
+        checks.append(report["inline_font"])
     if "font_resource" in report:
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:

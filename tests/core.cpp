@@ -4475,6 +4475,55 @@ void pingFilters() {
                 Resource::OBJECT);
 }
 
+void inlineScriptScopePriority() {
+  std::string source;
+  for (std::size_t index = 0; index + 1 < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source += "/filler" + std::to_string(index) + "$script,domain=source" + std::to_string(index) + ".test\n";
+  }
+  source += "||ad*.example.test^$script,domain=old.test\n";
+  source += "/inline!path$inline-script,domain=new.test\n";
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions.size() == dromyuq::MAX_SOURCE_SCOPES + 1 &&
+          dispositions[dromyuq::MAX_SOURCE_SCOPES - 1] == 1 && dispositions.back() == 5,
+        "An inline-script pattern cannot displace an existing hostname scope");
+  check(rules.inlinePolicyTypes() == 0, "A rejected inline-script rule does not enable response processing");
+}
+
+void allResourceFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||target.test/all^$all\n"
+                                   "|https://target.test/excluded?$all,~script,~inline-font\n"
+                                   "||target.test/typed^$all\n"
+                                   "||target.test/typed^$script,badfilter\n"
+                                   "||target.test/typed^$popup,badfilter\n"
+                                   "||target.test/common^$all\n"
+                                   "||target.test/common^$badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 8, 8, 1, 8}),
+        "All-resource rules retain separate ordinary and explicit cancellation atoms");
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool syntheticHiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
+    const auto decision = syntheticHiding ? Decision::NO_MATCH : Decision::BLOCK;
+    expectContext(rules, decision, syntheticHiding ? 0 : 1, "https://target.test/all?q", Party::FIRST, "target.test",
+                  resource);
+  }
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/excluded?q", Party::FIRST, "target.test",
+                Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/excluded?q", Party::FIRST, "target.test",
+                Resource::INLINE_FONT);
+  expectContext(rules, Decision::BLOCK, 2, "https://target.test/excluded?q", Party::FIRST, "target.test",
+                Resource::DOCUMENT);
+  expectContext(rules, Decision::BLOCK, 3, "https://target.test/typed?q", Party::FIRST, "target.test", Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/typed?q", Party::FIRST, "target.test",
+                Resource::POPUP);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/common?q", Party::FIRST, "target.test",
+                Resource::SCRIPT);
+  expectContext(rules, Decision::BLOCK, 6, "https://target.test/common?q", Party::FIRST, "target.test", Resource::POPUP);
+}
+
 void otherFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5587,6 +5636,8 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   otherFilters();
+  allResourceFilters();
+  inlineScriptScopePriority();
   websocketFilters();
   scopedTypedEmptyFilters();
   cosmeticExceptionFilters();
