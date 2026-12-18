@@ -5165,6 +5165,67 @@ void slashSuffixFilters() {
   expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/late/suffix/", Party::THIRD);
 }
 
+void pingWildcardFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("*$ping,third-party\n@@*$beacon,third-party\n*$ping,third-party,important\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1}), "Ping wildcards retain exception and important priority");
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::FIRST, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::UNKNOWN, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::POPUP);
+  const auto cancelled = importFilters("*$ping,third-party\n*$beacon,third-party,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Ping and beacon wildcard identities cancel");
+  expectContext(cancelled, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+
+  std::string source;
+  for (std::size_t index = 0; index <= dromyuq::MAX_PING_WILDCARDS; ++index)
+    source += "*$ping,third-party\n";
+  source += "*\n||site.test^$ping\n";
+  const auto full = importFilters(source, dispositions);
+  check(dispositions.front() == 1 && dispositions[dromyuq::MAX_PING_WILDCARDS - 1] == 1 &&
+          dispositions[dromyuq::MAX_PING_WILDCARDS] == 5 && dispositions[dromyuq::MAX_PING_WILDCARDS + 1] == 2 &&
+          dispositions.back() == 1,
+        "Unscoped ping wildcards keep a separate admission limit");
+  expectContext(full, Decision::BLOCK, 1, "https://other.test/a", Party::THIRD, "other.test", Resource::PING);
+  expectContext(full, Decision::NO_MATCH, 0, "https://other.test/a", Party::THIRD, "other.test", Resource::SCRIPT);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index)
+    source += "*$ping,strict1p\n";
+  source += "/a*$ping\n";
+  const auto ordinary = importFilters(source, dispositions);
+  check(dispositions.front() == 2 && dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 2 && dispositions.back() == 1,
+        "An unsupported strict-only star cannot consume the existing ping automaton budget");
+  expectContext(ordinary, Decision::BLOCK, dispositions.size(), "https://site.test/a", Party::FIRST, "site.test",
+                Resource::PING);
+
+  source.clear();
+  for (std::size_t index = 1; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += "*$ping,badfilter\n/a*$ping,badfilter\n/a*$ping\n*$ping\n";
+  const auto controls = importFilters(source, dispositions);
+  constexpr auto LIMIT = dromyuq::MAX_BADFILTER_IDENTITIES;
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions.back() == 5,
+        "An unscoped ping control uses only spare cancellation capacity and disables its reserve if rejected");
+  expectContext(controls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+
+  source.clear();
+  for (std::size_t index = 2; index < LIMIT; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += "*$ping,badfilter\n/method-late$script,method=get,badfilter\n"
+            "/slash/late/|$script,badfilter\n/slash/late/|$script\n*$ping\n";
+  const auto lateControls = importFilters(source, dispositions);
+  check(dispositions[LIMIT - 2] == 5 && dispositions[LIMIT - 1] == 8 && dispositions[LIMIT] == 8 &&
+          dispositions[LIMIT + 1] == 7 && dispositions.back() == 5,
+        "An unscoped ping control cannot displace method or slash suffix cancellations");
+  expectContext(lateControls, Decision::NO_MATCH, 0, "https://site.test/slash/late/", Party::THIRD);
+}
+
 void pingFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6427,6 +6488,7 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   slashSuffixFilters();
+  pingWildcardFilters();
   otherFilters();
   allResourceFilters();
   inlineScriptScopePriority();

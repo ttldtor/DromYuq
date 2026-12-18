@@ -340,6 +340,7 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
  * A bare star pattern requires a hostname scope and uses the network budget.
+ * A separate late reserve accepts up to 16 unscoped ping-only star patterns.
  * Up to 256 eligible overflow rules with a source scope and explicit types
  * match without automaton states when their source scope is selected.
  * The primary hostname-scope index accepts up to 160 combined raw source,
