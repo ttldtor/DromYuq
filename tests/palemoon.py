@@ -2342,14 +2342,18 @@ fetch("/result?run=" + run, {method: "POST",
 (async function() {
   const run = new URLSearchParams(location.search).get("run");
   const results = {};
-  const labels = ["canonical", "alias", "noop", "excepted", "control"];
+  const labels = ["canonical", "alias", "noop", "excepted", "control", "frozen", "capped"];
   for (const label of labels) {
-    window.pSUPERFLY = undefined;
+    const frozen = label === "frozen" ? Object.freeze({kept:true}) : null;
+    window.pSUPERFLY = frozen || undefined;
     window.chartbeatOriginal = false;
-    const hider = document.createElement("style");
-    const id = "chartbeat-flicker-control-" + label;
-    hider.id = id;
-    document.head.appendChild(hider);
+    const hiders = [];
+    for (let index = 0; index < (label === "capped" ? 65 : 1); ++index) {
+      const hider = document.createElement("style");
+      hider.id = "chartbeat-flicker-control-" + label + "-" + index;
+      document.head.appendChild(hider);
+      hiders.push(hider);
+    }
     const loaded = await new Promise(resolve => {
       const tag = document.createElement("script");
       tag.onload = () => resolve(true);
@@ -2361,8 +2365,9 @@ fetch("/result?run=" + run, {method: "POST",
     results[label] = {loaded, original:window.chartbeatOriginal,
       activity:!!api && typeof api.activity === "function" && api.activity() === undefined,
       virtualPage:!!api && typeof api.virtualPage === "function" && api.virtualPage() === undefined,
-      hiderRemoved:!document.getElementById(id), unrelated:!!document.getElementById("unrelated")};
-    hider.remove();
+      hidersLeft:hiders.filter(style => document.contains(style)).length, frozenKept:!!frozen && api === frozen,
+      unrelated:!!document.getElementById("unrelated")};
+    hiders.forEach(style => style.remove());
   }
   await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
 })();
@@ -7016,6 +7021,7 @@ def check_chartbeat_resource(args, stand, profile_root, report):
              template.format("alias", "static.chartbeat.com/chartbeat.js") +
              template.format("noop", "noop.js") +
              template.format("excepted", "chartbeat.js") +
+             template.format("frozen", "chartbeat.js") + template.format("capped", "chartbeat.js") +
              "@@/chartbeat-resource/excepted.js$script\n")
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     row["rules"] = rules
@@ -7034,11 +7040,13 @@ def check_chartbeat_resource(args, stand, profile_root, report):
             row["http"] = list(case["requests"])
         gets = Counter(e["path"] for e in row["http"]
                        if e["method"] == "GET" and e["path"].startswith("/chartbeat-resource/"))
-        for label in ("canonical", "alias", "noop", "excepted", "control"):
-            stub = label in ("canonical", "alias")
+        for label in ("canonical", "alias", "noop", "excepted", "control", "frozen", "capped"):
+            stub = label in ("canonical", "alias", "frozen", "capped")
+            methods = stub and label != "frozen"
+            hiders_left = int(not stub or label == "capped")
             original = label in ("excepted", "control")
-            expected = {"loaded": True, "original": original, "activity": stub, "virtualPage": stub,
-                        "hiderRemoved": stub, "unrelated": True}
+            expected = {"loaded": True, "original": original, "activity": methods, "virtualPage": methods,
+                        "hidersLeft": hiders_left, "frozenKept": label == "frozen", "unrelated": True}
             count = gets[f"/chartbeat-resource/{label}.js"]
             if row["page"].get(label) != expected or bool(count) != original:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {row['page'].get(label)!r}; GETs={count}")
