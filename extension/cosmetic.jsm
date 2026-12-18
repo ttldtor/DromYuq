@@ -177,15 +177,17 @@ function parseTextRegex(argument) {
 }
 
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
-  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(pattern)) {
+  const padded = /^\((?:\?:)?(.+)\)\[\\u200b-\\u200d\\ufeff\]\*\$$/i.exec(pattern);
+  const choices = padded ? padded[1] : pattern;
+  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(choices)) {
     return null;
   }
-  const values = pattern.split("|");
+  const values = choices.split("|");
   if (values.some(value => !value)) {
     return null;
   }
   const longest = Math.max(...values.map(value => value.length));
-  return { alternatives: { values, longest } };
+  return { alternatives: { values, longest, padded: Boolean(padded) } };
 }
 
 function selectorTokenAt(selector, operator, topLevel = false, minimumIndex = 0) {
@@ -315,7 +317,8 @@ function parseTextSelector(selector, fragment, operator, separator) {
     if (!regex) {
       return null;
     }
-    const predicate = /[^\x00-\x7F]/.test(regex.pattern) ? parseUnicodeAlternatives(regex) : { regex };
+    const unicode = /[^\x00-\x7F]|\\u200b/i.test(regex.pattern);
+    const predicate = unicode ? parseUnicodeAlternatives(regex) : { regex };
     return predicate ? { ...rule, ...predicate } : null;
   }
   return { ...rule, needle };
