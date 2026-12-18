@@ -1109,20 +1109,30 @@ const observer = {
         return;
       }
       const contextual = imported || dynamic;
-      const popup = (imported || popupSwitch) && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
+      const popup = (imported || popupSwitch || dynamic) && type === Ci.nsIContentPolicy.TYPE_DOCUMENT
         ? initialPopup(channel, info) : null;
       let resource;
       let navigation;
       let requestURL;
       let filterScheme = scheme;
       if (popup) {
-        if (popupSwitch && dynamicTools.blocksPopups(policy, topPageHost(popup.opener))) {
+        const site = popupSwitch || dynamic ? topPageHost(popup.opener) : "";
+        const switched = popupSwitch && dynamicTools.blocksPopups(policy, site);
+        let popupAction;
+        if (!switched && dynamic && site) {
+          const host = uri.asciiHost;
+          const party = requestParty(host, site);
+          const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
+          requestURL = policy.urls.size ? filterURL(uri) : undefined;
+          popupAction = dynamicTools.matchPopup(policy, site, host, thirdParty, requestURL);
+        }
+        if (switched || popupAction === "block") {
           if (blockRequest(state, channel)) {
             closeBlockedPopup(popup);
           }
           return;
         }
-        if (!imported) {
+        if (popupAction === "allow" || !imported) {
           return;
         }
         resource = RESOURCE_POPUP;

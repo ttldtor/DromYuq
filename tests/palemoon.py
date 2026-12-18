@@ -6596,6 +6596,10 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     port = stand.server_port
     base = f"||127.0.0.1:{port}/popup27-target"
     imported_rules = base + "^$popup\n@@" + base + "?case=exception^$popup\n"
+    prefix = f"http://127.0.0.1:{port}/popup27-target"
+    row["oracleRules"] = imported_rules
+    normal_targets = ("direct", "blank", "exception", "reused", "noopener", "same-tab")
+    static_targets = ("exception", "reused", "noopener", "same-tab")
 
     def profile_for(name, dynamic, imported=False, reload=False):
         profile = create_profile(profile_root, name)
@@ -6614,12 +6618,19 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     for label, dynamic, imported, names in (
             ("switch-only", "no-popups: * on\n", False, ("noopener", "same-tab")),
             ("switch-over-exception", "no-popups: * true\n", True, ("noopener", "same-tab")),
-            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True,
-             ("exception", "reused", "noopener", "same-tab"))):
+            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True, static_targets),
+            ("popup-url-block", f"* {prefix} popup block\n", False,
+             ("reused", "noopener", "same-tab")),
+            ("generic-url-block", f"* {prefix} * block\n", False, normal_targets),
+            ("generic-url-allow", f"* {prefix} * allow\n", True, normal_targets),
+            ("host-allow", "* 127.0.0.1 * allow\n", True, normal_targets),
+            ("popup-noop", f"* {prefix} * allow\n* {prefix} popup noop\n", True, static_targets)):
         profile = profile_for("popup-switch-" + label, dynamic, imported)
         run = stand.new_run(label)
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/popup27-test?run={run}")
-        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": []}
+        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": [],
+                "dynamic": dynamic, "origin": f"http://127.0.0.1:{port}/popup27-test?run={run}",
+                "target": f"{prefix}?case=direct&run={run}", "expectedDirectBlocked": "direct" not in names}
         row["scenarios"].append(item)
         try:
             status = read_status_probe(browser, args.timeout)

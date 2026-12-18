@@ -749,6 +749,12 @@ The browser must identify a verified opener as described under popup filtering.
 The switch also covers verified blob windows and tabs. Explicit about:blank
 targets use static popup rules.
 
+Verified HTTP(S) popups can also use dynamic URL-prefix rules with type
+`popup`. A popup-specific URL block or allow and a generic URL allow take
+precedence over the static popup list. A generic block uses the usual static
+popup decision. A matching hostname allow can also permit the popup. The
+per-site switch has the first decision.
+
 ### Strict navigation by site
 
 Add `no-strict-blocking: example.test on` to allow a matching top-level
