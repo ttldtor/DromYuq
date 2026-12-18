@@ -285,7 +285,7 @@ jobs:
     with:
       release_tag: ${{ inputs.release_tag }}
       target: macos-arm64
-      runner: macos-15
+      runner: macos-26
       machine: ARM64
       platform: Darwin_aarch64-gcc3
       browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
@@ -296,7 +296,7 @@ jobs:
     with:
       release_tag: ${{ inputs.release_tag }}
       target: macos-x64
-      runner: macos-15-intel
+      runner: macos-26-intel
       machine: AMD64
       platform: Darwin_x86_64-gcc3
       browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.intel64.dmg
