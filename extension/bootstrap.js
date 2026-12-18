@@ -479,6 +479,9 @@ function loadImport(state, file, persist) {
     adopted = true;
     try {
       state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
+      if (candidate.report.trustedSource) {
+        state.importDetail += " Trusted by its SHA-256.";
+      }
       if (!replaceCosmetics(candidate.cosmetics)) {
         state.importDetail += " Could not update element hiding.";
       }

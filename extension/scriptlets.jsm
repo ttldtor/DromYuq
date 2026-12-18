@@ -36,6 +36,10 @@ const STORAGE_METHODS = new Map([
   ["set-local-storage-item", "localStorage"],
   ["set-session-storage-item", "sessionStorage"],
 ]);
+const TRUSTED_STORAGE_METHODS = new Map([
+  ["trusted-set-local-storage-item", "localStorage"],
+  ["trusted-set-session-storage-item", "sessionStorage"],
+]);
 const STORAGE_VALUES = new Set((
   "undefined null {} [] accept reject accepted rejected notaccepted allow disallow deny allowed denied approved " +
   "disapproved checked unchecked dismiss dismissed enable disable enabled disabled essential nonessential forbidden " +
@@ -192,7 +196,7 @@ function parseFinitePattern(pattern) {
   return { regex: new RegExp(body, flags) };
 }
 
-function parseStorage(args, storage) {
+function parseStorage(args, storage, trusted) {
   const name = args[1];
   if (args.length < 2 || args.length > 3 || !name || name.length > MAX_STORAGE_KEY_LENGTH) {
     return null;
@@ -200,13 +204,13 @@ function parseStorage(args, storage) {
 
   const raw = args[2] || "";
   const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
-  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH || (trusted && /\$(?:now|currentDate|currentISODate)\$/.test(value))) {
     return null;
   }
   const normalized = value.toLowerCase();
   const doubleQuoted = normalized.length > 2 && normalized.startsWith('"') && normalized.endsWith('"');
   const comparable = doubleQuoted ? normalized.slice(1, -1) : normalized;
-  if (!STORAGE_VALUES.has(comparable) &&
+  if (!trusted && !STORAGE_VALUES.has(comparable) &&
       !(/^-?\d+$/.test(comparable) && Math.abs(Number(comparable)) <= MAX_INTEGER_MAGNITUDE)) {
     return null;
   }
@@ -216,10 +220,10 @@ function parseStorage(args, storage) {
     return null;
   }
   return { family: "storage", storage, name, value, remove,
-           key: "storage:" + storage + ":" + JSON.stringify(args.slice(1)) };
+           key: "storage:" + JSON.stringify([storage, trusted, ...args.slice(1)]) };
 }
 
-function parseAction(body, exception) {
+function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
@@ -256,7 +260,10 @@ function parseAction(body, exception) {
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
   }
   if (STORAGE_METHODS.has(token)) {
-    return parseStorage(args, STORAGE_METHODS.get(token));
+    return parseStorage(args, STORAGE_METHODS.get(token), false);
+  }
+  if (TRUSTED_STORAGE_METHODS.has(token)) {
+    return trustedSource || exception ? parseStorage(args, TRUSTED_STORAGE_METHODS.get(token), true) : null;
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
@@ -285,14 +292,14 @@ function parseAction(body, exception) {
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
-function parse(source) {
+function parse(source, trustedSource) {
   const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
   if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
     return null;
   }
   const exception = match[2] === "#@#";
   const global = match[1] === "";
-  const action = parseAction(match[3], exception);
+  const action = parseAction(match[3], exception, trustedSource);
   if (!action || (global && !exception)) {
     return null;
   }
@@ -325,13 +332,13 @@ function parse(source) {
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
-function compile(sources) {
+function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
   const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
-    const rule = parse(source.text);
+    const rule = parse(source.text, trustedSource);
     if (!rule) {
       continue;
     }

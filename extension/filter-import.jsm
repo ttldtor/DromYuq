@@ -858,7 +858,25 @@ function compileTextRegex(engine, handle, pattern, ignoreCase) {
   };
 }
 
+function isTrustedList(bytes) {
+  try {
+    const expected = Services.prefs.getCharPref("extensions.dromyuq.trustedListSHA256").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(expected)) {
+      return false;
+    }
+    const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
+    hash.init(Ci.nsICryptoHash.SHA256);
+    hash.update(bytes, bytes.length);
+    const actual = Array.from(hash.finish(false), byte => byte.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+    return actual === expected;
+  } catch (error) {
+    return false;
+  }
+}
+
 function compile(engine, bytes) {
+  // Evaluate the stored input as a whole before expanding any archive entries.
+  const trustedSource = isTrustedList(bytes);
   const zip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
   const archive = zip ? expandArchive(engine, bytes) : null;
   if (archive) {
@@ -892,7 +910,7 @@ function compile(engine, bytes) {
     for (const line of compiled.limitedLines) {
       dispositions[line - 1] = COSMETIC_LIMIT;
     }
-    const scriptlets = ScriptletFilters.compile(cosmeticCandidates(bytes, dispositions, lines));
+    const scriptlets = ScriptletFilters.compile(cosmeticCandidates(bytes, dispositions, lines), trustedSource);
     for (const line of scriptlets.acceptedLines) {
       dispositions[line - 1] = IMPORTED;
     }
@@ -916,6 +934,7 @@ function compile(engine, bytes) {
     }
     report.cosmeticCount = compiled.acceptedLines.length;
     report.scriptletCount = scriptlets.acceptedLines.length;
+    report.trustedSource = trustedSource;
     report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount;
     report.preview = preview(report);
     return { handle, report, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,

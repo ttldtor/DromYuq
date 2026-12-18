@@ -1173,6 +1173,8 @@ sessionStorage.setItem("dryq-value", "session-before");
 localStorage.setItem("dryq-old", "remove-me");
 localStorage.setItem("dryq-old-other", "keep");
 sessionStorage.setItem("dryq-unlisted", "unchanged");
+localStorage.setItem("dryq-trusted", "original");
+sessionStorage.setItem("dryq-trusted", "session-original");
 location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
                 '''report({
   local: localStorage.getItem("dryq-value"),
@@ -1180,6 +1182,8 @@ location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
   removed: localStorage.getItem("dryq-old"),
   neighbor: localStorage.getItem("dryq-old-other"),
   unlisted: sessionStorage.getItem("dryq-unlisted"),
+  trustedLocal: localStorage.getItem("dryq-trusted"),
+  trustedSession: sessionStorage.getItem("dryq-trusted"),
 });''')
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
@@ -4176,11 +4180,15 @@ def check_storage_scriptlet(args, stand, profile_root, report):
         "127.0.0.1##+js(set-session-storage-item, dryq-value, emptyArr)\n",
         "127.0.0.1##+js(set-local-storage-item, dryq-old, $remove$)\n",
         "127.0.0.1##+js(set-session-storage-item, dryq-unlisted, unsupported215)\n",
+        "127.0.0.1##+js(trusted-set-local-storage-item, dryq-trusted, 'local arbitrary, value')\n",
+        "127.0.0.1##+js(trusted-set-session-storage-item, dryq-trusted, 'session arbitrary, value')\n",
     )
-    cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"))
+    cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"),
+             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"))
     for label, host in cases:
         excepted = label == "excepted"
-        applies = label == "active"
+        applies = label in ("active", "trusted", "modified")
+        trusted = label == "trusted"
         profile = create_profile(profile_root, "storage-scriptlet-" + label)
         if host != "127.0.0.1":
             with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -4191,11 +4199,18 @@ def check_storage_scriptlet(args, stand, profile_root, report):
         profile_rules = "".join(rules)
         if excepted:
             profile_rules += "".join(rule.replace("##", "#@#", 1) for rule in rules[:3])
-        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        encoded = profile_rules.encode("utf-8")
+        if label in ("trusted", "modified"):
+            digest = hashlib.sha256(encoded).hexdigest()
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        if label == "modified":
+            encoded += b"\n"
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         run = stand.new_run("storage-scriptlet-" + label)
         url = f"http://{host}:{stand.server_port}/scriptlet-storage/seed?run={run}"
         browser = Browser(args.browser, profile, url)
-        item = {"scenario": label, "host": host, "rules": profile_rules}
+        item = {"scenario": label, "host": host, "trusted": trusted, "rules": profile_rules}
         row["scenarios"].append(item)
         try:
             case = stand.runs[run]
@@ -4208,7 +4223,9 @@ def check_storage_scriptlet(args, stand, profile_root, report):
             expected = {"local": "YeS" if applies else "before",
                         "session": "[]" if applies else "session-before",
                         "removed": None if applies else "remove-me",
-                        "neighbor": "keep", "unlisted": "unchanged"}
+                        "neighbor": "keep", "unlisted": "unchanged",
+                        "trustedLocal": "local arbitrary, value" if trusted else "original",
+                        "trustedSession": "session arbitrary, value" if trusted else "session-original"}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
