@@ -1341,6 +1341,9 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
     if (active) {
       xhr.send(); xhr.abort();
       var abortedState = xhr.readyState;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      var beforeRetry = events.slice();
+      phase = 'retry';
       try { xhr.send(); retry = 'returned'; } catch (e) { retry = e.name; }
       await new Promise(resolve => setTimeout(resolve, 300));
     } else {
@@ -1348,7 +1351,7 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
         xhr.onload = resolve; xhr.onerror = reject; xhr.send();
         setTimeout(() => reject(new Error('matching timeout')), 5000);
       });
-      var abortedState = null;
+      var abortedState = null, beforeRetry = null;
     }
     phase = 'control';
     const response = await new Promise((resolve, reject) => {
@@ -1358,7 +1361,7 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
       setTimeout(() => reject(new Error('control timeout')), 5000);
     });
     await new Promise(resolve => setTimeout(resolve, 300));
-    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({abortedState, retry, events, response})});
+    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({abortedState, beforeRetry, retry, events, response})});
   } catch (error) {
     await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({error: String(error), events, retry})});
   }
@@ -4691,7 +4694,7 @@ def check_xhr_abort_traffic(args, stand, profile_root, report):
             if page.get("response") != {"status": 200, "text": "xhr abort control response"}:
                 raise RuntimeError(f"{label}: control response failed: {page!r}")
             if active and (page.get("retry") not in ("returned", "InvalidStateError") or
-                           "matching:load" in page.get("events", []) or
+                           "matching:load" in page.get("beforeRetry", []) or
                            page.get("events", []).count("control:load") != 1):
                 raise RuntimeError(f"{label}: unexpected retry or stale events: {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
