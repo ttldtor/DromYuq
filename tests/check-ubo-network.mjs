@@ -198,12 +198,33 @@ try {
   });
   popups.reference = { version: fixture.reference.version, decisions: popupDecisions };
 
+  const pruning = matrix.query_prune;
+  assert.ok(pruning && !pruning.errors.length, "Missing successful query-pruning fixture");
+  const referencePackage = pathToFileURL(resolve(packagePath));
+  const { default: staticEngine } = await import(new URL("./js/static-net-filtering.js", referencePackage).href);
+  const { FilteringContext } = await import(new URL("./js/filtering-context.js", referencePackage).href);
+  await engine.useLists([{ name: "DromYuq query modifier fixture", raw: pruning.oracle.rules }]);
+  const pruningDecisions = pruning.oracle.requests.filter(request => request.method === "GET").map(request => {
+    const context = new FilteringContext();
+    context.setURL(request.url);
+    context.setType("xmlhttprequest");
+    context.setDocOriginFromURL(pruning.oracle.origin);
+    const blocked = staticEngine.matchRequest(context) === 1;
+    if (!blocked) {
+      staticEngine.filterQuery(context);
+    }
+    const query = blocked ? null : new URL(context.redirectURL || request.url).search.slice(1);
+    return { name: request.name, query, agrees: query === pruning.page[request.name] };
+  });
+  assert.equal(pruningDecisions.length, 8);
+  pruning.reference = { version: fixture.reference.version, decisions: pruningDecisions };
+
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   matrix.scheme_fragments_oracle = await checkReferenceCases(engine, "scheme-fragments", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
-    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions, ...popupDecisions]
+    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions, ...popupDecisions, ...pruningDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);

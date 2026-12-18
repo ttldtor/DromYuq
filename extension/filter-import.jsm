@@ -124,6 +124,113 @@ const MAX_CSP_RULES = 128;
 const MAX_CSP_POLICY_BYTES = 1024;
 const MAX_CSP_RULE_BYTES = 4096;
 const NETWORK_LIMIT = 5;
+const MAX_QUERY_KEYS = 32;
+const MAX_QUERY_RULES = 128;
+const MAX_QUERY_RULE_BYTES = 4096;
+
+function parseQueryRule(source) {
+  if (source.length > MAX_QUERY_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
+    return null;
+  }
+  const at = source.lastIndexOf("$");
+  if (at < 0) {
+    return null;
+  }
+  const options = source.slice(at + 1).split(",");
+  const modifiers = options.filter(option => option === "removeparam" || option === "queryprune" ||
+    option.startsWith("removeparam=") || option.startsWith("queryprune="));
+  if (modifiers.length !== 1) {
+    return null;
+  }
+  const exception = source.startsWith("@@");
+  const separator = modifiers[0].indexOf("=");
+  const key = separator < 0 ? "" : modifiers[0].slice(separator + 1);
+  if ((!key && !exception) || (key && !/^[a-zA-Z0-9_.%+:-]{1,128}$/.test(key))) {
+    return null;
+  }
+  const conditions = options.filter(option => option !== modifiers[0]);
+  const types = conditions.filter(option => option === "xhr" || option === "xmlhttprequest");
+  if (types.length !== 1 || conditions.some(option =>
+      !["xhr", "xmlhttprequest", "third-party", "first-party", "~third-party", "~first-party",
+        "3p", "1p", "~3p", "~1p"].includes(option) &&
+      !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) {
+    return null;
+  }
+  let pattern = source.slice(exception ? 2 : 0, at);
+  if (!pattern || pattern === "*") {
+    pattern = "|http*://";
+  }
+  return { key, exception, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
+}
+
+function compileQueryRules(engine, bytes, dispositions, lines) {
+  const candidates = [];
+  const keys = new Set();
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseQueryRule(source.text);
+    if (parsed) {
+      candidates.push({ ...parsed, line: source.line });
+      if (parsed.key) {
+        keys.add(parsed.key);
+      }
+    }
+  }
+  if (candidates.length > MAX_QUERY_RULES || keys.size > MAX_QUERY_KEYS) {
+    for (const row of candidates) {
+      dispositions[row.line - 1] = NETWORK_LIMIT;
+    }
+    return [];
+  }
+  if (!candidates.length) {
+    return [];
+  }
+  // An exception-only import remains valid while it has no removal to suppress.
+  if (!keys.size) {
+    keys.add("");
+  }
+  const groups = [];
+  const acceptedLines = new Set();
+  const limitedLines = new Set();
+  try {
+    for (const key of keys) {
+      const selected = candidates.filter(row => row.key === key || (row.exception && !row.key));
+      const text = selected.map(row => row.rule).join("\n") + "\n";
+      const buffer = asciiBuffer(engine, text);
+      const outcomes = engine.ctypes.uint8_t.array(selected.length)();
+      const handle = engine.pointer();
+      const actual = engine.ctypes.uint32_t();
+      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+                                         handle.address(), actual.address());
+      if (!handle.isNull()) {
+        groups.push({ key, handle });
+      }
+      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+        throw new ImportError("Could not compile query modifier filters.");
+      }
+      const refusedException = selected.some((row, index) => row.exception && outcomes[index] !== IMPORTED);
+      if (refusedException) {
+        // A refused exception withholds the entire key group.
+        groups.pop();
+        engine.release(handle);
+      }
+      for (let index = 0; index < selected.length; ++index) {
+        if (!refusedException && outcomes[index] === IMPORTED) {
+          acceptedLines.add(selected[index].line);
+        } else if (outcomes[index] === NETWORK_LIMIT) {
+          limitedLines.add(selected[index].line);
+        }
+      }
+    }
+    for (const row of candidates) {
+      dispositions[row.line - 1] = acceptedLines.has(row.line) ? IMPORTED :
+        limitedLines.has(row.line) ? NETWORK_LIMIT : UNSUPPORTED;
+    }
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
 const MAX_REDIRECT_RULES = 128;
 const MAX_REDIRECT_RULE_BYTES = 4096;
 const REDIRECT_RESOURCES = new Map([
@@ -374,6 +481,7 @@ function compile(engine, bytes) {
 
   let csp = [];
   let redirects = [];
+  let queryRules = [];
   try {
     if (actualLines.value !== lines) {
       throw new ImportError("Could not read the filter list report.");
@@ -388,12 +496,14 @@ function compile(engine, bytes) {
     }
     csp = compileCsp(engine, bytes, dispositions, lines);
     redirects = compileRedirects(engine, bytes, dispositions, lines);
+    queryRules = compileQueryRules(engine, bytes, dispositions, lines);
     const report = makeReport(bytes, dispositions, lines);
     report.cosmeticCount = compiled.acceptedLines.length;
     report.networkCount = report.accepted - report.cosmeticCount;
     report.preview = preview(report);
-    return { handle, report, cosmetics: compiled.cosmetics, csp, redirects };
+    return { handle, report, cosmetics: compiled.cosmetics, csp, redirects, queryRules };
   } catch (error) {
+    releaseCsp(engine, queryRules);
     releaseCsp(engine, redirects);
     releaseCsp(engine, csp);
     engine.release(handle);

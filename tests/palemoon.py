@@ -1156,6 +1156,19 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/query-prune-test":
+            cases = case["query_prune_cases"]
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const cases={json.dumps(cases)}; const run={json.dumps(run)};'
+                    'Promise.all(cases.map(item => fetch(item.url, item.method === "POST" ? {method:"POST",body:"x"} : {})'
+                    '.then(response => response.ok ? response.text() : null, () => null)))'
+                    '.then(values => { const result = {}; '
+                    'cases.forEach((item, index) => { result[item.name] = values[index]; }); '
+                    'return fetch("/result?run="+run, {method:"POST", body:JSON.stringify(result)}); });'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/query-prune/"):
+            body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -1508,6 +1521,15 @@ setTimeout(function() {
             with self.server.lock:
                 self.record("POST", path, run, case, 204, length)
             self.send(204)
+            return
+        if case is not None and path == "/query-prune/post" and length == 1:
+            if self.rfile.read(length) != b"x":
+                self.send(400)
+                return
+            body = urlsplit(self.path).query.encode("ascii")
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body)
             return
         if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
             self.send(404)
@@ -3423,6 +3445,77 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_query_prune(args, stand, profile_root, report):
+    row = report["query_prune"] = {"errors": []}
+    profile = create_profile(profile_root, "query-prune")
+    stage(profile, args.xpi)
+    run = stand.new_run("query-prune")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    url = f"{origin}/query-prune-test?run={run}"
+    prefix = f"|{origin}/query-prune/"
+
+    def rule(name, option, leader=""):
+        return f"{leader}{prefix}{name}?{option}\n"
+
+    rules = (rule("primary", "$xmlhttprequest,domain=127.0.0.1,removeparam=utm_source") +
+             rule("alias", "$xhr,queryprune=track") +
+             rule("exact", "$xhr,removeparam=utm_source") +
+             rule("exact", "$xhr,queryprune=utm_source", "@@") +
+             rule("blanket", "$xhr,removeparam=utm_source") +
+             rule("blanket", "$xhr,removeparam", "@@") +
+             rule("ordinary-allow", "$xhr,removeparam=utm_source") +
+             rule("ordinary-allow", "$xhr", "@@") +
+             rule("out-of-scope", "$xhr,domain=unrelated.test,removeparam=utm_source") +
+             rule("dynamic-allow", "$xhr,removeparam=utm_source") +
+             rule("blocked", "$xhr,removeparam=utm_source") +
+             rule("blocked", "$xhr") +
+             rule("post", "$xhr,removeparam=utm_source"))
+    source = f"run={run}&utm_source=first&keep=a%2Fb&utm_source=second&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty="
+    stripped = f"run={run}&keep=a%2Fb&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty"
+    alias = f"run={run}&track=remove&keep=2"
+    cases = [
+        ("primary", source, stripped, "GET"),
+        ("alias", alias, f"run={run}&keep=2", "GET"),
+        ("exact", source, source, "GET"),
+        ("blanket", source, source, "GET"),
+        ("ordinary-allow", source, stripped, "GET"),
+        ("out-of-scope", source, source, "GET"),
+        ("dynamic-allow", source, stripped, "GET"),
+        ("blocked", source, None, "GET"),
+        ("post", source, source, "POST"),
+    ]
+    requests = [{"name": name, "url": f"{origin}/query-prune/{name}?{query}", "method": method}
+                for name, query, _, method in cases]
+    stand.runs[run]["query_prune_cases"] = requests
+    row["oracle"] = {"rules": rules, "origin": url, "requests": requests}
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    (profile / "dromyuq-dynamic-rules.txt").write_text(
+        f"127.0.0.1 {origin}/query-prune/dynamic-allow xmlhttprequest allow\n", encoding="utf-8")
+    browser = Browser(args.browser, profile, url)
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No query pruning result")
+        with stand.lock:
+            row.update({"http": list(case["requests"]), "page": case["result"]})
+        expected_page = {name: result for name, _, result, _ in cases}
+        expected_http = Counter((method, f"/query-prune/{name}", result)
+                                for name, _, result, method in cases if result is not None)
+        actual_http = Counter((event["method"], event["path"], event["query"])
+                              for event in row["http"] if event["path"].startswith("/query-prune/"))
+        if row["page"] != expected_page or actual_http != expected_http:
+            raise RuntimeError(f"Unexpected query pruning decisions: {row['page']!r}; requests: {actual_http!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_local_replacements(args, stand, profile_root, probe, report):
@@ -6340,6 +6433,7 @@ def main():
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
+        check_query_prune(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6397,6 +6491,8 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "query_prune" in report:
+        checks.append(report["query_prune"])
     if "local_replacements" in report:
         checks.append(report["local_replacements"])
     if "scoped_request_types" in report:

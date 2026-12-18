@@ -264,7 +264,7 @@ function openNative(data) {
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
              getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
-             handle: null, imported: null, csp: [], redirects: [], importedCount: 0, importReport: null,
+             handle: null, imported: null, csp: [], redirects: [], queryRules: [], importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -444,9 +444,11 @@ function loadImport(state, file, persist) {
     const previous = state.imported;
     const previousCsp = state.csp;
     const previousRedirects = state.redirects;
+    const previousQueryRules = state.queryRules;
     state.imported = candidate.handle;
     state.csp = candidate.csp;
     state.redirects = candidate.redirects;
+    state.queryRules = candidate.queryRules;
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
@@ -459,6 +461,7 @@ function loadImport(state, file, persist) {
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
+      listTools.releaseCsp(state, previousQueryRules);
       if (previous) {
         state.release(previous);
       }
@@ -471,6 +474,7 @@ function loadImport(state, file, persist) {
     if (candidate && !adopted) {
       listTools.releaseCsp(state, candidate.csp);
       listTools.releaseCsp(state, candidate.redirects);
+      listTools.releaseCsp(state, candidate.queryRules);
       state.release(candidate.handle);
     }
   }
@@ -497,9 +501,11 @@ function removeImport() {
     const previous = state.imported;
     const previousCsp = state.csp;
     const previousRedirects = state.redirects;
+    const previousQueryRules = state.queryRules;
     state.imported = null;
     state.csp = [];
     state.redirects = [];
+    state.queryRules = [];
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
@@ -512,6 +518,7 @@ function removeImport() {
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
+      listTools.releaseCsp(state, previousQueryRules);
       state.release(previous);
     }
   } catch (error) {
@@ -715,6 +722,72 @@ function requestPath(uri) {
   return fragment < 0 ? path : path.slice(0, fragment);
 }
 
+const MAX_QUERY_PARAMETERS = 128;
+
+function pruneQuery(state, channel, request, spec, sourceHost, party) {
+  // This first slice supports explicitly typed GET XHR/Fetch only. It never replays a request body.
+  if (!state.queryRules.length || !spec || channel.requestMethod !== "GET" ||
+      request[request.length - 1] !== RESOURCE_XMLHTTPREQUEST || channel.status !== Cr.NS_OK) {
+    return;
+  }
+  const original = channel.URI.asciiSpec;
+  const queryAt = original.indexOf("?");
+  const firstFragment = original.indexOf("#");
+  if (queryAt < 0 || (firstFragment >= 0 && firstFragment < queryAt)) {
+    return;
+  }
+  const fragmentAt = original.indexOf("#", queryAt + 1);
+  const end = fragmentAt < 0 ? original.length : fragmentAt;
+  const query = original.slice(queryAt + 1, end);
+  const parameters = [];
+  for (let start = 0; start < query.length;) {
+    let next = query.indexOf("&", start);
+    if (next < 0) {
+      next = query.length;
+    }
+    const pair = query.slice(start, next);
+    const separator = pair.indexOf("=");
+    parameters.push({ key: separator < 0 ? pair : pair.slice(0, separator),
+                      value: separator < 0 ? "" : pair.slice(separator + 1) });
+    if (parameters.length > MAX_QUERY_PARAMETERS) {
+      return;
+    }
+    start = next + 1;
+  }
+  const names = new Set(parameters.map(pair => pair.key));
+  const removed = new Set();
+  const { ctypes } = state;
+  const url = ctypes.char.array()(spec);
+  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
+  const decision = ctypes.int32_t();
+  const line = ctypes.uint32_t();
+  for (const group of state.queryRules) {
+    if (!names.has(group.key)) {
+      continue;
+    }
+    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
+                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    if (result !== 0) {
+      return;
+    }
+    if (decision.value === BLOCK) {
+      removed.add(group.key);
+    }
+  }
+  if (!removed.size) {
+    return;
+  }
+  // Rebuild only after actual removal. uBO omits '=' for empty retained values.
+  const retained = parameters.filter(pair => !removed.has(pair.key))
+    .map(pair => pair.value ? pair.key + "=" + pair.value : pair.key);
+  const transformed = original.slice(0, queryAt) + (retained.length ? "?" + retained.join("&") : "") +
+    original.slice(end);
+  const target = Services.io.newURI(transformed, null, null);
+  if (target.prePath === channel.URI.prePath && target.scheme === channel.URI.scheme) {
+    channel.redirectTo(target);
+  }
+}
+
 function filterURL(uri) {
   try {
     const spec = uri.asciiSpec;
@@ -909,6 +982,7 @@ const observer = {
         return;
       }
       let dynamicBlocked = false;
+      let dynamicAllowed = false;
       if (dynamic && !popup && !navigation) {
         if (requestURL === undefined && policy.urls.size) {
           requestURL = filterURL(uri);
@@ -922,7 +996,10 @@ const observer = {
           dynamicBlocked = true;
         }
         if (action === "allow") {
-          return;
+          if (!state.queryRules.length || resource !== RESOURCE_XMLHTTPREQUEST) {
+            return;
+          }
+          dynamicAllowed = true;
         }
       }
       const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
@@ -942,9 +1019,12 @@ const observer = {
                        pathBytes, pathBytes.length - 1, resource];
       const outputs = [decision.address(), line.address()];
 
-      let result = state.handle && manualResource
+      let result = !dynamicAllowed && state.handle && manualResource
         ? state.match(state.handle, ...request, ...outputs)
         : 0;
+      if (dynamicAllowed) {
+        decision.value = EXCEPTION;
+      }
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
@@ -990,6 +1070,12 @@ const observer = {
         } else if (navigation) {
           documentTools.show(navigation, line.value, documentDiagnostics ? writeTestLog : null);
         }
+      }
+
+      if (!redirected && !dynamicBlocked && result === 0 && decision.value !== BLOCK) {
+        const spec = requestURL === undefined ? filterURL(uri) : requestURL;
+        const sourceHost = loadingHost(info);
+        pruneQuery(state, channel, request, spec, sourceHost, requestParty(host, sourceHost));
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
@@ -1078,8 +1164,10 @@ function closeNative(state) {
   try {
     listTools.releaseCsp(state, state.csp);
     listTools.releaseCsp(state, state.redirects);
+    listTools.releaseCsp(state, state.queryRules);
     state.csp = [];
     state.redirects = [];
+    state.queryRules = [];
     try {
       if (imported && cosmeticTools) {
         replaceCosmetics(null);
