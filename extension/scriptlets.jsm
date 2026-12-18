@@ -1301,8 +1301,93 @@ function applyStorageRule(window, rule) {
   }
 }
 
+function installElementHandlerProof(subject) {
+  const prefs = Services.prefs;
+  if (!prefs.getBoolPref("extensions.dromyuq.testNativeHandlerProof", false) ||
+      prefs.getCharPref("extensions.dromyuq.testNativeHandlerProofProfile", "") !== "isolated-native-handler") {
+    return;
+  }
+  const document = subject.QueryInterface(Ci.nsIDOMDocument);
+  const window = document.defaultView;
+  const uri = document.documentURIObject;
+  if (!window || window.top !== window || !uri || uri.scheme !== "http" || uri.asciiHost !== "127.0.0.1" ||
+      !uri.path.startsWith("/handler-proof/page?run=")) {
+    return;
+  }
+
+  const page = Cu.waiveXrays(window);
+  const base = Cu.waiveXrays(window.HTMLElement.prototype);
+  const targets = ["HTMLScriptElement", "HTMLImageElement"].map(name => ({
+    name, constructor: Cu.waiveXrays(window[name]), target: Cu.waiveXrays(window[name].prototype)
+  }));
+  function accessor(target, name) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, name);
+    if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
+        Cu.isProxy(descriptor.get) || Cu.isProxy(descriptor.set)) {
+      return null;
+    }
+    return { get: Cu.waiveXrays(descriptor.get), set: Cu.waiveXrays(descriptor.set),
+      configurable: descriptor.configurable, enumerable: descriptor.enumerable };
+  }
+  function same(first, second) {
+    return first && second && first.get === second.get && first.set === second.set &&
+      first.configurable === second.configurable && first.enumerable === second.enumerable;
+  }
+
+  const original = accessor(base, "onerror");
+  const originalLoad = accessor(base, "onload");
+  const owned = [];
+  const installSignal = "dromyuq-fixture-element-handlers-install";
+  const cleanupSignal = "dromyuq-fixture-element-handlers-cleanup";
+  function stop() {
+    document.removeEventListener(installSignal, install, true);
+    document.removeEventListener(cleanupSignal, stop, true);
+    window.removeEventListener("pagehide", stop, true);
+    for (const { target, descriptor } of owned) {
+      if (same(accessor(target, "onerror"), descriptor)) {
+        Reflect.deleteProperty(target, "onerror");
+      }
+    }
+    owned.length = 0;
+  }
+  function install() {
+    document.removeEventListener(installSignal, install, true);
+    try {
+      if (Cu.waiveXrays(window.document) !== Cu.waiveXrays(document) ||
+          !same(accessor(base, "onerror"), original) || !same(accessor(base, "onload"), originalLoad)) {
+        return;
+      }
+      for (const { name, constructor, target } of targets) {
+        const globalSlot = Object.getOwnPropertyDescriptor(page, name);
+        const prototypeSlot = Object.getOwnPropertyDescriptor(constructor, "prototype");
+        if (!globalSlot || typeof globalSlot.value !== "function" || Cu.isProxy(globalSlot.value) ||
+            Cu.waiveXrays(globalSlot.value) !== constructor || !prototypeSlot ||
+            Cu.waiveXrays(prototypeSlot.value) !== target || Object.getPrototypeOf(target) !== base ||
+            Object.getOwnPropertyDescriptor(target, "onerror")) {
+          stop();
+          return;
+        }
+        Object.defineProperty(target, "onerror", { configurable: true, enumerable: false,
+          get: Cu.exportFunction(() => undefined, page), set: Cu.exportFunction(() => {}, page) });
+        const installed = accessor(target, "onerror");
+        if (!installed) {
+          stop();
+          return;
+        }
+        owned.push({ target, descriptor: installed });
+      }
+    } catch (_) {
+      stop();
+    }
+  }
+  document.addEventListener(installSignal, install, true, true);
+  document.addEventListener(cleanupSignal, stop, true, true);
+  window.addEventListener("pagehide", stop, true);
+}
+
 const observer = {
   observe(subject) {
+    try { installElementHandlerProof(subject); } catch (_) { }
     if (!active.length) {
       return;
     }

@@ -1210,6 +1210,73 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/handler-proof/warm":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+setInterval(function() { fetch('/next' + location.search).then(function(r) {
+  if (r.status === 200) r.text().then(function(url) { location.replace(url); });
+}); }, 100);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/handler-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+(function() {
+  const result = {}, prior = document.createElement('script');
+  let priorCalled = false, inlineCalled = false;
+  prior.onerror = () => { priorCalled = true; };
+  window.handlerProofInline = () => { inlineCalled = true; };
+  const inline = document.createElement('img');
+  inline.setAttribute('onerror', 'handlerProofInline()');
+  const signal = name => document.dispatchEvent(new Event(name));
+  function event(node, type) { node.dispatchEvent(new Event(type)); }
+  window.addEventListener('load', function() {
+    try {
+      const base = HTMLElement.prototype;
+      const errorSlot = Object.getOwnPropertyDescriptor(base, 'onerror');
+      const loadSlot = Object.getOwnPropertyDescriptor(base, 'onload');
+      result.nativeOwner = Object.getPrototypeOf(HTMLScriptElement.prototype) === base &&
+        Object.getPrototypeOf(HTMLImageElement.prototype) === base && !!errorSlot && !!loadSlot &&
+        !Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'onerror') &&
+        !Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'onerror');
+      result.validNativeReceiver = !!errorSlot && errorSlot.get.call(prior) === prior.onerror;
+      try {
+        errorSlot.get.call(HTMLScriptElement.prototype);
+        result.invalidNativeReceiver = false;
+      } catch (error) {
+        result.invalidNativeReceiver = error instanceof TypeError;
+      }
+      signal('dromyuq-fixture-element-handlers-install');
+      const script = document.createElement('script'), image = document.createElement('img');
+      let scriptCalled = false, imageCalled = false, scriptListener = false, imageListener = false;
+      script.onerror = () => { scriptCalled = true; };
+      image.onerror = () => { imageCalled = true; };
+      script.addEventListener('error', () => { scriptListener = true; });
+      image.addEventListener('error', () => { imageListener = true; });
+      result.scriptShadow = script.onerror === undefined;
+      result.imageShadow = image.onerror === undefined;
+      event(script, 'error'); event(image, 'error'); event(prior, 'error'); event(inline, 'error');
+      result.scriptEventListener = scriptListener && !scriptCalled;
+      result.imageEventListener = imageListener && !imageCalled;
+      result.existingHandler = priorCalled; result.inlineHandler = inlineCalled;
+      const div = document.createElement('div'), ordinary = document.createElement('script');
+      let divCalled = false, loadCalled = false;
+      div.onerror = () => { divCalled = true; }; ordinary.onload = () => { loadCalled = true; };
+      event(div, 'error'); event(ordinary, 'load');
+      result.divOnerror = divCalled; result.unrelatedOnload = loadCalled;
+      const frame = document.getElementById('control-frame');
+      const foreign = frame.contentDocument.createElement('script');
+      let foreignCalled = false; foreign.onerror = () => { foreignCalled = true; };
+      foreign.dispatchEvent(new frame.contentWindow.Event('error'));
+      result.iframeScoped = typeof foreign.onerror === 'function' && foreignCalled;
+      signal('dromyuq-fixture-element-handlers-cleanup');
+      const restored = document.createElement('script'); let restoredCalled = false;
+      restored.onerror = () => { restoredCalled = true; }; event(restored, 'error');
+      result.restoredAfterCleanup = typeof restored.onerror === 'function' && restoredCalled;
+    } catch (error) { result.error = String(error); }
+    fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+  }, {once: true});
+})();
+</script><iframe id="control-frame" src="about:blank"></iframe>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4431,6 +4498,42 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_handler_proof(args, stand, profile_root, report):
+    row = report["handler_proof"] = {"errors": []}
+    profile = create_profile(profile_root, "handler-proof")
+    with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+        preferences.write('\nuser_pref("extensions.dromyuq.testNativeHandlerProof", true);\n'
+                          'user_pref("extensions.dromyuq.testNativeHandlerProofProfile", "isolated-native-handler");\n')
+    stage(profile, args.xpi)
+    warm, run = stand.new_run("handler-proof-warm"), stand.new_run("handler-proof")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/handler-proof/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/handler-proof/page?run={run}"
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No handler proof result")
+        with stand.lock:
+            row["page"] = case["result"]
+        expected = {key: True for key in ("scriptShadow", "imageShadow", "scriptEventListener",
+                    "imageEventListener", "existingHandler", "inlineHandler", "divOnerror",
+                    "unrelatedOnload", "iframeScoped", "restoredAfterCleanup", "nativeOwner",
+                    "validNativeReceiver", "invalidNativeReceiver")}
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected handler proof result: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("handler proof browser did not quit gracefully")
 
 
 def check_attribute_scriptlet(args, stand, profile_root, report):
@@ -8271,6 +8374,8 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--handler-proof-only", action="store_true",
+                        help="run the warmed element handler diagnostic fixture only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -8303,69 +8408,72 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        exercise(args, stand, profiles, report)
-        probe = check_status_dialogs(args, profiles, report)
-        check_reload(args, stand, profiles, probe, report)
-        check_popup_attribution(args, stand, profiles, probe, report)
-        check_navigation_owner(args, stand, profiles, report)
-        check_document_filter(args, stand, profiles, report)
-        check_strict_site_switch(args, stand, profiles, report)
-        check_dynamic_rules(args, stand, profiles, probe, report)
-        check_popup_filter(args, stand, profiles, probe, report)
-        check_popup_site_switch(args, stand, profiles, probe, report)
-        check_dynamic_url_rules(args, stand, profiles, probe, report)
-        check_import(args, stand, profiles, probe, report)
-        check_import_bundle(args, stand, profiles, probe, report)
-        check_badfilter_import(args, stand, profiles, probe, report)
-        check_regex_import(args, stand, profiles, probe, report)
-        if args.upgrade_from is not None:
-            check_upgrade(args, stand, profiles, probe, report)
-        check_party_filter(args, stand, profiles, probe, report)
-        check_party_aliases(args, stand, profiles, probe, report)
-        check_subdocument_filter(args, stand, profiles, probe, report)
-        check_stylesheet_exclusion(args, stand, profiles, probe, report)
-        check_cosmetic_entities(args, stand, profiles, probe, report)
-        check_cosmetic_filter(args, stand, profiles, probe, report)
-        check_procedural_text(args, stand, profiles, probe, report)
-        check_procedural_regex(args, stand, profiles, probe, report)
-        check_procedural_relations(args, stand, profiles, probe, report)
-        check_xpath_inequality(args, stand, profiles, report)
-        check_terminal_has(args, stand, profiles, report)
-        check_literal_patterns(args, stand, profiles, report)
-        check_text_removal(args, stand, profiles, report)
-        check_escaped_text_subject(args, stand, profiles, report)
-        check_large_cosmetic_scope(args, stand, profiles, probe, report)
-        check_cosmetic_site_switch(args, stand, profiles, probe, report)
-        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-        check_resource_types(args, stand, profiles, probe, report)
-        check_media_resource(args, stand, profiles, probe, report)
-        check_font_resource(args, stand, profiles, probe, report)
-        check_inline_font(args, stand, profiles, report)
-        check_object_resource(args, stand, profiles, report)
-        check_ping_resource(args, stand, profiles, report)
-        check_no_scripting(args, stand, profiles, report)
-        check_large_media_switch(args, stand, profiles, report)
-        check_imported_csp(args, stand, profiles, probe, report)
-        check_local_replacements(args, stand, profiles, probe, report)
-        check_opaque_popup_filter(args, stand, profiles, report)
-        check_csp_report_switch(args, stand, profiles, report)
-        check_query_prune(args, stand, profiles, report)
-        check_header_filter(args, stand, profiles, report)
-        check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, probe, report)
-        check_attribute_scriptlet(args, stand, profiles, report)
-        check_json_scriptlet(args, stand, profiles, report)
-        check_current_script_abort(args, stand, profiles, report)
-        check_constant_scriptlet(args, stand, profiles, report)
-        check_rmnt_scriptlet(args, stand, profiles, report)
-        check_scoped_request_types(args, stand, profiles, report)
-        check_other_resource(args, stand, profiles, report)
-        check_websocket_resource(args, stand, profiles, report)
-        check_remote_font_switch(args, stand, profiles, probe, report)
-        check_source_domains(args, stand, profiles, probe, report)
-        check_network_patterns(args, stand, profiles, probe, report)
-        if args.filter_list is not None:
-            check_real_list(args, profiles, probe, report)
+        if args.handler_proof_only:
+            check_handler_proof(args, stand, profiles, report)
+        else:
+            exercise(args, stand, profiles, report)
+            probe = check_status_dialogs(args, profiles, report)
+            check_reload(args, stand, profiles, probe, report)
+            check_popup_attribution(args, stand, profiles, probe, report)
+            check_navigation_owner(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report)
+            check_strict_site_switch(args, stand, profiles, report)
+            check_dynamic_rules(args, stand, profiles, probe, report)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
+            check_dynamic_url_rules(args, stand, profiles, probe, report)
+            check_import(args, stand, profiles, probe, report)
+            check_import_bundle(args, stand, profiles, probe, report)
+            check_badfilter_import(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
+            if args.upgrade_from is not None:
+                check_upgrade(args, stand, profiles, probe, report)
+            check_party_filter(args, stand, profiles, probe, report)
+            check_party_aliases(args, stand, profiles, probe, report)
+            check_subdocument_filter(args, stand, profiles, probe, report)
+            check_stylesheet_exclusion(args, stand, profiles, probe, report)
+            check_cosmetic_entities(args, stand, profiles, probe, report)
+            check_cosmetic_filter(args, stand, profiles, probe, report)
+            check_procedural_text(args, stand, profiles, probe, report)
+            check_procedural_regex(args, stand, profiles, probe, report)
+            check_procedural_relations(args, stand, profiles, probe, report)
+            check_xpath_inequality(args, stand, profiles, report)
+            check_terminal_has(args, stand, profiles, report)
+            check_literal_patterns(args, stand, profiles, report)
+            check_text_removal(args, stand, profiles, report)
+            check_escaped_text_subject(args, stand, profiles, report)
+            check_large_cosmetic_scope(args, stand, profiles, probe, report)
+            check_cosmetic_site_switch(args, stand, profiles, probe, report)
+            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+            check_resource_types(args, stand, profiles, probe, report)
+            check_media_resource(args, stand, profiles, probe, report)
+            check_font_resource(args, stand, profiles, probe, report)
+            check_inline_font(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report)
+            check_large_media_switch(args, stand, profiles, report)
+            check_imported_csp(args, stand, profiles, probe, report)
+            check_local_replacements(args, stand, profiles, probe, report)
+            check_opaque_popup_filter(args, stand, profiles, report)
+            check_csp_report_switch(args, stand, profiles, report)
+            check_query_prune(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_attribute_scriptlet(args, stand, profiles, report)
+            check_json_scriptlet(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+            check_scoped_request_types(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
+            check_websocket_resource(args, stand, profiles, report)
+            check_remote_font_switch(args, stand, profiles, probe, report)
+            check_source_domains(args, stand, profiles, probe, report)
+            check_network_patterns(args, stand, profiles, probe, report)
+            if args.filter_list is not None:
+                check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -8384,6 +8492,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "handler_proof" in report:
+        checks.append(report["handler_proof"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:
