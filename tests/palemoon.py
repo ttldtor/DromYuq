@@ -1173,6 +1173,9 @@ window.addEventListener("load", () => setTimeout(() => {
 <div id="control" data-dryq-value="control" data-remove="yes" title="visible" aria-description="passive"></div>
 <section id="nested"><div><div id="child"><div id="grandchild"></div></div></div></section>
 <div id="text-only"></div>
+<div id="class-initial" class="fixture-target strip-a strip-b keep"></div>
+<div id="class-control" class="strip-a strip-b keep"></div>
+<div id="class-default" class="default-cut keep"></div>
 <script>
 const run = new URLSearchParams(location.search).get("run");
 const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
@@ -1181,11 +1184,19 @@ const removed = node => [node.getAttribute("data-remove"), node.getAttribute("ti
 function ready() {
   setTimeout(() => {
     const readMark = name => document.getElementById(name).getAttribute("data-mark");
+    const classTarget = document.getElementById("class-initial");
+    const readClasses = node => Array.from(node.classList);
+    const firstClasses = readClasses(classTarget);
+    classTarget.classList.add("strip-a");
     const nested = ["child", "grandchild"].map(readMark);
     const textTarget = document.getElementById("text-only");
     textTarget.appendChild(document.createTextNode("updated"));
     setTimeout(() => {
       const afterText = readMark("text-only");
+      const afterClassMutation = readClasses(classTarget);
+      const lateClasses = document.createElement("div");
+      lateClasses.className = "fixture-target strip-a strip-b keep";
+      document.body.appendChild(lateClasses);
       const late = document.createElement("div");
       late.setAttribute("data-dryq-target", "");
       late.setAttribute("data-dryq-value", "before");
@@ -1201,7 +1212,10 @@ function ready() {
                       removed: [initial, late, document.getElementById("control")].map(removed),
                       mouseHandler: initial.getAttribute("onmouseenter"),
                       passive: [initial, late, document.getElementById("control")].map(
-                        node => node.getAttribute("aria-description"))};
+                        node => node.getAttribute("aria-description")),
+                      classResults: [firstClasses, afterClassMutation, readClasses(lateClasses),
+                                     readClasses(document.getElementById("class-control")),
+                                     readClasses(document.getElementById("class-default"))]};
         fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
       }, 350);
     }, 350);
@@ -4369,14 +4383,17 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
              "127.0.0.1##+js(set-attr, #text-only:not(:empty), data-mark, true)\n"
              f"127.0.0.1##+js(ra, data-remove|title, {target}, complete)\n"
              f"127.0.0.1##+js(remove-attr, onmouseenter, {target}, complete)\n"
-             "127.0.0.1##+js(remove-attr, aria-description, , idle)\n")
+             "127.0.0.1##+js(remove-attr, aria-description, , idle)\n"
+             "127.0.0.1##+js(rc, strip-a|strip-b, .fixture-target, complete stay)\n"
+             "127.0.0.1##+js(remove-class, default-cut)\n")
     for label, excepted in (("active", False), ("excepted", True)):
         profile = create_profile(profile_root, "attribute-scriptlet-" + label)
         stage(profile, args.xpi)
         profile_rules = rules
         if excepted:
             profile_rules += (f"127.0.0.1#@#+js(set-attr, {target}, data-dryq-count, 0008)\n"
-                              f"127.0.0.1#@#+js(remove-attr, data-remove|title, {target}, complete)\n")
+                              f"127.0.0.1#@#+js(remove-attr, data-remove|title, {target}, complete)\n"
+                              "127.0.0.1#@#+js(remove-class, strip-a|strip-b, .fixture-target, complete stay)\n")
         (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("attribute-scriptlet-" + label)
         url = f"http://127.0.0.1:{stand.server_port}/scriptlet-attribute/page?run={run}"
@@ -4397,7 +4414,10 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                         "nested": ["true", "true"], "afterText": None,
                         "removed": [["yes", "visible"] if excepted else [None, None], ["yes", "visible"],
                                     ["yes", "visible"]], "mouseHandler": "return false",
-                        "passive": [None, "passive", None]}
+                        "passive": [None, "passive", None],
+                        "classResults": [
+                            ["fixture-target", "strip-a", "strip-b", "keep"] if excepted else ["fixture-target", "keep"]
+                        ] * 3 + [["strip-a", "strip-b", "keep"], ["keep"]]}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:

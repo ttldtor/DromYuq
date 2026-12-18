@@ -730,6 +730,7 @@ const refSetAttr = declaration(attrSource, "export function setAttr(", "register
   .replace(/^export /, "");
 const refRemoveAttr = declaration(attrSource, "export function removeAttr(", "registerScriptlet(removeAttr,")
   .replace(/^export /, "");
+const refRemoveClass = declaration(scriptletsSource, "function removeClass(", "builtinScriptlets.push({");
 const attributeParser = new AstFilterParser();
 attributeFixture.reference = { version: fixture.reference.version, decisions: attributeFixture.scenarios.map(row => {
   class Element {
@@ -748,6 +749,16 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   const initial = prepareRemoval(new Element("before"));
   const control = prepareRemoval(new Element("control"));
   const targets = [initial];
+  function classNode(...tokens) {
+    const classes = new Set(tokens);
+    return { classes, classList: { remove: (...values) => values.forEach(value => classes.delete(value)) } };
+  }
+  const classInitial = classNode("fixture-target", "strip-a", "strip-b", "keep");
+  const classControl = classNode("strip-a", "strip-b", "keep");
+  const defaultClass = classNode("default-cut", "keep");
+  const classTargets = [classInitial, classControl];
+  const classObservers = [];
+  const classCallbacks = [];
   const parent = new Element("parent");
   const child = new Element("child");
   const grandchild = new Element("grandchild");
@@ -755,7 +766,7 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   let hasText = false;
   const callbacks = [];
   const observers = [];
-  const document = { documentElement: new Element("root"), querySelectorAll(selector) {
+  const document = { documentElement: new Element("root"), readyState: "complete", querySelectorAll(selector) {
     if (selector === "[data-dryq-target]") {
       return [...targets];
     }
@@ -765,6 +776,13 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     if (selector === "[aria-description]") {
       return [...targets, control].filter(node => node.hasAttribute("aria-description"));
     }
+    if (selector === ".default-cut") {
+      return defaultClass.classes.has("default-cut") ? [defaultClass] : [];
+    }
+    if (selector === ".fixture-target.strip-a,.fixture-target.strip-b") {
+      return classTargets.filter(node => node.classes.has("fixture-target") &&
+        (node.classes.has("strip-a") || node.classes.has("strip-b")));
+    }
     if (selector === "#nested div:not([data-mark]) > div") {
       return [parent, child].flatMap((node, index) =>
         node.getAttribute("data-mark") === null ? [[child, grandchild][index]] : []);
@@ -772,13 +790,22 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     assert.equal(selector, "#text-only:not(:empty)");
     return hasText ? [textTarget] : [];
   } };
-  const { setAttr, removeAttr } = runInNewContext(refSetAttrFn + refSetAttr + refRemoveAttr + "\n({setAttr, removeAttr});", {
+  const { setAttr, removeAttr, removeClass } = runInNewContext(
+    refSetAttrFn + refSetAttr + refRemoveAttr + refRemoveClass + "\n({setAttr, removeAttr, removeClass});", {
     safeSelf: () => safe, runAt: action => action(), document,
     CSS: { escape: token => { assert.match(token, /^[a-z-]+$/); return token; } },
+    onIdleFn: callback => classCallbacks.push(callback),
     self: { Node: Element, requestAnimationFrame: callback => callbacks.push(callback) },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
-      observe() { observers.push(this.callback); }
+      observe(_document, options) {
+        this.callbacks = options.attributeFilter?.includes("class") ? classObservers : observers;
+        this.callbacks.push(this.callback);
+      }
+      disconnect() {
+        const index = this.callbacks?.indexOf(this.callback) ?? -1;
+        if (index >= 0) this.callbacks.splice(index, 1);
+      }
     },
   }, { timeout: 1000 });
   const active = [];
@@ -788,21 +815,32 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     assert.ok(attributeParser.isScriptletFilter() && !attributeParser.hasError(), rule);
     const [token, ...args] = attributeParser.getScriptletArgs();
     const remove = token === "ra" || token === "remove-attr";
+    const classes = token === "rc" || token === "remove-class";
     if (remove && args[0] === "onmouseenter") {
       continue;
     }
-    const key = JSON.stringify([remove, ...args]);
+    const action = classes ? "class" : remove ? "remove" : "set";
+    const key = JSON.stringify([action, ...args]);
     if (rule.includes("#@#")) {
       exceptions.add(key);
     } else {
-      active.push({ remove, args, key });
+      active.push({ action, args, key });
     }
   }
-  for (const { remove, args, key } of active) {
+  for (const { action, args, key } of active) {
     if (!exceptions.has(key)) {
-      (remove ? removeAttr : setAttr)(...args);
+      ({ class: removeClass, remove: removeAttr, set: setAttr }[action])(...args);
     }
   }
+  const firstClasses = [...classInitial.classes];
+  classInitial.classes.add("strip-a");
+  classObservers.forEach(callback => callback([{ type: "attributes", addedNodes: [], removedNodes: [] }]));
+  classCallbacks.splice(0).forEach(callback => callback());
+  const afterClassMutation = [...classInitial.classes];
+  const lateClasses = classNode("fixture-target", "strip-a", "strip-b", "keep");
+  classTargets.push(lateClasses);
+  classObservers.forEach(callback => callback([{ type: "childList", addedNodes: [{ nodeType: 1 }], removedNodes: [] }]));
+  classCallbacks.splice(0).forEach(callback => callback());
   const nested = [child, grandchild].map(node => node.getAttribute("data-mark"));
   hasText = true;
   observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 3 }] }]));
@@ -818,7 +856,9 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     handler: initial.getAttribute("onclick"), nested, afterText,
     removed: [initial, late, control].map(node => [node.getAttribute("data-remove"), node.getAttribute("title")]),
     mouseHandler: "return false",
-    passive: [initial, late, control].map(node => node.getAttribute("aria-description")) };
+    passive: [initial, late, control].map(node => node.getAttribute("aria-description")),
+    classResults: [firstClasses, afterClassMutation, [...lateClasses.classes], [...classControl.classes],
+      [...defaultClass.classes]] };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };
