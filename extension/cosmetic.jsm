@@ -20,6 +20,9 @@ const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const XPATH_OPERATOR = ":xpath(";
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
+const REMOVE_ATTR_OPERATOR = ":remove-attr(";
+const REMOVE_CLASS_OPERATOR = ":remove-class(";
+const MAX_ACTION_NAME_LENGTH = 128;
 const STYLE_FUNCTIONS = new Set([
   "calc", "min", "max", "clamp", "rgb", "rgba", "hsl", "hsla",
   "matrix", "matrix3d", "perspective", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
@@ -429,12 +432,24 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
   const value = selector.slice(position + operator.length, -1).trim();
   const removal = (operator === REMOVE_OPERATOR && !value) ||
     (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value));
+  const isAttributeRemoval = operator === REMOVE_ATTR_OPERATOR;
+  const isClassRemoval = operator === REMOVE_CLASS_OPERATOR;
+  let edit;
+  if (isAttributeRemoval || isClassRemoval) {
+    const name = parseTextArgument(value);
+    const validName = isAttributeRemoval ? /^[a-z_][a-z0-9_.:-]*$/i : /^-?[a-z_][a-z0-9_-]*$/i;
+    if (!name || name.length > MAX_ACTION_NAME_LENGTH || !validName.test(name)) {
+      return null;
+    }
+    edit = { attribute: isAttributeRemoval, name };
+  }
+  const action = edit ? { edit } : { remove: true };
   const alias = ":-abp-contains(";
   const aliasAt = subject.includes(alias) ? selectorTokenAt(subject, alias, true) : -1;
   const normalized = aliasAt < 0 ? subject : subject.slice(0, aliasAt) + TEXT_OPERATOR +
     subject.slice(aliasAt + alias.length);
   const textAt = normalized.includes(TEXT_OPERATOR) ? selectorTokenAt(normalized, TEXT_OPERATOR, true) : -1;
-  if (removal && selector.endsWith(end) && textAt > 0 && !marker.includes("$") &&
+  if ((removal || edit) && selector.endsWith(end) && textAt > 0 && !marker.includes("$") &&
       (domains.limit || domains.positive.length)) {
     const bytes = selectorBytes(selector);
     if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
@@ -444,7 +459,7 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     if (!procedural || procedural.relation || procedural.sibling) {
       return null;
     }
-    return { domains, selector: { ...procedural, remove: true }, bytes, exception: marker.includes("@") };
+    return { domains, selector: { ...procedural, ...action }, bytes, exception: marker.includes("@") };
   }
   if (marker.includes("?") || !selector.endsWith(end) ||
       (marker.includes("$") && operator !== "{") ||
@@ -457,11 +472,11 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     return { limit: true };
   }
   const exception = marker.includes("@");
-  if (operator === REMOVE_OPERATOR) {
-    return value ? null : { domains, selector: { subject, remove: true }, bytes, exception };
+  if (removal || edit) {
+    return { domains, selector: { subject, ...action }, bytes, exception };
   }
-  if (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value)) {
-    return { domains, selector: { subject, remove: true }, bytes, exception };
+  if (operator === REMOVE_OPERATOR) {
+    return null;
   }
   const style = styleDeclarations(value, declaration);
   return style ? { domains, selector: { subject, style }, bytes, exception } : null;
@@ -508,7 +523,7 @@ function parseCosmetic(text, fragment, declaration) {
   const original = text.slice(separator[0].length).trim();
   const flattened = flattenNestedTextHas(original, fragment);
   const selector = flattened || original;
-  for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR]) {
+  for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR, REMOVE_ATTR_OPERATOR, REMOVE_CLASS_OPERATOR]) {
     if (selector.includes(operator)) {
       const position = selectorTokenAt(selector, operator, true);
       if (position >= 0) {
@@ -776,6 +791,9 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (rule.edit) {
+        sum += rule.edit.name.length;
+      }
       if (rule.xpath) {
         sum += rule.xpath.source.length;
       }

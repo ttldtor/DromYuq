@@ -452,6 +452,20 @@ and CSS transform functions such as `translate()` or `rotate()`.
 Style actions currently require native CSS selectors. Procedural style
 actions are planned.
 
+### Removing page attributes and classes
+
+Scoped actions such as `example.test##.banner:remove-attr(data-promo)` and
+`example.test##.banner:remove-class(promo)` remove one literal name from each
+matching element. Plain CSS and supported terminal text conditions can select
+elements. The action must end the selector. A matching `#@#` exception cancels
+that action on its scope.
+
+Names use the supported ASCII attribute or class syntax, up to 128 characters.
+Regular expression arguments are reported as skipped. The actions apply to new
+matching elements while filtering is active. Removing the list stops future
+changes. Attributes and classes already removed stay removed until the page
+restores them or reloads.
+
 ### Removing page elements
 
 `example.test##.banner:remove()` removes matching nodes from the page.

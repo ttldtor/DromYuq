@@ -692,6 +692,11 @@ COSMETIC_PAGE = """<!doctype html>
 <p id="remove-initial" class="remove-initial">Remove action</p>
 <p id="remove-brace" class="remove-brace">Remove braces</p>
 <p id="remove-except" class="remove-except">Remove exception</p>
+<p id="attr-edit" class="attr-edit" data-obsolete="old" data-keep="keep">Attribute</p>
+<p id="class-edit" class="class-edit obsolete obsolete-near">Class</p>
+<p id="class-edit-except" class="obsolete">Excepted class</p>
+<p id="text-edit" class="text-edit" data-obsolete="old">Sponsored</p>
+<p id="text-edit-control" class="text-edit" data-obsolete="keep">Other text</p>
 <div id="nested-target" class="nested-card"><div class="child"><i class="hit"></i></div></div>
 <div id="nested-control" class="nested-card"><div><div class="child"><i class="hit"></i></div></div></div>
 <div id="nested-except"><div class="child"><i class="hit"></i></div></div>
@@ -737,6 +742,15 @@ function snapshot() {
     result[id] = getComputedStyle(document.getElementById(id)).color === "rgb(255, 0, 0)";
   });
   result["style-except-bold"] = getComputedStyle(document.getElementById("style-except")).fontWeight === "700";
+  ["attr-edit", "text-edit", "text-edit-control"].forEach(function (id) {
+    result[id] = !document.getElementById(id).hasAttribute("data-obsolete");
+  });
+  result["attr-keep"] = document.getElementById("attr-edit").getAttribute("data-keep") === "keep";
+  ["class-edit", "class-edit-except", "class-edit-dynamic"].forEach(function (id) {
+    var node = document.getElementById(id);
+    result[id] = node ? !node.classList.contains("obsolete") : null;
+  });
+  result["class-keep"] = document.getElementById("class-edit").classList.contains("obsolete-near");
   ["remove-initial", "remove-brace", "remove-except", "remove-dynamic", "sibling-removed"].forEach(function (id) {
     result[id] = document.getElementById(id) === null;
   });
@@ -766,6 +780,10 @@ function poll() {
           removable.id = "remove-dynamic";
           removable.className = "remove-dynamic";
           document.body.appendChild(removable);
+          var edited = document.createElement("p");
+          edited.id = "class-edit-dynamic";
+          edited.className = "class-edit obsolete";
+          document.body.appendChild(edited);
           var nested = document.createElement("div");
           nested.id = "nested-dynamic";
           nested.className = "nested-card";
@@ -2408,6 +2426,14 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test##.remove-dynamic:remove()\n"
         "##.unrelated:remove()\n"
         "dromyuq.test##.unrelated:remove(true)\n"
+        "dromyuq.test##.attr-edit:remove-attr(data-obsolete)\n"
+        "dromyuq.test##.class-edit:remove-class(obsolete)\n"
+        "dromyuq.test###class-edit-except:remove-class(obsolete)\n"
+        "site.dromyuq.test#@##class-edit-except:remove-class('obsolete')\n"
+        "dromyuq.test#?#.text-edit:has-text(Sponsored):remove-attr(data-obsolete)\n"
+        "##.attr-edit:remove-attr(data-keep)\n"
+        "dromyuq.test##.class-edit:remove-class(/obsolete/)\n"
+        "dromyuq.test##.class-edit:remove-class(obsolete):first-child\n"
         "dromyuq.test##.nested-card:has(> .child:has(.hit))\n"
         "dromyuq.test##div#nested-except:has(.child:has(> .hit))\n"
         "site.dromyuq.test#@#div#nested-except:has(.child:has(> .hit))\n"
@@ -2460,6 +2486,10 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
                 "escaped-ad": generic, "escaped-except": generic and (exception or not domain),
                 "remove-initial": domain or after_remove, "remove-brace": domain or after_remove,
                 "remove-except": exception, "remove-dynamic": not after_remove,
+                "attr-edit": domain or after_remove, "attr-keep": True,
+                "class-edit": domain or after_remove, "class-keep": True,
+                "class-edit-except": exception, "class-edit-dynamic": domain if dynamic is not None else None,
+                "text-edit": domain or after_remove, "text-edit-control": False,
                 "nested-target": domain, "nested-control": False, "nested-except": exception,
                 "nested-dynamic": domain if dynamic is not None else None, "nested-deep": domain,
                 "unicode-split": domain, "unicode-ascii": domain, "unicode-near": False,
@@ -2548,7 +2578,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "46 active rules" or imported["skipped"] != "26":
+        if imported["imported"] != "51 active rules" or imported["skipped"] != "29":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -2585,7 +2615,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "46 active rules":
+        if restored["imported"] != "51 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()

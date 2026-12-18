@@ -138,6 +138,7 @@ function matchesRelation(document, element, relation, rule, budget) {
 function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
+  const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
@@ -170,6 +171,10 @@ function collect(document, session) {
         }
         continue;
       }
+      if (rule.edit) {
+        edits.push({ node, ...rule.edit });
+        continue;
+      }
       let target = node;
       if (rule.sibling) {
         target = node.nextElementSibling;
@@ -186,12 +191,12 @@ function collect(document, session) {
       if (!removed.has(target)) {
         hidden.add(target);
       }
-      if (!session.hasRemoval && !session.hasSiblings) {
+      if (!session.hasRemoval && !session.hasSiblings && !session.hasEdits) {
         break;
       }
     }
   }
-  return { hidden, removed };
+  return { hidden, removed, edits };
 }
 
 function setHidden(session, hidden) {
@@ -254,6 +259,22 @@ function schedule(reference, session) {
               node.remove();
             }
           }
+          for (const { node, attribute, name } of effects.edits) {
+            if (sessions.get(document) !== session) {
+              return;
+            }
+            if (!document.contains(node)) {
+              continue;
+            }
+            if (attribute) {
+              const target = node.getAttributeNode(name);
+              if (target && target.name === name) {
+                node.removeAttributeNode(target);
+              }
+            } else if (node.classList.contains(name)) {
+              node.classList.remove(name);
+            }
+          }
         }
       } catch (error) {
         if (sessions.get(document) === session) {
@@ -276,6 +297,7 @@ function start(document, rules) {
       rules, attribute, marked: new Set(), pending: false,
       hasRemoval: rules.some(rule => rule.remove),
       hasSiblings: rules.some(rule => rule.sibling),
+      hasEdits: rules.some(rule => rule.edit),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {
