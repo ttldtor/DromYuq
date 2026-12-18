@@ -78,6 +78,12 @@ inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
+/// Maximum late fixed-host rules with no hostname or synthetic context restrictions.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES = 1024;
+/// Total pattern bytes in the separate late fixed-host capacity.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_BYTES = 64 * 1024;
+/// Maximum late candidates tested for any one fixed hostname anchor.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES_PER_KEY = 8;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
@@ -2347,6 +2353,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
+  std::size_t lateFixedCount = 0;
+  std::size_t lateFixedBytes = 0;
+  std::map<std::string, std::size_t, std::less<>> lateFixedKeys;
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
@@ -2356,9 +2365,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredLateGenericRules;
+  std::vector<ImportLine> deferredLateFixedRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool lateGenericPhase = false;
+  bool lateFixedPhase = false;
   std::size_t extraScopeMemberships = 0;
   std::size_t opaquePopupMemberships = 0;
 
@@ -2512,8 +2523,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
+      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.active() && !scope.limited &&
+                             !identity.badfilter && rule->resources != 0 &&
+                             (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
+      if (lateFixed && !lateFixedPhase) {
+        deferredLateFixedRules.push_back(classified);
+        return;
+      }
+      bool lateFixedAdmitted = false;
+      if (lateFixed && lateFixedCount < MAX_LATE_FIXED_HOST_RULES &&
+          rule->pattern.size() <= MAX_LATE_FIXED_HOST_BYTES - lateFixedBytes) {
+        const auto key = lateFixedKeys.find(fixedHostKey(*rule));
+        lateFixedAdmitted = key == lateFixedKeys.end() || key->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
+      }
       const bool fixedLimited =
-        fixed && (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
+        fixed && !lateFixedAdmitted &&
+        (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
         rule && !rule->regex && !rule->host && !rule->isNetwork() &&
         (rule->pattern.size() > MAX_FRAGMENT_BYTES || rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
@@ -2649,8 +2674,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           matcher->hostRules.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else if (fixed) {
-          ++fixedCount;
-          fixedBytes += rule->pattern.size();
+          if (lateFixedAdmitted) {
+            ++lateFixedCount;
+            lateFixedBytes += rule->pattern.size();
+            ++lateFixedKeys[std::string(fixedHostKey(*rule))];
+          } else {
+            ++fixedCount;
+            fixedBytes += rule->pattern.size();
+          }
           auto &index = rule->isHostPrefix() ? matcher->hostPrefixRules
                                          : matcher->fixedHostRules;
           index.push_back(std::move(*rule));
@@ -2740,6 +2771,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     for (const auto &line : group) {
       admit(line, false, false, false);
     }
+  }
+
+  lateFixedPhase = true;
+  for (const auto &line : deferredLateFixedRules) {
+    admit(line, false, false, false);
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
