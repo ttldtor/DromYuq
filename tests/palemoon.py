@@ -4189,12 +4189,13 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
         "127.0.0.1##+js(trusted-set-session-storage-item, dryq-trusted, 'session arbitrary, value')\n",
     )
     cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"),
-             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"), ("trusted-zip", "127.0.0.1"))
+             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"), ("trusted-zip", "127.0.0.1"),
+             ("reloaded", "127.0.0.1"))
     for label, host in cases:
         excepted = label == "excepted"
-        applies = label in ("active", "modified", "trusted-zip")
+        applies = label in ("active", "modified", "trusted-zip", "reloaded")
         trusted = label in ("trusted", "trusted-zip")
-        transition = label == "trusted"
+        transition = label in ("trusted", "reloaded")
         profile = create_profile(profile_root, "storage-scriptlet-" + label)
         if host != "127.0.0.1":
             with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -4202,7 +4203,7 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                              'user_pref("network.dns.disableIPv6", true);\n'
                              f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        profile_rules = "".join(rules[4:] if transition else rules)
+        profile_rules = "".join(rules[4:] if label == "trusted" else rules)
         if transition:
             stage(profile, probe, "dromyuq-status-probe")
             (profile / "reload-probe").touch()
@@ -4220,7 +4221,8 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                 output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
         if label == "modified":
             encoded += b"\n"
-        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_bytes(encoded)
         run = stand.new_run("storage-scriptlet-" + label)
         origin = f"http://{host}:{stand.server_port}/scriptlet-storage/seed"
         url = f"{origin}?run={run}" + ("&transition=1" if transition else "")
@@ -4244,22 +4246,32 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
             if transition:
-                (profile / "revoke-trust-1.go").touch()
-                (profile / "reload-1.go").touch()
-                reload = read_status_probe(browser, args.timeout, "reload-1.json")
-                if "error" in reload:
-                    raise RuntimeError(reload["error"])
-                next_run = stand.new_run("storage-scriptlet-revoked")
-                with stand.lock:
-                    case["next"] = f"{origin}?run={next_run}"
-                revoked = stand.runs[next_run]
-                if not revoked["ready"].wait(args.timeout):
-                    raise RuntimeError("No storage result after revoking trust")
-                with stand.lock:
-                    item["after_revoke"] = revoked["result"]
-                expected.update(trustedLocal="original", trustedSession="session-original")
-                if item["after_revoke"] != expected:
-                    raise RuntimeError(f"Trusted actions remained active after revocation: {item['after_revoke']!r}")
+                if label == "trusted":
+                    (profile / "revoke-trust-1.go").touch()
+                    expected.update(trustedLocal="original", trustedSession="session-original")
+                    states = ("after_revoke",)
+                else:
+                    stored.write_bytes(profile_rules.replace("TrUe", "false").encode("utf-8"))
+                    expected["local"] = "false"
+                    states = ("after_reload", "after_invalid_reload")
+                for index, name in enumerate(states, 1):
+                    if name == "after_invalid_reload":
+                        stored.write_bytes(b"127.0.0.1##+js(unsupported229, never-applies)\n")
+                    (profile / f"reload-{index}.go").touch()
+                    reload = read_status_probe(browser, args.timeout, f"reload-{index}.json")
+                    if "error" in reload:
+                        raise RuntimeError(reload["error"])
+                    next_run = stand.new_run("storage-scriptlet-" + name)
+                    with stand.lock:
+                        keep_polling = "&transition=1" if index < len(states) else ""
+                        case["next"] = f"{origin}?run={next_run}{keep_polling}"
+                    case = stand.runs[next_run]
+                    if not case["ready"].wait(args.timeout):
+                        raise RuntimeError(f"No storage result for {name}")
+                    with stand.lock:
+                        item[name] = case["result"]
+                    if item[name] != expected:
+                        raise RuntimeError(f"{name}: expected {expected!r}, got {item[name]!r}")
         except (OSError, RuntimeError) as error:
             row["errors"].append(str(error))
         finally:

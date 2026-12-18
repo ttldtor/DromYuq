@@ -1012,9 +1012,13 @@ function replace(rules, sourceDigest = null) {
   // Existing documents are intentionally not revisited after a rule replacement.
 }
 
+function revokeTrust() {
+  trustedDigest = null;
+}
+
 function stop() {
   active = [];
-  trustedDigest = null;
+  revokeTrust();
   hasEntityScopes = false;
   try {
     if (registered) {
@@ -1027,4 +1031,4 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop });
