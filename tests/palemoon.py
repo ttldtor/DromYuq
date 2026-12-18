@@ -7871,6 +7871,55 @@ def check_party_aliases(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_hostname_underscore(args, stand, profile_root, report):
+    row = report["hostname_underscore"] = {"errors": []}
+    target = "fb_servpub-a.akamaihd.net"
+    subdomain = f"sub.{target}"
+    lookalike = "fb-servpub-a.akamaihd.net"
+    control_path = "/dromyuq-underscore-control.js"
+    profile = create_profile(profile_root, "hostname-underscore")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{target},{subdomain},{lookalike}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(f"||{target}^\n@@{control_path}\n", encoding="utf-8")
+    warm, run = stand.new_run("hostname-underscore-warm"), stand.new_run("hostname-underscore")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    specs = [("blocked", target, "/asset.js", False), ("subdomain", subdomain, "/asset.js", False),
+             ("exception", target, control_path, True), ("subdomain-exception", subdomain, control_path, True),
+             ("lookalike", lookalike, "/asset.js", True)]
+    stand.runs[run]["pattern_cases"] = [
+        {"name": name, "url": f"http://{host}:{stand.server_port}{path}?run={run}&pattern={name}",
+         "image": False, "trackScriptExecutions": True}
+        for name, host, path, _ in specs
+    ]
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No underscore hostname browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter((e["host"].split(":")[0], e["path"]) for e in row["http"] if e["method"] == "GET")
+        for name, host, path, allowed in specs:
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(gets[host, path]) != allowed:
+                raise RuntimeError(f"{name}: unexpected result={row['page'].get(name)!r}, GETs={gets[host, path]}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Underscore hostname browser did not quit gracefully")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -10082,6 +10131,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--hostname-underscore-only", action="store_true",
+                        help="run the loopback underscore hostname filtering check only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10114,7 +10165,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.hostname_underscore_only:
+            check_hostname_underscore(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10336,6 +10389,8 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "hostname_underscore" in report:
+        checks.append(report["hostname_underscore"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
