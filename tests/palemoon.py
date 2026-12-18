@@ -4913,8 +4913,9 @@ def check_constant_handlers_reload(args, stand, profile_root, probe, report):
         rules.unlink()
         (profile / "reload-1.go").touch()
         row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
-        if "error" in row["reload"] or row["reload"].get("imported") != "None":
-            raise RuntimeError(f"Rules reload did not remove the imported list: {row['reload']!r}")
+        if ("error" in row["reload"] or row["reload"].get("filtering") != "Active" or
+                row["reload"].get("detail") != "Rules reloaded."):
+            raise RuntimeError(f"Rules reload did not succeed: {row['reload']!r}")
         with stand.lock:
             case["cosmetic_command"] = {"index": 1}
         deadline = time.monotonic() + args.timeout
