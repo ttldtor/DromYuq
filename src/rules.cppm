@@ -44,6 +44,8 @@ inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 /// Maximum number of patterns in the bounded network automaton layer.
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 192;
+/// Reservation for late generic rules within the shared state budget.
+inline constexpr std::size_t MAX_LATE_GENERIC_PATTERNS = 16;
 /// Maximum source-scoped typed wildcard rules outside the automaton.
 inline constexpr std::size_t MAX_SCOPED_TYPED_WILDCARDS = 256;
 /// Sum of network token and accepting states, independent of literal indexing.
@@ -656,8 +658,8 @@ private:
 
   static_assert(sizeof(NetworkWord) <= 1040);
   static_assert(sizeof(NetworkPattern) <= 96);
-  // Sum ceil(states/64) <= floor((4096 + 63*192)/64) = 253 word blocks.
-  // Live payload <= 253*1040 + 192*96 + 4096 = 285648 bytes on x64,
+  // Sum ceil(states/64) <= floor((4096 + 63*208)/64) = 268 word blocks.
+  // Live payload <= 268*1040 + 208*96 + 4096 = 302784 bytes on x64,
   // excluding allocator metadata and spare container capacity. Offline trials
   // use their separate count cap while retaining the same shared state cap.
   // Keyed storage allows at most floor((9216 + 63*256)/64) = 396 word blocks
@@ -2237,6 +2239,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t popupIndexedOverflowCount = 0;
   std::size_t lateIndexedOverflowCount = 0;
   std::size_t networkCount = 0;
+  std::size_t lateGenericCount = 0;
   std::size_t scopedTypedCount = 0;
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
@@ -2249,8 +2252,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredLargeRules;
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
+  std::vector<ImportLine> deferredLateGenericRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
+  bool lateGenericPhase = false;
   std::size_t extraScopeMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
@@ -2341,11 +2346,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
 
       const bool scopedTypedLimited = scopedTypedWildcard && scopedTypedCount >= MAX_SCOPED_TYPED_WILDCARDS;
-      const bool networkLimited = networkTooLong || (genericLimited && !indexedOverflow && !scopedTypedWildcard);
+      const bool lateGeneric = genericLimited && !networkTooLong && !indexedOverflow && !scopedTypedWildcard &&
+                               !identity.badfilter && !scope.limited && rule->resources != 0 &&
+                               (rule->resources & COSMETIC_RESOURCE_MASK) == 0 &&
+                               networkCount >= patternLimit && requiredNetworkLiteral(rule->pattern).size() >= 4;
+      if (lateGeneric && !lateGenericPhase) {
+        deferredLateGenericRules.push_back(classified);
+        return;
+      }
+      const bool lateGenericAdmitted = lateGeneric && lateGenericPhase &&
+                                       lateGenericCount < MAX_LATE_GENERIC_PATTERNS &&
+                                       rule->pattern.size() + 1 <= MAX_NETWORK_STATES - networkStates;
+      const bool networkLimited =
+        networkTooLong || (genericLimited && !indexedOverflow && !scopedTypedWildcard && !lateGenericAdmitted);
       const auto keyedLimit = keyed && !networkLimited
-        ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost,
-                             rule->pattern.size() + 1)
-        : ImportLimitReason::NONE;
+                                ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost, rule->pattern.size() + 1)
+                                : ImportLimitReason::NONE;
       const auto labelLimit = !labeled || networkLimited ? ImportLimitReason::NONE
                             : labelNetworkCount >= MAX_LABEL_NETWORK_PATTERNS
                               ? ImportLimitReason::LABEL_NETWORK_COUNT
@@ -2548,6 +2564,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           } else {
             networkStates += cost;
             ++networkCount;
+            if (lateGenericAdmitted) ++lateGenericCount;
           }
           matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex, lateIndex);
           disposition = ImportDisposition::IMPORTED;
@@ -2596,6 +2613,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
   lateOverflowPhase = true;
   for (const auto &line : deferredLateOverflowRules) {
+    admit(line, false, false, false);
+  }
+  lateGenericPhase = true;
+  for (const auto &line : deferredLateGenericRules) {
     admit(line, false, false, false);
   }
 
