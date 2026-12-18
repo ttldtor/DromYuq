@@ -4566,6 +4566,53 @@ void finalIndexedWildcards() {
                 Resource::IMAGE);
   expectContext(capped, Decision::BLOCK, FIRST, "https://site.test/reserve-a" + std::string(120, 'a') + "/tail",
                 Party::THIRD, "site.test", Resource::IMAGE);
+
+  source = base;
+  source += "/repeatkey*repeatkey^*go$image\n"
+            "/orderedkey*go*tail$image\n"
+            "/samekey^*go*tail$image\n"
+            "@@/samekey*$image\n";
+  const auto ordered = importFilters(source, dispositions);
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST] == 1 && dispositions[FIRST + 1] == 1 &&
+          dispositions[FIRST + 2] == 1,
+        "Ordered prechecks preserve final and direct indexed admissions");
+  expectContext(ordered, Decision::BLOCK, FIRST, "https://site.test/repeatkeyrepeatkey/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/repeatkey/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::BLOCK, FIRST + 1, "https://site.test/orderedkey/go/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/orderedkey/tail/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/orderedkey/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::EXCEPTION, FIRST + 3, "https://site.test/samekey/go/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::EXCEPTION, FIRST + 3, "https://site.test/samekey/other", Party::THIRD, "site.test",
+                Resource::IMAGE);
+
+  source = base;
+  source += ".umusic-online.com^*/o.gif\n"
+            "/p/rp/*?mi_u=*=&sap_id=$image\n"
+            "/prod-puc-all/*/open^$image\n"
+            "/us.list-manage.com^*?e=*&c2id=$image\n"
+            "/us.list-manage.com^*?i=$image\n";
+  const auto pinned = importFilters(source, dispositions);
+  check(std::ranges::all_of(std::span<const std::uint8_t>(dispositions).subspan(FIRST - 1),
+                            [](auto outcome) {
+                              return outcome == 1;
+                            }),
+        "The five pinned EasyPrivacy patterns remain admitted");
+  expectContext(pinned, Decision::BLOCK, FIRST, "https://x.umusic-online.com/a/o.gif", Party::THIRD,
+                "x.umusic-online.com", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 1, "https://site.test/p/rp/a?mi_u=b=&sap_id=", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 2, "https://site.test/prod-puc-all/a/open/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 3, "https://site.test/us.list-manage.com/a?e=b&c2id=", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 4, "https://site.test/us.list-manage.com/a?i=b", Party::THIRD,
+                "site.test", Resource::IMAGE);
 }
 
 void directIndexedWildcards() {

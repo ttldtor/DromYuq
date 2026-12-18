@@ -667,6 +667,7 @@ private:
     std::uint16_t literalBegin = 0;
     std::uint16_t literalLength = 0;
     std::uint16_t wildcardIndex = 0;
+    bool checkLiteralOrder = false;
   };
 
   using WildcardCandidates =
@@ -883,7 +884,8 @@ private:
   Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
   static NetworkPattern compileNetworkPattern(Rule rule);
   static bool matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept;
-  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex);
+  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex,
+                         bool finalIndex);
   WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
   static UrlAuthority urlAuthority(std::string_view url, Request request) noexcept;
   static bool matchesNetwork(const NetworkPattern &pattern,
@@ -1486,6 +1488,24 @@ std::string_view requiredNetworkLiteral(std::string_view pattern, std::size_t be
     begin = end + 1;
   }
   return longest;
+}
+
+// Every literal run must occur in order without overlap; the NFA still checks separators and anchors.
+bool containsOrderedNetworkLiterals(std::string_view pattern, std::string_view url) noexcept {
+  while (!pattern.empty()) {
+    const auto end = pattern.find_first_of("*^");
+    const auto literal = pattern.substr(0, end);
+    if (!literal.empty()) {
+      const auto position = url.find(literal);
+      if (position == url.npos)
+        return false;
+      url.remove_prefix(position + literal.size());
+    }
+    if (end == pattern.npos)
+      break;
+    pattern.remove_prefix(end + 1);
+  }
+  return true;
 }
 
 std::uint64_t appendWildcardKeyByte(std::uint64_t prefix, char byte) noexcept {
@@ -3039,7 +3059,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             if (lateGenericAdmitted) ++lateGenericCount;
           }
           matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex,
-                                     lateIndex || extraIndex || finalIndex);
+                                     lateIndex || extraIndex || finalIndex, finalIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -3431,8 +3451,10 @@ Ruleset::NetworkPattern Ruleset::compileNetworkPattern(Rule rule) {
   return compiled;
 }
 
-void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex) {
+void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex,
+                                bool finalIndex) {
   auto compiled = compileNetworkPattern(std::move(rule));
+  compiled.checkLiteralOrder = finalIndex;
   if (useLiteralIndex) {
     const auto literal = std::string_view(compiled.rule.pattern).substr(compiled.literalBegin, compiled.literalLength);
     std::uint64_t prefix = 0;
@@ -3759,7 +3781,8 @@ Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
       const bool hasLiteral =
         anchoredSuffix ? url.ends_with(literal) : url.contains(literal);
 
-      if (!hasLiteral || !matchesNetwork(compiled, url, authority)) {
+      if (!hasLiteral || (compiled.checkLiteralOrder && !containsOrderedNetworkLiterals(rule.pattern, url)) ||
+          !matchesNetwork(compiled, url, authority)) {
         continue;
       }
 
