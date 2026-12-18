@@ -1171,6 +1171,71 @@ window.addEventListener("load", () => setTimeout(() => {
   if (r.status === 200) r.text().then(function(url) { location.replace(url); });
 }); }, 100);</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/xhr-proof/opener":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const result = {steps: [], replacementCalls: 0, getterCalls: 0};
+  let child = null, finished = false;
+  function finish(error) {
+    if (finished) return;
+    finished = true;
+    if (error) result.error = error;
+    if (child && !child.closed) child.close();
+    result.closed = !child || child.closed;
+    fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+  }
+  window.addEventListener('message', function(event) {
+    if (event.source !== child || event.origin !== location.origin || !event.data ||
+        event.data.kind !== 'xhr-proof-navigation') return;
+    result.navigation = event.data.result;
+    finish();
+  });
+  try {
+    child = window.open('about:blank', '_blank');
+    if (!child) { finish('popup blocked'); return; }
+    const proto = child.XMLHttpRequest.prototype;
+    const saved = Object.getOwnPropertyDescriptor(proto, 'open');
+    result.nativeDescriptor = !!saved && typeof saved.value === 'function' &&
+      !saved.get && !saved.set && saved.configurable &&
+      /\\[native code\\]/.test(Function.prototype.toString.call(saved.value));
+    function signal(name) {
+      result.steps.push(name);
+      child.document.dispatchEvent(new child.Event('dromyuq-xhr-native-proof'));
+    }
+    signal('blank-default');
+    Object.defineProperty(proto, 'open', Object.assign({}, saved, {
+      value: function open() { result.replacementCalls++; }}));
+    signal('blank-replacement');
+    child.location.replace('/xhr-proof/navigated' + location.search);
+    setTimeout(function() { finish('navigation timed out'); }, 5000);
+  } catch (error) { finish(String(error)); }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-proof/navigated":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const proto = XMLHttpRequest.prototype;
+  const saved = Object.getOwnPropertyDescriptor(proto, 'open');
+  let replacementCalls = 0, getterCalls = 0;
+  const steps = [];
+  const nativeDescriptor = !!saved && typeof saved.value === 'function' &&
+    !saved.get && !saved.set && saved.configurable &&
+    /\\[native code\\]/.test(Function.prototype.toString.call(saved.value));
+  const signal = name => { steps.push(name); document.dispatchEvent(new Event('dromyuq-xhr-native-proof')); };
+  try {
+    signal('navigation-default');
+    Object.defineProperty(proto, 'open', Object.assign({}, saved, {value: function open() { replacementCalls++; }}));
+    signal('navigation-replacement');
+    Object.defineProperty(proto, 'open', saved);
+    signal('navigation-restored');
+    Object.defineProperty(proto, 'open', {configurable: true, enumerable: saved.enumerable,
+      get() { getterCalls++; return saved.value; }});
+    signal('navigation-getter');
+  } finally { Object.defineProperty(proto, 'open', saved); }
+  opener.postMessage({kind: 'xhr-proof-navigation', result: {
+    nativeDescriptor, steps, replacementCalls, getterCalls}}, location.origin);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-proof/target":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (function() {
@@ -4436,6 +4501,42 @@ def check_xhr_scriptlet(args, stand, profile_root, report, *, ordering_only=Fals
         proof["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("native-proof-warmed: browser did not quit gracefully")
+    popup_profile = create_profile(profile_root, "xhr-proof-opener")
+    with (popup_profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("dom.disable_open_during_load", false);\n')
+    stage(popup_profile, args.xpi)
+    popup_warm = stand.new_run("xhr-proof-opener-warm")
+    popup_run = stand.new_run("xhr-proof-opener")
+    popup_browser = Browser(args.browser, popup_profile, f"{origin}/xhr-proof/warm?run={popup_warm}")
+    popup = {"scenario": "native-proof-opener-navigation", "errors": []}
+    row["scenarios"].append(popup)
+    try:
+        wait_diagnostic(popup_browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[popup_warm]["next"] = f"/xhr-proof/opener?run={popup_run}"
+        case = stand.runs[popup_run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if popup_browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No XHR opener navigation proof result")
+        with stand.lock:
+            popup["page"] = case["result"]
+        navigation = {"nativeDescriptor": popup["page"].get("navigation", {}).get("nativeDescriptor"),
+                      "steps": ["navigation-default", "navigation-replacement",
+                      "navigation-restored", "navigation-getter"], "replacementCalls": 0, "getterCalls": 0}
+        expected = {"nativeDescriptor": True, "steps": ["blank-default", "blank-replacement"],
+                    "replacementCalls": 0, "getterCalls": 0, "navigation": navigation, "closed": True}
+        if popup["page"] != expected or not isinstance(navigation["nativeDescriptor"], bool):
+            raise RuntimeError(f"Unexpected XHR opener proof result: {popup['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        popup["errors"].append(str(error))
+        row["errors"].append(str(error))
+    finally:
+        popup_browser.close()
+        popup["graceful_exit"] = popup_browser.graceful
+        popup["native_log"] = diagnostic_lines(popup_profile)
+        if not popup_browser.graceful:
+            row["errors"].append("native-proof-opener-navigation: browser did not quit gracefully")
     if ordering_only:
         for checkpoint in ("global-proof-created", "global-proof-element", "global-proof-page"):
             if not any(checkpoint in line for line in proof["native_log"]):
