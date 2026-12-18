@@ -1291,6 +1291,51 @@ window.addEventListener('load', () => setTimeout(() => fetch('/result' + locatio
             body, mime = b"window.slow203 = true;", "application/javascript"
         elif path == "/scriptlet-storage/control.png":
             body, mime = pixel(), "image/png"
+        elif path == "/remove-attr-stay/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="stay" data-stay class="initial" style="color:red" title="kept"></div>
+<div id="once" data-once class="initial" style="color:red" title="kept"></div>
+<div id="neighbor" class="neighbor" style="color:red" title="kept"></div>
+<div id="feedback" class="feedback"></div>
+<script>
+const attrs = node => ({
+  class:node.getAttribute('class'), style:node.getAttribute('style'), title:node.getAttribute('title')
+});
+let feedbackChanges = 0;
+new MutationObserver(records => { feedbackChanges += records.length; }).observe(
+  document.getElementById('feedback'), {attributes:true, attributeFilter:['title']});
+window.addEventListener('load', () => setTimeout(() => {
+  const stay = document.getElementById('stay'), once = document.getElementById('once');
+  const initial = {stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')),
+                   feedbackTitle:document.getElementById('feedback').getAttribute('title')};
+  const baseline = feedbackChanges;
+  setTimeout(() => {
+  const idleChanges = feedbackChanges - baseline;
+  stay.setAttribute('class','again'); stay.setAttribute('style','color:blue');
+  once.setAttribute('class','again'); once.setAttribute('style','color:blue');
+  const late = document.createElement('div'); late.setAttribute('data-stay','');
+  late.setAttribute('class','later'); late.setAttribute('style','color:green'); late.setAttribute('title','kept');
+  document.body.appendChild(late);
+  setTimeout(async () => {
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({initial,
+      final:{stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')), late:attrs(late),
+             feedbackTitle:document.getElementById('feedback').getAttribute('title')}, idleChanges})});
+    if (location.hostname !== 'site.dromyuq.test') return;
+    let done = false;
+    const poll = setInterval(async () => {
+      const response = await fetch('/cosmetic-command' + location.search);
+      if (done || response.status !== 200 || (await response.json()).index !== 1) return;
+      if (done) return;
+      done = true; clearInterval(poll);
+      stay.setAttribute('class', 'after-removal');
+      stay.setAttribute('style', 'color:green');
+      setTimeout(() => fetch('/cosmetic-observation' + location.search, {method:'POST',
+        body:JSON.stringify({index:1, page:attrs(stay)})}), 600);
+    }, 250);
+  }, 700);
+  }, 400);
+}, 700), {once:true});</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-attribute/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="initial" data-dryq-target data-dryq-value="before" data-remove="yes" title="visible" aria-description="passive" onmouseenter="return false"></div>
@@ -5547,6 +5592,80 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_remove_attr_stay(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(ra, class|style, [data-stay], stay)\n"
+             "site.dromyuq.test##+js(ra, class|style, [data-once])\n"
+             "site.dromyuq.test##+js(set-attr, .feedback, title, true)\n"
+             "site.dromyuq.test##+js(ra, title, .feedback, stay)\n"
+             "except.site.dromyuq.test#@#+js(remove-attr, class|style, [data-stay], stay)\n")
+    row = report["remove_attr_stay"] = {"rules": rules, "scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "remove-attr-stay-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        if host == "site.dromyuq.test":
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("attr-stay-warm"), stand.new_run("attr-stay")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/remove-attr-stay/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No persistent remove-attr result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def attrs(cls, style): return {"class": cls, "style": style, "title": "kept"}
+            active = host == "site.dromyuq.test"
+            scoped = host != "other.test"
+            empty = attrs(None, None)
+            initial = {"stay": empty if active else attrs("initial", "color:red"),
+                       "once": empty if scoped else attrs("initial", "color:red"),
+                       "neighbor": attrs("neighbor", "color:red"), "feedbackTitle": None}
+            final = {"stay": empty if active else attrs("again", "color:blue"),
+                     "once": attrs("again", "color:blue"), "neighbor": attrs("neighbor", "color:red"),
+                     "late": empty if active else attrs("later", "color:green"), "feedbackTitle": None}
+            if item["page"] != {"initial": initial, "final": final, "idleChanges": 0}:
+                raise RuntimeError(f"Unexpected persistent remove-attr for {host}: {item['page']!r}")
+            if active:
+                (profile / "import-1.remove").touch()
+                (profile / "import-1.go").touch()
+                state = read_status_probe(browser, args.timeout, "import-1.json")
+                if state.get("imported") != "None":
+                    raise RuntimeError(f"Could not remove the stay rule: {state!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        item["after_removal"] = case["cosmetic_observations"].get(1)
+                    if item["after_removal"] is not None:
+                        break
+                    time.sleep(0.1)
+                if item.get("after_removal") != attrs("after-removal", "color:green"):
+                    raise RuntimeError(f"Stay update persisted after import removal: {item.get('after_removal')!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_attribute_scriptlet(args, stand, profile_root, report):
@@ -10381,6 +10500,8 @@ def main():
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--remove-attr-stay-only", action="store_true",
+                         help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
     parser.add_argument("--procedural-marker-gc", action="store_true",
@@ -10433,6 +10554,8 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
+        elif args.remove_attr_stay_only:
+            check_remove_attr_stay(args, stand, profiles, report)
         elif args.cookie_remover_only:
             check_cookie_remover(args, stand, profiles, report)
         elif args.xhr_events_only:
@@ -10549,6 +10672,8 @@ def main():
         checks.append(report["nowebrtc"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
+    if "remove_attr_stay" in report:
+        checks.append(report["remove_attr_stay"])
     if "raf_scriptlet" in report:
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
