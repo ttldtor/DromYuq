@@ -32,17 +32,22 @@ const policy = {
                          " chrome=" + (context && context.ownerDocument &&
                                        context.ownerDocument.documentURI === BROWSER_CHROME) +
                          " seen=" + (context && seen.has(context)) +
-                         " principal=" + Boolean(principal));
+                         " principal=" + Boolean(principal) +
+                         " system=" + (principal && Services.scriptSecurityManager.isSystemPrincipal(principal)));
       }
       if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT || !context || !principal ||
           context.localName !== "browser" || context.ownerDocument.documentURI !== BROWSER_CHROME ||
           seen.has(context)) {
         return Ci.nsIContentPolicy.ACCEPT;
       }
-      // Record the initial navigation even if it is an ordinary URL or an allowed blank page.
+      const raw = location.asciiSpec;
+      // Browser-created tabs and windows first load an implicit system blank.
+      // An explicit about:blank from content still consumes the new context.
+      if (raw === "about:blank" && Services.scriptSecurityManager.isSystemPrincipal(principal)) {
+        return Ci.nsIContentPolicy.ACCEPT;
+      }
       seen.add(context);
 
-      const raw = location.asciiSpec;
       if (raw !== "about:blank" && location.scheme !== "blob") {
         return Ci.nsIContentPolicy.ACCEPT;
       }
