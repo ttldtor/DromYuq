@@ -97,13 +97,14 @@ jobs:
           DROMYUQ_TRUSTED_SHA256: ${{ matrix.list.sha256 }}
         run: |
           python3 -B - <<'PY'
+          from os import environ
           from pathlib import Path
 
           path = Path("tests/palemoon.py")
           source = path.read_text(encoding="utf-8")
           original = '    (profile / "import-1.txt").write_bytes(source)\n'
           trusted = (
-              '    expected = os.environ["DROMYUQ_TRUSTED_SHA256"]\n'
+              f'    expected = {environ["DROMYUQ_TRUSTED_SHA256"]!r}\n'
               '    if hashlib.sha256(source).hexdigest() != expected:\n'
               '        raise RuntimeError("Unexpected trusted list content")\n'
               '    with (profile / "user.js").open("a", encoding="utf-8") as output:\n'
