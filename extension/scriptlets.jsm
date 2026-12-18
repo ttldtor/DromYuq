@@ -307,26 +307,27 @@ function preventTimer(page, method, rules) {
 function preventEventListeners(page, rules) {
   const active = rules.filter(rule => rule.eventType || rule.handler);
   const eventTarget = page.EventTarget && page.EventTarget.prototype;
-  if (!active.length || !eventTarget) {
+  const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
+  if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
     return [];
   }
   const block = (original, receiver, args) => {
     const [type, handler] = args;
-    if (typeof type === "string" && typeof handler === "function" &&
-        Object.prototype.isPrototypeOf.call(eventTarget, receiver)) {
+    if (typeof type === "string" && typeof handler === "function") {
       const matching = active.filter(rule => !rule.eventType || rule.eventType === type);
-      if (matching.some(rule => !rule.handler)) {
-        return undefined;
-      }
-      if (matching.length) {
-        try {
+      let suppress = matching.some(rule => !rule.handler);
+      try {
+        if (!suppress && matching.length) {
           const source = Function.prototype.toString.call(handler);
-          if (source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => source.includes(rule.handler))) {
-            return undefined;
-          }
-        } catch (error) {
-          // Unavailable callback source leaves native registration in charge.
+          suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => source.includes(rule.handler));
         }
+        if (suppress) {
+          // A null removal checks the native receiver without examining page-defined prototypes.
+          Reflect.apply(nativeRemove.value, receiver, [type, null]);
+          return undefined;
+        }
+      } catch (error) {
+        // Preserve the original registration and its native receiver error.
       }
     }
     return Reflect.apply(original, receiver, args);

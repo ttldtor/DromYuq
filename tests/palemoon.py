@@ -1307,6 +1307,19 @@ class Handler(BaseHTTPRequestHandler):
     target.dispatchEvent(new Event("dryq-event"));
     return [name, {matched, otherType, otherHandler, toStringReads}];
   }));
+  const eventPrototype = EventTarget.prototype;
+  const fakeReceiver = Object.create(eventPrototype);
+  let protoTraps = 0;
+  const proxyReceiver = new Proxy(fakeReceiver, { getPrototypeOf() { ++protoTraps; return eventPrototype; } });
+  function rejectsReceiver(receiver) {
+    try {
+      eventPrototype.addEventListener.call(receiver, "dryq-event", function dryqScopedHit() {});
+      return false;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  }
+  const listenerReceiver = {fake: rejectsReceiver(fakeReceiver), proxy: rejectsReceiver(proxyReceiver), protoTraps};
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
                   intervalMatch: false, intervalControl: false, canceled: false};
   const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
@@ -1323,7 +1336,8 @@ class Handler(BaseHTTPRequestHandler):
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen, globalConstant, globalActivation, timers, listeners})});
+                          entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
+                          listenerReceiver})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4091,7 +4105,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                                    "intervalControl": True, "canceled": False, "nativeIds": True},
                         "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
                                              "otherHandler": 1, "toStringReads": 0}
-                                      for name in ("window", "document", "element")}}
+                                      for name in ("window", "document", "element")},
+                        "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
