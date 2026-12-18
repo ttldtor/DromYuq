@@ -4499,6 +4499,75 @@ void lateIndexedOverflow() {
   }
 }
 
+void finalIndexedWildcards() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index)
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/" + std::to_string(100000 + 10 * index) + "-extra*tail$script\n";
+  const auto base = source;
+  constexpr std::uint32_t FIRST = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS + 1;
+  for (std::size_t index = 0; index <= dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/final-" + std::to_string(index) +
+              (index == 1   ? "*middle^"
+               : index == 2 ? "*middle*tail"
+                            : "^*tail") +
+              (index + 1 == dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS ? "$image,third-party,important\n"
+                                                                         : "$image,third-party\n");
+  }
+  source += "@@/final-7*$image,third-party\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  constexpr auto LIMIT = dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS;
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST + LIMIT - 2] == 1 && dispositions[FIRST + LIMIT - 1] == 5 &&
+          dispositions.back() == 1,
+        "Final indexed reserve admits eight complex patterns without expanding existing banks");
+  expectContext(rules, Decision::BLOCK, FIRST, "https://site.test/final-0/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0suffix/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0/path/tail", Party::FIRST, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0/path/tail", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 1, "https://site.test/final-1/path/middle/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-1/path/middlex", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 2, "https://site.test/final-2/a/middle/b/tail", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-2/a/tail/b/middle", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 1, "https://site.test/final-1/path/middle", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/final-7/path/tail", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::EXCEPTION, FIRST + LIMIT + 1, "https://site.test/final-7/other", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-8/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+
+  source = base;
+  source += "/reserve-a" + std::string(120, 'a') + "^*tail$image\n";
+  source += "/reserve-b" + std::string(120, 'b') + "^*tail$image\n";
+  source += "/cancel-final^*tail$image\n/cancel-final^*tail$image,badfilter\n";
+  const auto capped = importFilters(source, dispositions);
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST] == 5,
+        "Final indexed reserve enforces its independent raw state cap");
+  check(dispositions[FIRST + 1] == 7 && dispositions[FIRST + 2] == 8,
+        "Badfilter cancels a complex original before late indexing");
+  expectContext(capped, Decision::NO_MATCH, 0, "https://site.test/cancel-final/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(capped, Decision::BLOCK, FIRST, "https://site.test/reserve-a" + std::string(120, 'a') + "/tail",
+                Party::THIRD, "site.test", Resource::IMAGE);
+}
+
 void directIndexedWildcards() {
   using dromyuq::Party;
   std::string source;
@@ -6054,6 +6123,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  finalIndexedWildcards();
   directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();

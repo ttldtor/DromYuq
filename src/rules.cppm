@@ -86,6 +86,10 @@ inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS = 64;
 /// Additional automaton states reserved for eligible indexed rules.
 inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_STATES = 4096;
+/// Final reserve for ordinary indexed automata after all existing admissions.
+inline constexpr std::size_t MAX_FINAL_INDEXED_OVERFLOW_PATTERNS = 8;
+/// Raw state charge for the final indexed reserve.
+inline constexpr std::size_t MAX_FINAL_INDEXED_OVERFLOW_STATES = 256;
 /// Direct single-literal patterns admitted after the indexed automaton banks.
 inline constexpr std::size_t MAX_DIRECT_OVERFLOW_PATTERNS = 128;
 /// Direct literal patterns ending in a separator token.
@@ -668,7 +672,8 @@ private:
   using WildcardCandidates =
     std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS +
                 MAX_LATE_INDEXED_OVERFLOW_PATTERNS + MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS +
-                MAX_DIRECT_OVERFLOW_PATTERNS + MAX_DIRECT_SEPARATOR_PATTERNS + MAX_DIRECT_PAIR_PATTERNS>;
+                MAX_FINAL_INDEXED_OVERFLOW_PATTERNS + MAX_DIRECT_OVERFLOW_PATTERNS + MAX_DIRECT_SEPARATOR_PATTERNS +
+                MAX_DIRECT_PAIR_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -2444,6 +2449,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t lateIndexedOverflowCount = 0;
   std::size_t extraIndexedOverflowCount = 0;
   std::size_t extraIndexedOverflowStates = 0;
+  std::size_t finalIndexedOverflowCount = 0;
+  std::size_t finalIndexedOverflowStates = 0;
   std::map<std::string, std::size_t, std::less<>> extraIndexedKeys;
   std::size_t networkCount = 0;
   std::size_t lateGenericCount = 0;
@@ -2488,6 +2495,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredDirectOverflowRules;
   std::vector<ImportLine> deferredDirectSeparatorRules;
   std::vector<ImportLine> deferredDirectPairRules;
+  std::vector<ImportLine> deferredFinalIndexedRules;
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredPrefixLabelRules;
   std::vector<ImportLine> deferredHostKeyedScopes;
@@ -2500,6 +2508,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool directOverflowPhase = false;
   bool directPairPhase = false;
   bool directSeparatorPhase = false;
+  bool finalIndexedPhase = false;
   bool extraLabelPhase = false;
   bool prefixLabelPhase = false;
   bool hostKeyedScopePhase = false;
@@ -2750,6 +2759,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           }
         }
       }
+      bool finalIndex = false;
+      const auto stars = rule ? std::ranges::count(rule->pattern, '*') : 0;
+      const auto separator = rule ? rule->pattern.find('^') : std::string::npos;
+      if (indexedOverflow && indexedOverflowLimit != ImportLimitReason::NONE && !identity.badfilter &&
+          rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0 &&
+          (stars >= 2 || (stars != 0 && separator != std::string::npos &&
+                          (separator < rule->pattern.rfind('*') || rule->resources == resourceBit(Resource::IMAGE))))) {
+        if (!finalIndexedPhase) {
+          deferredFinalIndexedRules.push_back(classified);
+          return;
+        }
+        finalIndex = finalIndexedOverflowCount < MAX_FINAL_INDEXED_OVERFLOW_PATTERNS &&
+                     rule->pattern.size() + 1 <= MAX_FINAL_INDEXED_OVERFLOW_STATES - finalIndexedOverflowStates;
+        if (finalIndex)
+          indexedOverflowLimit = ImportLimitReason::NONE;
+      }
       const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.limited && !identity.badfilter &&
                              rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
       if (lateFixed && !lateFixedPhase) {
@@ -2972,6 +2997,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           const auto index =
             MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS +
             MAX_LATE_INDEXED_OVERFLOW_PATTERNS + MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS +
+            MAX_FINAL_INDEXED_OVERFLOW_PATTERNS +
             (directPair ? MAX_DIRECT_OVERFLOW_PATTERNS + MAX_DIRECT_SEPARATOR_PATTERNS + output.directPairRules.size()
              : directSeparator ? MAX_DIRECT_OVERFLOW_PATTERNS + output.directSeparatorRules.size()
                                : output.directOverflowRules.size());
@@ -2992,6 +3018,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           } else if (schemeWildcard) {
             schemeWildcardStates += cost;
             ++schemeWildcardCount;
+          } else if (finalIndex) {
+            finalIndexedOverflowStates += cost;
+            ++finalIndexedOverflowCount;
           } else if (extraIndex) {
             extraIndexedOverflowStates += cost;
             ++extraIndexedOverflowCount;
@@ -3010,7 +3039,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             if (lateGenericAdmitted) ++lateGenericCount;
           }
           matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex,
-                                     lateIndex || extraIndex);
+                                     lateIndex || extraIndex || finalIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -3113,6 +3142,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   directPairPhase = true;
   for (const auto &line : deferredDirectPairRules) {
+    admit(line, false, false, false);
+  }
+
+  finalIndexedPhase = true;
+  for (const auto &line : deferredFinalIndexedRules) {
     admit(line, false, false, false);
   }
 
@@ -4363,7 +4397,7 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
   Match directMatch;
   constexpr auto DIRECT_OFFSET = MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
                                  MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
-                                 MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS;
+                                 MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS + MAX_FINAL_INDEXED_OVERFLOW_PATTERNS;
   for (std::size_t index = 0; index < directOverflowRules.size(); ++index) {
     const auto &rule = directOverflowRules[index];
     if (!wildcardCandidates.test(DIRECT_OFFSET + index) || !rule.appliesTo(request.resource) ||
