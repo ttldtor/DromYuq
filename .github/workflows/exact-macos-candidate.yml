@@ -1,0 +1,17 @@
+name: DRYQ-173 Exact compatibility Apple silicon qualification
+on:
+  push:
+    branches:
+      - task/DRYQ-173-CORE-qualify-exact-compatibility-batch-on-apple-silicon
+permissions:
+  contents: read
+jobs:
+  mac_arm64:
+    uses: ./.github/workflows/exact-macos-qualification.yml
+    with:
+      target: macos-arm64
+      runner: macos-26
+      machine: ARM64
+      platform: Darwin_aarch64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
+      browser_sha256: f658034aee97fe1a6e8fe7578a90f746b5dd97a060c567054028d17ca3db5922
