@@ -96,6 +96,346 @@ let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
 
+// Diagnostic branch only: no filter admission or production XHR interception uses this proof.
+const XHR_EVENT_PROOF_EVENT = "dromyuq-xhr-event-proof";
+const XHR_EVENT_PROOF_RESULT = "__dryqXhrEventProofResult";
+const MAX_XHR_EVENT_PROOF_DOCUMENTS = 4;
+let xhrEventProofDocuments = new Set();
+let xhrEventProofRecords = new WeakMap();
+let xhrEventProofCount = 0;
+
+function xhrEventProofEnabled() {
+  try {
+    return Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics") &&
+      Services.prefs.getBoolPref("extensions.dromyuq.testXhrEventProof") &&
+      Services.prefs.getCharPref("extensions.dromyuq.testXhrEventProofProfile") === "isolated-native-event";
+  } catch (_) {
+    return false;
+  }
+}
+
+function writeXhrEventProof(flags) {
+  try {
+    const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
+    file.append("dromyuq-diagnostics.log");
+    const stream = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+    stream.init(file, 0x02 | 0x08 | 0x10, 0o600, 0);
+    try {
+      const line = "xhr-event-proof " + JSON.stringify(flags) + "\n";
+      stream.write(line, line.length);
+    } finally {
+      stream.close();
+    }
+  } catch (_) {
+    // Diagnostic failure never publishes exception text or native objects.
+  }
+}
+
+function xhrEventProofCell() {
+  return { ran: false, failed: false, beforeChrome: false, beforePage: false,
+    observedChrome: false, observedPage: false, afterChrome: false, afterPage: false,
+    brandChrome: false, brandPage: false, targetChrome: false, targetPage: false,
+    unsentChrome: false, unsentPage: false, once: false };
+}
+
+function installXhrEventProof(subject) {
+  if (!xhrEventProofEnabled() || xhrEventProofCount >= MAX_XHR_EVENT_PROOF_DOCUMENTS) {
+    return;
+  }
+  let document = subject.QueryInterface(Ci.nsIDOMDocument);
+  let documentKey = Cu.waiveXrays(document);
+  let window = document.defaultView;
+  const uri = document.nodePrincipal.URI;
+  if (!window || window.top !== window || !uri || uri.scheme !== "http" || uri.asciiHost !== "127.0.0.1" ||
+      uri.QueryInterface(Ci.nsIURL).filePath !== "/xhr-event-proof/page" ||
+      xhrEventProofRecords.has(documentKey)) {
+    return;
+  }
+  let page = Cu.waiveXrays(window);
+  if (!Object.isExtensible(page) || Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT)) {
+    return;
+  }
+  const flags = { installed: false, helpersData: false, helpersNotProxy: false, invocationFailed: false,
+    sandboxSupported: false, sandboxFailed: false, cleanupComplete: false,
+    opened: { ran: false, failed: false, once: false, trustedChrome: false, trustedPage: false,
+      brandChrome: false, brandPage: false, targetChrome: false, targetPage: false,
+      stateOneChrome: false, stateOnePage: false },
+    cells: { pagePage: xhrEventProofCell(), chromePage: xhrEventProofCell(),
+      pageChrome: xhrEventProofCell(), chromeChrome: xhrEventProofCell(), sandbox: xhrEventProofCell() },
+    redispatch: xhrEventProofCell() };
+  let NativeXHR = window.XMLHttpRequest;
+  let NativeEvent = window.Event;
+  let dispatch = window.EventTarget.prototype.dispatchEvent;
+  let add = window.EventTarget.prototype.addEventListener;
+  let remove = window.EventTarget.prototype.removeEventListener;
+  let open = NativeXHR.prototype.open;
+  let abort = NativeXHR.prototype.abort;
+  let createPage = null, dispatchPage = null, inspectPage = null;
+  let sandbox = null;
+  let resultGetter = null;
+  let ready = false;
+  let live = true;
+  const instances = [];
+  const listeners = [];
+  const inspectFields = ["trusted", "brand", "target", "unsent", "opened"];
+
+  function pageFunction(name) {
+    const descriptor = Object.getOwnPropertyDescriptor(page, name);
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+        typeof descriptor.value !== "function") {
+      flags.helpersData = false;
+      return null;
+    }
+    if (Cu.isProxy(descriptor.value)) {
+      flags.helpersNotProxy = false;
+      return null;
+    }
+    return Cu.waiveXrays(descriptor.value);
+  }
+
+  function inspectContent(event, xhr) {
+    const result = Reflect.apply(inspectPage, page, [Cu.waiveXrays(event), Cu.waiveXrays(xhr)]);
+    if (!result || typeof result !== "object" || Cu.isProxy(result)) {
+      throw null;
+    }
+    const object = Cu.waiveXrays(result);
+    const values = {};
+    for (const name of inspectFields) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, name);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+          typeof descriptor.value !== "boolean") {
+        throw null;
+      }
+      values[name] = descriptor.value;
+    }
+    return values;
+  }
+
+  function inspectChrome(event, xhr) {
+    const nativeEvent = Cu.unwaiveXrays(event);
+    const nativeXHR = Cu.unwaiveXrays(xhr);
+    return { trusted: nativeEvent.isTrusted, brand: nativeEvent instanceof NativeEvent,
+      target: nativeEvent.target !== null && Cu.waiveXrays(nativeEvent.target) === Cu.waiveXrays(xhr),
+      unsent: nativeXHR.readyState === 0, opened: nativeXHR.readyState === 1 };
+  }
+
+  function listen(xhr, handler) {
+    Reflect.apply(add, xhr, ["readystatechange", handler, false]);
+    const record = { xhr, handler };
+    listeners.push(record);
+    return record;
+  }
+
+  function unlisten(record) {
+    Reflect.apply(remove, record.xhr, ["readystatechange", record.handler, false]);
+    const index = listeners.indexOf(record);
+    if (index !== -1) {
+      listeners.splice(index, 1);
+    }
+  }
+
+  function cell(result, xhr, event, send) {
+    let count = 0;
+    const record = listen(xhr, received => {
+      count++;
+      try {
+        const chrome = inspectChrome(received, xhr);
+        const content = inspectContent(received, xhr);
+        result.observedChrome = chrome.trusted;
+        result.observedPage = content.trusted;
+        result.brandChrome = chrome.brand;
+        result.brandPage = content.brand;
+        result.targetChrome = chrome.target;
+        result.targetPage = content.target;
+        result.unsentChrome = chrome.unsent;
+        result.unsentPage = content.unsent;
+      } catch (_) {
+        result.failed = true;
+      }
+    });
+    try {
+      result.beforeChrome = inspectChrome(event, xhr).trusted;
+      result.beforePage = inspectContent(event, xhr).trusted;
+      send(xhr, event);
+      result.afterChrome = inspectChrome(event, xhr).trusted;
+      result.afterPage = inspectContent(event, xhr).trusted;
+      result.once = count === 1;
+      result.ran = true;
+    } catch (_) {
+      result.failed = true;
+    } finally {
+      unlisten(record);
+    }
+  }
+
+  function opened() {
+    const result = flags.opened;
+    const xhr = new NativeXHR();
+    instances.push(xhr);
+    let count = 0;
+    const record = listen(xhr, event => {
+      count++;
+      try {
+        const chrome = inspectChrome(event, xhr);
+        const content = inspectContent(event, xhr);
+        result.trustedChrome = chrome.trusted;
+        result.trustedPage = content.trusted;
+        result.brandChrome = chrome.brand;
+        result.brandPage = content.brand;
+        result.targetChrome = chrome.target;
+        result.targetPage = content.target;
+        result.stateOneChrome = chrome.opened;
+        result.stateOnePage = content.opened;
+      } catch (_) {
+        result.failed = true;
+      }
+    });
+    try {
+      // No send: the positive control creates a genuine synchronous OPENED event without traffic.
+      Reflect.apply(open, xhr, ["GET", uri.prePath + "/xhr-event-proof/unsent", true]);
+      result.ran = true;
+      result.once = count === 1;
+    } catch (_) {
+      result.failed = true;
+    } finally {
+      unlisten(record);
+      Reflect.apply(abort, xhr, []);
+    }
+  }
+
+  function releaseResources() {
+    let complete = true;
+    for (const record of listeners.slice()) {
+      try { unlisten(record); } catch (_) { complete = false; }
+    }
+    for (const xhr of instances) {
+      try { Reflect.apply(abort, xhr, []); } catch (_) { complete = false; }
+    }
+    instances.length = 0;
+    if (sandbox) {
+      try { Cu.nukeSandbox(sandbox); } catch (_) { complete = false; }
+      sandbox = null;
+    }
+    return complete;
+  }
+
+  function signal() {
+    document.removeEventListener(XHR_EVENT_PROOF_EVENT, signal, true);
+    if (!live || !xhrEventProofEnabled()) {
+      return;
+    }
+    try {
+      flags.helpersData = true;
+      flags.helpersNotProxy = true;
+      createPage = pageFunction("dryqXhrProofCreate");
+      dispatchPage = pageFunction("dryqXhrProofDispatch");
+      inspectPage = pageFunction("dryqXhrProofInspect");
+      if (!createPage || !dispatchPage || !inspectPage) {
+        throw null;
+      }
+      const sendPage = (xhr, event) => Reflect.apply(dispatchPage, page,
+        [Cu.waiveXrays(xhr), Cu.waiveXrays(event)]);
+      const sendChrome = (xhr, event) => Reflect.apply(dispatch, xhr, [event]);
+      for (const [label, pageCreate, pageDispatch] of [
+        ["pagePage", true, true], ["chromePage", false, true],
+        ["pageChrome", true, false], ["chromeChrome", false, false]]) {
+        const xhr = new NativeXHR();
+        instances.push(xhr);
+        const event = pageCreate ? Reflect.apply(createPage, page, []) : new NativeEvent("readystatechange");
+        cell(flags.cells[label], xhr, event, pageDispatch ? sendPage : sendChrome);
+        if (label === "pageChrome") {
+          // Re-dispatch the very same event from content to observe the dispatched-at-least-once reset.
+          cell(flags.redispatch, xhr, event, sendPage);
+        }
+      }
+      try {
+        // The source is fixed and receives only captured natives and an unsent native XHR, never page source.
+        sandbox = Cu.Sandbox(document.nodePrincipal, { wantComponents: false, wantXrays: true });
+        sandbox.dryqEvent = NativeEvent;
+        sandbox.dryqDispatch = dispatch;
+        const xhr = new NativeXHR();
+        instances.push(xhr);
+        sandbox.dryqTarget = xhr;
+        const event = Cu.evalInSandbox("new dryqEvent('readystatechange')", sandbox);
+        sandbox.dryqEventValue = event;
+        flags.sandboxSupported = true;
+        cell(flags.cells.sandbox, xhr, event, () => Cu.evalInSandbox(
+          "Reflect.apply(dryqDispatch, dryqTarget, [dryqEventValue])", sandbox));
+        flags.sandboxFailed = flags.cells.sandbox.failed;
+      } catch (_) {
+        flags.sandboxFailed = true;
+      }
+      opened();
+    } catch (_) {
+      flags.invocationFailed = true;
+    } finally {
+      flags.cleanupComplete = releaseResources();
+      createPage = dispatchPage = inspectPage = null;
+      ready = true;
+    }
+  }
+
+  function stopProof() {
+    if (!live) {
+      return;
+    }
+    live = false;
+    let complete = releaseResources();
+    try {
+      document.removeEventListener(XHR_EVENT_PROOF_EVENT, signal, true);
+      const descriptor = Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT);
+      if (descriptor && descriptor.configurable && !descriptor.enumerable &&
+          descriptor.get === resultGetter && !descriptor.set) {
+        complete = Reflect.deleteProperty(page, XHR_EVENT_PROOF_RESULT) && complete;
+      }
+    } catch (_) {
+      complete = false;
+    }
+    flags.cleanupComplete = flags.cleanupComplete && complete;
+    NativeXHR = NativeEvent = dispatch = add = remove = open = abort = null;
+    createPage = dispatchPage = inspectPage = resultGetter = null;
+    document = documentKey = window = page = null;
+  }
+
+  try {
+    resultGetter = Cu.exportFunction(() => {
+      if (!live || !ready) {
+        return null;
+      }
+      const destination = page;
+      stopProof();
+      writeXhrEventProof(flags);
+      return Cu.cloneInto(flags, destination);
+    }, page);
+    Object.defineProperty(page, XHR_EVENT_PROOF_RESULT,
+      { configurable: true, enumerable: false, get: resultGetter });
+    document.addEventListener(XHR_EVENT_PROOF_EVENT, signal, true);
+    xhrEventProofDocuments.add(Cu.getWeakReference(document));
+    xhrEventProofRecords.set(documentKey, { stop: stopProof });
+    xhrEventProofCount++;
+    flags.installed = true;
+  } catch (_) {
+    flags.invocationFailed = true;
+    stopProof();
+    writeXhrEventProof(flags);
+  }
+}
+
+function stopXhrEventProofs() {
+  for (const reference of xhrEventProofDocuments) {
+    try {
+      const document = reference.get();
+      const record = document && xhrEventProofRecords.get(Cu.waiveXrays(document));
+      if (record) {
+        record.stop();
+      }
+    } catch (_) { }
+  }
+  xhrEventProofDocuments.clear();
+  xhrEventProofRecords = new WeakMap();
+  xhrEventProofCount = 0;
+}
+
 
 function configuredTrustDigest() {
   try {
@@ -1303,6 +1643,7 @@ function applyStorageRule(window, rule) {
 
 const observer = {
   observe(subject) {
+    try { installXhrEventProof(subject); } catch (_) { }
     if (!active.length) {
       return;
     }
@@ -1509,6 +1850,7 @@ function revokeTrust() {
 
 function stop() {
   active = [];
+  stopXhrEventProofs();
   revokeTrust();
   hasEntityScopes = false;
   try {

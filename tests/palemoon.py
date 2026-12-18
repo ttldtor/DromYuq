@@ -1091,6 +1091,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, run, case = self.route()
+        if case is None and path == "/xhr-event-proof/unsent":
+            with self.server.lock:
+                if len(self.server.runs) == 1:
+                    run, case = next(iter(self.server.runs.items()))
         if case is None:
             self.send(404)
             return
@@ -1799,6 +1803,44 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
             mime = "text/html; charset=utf-8"
         elif path.startswith("/query-prune/"):
             body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
+        elif path == "/xhr-event-proof/page":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const NativeEvent = window.Event;
+const nativeDispatch = window.EventTarget.prototype.dispatchEvent;
+const helpers = {
+  dryqXhrProofCreate() { return new NativeEvent("readystatechange"); },
+  dryqXhrProofDispatch(xhr, event) { return Reflect.apply(nativeDispatch, xhr, [event]); },
+  dryqXhrProofInspect(event, xhr) {
+    return {trusted: event.isTrusted, brand: event instanceof NativeEvent, target: event.target === xhr,
+      unsent: xhr.readyState === 0, opened: xhr.readyState === 1};
+  },
+};
+for (const name of Object.keys(helpers)) {
+  Object.defineProperty(window, name, {value: helpers[name], configurable: true});
+}
+let proof = null;
+let failed = false;
+try {
+  document.dispatchEvent(new NativeEvent("dromyuq-xhr-event-proof"));
+  proof = window.__dryqXhrEventProofResult || null;
+} catch (error) {
+  failed = true;
+} finally {
+  for (const name of Object.keys(helpers)) {
+    const descriptor = Object.getOwnPropertyDescriptor(window, name);
+    if (descriptor && descriptor.value === helpers[name]) delete window[name];
+  }
+}
+const helpersGone = Object.keys(helpers).every(name => !Object.getOwnPropertyDescriptor(window, name));
+const resultGetterGone = !Object.getOwnPropertyDescriptor(window, "__dryqXhrEventProofResult");
+fetch("/result?run=" + run, {
+  method: "POST", body: JSON.stringify({proof, failed, helpersGone, resultGetterGone}),
+});
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-event-proof/unsent":
+            body, mime = b"unexpected native send", "text/plain"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -8250,6 +8292,67 @@ def exercise(args, stand, profile_root, report):
         closed(browser, row)
 
 
+def check_xhr_event_proof(args, stand, profile_root, report):
+    row = report["xhr_event_proof"] = {"errors": []}
+    profile = create_profile(profile_root, "xhr-event-proof")
+    with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+        preferences.write('\nuser_pref("extensions.dromyuq.testXhrEventProof", true);\n'
+                          'user_pref("extensions.dromyuq.testXhrEventProofProfile", "isolated-native-event");\n')
+    stage(profile, args.xpi)
+    run = stand.new_run("xhr-event-proof")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-event-proof/page?run={run}")
+    case = stand.runs[run]
+    try:
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No XHR event proof result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        if any(event["path"] == "/xhr-event-proof/unsent" for event in row["http"]):
+            raise RuntimeError("The XHR event control received a real send")
+        page = row["page"]
+        if page.get("failed") or not page.get("helpersGone") or not page.get("resultGetterGone"):
+            raise RuntimeError("The XHR event test did not restore its diagnostic surface")
+        proof = page.get("proof")
+        main_fields = {"installed", "helpersData", "helpersNotProxy", "invocationFailed", "sandboxSupported",
+                       "sandboxFailed", "cleanupComplete"}
+        positive = {"installed", "helpersData", "helpersNotProxy", "cleanupComplete"}
+        if (not isinstance(proof, dict) or set(proof) != main_fields | {"opened", "cells", "redispatch"} or
+                any(type(proof[key]) is not bool for key in main_fields) or
+                not all(proof[key] for key in positive) or proof["invocationFailed"]):
+            raise RuntimeError("The XHR event proof lacks its Boolean controls")
+        expected_open = {"ran", "once", "trustedChrome", "trustedPage", "brandChrome", "brandPage",
+                         "targetChrome", "targetPage", "stateOneChrome", "stateOnePage"}
+        if (set(proof["opened"]) != expected_open | {"failed"} or proof["opened"]["failed"] is not False or
+                not all(proof["opened"][key] is True for key in expected_open)):
+            raise RuntimeError(f"Native OPENED control failed: {proof['opened']!r}")
+        expected_cells = {"pagePage", "chromePage", "pageChrome", "chromeChrome", "sandbox"}
+        cell_fields = {"ran", "failed", "beforeChrome", "beforePage", "observedChrome", "observedPage",
+                       "afterChrome", "afterPage", "brandChrome", "brandPage", "targetChrome", "targetPage",
+                       "unsentChrome", "unsentPage", "once"}
+        cell_controls = {"ran", "brandChrome", "brandPage", "targetChrome", "targetPage",
+                         "unsentChrome", "unsentPage", "once"}
+        if set(proof["cells"]) != expected_cells:
+            raise RuntimeError("Incomplete XHR event matrix")
+        cells = dict(proof["cells"], redispatch=proof["redispatch"])
+        for name, cell in cells.items():
+            if set(cell) != cell_fields or any(type(value) is not bool for value in cell.values()):
+                raise RuntimeError(f"Malformed XHR event observation for {name}")
+            optional = name == "sandbox" and (not proof["sandboxSupported"] or proof["sandboxFailed"])
+            if not optional and (cell["failed"] or not all(cell[key] for key in cell_controls)):
+                raise RuntimeError(f"Inconclusive XHR event controls for {name}: {cell!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = [line for line in diagnostic_lines(profile) if line.startswith("xhr-event-proof ")]
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Exercise an installed DromYuq XPI in a separate Pale Moon 64-bit profile.",
@@ -8271,6 +8374,8 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--xhr-event-proof-only", action="store_true",
+                        help="record synthetic event trust and the native OPENED event in a disposable test profile")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -8303,69 +8408,72 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        exercise(args, stand, profiles, report)
-        probe = check_status_dialogs(args, profiles, report)
-        check_reload(args, stand, profiles, probe, report)
-        check_popup_attribution(args, stand, profiles, probe, report)
-        check_navigation_owner(args, stand, profiles, report)
-        check_document_filter(args, stand, profiles, report)
-        check_strict_site_switch(args, stand, profiles, report)
-        check_dynamic_rules(args, stand, profiles, probe, report)
-        check_popup_filter(args, stand, profiles, probe, report)
-        check_popup_site_switch(args, stand, profiles, probe, report)
-        check_dynamic_url_rules(args, stand, profiles, probe, report)
-        check_import(args, stand, profiles, probe, report)
-        check_import_bundle(args, stand, profiles, probe, report)
-        check_badfilter_import(args, stand, profiles, probe, report)
-        check_regex_import(args, stand, profiles, probe, report)
-        if args.upgrade_from is not None:
-            check_upgrade(args, stand, profiles, probe, report)
-        check_party_filter(args, stand, profiles, probe, report)
-        check_party_aliases(args, stand, profiles, probe, report)
-        check_subdocument_filter(args, stand, profiles, probe, report)
-        check_stylesheet_exclusion(args, stand, profiles, probe, report)
-        check_cosmetic_entities(args, stand, profiles, probe, report)
-        check_cosmetic_filter(args, stand, profiles, probe, report)
-        check_procedural_text(args, stand, profiles, probe, report)
-        check_procedural_regex(args, stand, profiles, probe, report)
-        check_procedural_relations(args, stand, profiles, probe, report)
-        check_xpath_inequality(args, stand, profiles, report)
-        check_terminal_has(args, stand, profiles, report)
-        check_literal_patterns(args, stand, profiles, report)
-        check_text_removal(args, stand, profiles, report)
-        check_escaped_text_subject(args, stand, profiles, report)
-        check_large_cosmetic_scope(args, stand, profiles, probe, report)
-        check_cosmetic_site_switch(args, stand, profiles, probe, report)
-        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-        check_resource_types(args, stand, profiles, probe, report)
-        check_media_resource(args, stand, profiles, probe, report)
-        check_font_resource(args, stand, profiles, probe, report)
-        check_inline_font(args, stand, profiles, report)
-        check_object_resource(args, stand, profiles, report)
-        check_ping_resource(args, stand, profiles, report)
-        check_no_scripting(args, stand, profiles, report)
-        check_large_media_switch(args, stand, profiles, report)
-        check_imported_csp(args, stand, profiles, probe, report)
-        check_local_replacements(args, stand, profiles, probe, report)
-        check_opaque_popup_filter(args, stand, profiles, report)
-        check_csp_report_switch(args, stand, profiles, report)
-        check_query_prune(args, stand, profiles, report)
-        check_header_filter(args, stand, profiles, report)
-        check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, probe, report)
-        check_attribute_scriptlet(args, stand, profiles, report)
-        check_json_scriptlet(args, stand, profiles, report)
-        check_current_script_abort(args, stand, profiles, report)
-        check_constant_scriptlet(args, stand, profiles, report)
-        check_rmnt_scriptlet(args, stand, profiles, report)
-        check_scoped_request_types(args, stand, profiles, report)
-        check_other_resource(args, stand, profiles, report)
-        check_websocket_resource(args, stand, profiles, report)
-        check_remote_font_switch(args, stand, profiles, probe, report)
-        check_source_domains(args, stand, profiles, probe, report)
-        check_network_patterns(args, stand, profiles, probe, report)
-        if args.filter_list is not None:
-            check_real_list(args, profiles, probe, report)
+        if args.xhr_event_proof_only:
+            check_xhr_event_proof(args, stand, profiles, report)
+        else:
+            exercise(args, stand, profiles, report)
+            probe = check_status_dialogs(args, profiles, report)
+            check_reload(args, stand, profiles, probe, report)
+            check_popup_attribution(args, stand, profiles, probe, report)
+            check_navigation_owner(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report)
+            check_strict_site_switch(args, stand, profiles, report)
+            check_dynamic_rules(args, stand, profiles, probe, report)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
+            check_dynamic_url_rules(args, stand, profiles, probe, report)
+            check_import(args, stand, profiles, probe, report)
+            check_import_bundle(args, stand, profiles, probe, report)
+            check_badfilter_import(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
+            if args.upgrade_from is not None:
+                check_upgrade(args, stand, profiles, probe, report)
+            check_party_filter(args, stand, profiles, probe, report)
+            check_party_aliases(args, stand, profiles, probe, report)
+            check_subdocument_filter(args, stand, profiles, probe, report)
+            check_stylesheet_exclusion(args, stand, profiles, probe, report)
+            check_cosmetic_entities(args, stand, profiles, probe, report)
+            check_cosmetic_filter(args, stand, profiles, probe, report)
+            check_procedural_text(args, stand, profiles, probe, report)
+            check_procedural_regex(args, stand, profiles, probe, report)
+            check_procedural_relations(args, stand, profiles, probe, report)
+            check_xpath_inequality(args, stand, profiles, report)
+            check_terminal_has(args, stand, profiles, report)
+            check_literal_patterns(args, stand, profiles, report)
+            check_text_removal(args, stand, profiles, report)
+            check_escaped_text_subject(args, stand, profiles, report)
+            check_large_cosmetic_scope(args, stand, profiles, probe, report)
+            check_cosmetic_site_switch(args, stand, profiles, probe, report)
+            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+            check_resource_types(args, stand, profiles, probe, report)
+            check_media_resource(args, stand, profiles, probe, report)
+            check_font_resource(args, stand, profiles, probe, report)
+            check_inline_font(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report)
+            check_large_media_switch(args, stand, profiles, report)
+            check_imported_csp(args, stand, profiles, probe, report)
+            check_local_replacements(args, stand, profiles, probe, report)
+            check_opaque_popup_filter(args, stand, profiles, report)
+            check_csp_report_switch(args, stand, profiles, report)
+            check_query_prune(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_attribute_scriptlet(args, stand, profiles, report)
+            check_json_scriptlet(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+            check_scoped_request_types(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
+            check_websocket_resource(args, stand, profiles, report)
+            check_remote_font_switch(args, stand, profiles, probe, report)
+            check_source_domains(args, stand, profiles, probe, report)
+            check_network_patterns(args, stand, profiles, probe, report)
+            if args.filter_list is not None:
+                check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -8376,6 +8484,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "xhr_event_proof" in report:
+        checks.append(report["xhr_event_proof"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
     if "fetch_scriptlet" in report:
