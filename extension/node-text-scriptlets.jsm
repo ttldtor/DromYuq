@@ -173,8 +173,8 @@ function start(document, rules) {
     if (document.currentScript || couldBeDynamic(node)) {
       return;
     }
-    event.preventDefault();
-    node.textContent = "";
+    // Measure whether this browser executes the newly assigned source or an earlier snapshot.
+    node.textContent = node.textContent.split("D341_ORIGINAL").join("D341_MODIFIED");
   }
 
   function detach() {

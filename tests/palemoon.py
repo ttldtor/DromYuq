@@ -2410,6 +2410,31 @@ fetch("/result?run=" + run, {method: "POST",
   body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
 </script>""").encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/node-text-execution/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script nonce="dryq341">window.order341=[];</script>
+<script id="matched" nonce="dryq341">window.order341.push('matched'); window.value341='D341_ORIGINAL';</script>
+<script id="next" nonce="dryq341">window.order341.push('next'); window.seen341=window.value341;</script>
+<script id="forbidden">window.forbidden341='D341_ORIGINAL';</script>
+<script id="reporter" nonce="dryq341">
+window.order341.push('reporter');
+const dynamic = document.createElement('script'); dynamic.id='dynamic'; dynamic.nonce='dryq341';
+dynamic.textContent="window.dynamic341='D341_" + "ORIGINAL';";
+document.head.appendChild(dynamic);
+setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+  value:window.value341 || null, seen:window.seen341 || null, order:window.order341,
+  forbidden:window.forbidden341 || null, dynamic:window.dynamic341 || null,
+  matchedText:document.getElementById('matched').textContent,
+  forbiddenText:document.getElementById('forbidden').textContent,
+  dynamicText:dynamic.textContent, nonce:document.getElementById('matched').nonce})}), 500);
+</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "script-src 'nonce-dryq341'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -6524,6 +6549,50 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_node_text_execution(args, stand, profile_root, probe, report):
+    row = report["node_text_execution"] = {"errors": []}
+    profile = create_profile(profile_root, "node-text-execution")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_text(
+        "127.0.0.1##+js(rmnt, script, D341_ORIGINAL)\n", encoding="utf-8")
+    warm, run = stand.new_run("node-text-warm"), stand.new_run("node-text-execution")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if "error" in status or status.get("import", {}).get("imported") != "1 active rule":
+            raise RuntimeError(f"Node text proof rule not admitted: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/node-text-execution/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No node text execution result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        page = row["page"]
+        if (page.get("value") not in ("D341_ORIGINAL", "D341_MODIFIED") or
+                page.get("seen") != page.get("value") or page.get("order") != ["matched", "next", "reporter"] or
+                page.get("forbidden") is not None or page.get("dynamic") != "D341_ORIGINAL" or
+                "D341_MODIFIED" not in page.get("matchedText", "") or
+                "D341_ORIGINAL" in page.get("matchedText", "") or
+                "D341_ORIGINAL" not in page.get("forbiddenText", "") or
+                page.get("nonce") != "dryq341"):
+            raise RuntimeError(f"Unexpected node text proof controls: {page!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Node text execution browser did not quit gracefully")
 
 
 def check_rmnt_scriptlet(args, stand, profile_root, report):
@@ -10793,6 +10862,8 @@ def main():
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
                          help="run the isolated Chartbeat resource and redirect controls only")
+    focused.add_argument("--node-text-execution-only", action="store_true",
+                         help="run the isolated parser inline script text execution proof only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -10845,6 +10916,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.node_text_execution_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_node_text_execution(args, stand, profiles, probe, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -10967,6 +11045,8 @@ def main():
         checks.append(report["nowebrtc"])
     if "chartbeat_resource" in report:
         checks.append(report["chartbeat_resource"])
+    if "node_text_execution" in report:
+        checks.append(report["node_text_execution"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
