@@ -29,6 +29,7 @@ const MAX_CURRENT_SCRIPT_CHILDREN = 256;
 const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
+const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
@@ -421,6 +422,28 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function parseNodeText(args) {
+  const nodeName = args[1] || "";
+  const optionCount = args.length - 3;
+  if (optionCount < 0 || optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2 ||
+      !/^(?:script|style)$/i.test(nodeName)) return null;
+  const options = new Map();
+  for (let index = 3; index < args.length; index += 2) {
+    if (args[index] !== "includes" && args[index] !== "excludes") return null;
+    options.set(args[index], args[index + 1]);
+  }
+  // Upstream coerces decimal named values to numbers; this slice keeps only nonempty string predicates.
+  if (Array.from(options.values()).some(value => !value || /^\d+$/.test(value))) return null;
+  const excludes = options.has("excludes") ? parseFinitePattern(options.get("excludes")) : null;
+  if (options.has("excludes") && (!excludes || !hasPattern(excludes))) return null;
+  // Named includes replaces the positional include, including otherwise unsupported positional syntax.
+  const include = options.has("includes") ? options.get("includes") : args[2];
+  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include);
+  if (!text || (!text.all && !hasPattern(text))) return null;
+  return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(), excludes,
+    key: "text:" + JSON.stringify(args.slice(1)) });
+}
+
 function parseFetch(args) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
@@ -586,13 +609,7 @@ function parseAction(body, exception, trustedSource) {
     return parseTimerAdjustment(args, TIMER_ADJUSTMENTS.get(token));
   }
   if (token === "rmnt" || token === "remove-node-text") {
-    const nodeName = args[1] || "";
-    const text = parseFinitePattern(args[2] || "");
-    if (args.length !== 3 || !text || !hasPattern(text) || !/^(?:script|style)$/i.test(nodeName)) {
-      return null;
-    }
-    return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
-      key: "text:" + JSON.stringify(args.slice(1)) });
+    return parseNodeText(args);
   }
   if (token === "set-attr") {
     const attribute = AttributeScriptlets.parse(args.slice(1));

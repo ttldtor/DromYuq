@@ -515,11 +515,16 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Supported element names are `script` and `style`. The text predicate must
-be nonempty. Extra options are reported as skipped. Observation ends
-when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
-code units per node and 4 Mi code units per document, with a bound on inspected
-nodes and children.
+Supported element names are `script` and `style`. A predicate can be a
+nonempty literal or a supported finite regex. The named `includes`
+predicate replaces the positional predicate. A matching `excludes`
+predicate keeps the element's text. Repeated names use their last
+value. The exact all-text predicate `/^/gms` requires a supported
+nonempty exclusion. Other named options are skipped.
+
+Observation ends when the document leaves its loading state. Matching
+scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
+document, with a bound on inspected nodes and children.
 
 ### Preventing matching fetch calls
 
