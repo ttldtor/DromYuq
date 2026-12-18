@@ -1522,6 +1522,29 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/replacement-xhr-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const url = name => '/replacement-xhr-proof/' + name + '?run=' + run;
+  async function fetchCase(name) { try { const r = await fetch(url(name));
+    return {status:r.status, mime:r.headers.get('content-type'), responseURL:r.url, body:await r.text()};
+  } catch (e) { return {error:String(e)}; } }
+  function xhrCase(name) { return new Promise(resolve => { const x = new XMLHttpRequest();
+    x.open('GET', url(name)); x.timeout = 5000;
+    x.onload = () => resolve({status:x.status, mime:x.getResponseHeader('content-type'), responseURL:x.responseURL, body:x.responseText});
+    x.onerror = () => resolve({error:'error'}); x.ontimeout = () => resolve({error:'timeout'});
+    try { x.send(); } catch (e) { resolve({error:String(e)}); }
+  }); }
+  const result = {};
+  for (const name of ['empty.json', 'empty.txt', 'control']) {
+    result[name] = {xhr:await xhrCase(name), fetch:await fetchCase(name)};
+  }
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/replacement-xhr-proof/empty.json", "/replacement-xhr-proof/empty.txt", "/replacement-xhr-proof/control"):
+            body, mime = b"original-server-body", "text/plain; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -5757,6 +5780,48 @@ def check_current_script_abort(args, stand, profile_root, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+
+def check_xhr_redirect_proof(args, stand, profile_root, report):
+    row = report["xhr_redirect_proof"] = {"scenarios": [], "errors": []}
+    for label, enabled in (("enabled", True), ("disabled", False)):
+        profile = create_profile(profile_root, "xhr-redirect-proof-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write(f'\nuser_pref("extensions.dromyuq.testReplacementXhrProof", {str(enabled).lower()});\n')
+        stage(profile, args.xpi)
+        warm, run = stand.new_run("xhr-redirect-warm"), stand.new_run("xhr-redirect-proof")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/replacement-xhr-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No replacement XHR proof result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            item["native_log"] = diagnostic_lines(profile)
+            hits = Counter(event["path"] for event in item["http"] if event["method"] == "GET")
+            if hits["/replacement-xhr-proof/control"] != 2 or any(
+                    item["page"]["control"][kind].get("body") != "original-server-body" for kind in ("xhr", "fetch")):
+                raise RuntimeError(f"Control transfer failed: {item['page']!r}, {hits!r}")
+            for name, token in (("empty.json", "json"), ("empty.txt", "text")):
+                logged = item["native_log"].count("replacement-xhr-proof redirected=" + token)
+                count = hits["/replacement-xhr-proof/" + name]
+                if (enabled and (logged != 2 or count != 0)) or (not enabled and (logged != 0 or count != 2)):
+                    raise RuntimeError(f"{label}/{name}: redirect logs={logged}, origin GETs={count}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item.setdefault("native_log", diagnostic_lines(profile))
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_xhr_abort_traffic(args, stand, profile_root, report):
@@ -10051,6 +10116,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--xhr-redirect-proof-only", action="store_true",
+                        help="run the isolated XHR and Fetch local redirect proof only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10083,7 +10150,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.xhr_redirect_proof_only:
+            check_xhr_redirect_proof(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10203,6 +10272,8 @@ def main():
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
         checks.append(report["xhr_scriptlet"])
+    if "xhr_redirect_proof" in report:
+        checks.append(report["xhr_redirect_proof"])
     if "xhr_abort_traffic" in report:
         checks.append(report["xhr_abort_traffic"])
     if "json_scriptlet" in report:

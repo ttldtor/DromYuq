@@ -1326,6 +1326,27 @@ const responseObserver = {
 
 const observer = {
   observe(subject) {
+    if (diagnostics && Services.prefs.getBoolPref("extensions.dromyuq.testReplacementXhrProof", false)) {
+      try {
+        const probe = subject.QueryInterface(Ci.nsIHttpChannel);
+        const uri = probe.URI;
+        const type = probe.loadInfo && probe.loadInfo.externalContentPolicyType;
+        if (uri.scheme === "http" && uri.asciiHost === "127.0.0.1" && probe.requestMethod === "GET" &&
+            probe.status === Cr.NS_OK && (type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST ||
+                                          type === Ci.nsIContentPolicy.TYPE_FETCH)) {
+          const path = uri.QueryInterface(Ci.nsIURL).filePath;
+          const json = path === "/replacement-xhr-proof/empty.json";
+          if (json || path === "/replacement-xhr-proof/empty.txt") {
+            const target = json ? "data:application/json,%7B%7D%0A" : "data:text/plain,";
+            probe.redirectTo(Services.io.newURI(target, null, null));
+            writeTestLog("replacement-xhr-proof redirected=" + (json ? "json" : "text"));
+            return;
+          }
+        }
+      } catch (_) {
+        writeTestLog("replacement-xhr-proof failed");
+      }
+    }
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
     const policy = state && state.dynamic;
