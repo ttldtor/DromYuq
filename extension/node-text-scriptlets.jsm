@@ -5,6 +5,7 @@
 var EXPORTED_SYMBOLS = ["NodeTextScriptlets"];
 
 const MAX_NODE_TEXT = 64 * 1024;
+const MAX_INLINE_POLICY_JSON = 64 * 1024;
 const MAX_DOCUMENT_TEXT = 4 * 1024 * 1024;
 const MAX_TEXT_CHILDREN = 256;
 const MAX_ADDED_NODES = 8192;
@@ -17,6 +18,29 @@ const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
 function matchesPredicate(predicate, text) {
   return predicate.all || (predicate.regex ? predicate.regex.test(text) : text.includes(predicate.literal));
+}
+
+function allowsTextReplacement(document) {
+  try {
+    const policyJSON = document.nodePrincipal.cspJSON;
+    if (typeof policyJSON !== "string" || policyJSON.length > MAX_INLINE_POLICY_JSON) return false;
+    const parsed = JSON.parse(policyJSON);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const policies = parsed["csp-policies"];
+    if (policies === undefined) return Object.keys(parsed).length === 0;
+    if (!Array.isArray(policies)) return false;
+
+    // The parser may already have approved the original source by hash before this event.
+    // Keep that source intact whenever an inline-script policy includes a hash.
+    return policies.every(policy => policy && typeof policy === "object" && !Array.isArray(policy) &&
+      ["script-src-elem", "script-src", "default-src"].every(directive => {
+        const sources = policy[directive];
+        return sources === undefined || (Array.isArray(sources) &&
+          sources.every(source => typeof source === "string" && !/^'?sha(?:256|384|512)-/i.test(source)));
+      }));
+  } catch (_) {
+    return false;
+  }
 }
 
 function start(document, rules, isTrusted) {
@@ -134,7 +158,7 @@ function start(document, rules, isTrusted) {
     // Recheck the live digest after every read and transformation, immediately before the native mutation.
     if (!applied.length || !readsAllowed() || node.ownerDocument !== document ||
         document.currentScript || node.hasAttribute("src")) return;
-    if (!trusted()) return;
+    if (!allowsTextReplacement(document) || !trusted()) return;
     node.textContent = output;
     if (!observing) return;
     for (const entry of applied) entry.remaining--;
