@@ -43,11 +43,21 @@ function parseAction(body, exception) {
   const args = body.split(",").map(value => value.trim());
   const token = args[0].replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    const pattern = args[1] || "";
+    let pattern = args[1] || "";
+    const quote = pattern[0];
+    if (quote === "'" || quote === '"' || quote === "\u0060") {
+      if (pattern.length < 2 || !pattern.endsWith(quote)) {
+        return null;
+      }
+      pattern = pattern.slice(1, -1);
+      if (pattern.includes(quote) || pattern.includes("\\")) {
+        return null;
+      }
+    }
     const negated = pattern.startsWith("!");
     const literal = negated ? pattern.slice(1) : pattern;
     if (args.length > 2 || literal.length > MAX_OPEN_PATTERN_LENGTH ||
-        (negated && !literal) || literal.startsWith("/") || literal === "debug") {
+        (negated && !literal) || /^\/.+\/[gimsu]*$/.test(literal) || literal === "debug") {
       return null;
     }
     return { family: "popup", literal, negated, key: "open:" + pattern };
@@ -115,22 +125,24 @@ function compile(sources) {
   const candidates = [];
   const counts = new Map();
   const limitedFamilies = new Set();
+  const limitedLines = [];
   for (const source of sources) {
     const rule = parse(source.text);
     if (!rule) {
       continue;
     }
-    candidates.push({ rule, line: source.line });
     const count = (counts.get(rule.family) || 0) + 1;
     counts.set(rule.family, count);
-    if (rule.limit || count > MAX_RULES_PER_FAMILY) {
+    if (rule.limit || count > MAX_RULES_PER_FAMILY || limitedFamilies.has(rule.family)) {
       limitedFamilies.add(rule.family);
+      limitedLines.push(source.line);
+    } else {
+      candidates.push({ rule, line: source.line });
     }
   }
 
   const rules = [];
   const acceptedLines = [];
-  const limitedLines = [];
   for (const { rule, line } of candidates) {
     // Withheld exceptions must not leave the matching positive rules active.
     if (limitedFamilies.has("all") || limitedFamilies.has(rule.family)) {
@@ -183,7 +195,7 @@ function preventWindowOpen(page, rules) {
     configurable: true, enumerable: previous ? previous.enumerable : true,
     writable: previous ? previous.writable : true, value: wrapped
   });
-  return { name, previous, value: Object.getOwnPropertyDescriptor(page, name).value };
+  return { name, previous, installed: Object.getOwnPropertyDescriptor(page, name) };
 }
 
 function clear() {
@@ -199,8 +211,10 @@ function clear() {
         if (!descriptor || !descriptor.configurable) {
           continue;
         }
-        if (record.value) {
-          if (descriptor.value === record.value) {
+        if (record.installed) {
+          const installed = record.installed;
+          if (descriptor.value === installed.value && descriptor.writable === installed.writable &&
+              descriptor.enumerable === installed.enumerable) {
             if (record.previous) {
               Object.defineProperty(page, record.name, record.previous);
             } else {

@@ -397,6 +397,13 @@ const installOpenScriptlet = runInNewContext(noWindowOpenIf + "\nnoWindowOpenIf;
     intercept = implementation;
   },
 }, { timeout: 1000 });
+const popupParser = new AstFilterParser();
+const cancellation = constants.oracleRules.trim().split("\n").find(rule => rule.includes("#@#+js(prevent-window-open"));
+assert.ok(cancellation);
+popupParser.parse(cancellation);
+assert.ok(popupParser.isScriptletFilter() && popupParser.isException());
+assert.deepEqual(popupParser.getScriptletArgs(), ["prevent-window-open", "_blank"]);
+popupParser.finish();
 const popupPatterns = new Map([
   ["site.dromyuq.test", "_blank"],
   ["site.dromyuq.co.uk", "!keep"],

@@ -3921,7 +3921,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "dromyuq.*##+js(set, __dryqEntityException, true)\n"
              "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n"
              "site.dromyuq.test##+js(nowoif, _blank)\n"
-             "except.site.dromyuq.test#@#+js(prevent-window-open, _blank)\n"
+             "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
              "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
              "notdromyuq.co.uk##+js(no-window-open-if)\n")
     row["oracleRules"] = rules
