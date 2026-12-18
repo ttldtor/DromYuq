@@ -1522,6 +1522,40 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/fetch-response-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const url = name => location.origin + '/fetch-response-proof/' + name + location.search;
+  async function one(name) { try {
+    const r = await fetch(url(name)), clone = r.clone(), before = r.bodyUsed;
+    const body = await r.text(), cloneBody = await clone.text();
+    return {status:r.status, mime:r.headers.get('content-type'), url:r.url, cloneURL:clone.url,
+      before, after:r.bodyUsed, cloneAfter:clone.bodyUsed, body, cloneBody};
+  } catch (e) { return {error:e.name}; } }
+  const result = {text:await one('empty.txt'), json:await one('empty.json'), control:await one('control')};
+  const image = new Image(); image.src = '/fetch-response-proof/report?run=' +
+    new URLSearchParams(location.search).get('run') + '&data=' + encodeURIComponent(JSON.stringify(result));
+})();</script>'''
+            policy = parse_qs(urlsplit(self.path).query).get("policy", ["none-csp"])[0]
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if policy == 'self': self.send_header("Content-Security-Policy", "connect-src 'self'")
+            if policy == 'none': self.send_header("Content-Security-Policy", "connect-src 'none'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/fetch-response-proof/report":
+            try:
+                result = json.loads(parse_qs(urlsplit(self.path).query)["data"][0])
+            except (KeyError, ValueError):
+                self.send(400); return
+            with self.server.lock:
+                case["result"] = result
+                case["ready"].set()
+            self.send(200, pixel(), "image/png"); return
+        elif path in ("/fetch-response-proof/empty.txt", "/fetch-response-proof/empty.json", "/fetch-response-proof/control"):
+            body, mime = b"original-server-body", "text/plain; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -5757,6 +5791,67 @@ def check_current_script_abort(args, stand, profile_root, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+
+def check_fetch_response_proof(args, stand, profile_root, report):
+    row = report["fetch_response_proof"] = {"scenarios": [], "errors": []}
+    for policy in ("none-csp", "self", "none"):
+        profile = create_profile(profile_root, "fetch-response-proof-" + policy)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("extensions.dromyuq.testFetchResponseProof", true);\n')
+        stage(profile, args.xpi)
+        warm, run = stand.new_run("fetch-proof-warm"), stand.new_run("fetch-proof")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"policy": policy}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/fetch-response-proof/page?run={run}&policy={policy}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No Fetch proof result for {policy}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            item["native_log"] = diagnostic_lines(profile)
+            hits = Counter(e["path"] for e in item["http"] if e["method"] == "GET")
+            for token in ("text", "json"):
+                begin = f"fetch-response-proof begin=true kind={token}"
+                claimed = f"fetch-response-proof claimed=true kind={token}"
+                rejected = f"fetch-response-proof rejected claimed={'false' if policy == 'none' else 'true'} kind={token}"
+                if (item["native_log"].count(begin) != 1 or
+                        item["native_log"].count(claimed) != (0 if policy == "none" else 1) or
+                        item["native_log"].count(rejected) != 1):
+                    raise RuntimeError(f"{policy}/{token}: unexpected native proof log")
+            for name in ("empty.txt", "empty.json"):
+                if hits["/fetch-response-proof/" + name] != 0:
+                    raise RuntimeError(f"{policy}: unexpected target origin GET for {name}")
+            if policy == "none":
+                if any(item["page"][name].get("error") != "TypeError" for name in ("text", "json", "control")):
+                    raise RuntimeError(f"CSP none did not preserve rejection: {item['page']!r}")
+                if hits["/fetch-response-proof/control"]:
+                    raise RuntimeError("CSP none reached the control server")
+            else:
+                for name, body, mime in (("text", "", "text/plain;charset=utf-8"),
+                                         ("json", "{}", "application/json;charset=utf-8")):
+                    value = item["page"][name]
+                    if (value.get("status") != 200 or (value.get("mime") or "").replace(" ", "").lower() != mime or
+                            value.get("body") != body or value.get("cloneBody") != body or
+                            value.get("before") is not False or value.get("after") is not True or
+                            value.get("cloneAfter") is not True):
+                        raise RuntimeError(f"{policy}/{name}: unexpected response {value!r}")
+                if hits["/fetch-response-proof/control"] != 1 or item["page"]["control"].get("body") != "original-server-body":
+                    raise RuntimeError(f"{policy}: native control failed: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item.setdefault("native_log", diagnostic_lines(profile))
+            if not browser.graceful:
+                row["errors"].append(f"{policy}: browser did not quit gracefully")
 
 
 def check_xhr_abort_traffic(args, stand, profile_root, report):
@@ -10051,6 +10146,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--fetch-response-proof-only", action="store_true",
+                        help="run the isolated Fetch response and CSP diagnostic only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10083,7 +10180,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.fetch_response_proof_only:
+            check_fetch_response_proof(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10203,6 +10302,8 @@ def main():
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
         checks.append(report["xhr_scriptlet"])
+    if "fetch_response_proof" in report:
+        checks.append(report["fetch_response_proof"])
     if "xhr_abort_traffic" in report:
         checks.append(report["xhr_abort_traffic"])
     if "json_scriptlet" in report:

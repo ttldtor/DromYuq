@@ -1326,6 +1326,7 @@ const responseObserver = {
 
 const observer = {
   observe(subject) {
+    if (diagnostics && scriptletTools && scriptletTools.claimFetchProof(subject)) return;
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
     const policy = state && state.dynamic;
@@ -1595,6 +1596,8 @@ function startup(data) {
     htmlFilters = Cu.import(HTML_FILTERS_MODULE, {}).HTMLFilters;
     htmlResponse = Cu.import(HTML_RESPONSE_MODULE, {}).HTMLResponse;
     state = openNative(data);
+    scriptletTools.configureFetchProof(diagnostics &&
+      Services.prefs.getBoolPref("extensions.dromyuq.testFetchResponseProof", false), writeTestLog);
     documentTools.start();
     popupPolicy.start(shouldRejectNonHttpPopup);
     scriptletTools.start();

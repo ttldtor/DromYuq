@@ -110,6 +110,156 @@ let documents = new Set();
 let owned = new WeakMap();
 let xhrCaptured = new WeakMap();
 let xhrCapturedPrototypes = new WeakMap();
+let fetchProofEnabled = false;
+let fetchProofLog = null;
+let fetchProofGeneration = 0;
+let fetchProofCaptured = new WeakMap();
+let fetchProofPending = new WeakMap();
+let fetchProofDisabled = new WeakSet();
+
+function fetchProofData(owner, name, callable = true) {
+  if (!owner || Cu.isProxy(owner)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+      (callable ? typeof descriptor.value !== "function" :
+        !descriptor.value || !["object", "function"].includes(typeof descriptor.value)) ||
+      Cu.isProxy(descriptor.value)) return null;
+  return { ...descriptor, value: Cu.waiveXrays(descriptor.value) };
+}
+
+function fetchProofView(window) {
+  const document = window.document;
+  const inner = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils).currentInnerWindowID;
+  if (!document || !Number.isSafeInteger(inner) || inner <= 0) return null;
+  const page = Cu.waiveXrays(window);
+  const fetch = fetchProofData(page, "fetch"), response = fetchProofData(page, "Response");
+  const promise = fetchProofData(page, "Promise");
+  const prototype = promise && fetchProofData(promise.value, "prototype", false);
+  const then = prototype && fetchProofData(prototype.value, "then");
+  return fetch && response && promise && prototype && then ?
+    { document, inner, fetch, response, promise, prototype, then } : null;
+}
+
+function sameFetchProof(first, second, ignoreFetch = false) {
+  return first && second && first.inner === second.inner &&
+    Cu.waiveXrays(first.document) === Cu.waiveXrays(second.document) &&
+    ["fetch", "response", "promise", "prototype", "then"].every(name =>
+      (ignoreFetch && name === "fetch") || ["value", "configurable", "enumerable", "writable"].every(key =>
+        first[name][key] === second[name][key]));
+}
+
+function fetchProofScope(document, window) {
+  const uri = document.nodePrincipal.URI;
+  return window.top === window && uri && uri.scheme === "http" && uri.asciiHost === "127.0.0.1" &&
+    uri.QueryInterface(Ci.nsIURL).filePath === "/fetch-response-proof/page" ? uri : null;
+}
+
+function configureFetchProof(enabled, log) {
+  fetchProofEnabled = enabled === true;
+  fetchProofLog = fetchProofEnabled ? log : null;
+}
+
+function claimFetchProof(subject) {
+  if (!fetchProofEnabled) return false;
+  try {
+    const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+    const info = channel.loadInfo;
+    const document = info && info.loadingDocument;
+    const ticket = document && fetchProofPending.get(Cu.waiveXrays(document));
+    if (!ticket || !ticket.valid || ticket.claimed || ticket.generation !== fetchProofGeneration ||
+        info.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_FETCH || channel.status !== Components.results.NS_OK ||
+        info.innerWindowID !== ticket.inner || channel.requestMethod !== "GET" ||
+        channel.URI.spec !== ticket.url || channel.originalURI.spec !== ticket.url ||
+        !info.loadingPrincipal || !info.loadingPrincipal.equals(document.nodePrincipal) ||
+        !fetchProofScope(document, document.defaultView)) return false;
+    channel.cancel(Components.results.NS_BINDING_ABORTED);
+    if (channel.status !== Components.results.NS_BINDING_ABORTED) return false;
+    ticket.claimed = true;
+    fetchProofLog("fetch-response-proof claimed=true kind=" + ticket.kind);
+    return true;
+  } catch (_) { return false; }
+}
+
+function installFetchProof(document, window, page) {
+  if (!fetchProofEnabled || !fetchProofScope(document, window)) return null;
+  const key = Cu.waiveXrays(document);
+  const log = fetchProofLog;
+  const captured = fetchProofCaptured.get(key);
+  if (!sameFetchProof(captured, fetchProofView(window))) return null;
+  const generation = fetchProofGeneration;
+  let record;
+  function current() {
+    if (!fetchProofEnabled || generation !== fetchProofGeneration || !record) return false;
+    const view = fetchProofView(window);
+    return sameFetchProof(captured, view, true) && ["value", "configurable", "enumerable", "writable"].every(key =>
+      view.fetch[key] === (key === "value" ? Cu.waiveXrays(record.installed[key]) : record.installed[key]));
+  }
+  record = wrapPageMethod(page, "fetch", (original, receiver, args) => {
+    let ticket = null;
+    try {
+      const uri = fetchProofScope(document, window);
+      if (current() && uri && args.length === 1 && typeof args[0] === "string" &&
+          (receiver === undefined || Cu.waiveXrays(receiver) === page) && !fetchProofDisabled.has(key)) {
+        const target = Services.io.newURI(args[0], null, null).QueryInterface(Ci.nsIURL);
+        const suffix = uri.QueryInterface(Ci.nsIURL).query;
+        const kind = target.filePath === "/fetch-response-proof/empty.json" ? "json" :
+          target.filePath === "/fetch-response-proof/empty.txt" ? "text" : null;
+        if (kind && target.prePath === uri.prePath && target.query === suffix && !target.ref &&
+            target.spec === args[0]) {
+          const pending = fetchProofPending.get(key);
+          if (pending) {
+            pending.valid = false;
+            fetchProofPending.delete(key);
+            fetchProofDisabled.add(key);
+          } else {
+            ticket = { valid: true, claimed: false, generation, inner: captured.inner, kind, url: args[0] };
+            fetchProofPending.set(key, ticket);
+            log("fetch-response-proof begin=true kind=" + kind);
+          }
+        }
+      }
+    } catch (_) { }
+    function finish() {
+      if (ticket && fetchProofPending.get(key) === ticket) fetchProofPending.delete(key);
+      if (ticket) ticket.valid = false;
+    }
+    let promise;
+    try { promise = Reflect.apply(original, receiver, args); }
+    catch (error) { finish(); throw error; }
+    if (!ticket) return promise;
+    const fulfilled = Cu.exportFunction(response => {
+      log("fetch-response-proof fulfilled=true kind=" + ticket.kind);
+      finish();
+      return response;
+    }, page);
+    const rejected = Cu.exportFunction(error => {
+      let claimed = false;
+      try { claimed = current() && ticket.valid && ticket.claimed && fetchProofPending.get(key) === ticket; }
+      catch (_) { }
+      log("fetch-response-proof rejected claimed=" + claimed + " kind=" + ticket.kind);
+      finish();
+      if (claimed) {
+        try {
+          const body = ticket.kind === "json" ? "{}" : "";
+          const mime = ticket.kind === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+          const headers = Cu.waiveXrays(Cu.cloneInto({
+            "content-type": mime, "content-length": String(body.length)
+          }, page));
+          Object.setPrototypeOf(headers, null);
+          const init = Cu.waiveXrays(Cu.cloneInto({}, page));
+          Object.setPrototypeOf(init, null);
+          init.headers = headers;
+          return new captured.response.value(body, init);
+        } catch (_) { }
+      }
+      throw error;
+    }, page);
+    try { return Reflect.apply(captured.then.value, promise, [fulfilled, rejected]); }
+    catch (_) { finish(); return promise; }
+  });
+  if (record) log("fetch-response-proof setup=true");
+  return record;
+}
 
 function xhrRealmView(window) {
   const document = window.document;
@@ -1873,6 +2023,9 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
 }
 
 function clear() {
+  fetchProofGeneration++;
+  fetchProofPending = new WeakMap();
+  fetchProofDisabled = new WeakSet();
   XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
@@ -1947,7 +2100,7 @@ function applyStorageRule(window, rule) {
 
 const observer = {
   observe(subject) {
-    if (!active.length) {
+    if (!active.length && !fetchProofEnabled) {
       return;
     }
     try {
@@ -2002,7 +2155,7 @@ const observer = {
           }
         }
       }
-      if (!applicable.length) {
+      if (!applicable.length && !(fetchProofEnabled && fetchProofScope(document, window))) {
         return;
       }
       const page = Cu.waiveXrays(window);
@@ -2160,6 +2313,10 @@ const observer = {
         const animation = filterAnimationFrames(page, animationRules);
         if (animation) records.push(animation);
       }
+      if (fetchProofEnabled) {
+        const proof = installFetchProof(document, window, page);
+        if (proof) records.push(proof);
+      }
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.
     }
@@ -2168,6 +2325,13 @@ const observer = {
 
 const globalCreationObserver = {
   observe(subject) {
+    if (fetchProofEnabled) {
+      try {
+        const view = fetchProofView(subject.QueryInterface(Ci.nsIDOMWindow));
+        const key = view && Cu.waiveXrays(view.document);
+        if (key && !fetchProofCaptured.has(key)) fetchProofCaptured.set(key, view);
+      } catch (_) { }
+    }
     stackCreationObserver.observe(subject);
     xhrGlobalObserver.observe(subject);
     handlerGlobalObserver.observe(subject);
@@ -2189,7 +2353,7 @@ function start() {
 function replace(rules, sourceDigest = null) {
   // Browser-satisfied policies retain normal import/exception accounting without any page-owned setup.
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
-  if (active.length || next.length) clear();
+  if (active.length || next.length || fetchProofEnabled) clear();
   active = next;
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
@@ -2202,6 +2366,9 @@ function revokeTrust() {
 }
 
 function stop() {
+  fetchProofEnabled = false;
+  fetchProofCaptured = new WeakMap();
+  fetchProofLog = null;
   active = [];
   revokeTrust();
   hasEntityScopes = false;
@@ -2229,4 +2396,5 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop,
+  configureFetchProof, claimFetchProof });
