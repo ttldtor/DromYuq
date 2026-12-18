@@ -1225,7 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         elif path == "/scriptlet-constant/app.js":
-            body = ('''(function() {
+            body = ('''(async function() {
   "use strict";
   const run = new URLSearchParams(location.search).get("run");
   const present = Object.prototype.hasOwnProperty.call(window, "__dryqConstant");
@@ -1237,6 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
   const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
   const entity = window.__dryqEntity === true;
   const entityException = window.__dryqEntityException === true;
+  const globalConstant = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalConstant");
+  const globalActivation = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalActivation");
   const array = window.__dryqArray;
   const object = window.__dryqObject;
   const containers = Array.isArray(array) && array.length === 0 &&
@@ -1286,10 +1288,23 @@ class Handler(BaseHTTPRequestHandler):
     }
     return [name, popup === null];
   }));
+  const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
+                  intervalMatch: false, intervalControl: false, canceled: false};
+  const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
+  const mismatch = setTimeout(function dryqBlocked() { timers.delayControl = true; }, 32);
+  const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
+  const interval = setInterval(function dryqRepeated() { timers.intervalMatch = true; }, 16);
+  const repeatControl = setInterval(function dryqRepeatControl() { timers.intervalControl = true; }, 16);
+  const canceled = setTimeout(() => { timers.canceled = true; }, 30);
+  clearTimeout(canceled);
+  timers.nativeIds = [match, mismatch, control, interval, repeatControl, canceled].every(Number.isInteger);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  clearInterval(interval);
+  clearInterval(repeatControl);
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen})});
+                          entityException, windowOpen, globalConstant, globalActivation, timers})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3997,7 +4012,14 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nowoif, _blank)\n"
              "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
              "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
-             "notdromyuq.co.uk##+js(no-window-open-if)\n")
+             "notdromyuq.co.uk##+js(no-window-open-if)\n"
+             "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
+             "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
+             "##+js(set, __dryqGlobalActivation, true)\n"
+             "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
+             "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4006,6 +4028,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
         ("other.test", False, False, False),
         ("site.dromyuq.co.uk", False, False, True),
         ("site.notdromyuq.co.uk", False, False, False),
+        ("global.site.dromyuq.test", False, False, False),
     )
     for host, constant, additional, entity in cases:
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
@@ -4015,7 +4038,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        global_exception = host == "global.site.dromyuq.test"
+        profile_rules = rules + ("#@#+js()\n" if global_exception else "")
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("constant-scriptlet-" + host)
         url = f"http://{host}:{stand.server_port}/scriptlet-constant-test?run={run}"
         browser = Browser(args.browser, profile, url)
@@ -4038,7 +4063,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "rejectedInteger": True, "containers": additional, "referenceStays": additional,
                         "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
                         "entity": entity, "entityException": entity,
-                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")}}
+                        "globalConstant": False, "globalActivation": False,
+                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")},
+                        "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
+                                   "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
+                                   "intervalControl": True, "canceled": False, "nativeIds": True}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
