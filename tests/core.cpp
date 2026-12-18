@@ -4400,6 +4400,39 @@ void lateIndexedOverflow() {
   }
 }
 
+void disjointWildcardIndexRanges() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  constexpr auto POPUP_LINE = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
+  source += "/pop-reserved-a*tail$popup\n/pop-reserved-b*tail$popup\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+    source += "://s" + std::to_string(index) + ".*/tail$inline-script\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(std::ranges::all_of(dispositions,
+                            [](auto state) {
+                              return state == 1;
+                            }),
+        "The wildcard range fixture fills every earlier allocation");
+  for (std::size_t index = 0; index < dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+    const auto url = "https://site.test/pop-reserved-b/path/tail?value=://s" + std::to_string(index) + ".test/tail";
+    expectContext(rules, Decision::BLOCK, POPUP_LINE + 1, url, Party::THIRD, "site.test", Resource::POPUP);
+  }
+  expectContext(rules, Decision::BLOCK, POPUP_LINE, "https://site.test/pop-reserved-a/path/tail", Party::THIRD,
+                "site.test", Resource::POPUP);
+}
+
 void opaquePopupRules() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters("|about:blank$popup,domain=owner.test\n"
@@ -5725,6 +5758,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  disjointWildcardIndexRanges();
   opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();

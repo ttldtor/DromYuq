@@ -3216,10 +3216,11 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     }
     auto &keys = popupIndex ? indexOwner.popupWildcardLiteralKeys : indexOwner.wildcardLiteralKeys;
     auto &endBytes = popupIndex ? indexOwner.popupWildcardKeyEndBytes : indexOwner.wildcardKeyEndBytes;
+    // The shared ordinary key vector already includes entries from the late index range.
     const auto index = popupIndex  ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + keys.size()
                        : lateIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
                                        MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + indexOwner.lateWildcardKeyCount++
-                                   : keys.size();
+                                   : keys.size() - indexOwner.lateWildcardKeyCount;
     compiled.wildcardIndex = static_cast<std::uint16_t>(index);
     keys.push_back({prefix, compiled.wildcardIndex});
     endBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
