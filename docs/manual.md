@@ -381,6 +381,16 @@ cancellation. Callback or delay objects requiring custom conversion use the
 original browser path. Regular expressions and additional arguments are
 reported as skipped. Timer rules have a separate 128-line capacity.
 
+### Preventing event listener registration
+
+`prevent-addEventListener` (`aeld`, `addEventListener-defuser`)
+can suppress registration of a function listener by exact event type and a
+case-sensitive substring of its source. Omit either argument to match any value
+in that field. A rule with neither argument leaves registration unchanged.
+Host and entity scopes and scriptlet exceptions apply. Regular expressions,
+element selectors and method protection are reported as skipped. Listeners
+provided as objects use the browser's regular registration path.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

@@ -456,7 +456,37 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
     return { host, field, runs };
   });
 });
-constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions };
+const eventSource = await readFile(join(root, "js/resources/prevent-addeventlistener.js"), "utf8");
+const preventEvent = declaration(eventSource, "function preventAddEventListener(", "registerScriptlet(preventAddEventListener");
+const eventInterceptors = new Map();
+safe.parseVarargs = () => ({});
+safe.RegExp_test = (pattern, value) => pattern.test(value);
+const eventFunction = runInNewContext(preventEvent + "\npreventAddEventListener;", {
+  safeSelf: () => safe, runAt: action => action(), window: {}, document: {},
+  Window: class {}, Document: class {}, Element: class {},
+  proxyApplyFn: (method, implementation) => eventInterceptors.set(method, implementation),
+}, { timeout: 1000 });
+eventFunction("dryq-event", "dryqScopedHit");
+const eventIntercept = eventInterceptors.get("EventTarget.prototype.addEventListener");
+assert.equal(typeof eventIntercept, "function");
+function dryqScopedHit() {}
+function controlHandler() {}
+const eventCases = [
+  ["matched", "dryq-event", dryqScopedHit],
+  ["otherType", "dryq-event-extra", dryqScopedHit],
+  ["otherHandler", "dryq-event", controlHandler],
+];
+const eventDecisions = constants.scenarios.flatMap(({ host, page }) => eventCases.map(([field, type, callback]) => {
+  const applies = host === "site.dromyuq.test";
+  const allowed = !applies || eventIntercept({ thisArg: {}, callArgs: [type, callback], reflect: () => true }) === true;
+  for (const [target, row] of Object.entries(page.listeners)) {
+    assert.equal(!!row[field], allowed, host + " " + target + " " + type);
+    assert.equal(row.toStringReads, 0, host + " " + target);
+  }
+  return { host, field, allowed };
+}));
+constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions,
+  eventDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

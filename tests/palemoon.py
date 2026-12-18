@@ -1288,6 +1288,25 @@ class Handler(BaseHTTPRequestHandler):
     }
     return [name, popup === null];
   }));
+  const listeners = Object.fromEntries([["window", window], ["document", document],
+    ["element", document.createElement("span")]].map(([name, target]) => {
+    let count = 0;
+    let toStringReads = 0;
+    function dryqScopedHit() { ++count; }
+    dryqScopedHit.toString = () => { ++toStringReads; return "unrelated"; };
+    target.addEventListener("dryq-event", dryqScopedHit);
+    target.dispatchEvent(new Event("dryq-event"));
+    const matched = count;
+    target.removeEventListener("dryq-event", dryqScopedHit);
+    target.addEventListener("dryq-event-extra", dryqScopedHit, {once: true});
+    target.dispatchEvent(new Event("dryq-event-extra"));
+    target.dispatchEvent(new Event("dryq-event-extra"));
+    const otherType = count - matched;
+    let otherHandler = 0;
+    target.addEventListener("dryq-event", () => { ++otherHandler; }, {once: true});
+    target.dispatchEvent(new Event("dryq-event"));
+    return [name, {matched, otherType, otherHandler, toStringReads}];
+  }));
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
                   intervalMatch: false, intervalControl: false, canceled: false};
   const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
@@ -1304,7 +1323,7 @@ class Handler(BaseHTTPRequestHandler):
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen, globalConstant, globalActivation, timers})});
+                          entityException, windowOpen, globalConstant, globalActivation, timers, listeners})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4019,7 +4038,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
              "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
-             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n")
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n"
+             "site.dromyuq.test##+js(aeld, dryq-event, dryqScopedHit)\n"
+             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4067,7 +4088,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")},
                         "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
                                    "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
-                                   "intervalControl": True, "canceled": False, "nativeIds": True}}
+                                   "intervalControl": True, "canceled": False, "nativeIds": True},
+                        "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
+                                             "otherHandler": 1, "toStringReads": 0}
+                                      for name in ("window", "document", "element")}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
