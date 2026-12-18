@@ -99,6 +99,7 @@ const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
 let cosmeticTools = null;
+let proceduralDiagnostics = null;
 let scriptletTools = null;
 let dynamicTools = null;
 let documentTools = null;
@@ -1408,6 +1409,15 @@ function startup(data) {
   let requestRegistered = false;
   try {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
+    if (diagnostics && Services.prefs.getBoolPref("extensions.dromyuq.testProceduralMarkerProof", false)) {
+      try {
+        const module = Cu.import(PROCEDURAL_TEXT_MODULE, {}).ProceduralText;
+        if (module && typeof module.configureDiagnostics === "function") {
+          module.configureDiagnostics(writeTestLog);
+          proceduralDiagnostics = module;
+        }
+      } catch (_) { }
+    }
     scriptletTools = Cu.import(SCRIPTLET_MODULE, {}).ScriptletFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
@@ -1566,6 +1576,10 @@ function shutdown() {
           cosmeticTools.stop();
         } finally {
           cosmeticTools = null;
+          if (proceduralDiagnostics) {
+            proceduralDiagnostics.configureDiagnostics(null);
+            proceduralDiagnostics = null;
+          }
           Cu.unload(COSMETIC_MODULE);
           Cu.unload(PROCEDURAL_TEXT_MODULE);
           Cu.unload(PROCEDURAL_XPATH_MODULE);

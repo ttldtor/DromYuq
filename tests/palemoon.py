@@ -3384,6 +3384,8 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
                      'user_pref("network.dns.disableIPv6", true);\n'
                      'user_pref("network.dns.localDomains", '
                      '"site.dromyuq.test,sub.site.dromyuq.test,other.test");\n')
+        if args.procedural_regex_only:
+            output.write('user_pref("extensions.dromyuq.testProceduralMarkerProof", true);\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
@@ -3485,6 +3487,11 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        if args.procedural_marker_gc:
+            (profile / "procedural-marker-gc.go").touch()
+            row["marker_gc"] = read_status_probe(browser, args.timeout, "procedural-marker-gc.json")
+            if row["marker_gc"] != {"forceGC": True}:
+                raise RuntimeError(f"Marker GC control failed: {row['marker_gc']!r}")
         observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
         observe(browser, initial, "anchor-control", wanted(True), 4, "Prefix Sponsored item")
         current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
@@ -3515,6 +3522,9 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
     finally:
         if browser is not None:
             close(browser)
+        if args.procedural_regex_only:
+            row["procedural_proof"] = [line for line in diagnostic_lines(profile)
+                                        if line.startswith("procedural-marker-proof ")]
     for snapshot in row["snapshots"]:
         label = snapshot["scenario"]
         snapshot["oracleContext"] = {
@@ -8335,7 +8345,11 @@ def main():
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     parser.add_argument("--procedural-regex-only", action="store_true",
                         help="run the procedural regex fixture and observation diagnostics only")
+    parser.add_argument("--procedural-marker-gc", action="store_true",
+                        help="force a test-only garbage collection before the procedural text removal check")
     args = parser.parse_args()
+    if args.procedural_marker_gc and not args.procedural_regex_only:
+        parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):

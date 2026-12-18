@@ -21,6 +21,72 @@ const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
 
 const sessions = new WeakMap();
+const MAX_TRACE_EVENTS = 32;
+const MAX_TRACES = 64;
+const traces = new Set();
+let traceLog = null;
+let traceSerial = 0;
+
+function beginTrace(document) {
+  if (!traceLog || traces.size >= MAX_TRACES) return null;
+  try {
+    const uri = document.nodePrincipal.URI;
+    if (!uri || (uri.scheme !== "http" && uri.scheme !== "https") || uri.asciiHost !== "site.dromyuq.test" ||
+        uri.QueryInterface(Ci.nsIURL).filePath !== "/procedural-text-test") return null;
+    const trace = { serial: ++traceSerial, log: traceLog, used: 0, dropped: 0, closed: false, events: [],
+      totals: { schedule: 0, fire: 0, mutation: 0, stale: 0, documentMisses: 0, budgetFailures: 0,
+        markerMisses: 0, markerPrevious: 0, markerMatched: 0, markerCleared: 0, markerAdded: 0, markerRetained: 0 } };
+    // Allocate primitive-only slots before any marker ownership exists, not ahead of a later weak-reference pass.
+    for (let index = 0; index < MAX_TRACE_EVENTS; index++) trace.events.push(["", 0, 0, 0, 0, 0, 0]);
+    traces.add(trace);
+    return trace;
+  } catch (_) { return null; }
+}
+
+function recordTrace(session, event, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0) {
+  const trace = session.trace;
+  if (!trace || trace.closed) return;
+  if (event === "schedule" || event === "fire" || event === "mutation") trace.totals[event]++;
+  if (event === "fire") { trace.totals.stale += Number(b); trace.totals.documentMisses += Number(!a); }
+  if (event === "collect") trace.totals.budgetFailures += Number(a);
+  if (event === "markers") {
+    trace.totals.markerPrevious += a; trace.totals.markerMatched += b; trace.totals.markerMisses += c;
+    trace.totals.markerCleared += d; trace.totals.markerAdded += e; trace.totals.markerRetained += f;
+  }
+  if (trace.used >= MAX_TRACE_EVENTS) { trace.dropped++; return; }
+  const row = trace.events[trace.used++];
+  row[0] = event; row[1] = a; row[2] = b; row[3] = c; row[4] = d; row[5] = e; row[6] = f;
+}
+
+function flushTrace(trace, reason) {
+  if (!trace || trace.closed) return;
+  trace.closed = true;
+  traces.delete(trace);
+  try {
+    for (let index = 0; index < trace.used; index++) {
+      const [event, a, b, c, d, e, f] = trace.events[index];
+      let fields = {};
+      if (event === "start") fields = { rules: a };
+      if (event === "schedule") fields = { pending: a };
+      if (event === "mutation") fields = { records: a, relevant: b };
+      if (event === "fire") fields = { documentPresent: a, stale: b };
+      if (event === "collect") fields = { budgetFailure: a, matched: b };
+      if (event === "markers") fields = { previous: a, matched: b, misses: c, cleared: d, added: e, retained: f };
+      trace.log("procedural-marker-proof " + JSON.stringify({ serial: trace.serial, event, ...fields }));
+    }
+    trace.log("procedural-marker-proof " + JSON.stringify({
+      serial: trace.serial, event: "stop", reason, dropped: trace.dropped, totals: trace.totals
+    }));
+  } catch (_) { }
+}
+
+function configureDiagnostics(log) {
+  if (typeof log !== "function") {
+    // Orphan traces contain no session or DOM references and can report a lost document at shutdown.
+    for (const trace of traces) flushTrace(trace, "shutdown");
+  }
+  traceLog = typeof log === "function" ? log : null;
+}
 
 function matchesText(document, element, rule, budget) {
   const { match, needle, minimum, alternatives } = rule;
@@ -230,16 +296,23 @@ function collect(document, session) {
 }
 
 function setHidden(session, hidden) {
+  const tracing = Boolean(session.trace);
+  const previous = tracing ? session.marked.size : 0;
+  const matched = tracing ? hidden.size : 0;
+  let misses = 0, cleared = 0, added = 0, retained = 0;
   const marked = new Set();
   for (const ref of session.marked) {
     const node = ref.deref();
     if (!node) {
+      if (tracing) misses++;
       continue;
     }
     if (hidden.delete(node)) {
+      if (tracing) retained++;
       marked.add(ref);
     } else {
       node.removeAttribute(session.attribute);
+      if (tracing) cleared++;
     }
   }
   for (const node of hidden) {
@@ -248,8 +321,10 @@ function setHidden(session, hidden) {
     session.marked.add(ref);
     node.setAttribute(session.attribute, "");
     marked.add(ref);
+    if (tracing) added++;
   }
   session.marked = marked;
+  if (tracing) recordTrace(session, "markers", previous, matched, misses, cleared, added, retained);
 }
 
 function stop(document) {
@@ -258,12 +333,17 @@ function stop(document) {
     return;
   }
   sessions.delete(document);
-  session.observer.disconnect();
-  session.timer.cancel();
-  setHidden(session, new Set());
+  try {
+    session.observer.disconnect();
+    session.timer.cancel();
+    setHidden(session, new Set());
+  } finally {
+    flushTrace(session.trace, "stop");
+  }
 }
 
 function schedule(reference, session) {
+  if (session.trace) recordTrace(session, "schedule", session.pending);
   if (session.pending) {
     return;
   }
@@ -272,12 +352,15 @@ function schedule(reference, session) {
     notify() {
       session.pending = false;
       const document = reference.deref();
-      if (!document || sessions.get(document) !== session) {
+      const stale = !document || sessions.get(document) !== session;
+      if (session.trace) recordTrace(session, "fire", Boolean(document), stale);
+      if (stale) {
         return;
       }
       try {
         // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
         const effects = collect(document, session);
+        if (session.trace) recordTrace(session, "collect", !effects, effects ? effects.hidden.size : 0);
         setHidden(session, effects ? effects.hidden : new Set());
         if (effects) {
           for (const node of effects.removed) {
@@ -330,9 +413,13 @@ function start(document, rules) {
       hasEdits: rules.some(rule => rule.edit),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
+    const trace = beginTrace(document);
+    if (trace) { session.trace = trace; recordTrace(session, "start", rules.length); }
     session.observer = new document.defaultView.MutationObserver(records => {
-      if (records.length > MAX_NODE_VISITS ||
-          records.some(record => record.type !== "attributes" || record.attributeName !== attribute)) {
+      const relevant = records.length > MAX_NODE_VISITS ||
+        records.some(record => record.type !== "attributes" || record.attributeName !== attribute);
+      if (session.trace) recordTrace(session, "mutation", records.length, relevant);
+      if (relevant) {
         schedule(reference, session);
       }
     });
@@ -348,4 +435,4 @@ function start(document, rules) {
   }
 }
 
-var ProceduralText = Object.freeze({ start, stop });
+var ProceduralText = Object.freeze({ start, stop, configureDiagnostics });
