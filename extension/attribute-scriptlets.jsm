@@ -86,6 +86,25 @@ function parseRemoval(args) {
   return validSelector(selector) ? { selector, attributes, immediate } : null;
 }
 
+function parseClassRemoval(args) {
+  if (!args.length || args.length > 3 || !args[0] || args[0].length > MAX_SELECTOR_LENGTH) {
+    return null;
+  }
+  const classes = args[0].split(/\s*\|\s*/);
+  if (classes.length > MAX_REMOVED_ATTRIBUTES ||
+      !classes.every(token => token.length <= MAX_ATTRIBUTE_LENGTH && /^-?[_a-zA-Z][_a-zA-Z0-9-]*$/.test(token))) {
+    return null;
+  }
+  const behavior = args[2] || "";
+  if (!["", "complete", "stay", "complete stay", "stay complete"].includes(behavior)) {
+    return null;
+  }
+  const base = args[1] || "";
+  const selector = classes.map(token => base + "." + token).join(",");
+  return validSelector(selector) ? { selector, classes, immediate: !behavior.includes("complete"),
+    stay: behavior.includes("stay") } : null;
+}
+
 function start(document, rules) {
   const window = document.defaultView;
   if (!window) {
@@ -97,6 +116,8 @@ function start(document, rules) {
   const getAttribute = elementPrototype.getAttribute;
   const setAttribute = elementPrototype.setAttribute;
   const removeAttribute = elementPrototype.removeAttribute;
+  const classList = Object.getOwnPropertyDescriptor(elementPrototype, "classList").get;
+  const removeClass = window.DOMTokenList.prototype.remove;
   if (typeof matches !== "function") {
     return null;
   }
@@ -104,8 +125,13 @@ function start(document, rules) {
   const initialRules = rules.filter(rule => rule.immediate);
   const readyRules = rules.filter(rule => !rule.immediate);
   const persistentRules = readyRules.filter(rule => !rule.attributes);
+  const persistentAttributes = persistentRules.filter(rule => !rule.classes);
+  const classActive = new Set();
+  const classPending = new Set();
   let observer = null;
   let timer = null;
+  let classObserver = null;
+  let classTimer = null;
   let stopped = false;
   let started = false;
   let visits = MAX_VISITED_ELEMENTS;
@@ -123,6 +149,14 @@ function start(document, rules) {
     if (timer) {
       timer.cancel();
       timer = null;
+    }
+    if (classObserver) {
+      classObserver.disconnect();
+      classObserver = null;
+    }
+    if (classTimer) {
+      classTimer.cancel();
+      classTimer = null;
     }
     // Attribute writes belong to the page after application; cleanup only stops future writes.
   }
@@ -161,7 +195,13 @@ function start(document, rules) {
           if (!live()) {
             return;
           }
-          if (rule.attributes) {
+          if (rule.classes) {
+            const list = Reflect.apply(classList, element, []);
+            Reflect.apply(removeClass, list, rule.classes);
+            if (!live()) {
+              return;
+            }
+          } else if (rule.attributes) {
             for (const attr of rule.attributes) {
               if (Reflect.apply(getAttribute, element, [attr]) !== null) {
                 Reflect.apply(removeAttribute, element, [attr]);
@@ -215,9 +255,87 @@ function start(document, rules) {
     }
     try {
       timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      timer.initWithCallback({ notify() { timer = null; scan(persistentRules); } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
+      timer.initWithCallback({ notify() { timer = null; scan(persistentAttributes); } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
     } catch (_) {
       stop();
+    }
+  }
+
+  function classMutated(records) {
+    if (!live()) {
+      return;
+    }
+    if (records.length > MAX_MUTATION_RECORDS) {
+      stop();
+      return;
+    }
+    let remaining = MAX_ADDED_NODE_CHECKS;
+    let relevant = false;
+    for (const record of records) {
+      if (record.type === "attributes") {
+        relevant = true;
+        break;
+      }
+      for (const nodes of [record.addedNodes, record.removedNodes]) {
+        for (const node of nodes) {
+          if (remaining-- === 0) {
+            stop();
+            return;
+          }
+          if (node.nodeType === window.Node.ELEMENT_NODE) {
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) break;
+      }
+      if (relevant) break;
+    }
+    if (!relevant) return;
+    for (const rule of classActive) {
+      classPending.add(rule);
+    }
+    if (!classPending.size || classTimer) return;
+    try {
+      classTimer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+      classTimer.initWithCallback({ notify() {
+        classTimer = null;
+        const pending = Array.from(classPending).filter(rule => classActive.has(rule));
+        classPending.clear();
+        scan(pending);
+        if (document.readyState === "complete") {
+          for (const rule of pending) {
+            if (!rule.stay) classActive.delete(rule);
+          }
+          if (!classActive.size && classObserver) {
+            classObserver.disconnect();
+            classObserver = null;
+          }
+        }
+      } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
+    } catch (_) {
+      stop();
+    }
+  }
+
+  function observeClasses() {
+    if (live() && !classObserver && classActive.size) {
+      classObserver = new window.MutationObserver(classMutated);
+      classObserver.observe(document, { attributes: true, attributeFilter: ["class"], childList: true, subtree: true });
+    }
+  }
+
+  function startRules(activeRules) {
+    for (const rule of activeRules) {
+      if (!live()) return;
+      scan([rule]);
+      if (!live()) return;
+      if (rule.classes) {
+        if (classObserver) classMutated(classObserver.takeRecords());
+        if (!live()) return;
+        classActive.add(rule);
+        observeClasses();
+      }
     }
   }
 
@@ -229,17 +347,21 @@ function start(document, rules) {
     started = true;
     document.removeEventListener("readystatechange", ready, true);
     try {
-      if (persistentRules.length) {
+      if (persistentAttributes.length) {
         observer = new window.MutationObserver(mutated);
         observer.observe(document, { childList: true, subtree: true });
       }
-      scan(readyRules);
+      startRules(readyRules);
     } catch (_) {
       stop();
     }
   }
 
-  scan(initialRules);
+  try {
+    startRules(initialRules);
+  } catch (_) {
+    stop();
+  }
   if (live() && readyRules.length) {
     document.addEventListener("readystatechange", ready, true);
     ready();
@@ -251,4 +373,4 @@ function clear() {
   generation++;
 }
 
-var AttributeScriptlets = { parse, parseRemoval, start, clear };
+var AttributeScriptlets = { parse, parseRemoval, parseClassRemoval, start, clear };

@@ -359,6 +359,11 @@ function parseAction(body, exception, trustedSource) {
     return attribute ? Object.assign(attribute, { family: "attribute",
       key: "remove-attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
+  if (token === "remove-class" || token === "rc") {
+    const attribute = AttributeScriptlets.parseClassRemoval(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute",
+      key: "remove-class:" + JSON.stringify(args.slice(1)) }) : null;
+  }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
   }

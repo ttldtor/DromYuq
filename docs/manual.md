@@ -541,6 +541,16 @@ Use `complete` or `idle` to wait for the full document. Scope and
 matching exceptions apply. Persistent removal and delayed stop options
 are reported as skipped.
 
+### Removing selected classes
+
+`remove-class` (also `rc`) removes up to eight named CSS classes per rule.
+Separate names with vertical bars and optionally provide a CSS selector.
+The initial pass normally runs while the page is loading. Use `complete`
+to start after loading. The filter observes matching element insertions,
+removals and class changes. It stops after a scan of the complete document
+unless `stay` is set. Hostname or entity scope, matching exceptions and
+the shared document visit budget apply.
+
 ### Setting selected attributes
 
 `set-attr` sets an attribute on matching HTML elements in the specified
