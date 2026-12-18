@@ -2155,7 +2155,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test##.unrelated:style(color: var(--color))\n"
         "dromyuq.test##.unrelated:style(color: red; invalid-property: none)\n"
         "dromyuq.test##.unrelated:style(color: red; } body { display:none)\n"
-        "!#if ext_ublock\n##.unrelated\n!#endif\n"
+        "!#if false\n##.unrelated\n!#endif\n"
         "##.unrelated\\\n", encoding="utf-8")
     row = {"scenario": "cosmetic-rules", "sessions": [], "snapshots": [], "errors": []}
     report["cosmetic_filter"] = row
@@ -4602,7 +4602,7 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$redirect=noopjs\n!#if ext_ublock\n"
+             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$redirect=noopjs\n!#if false\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
