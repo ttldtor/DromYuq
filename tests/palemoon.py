@@ -5389,11 +5389,12 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         expected_images = {name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images}
         replacements = {"replace.gif": "1x1.gif", "replace-2x2.png": "2x2.png", "replace-3x2.png": "3x2.png",
                         "replace-32x32.png": "32x32.png", "dynamic-block.png": "2x2.png",
-                        "equal-first.png": "3x2.png", "equal-reverse.png": "2x2.png", "rule-blocked.png": "2x2.png"}
+                        "rule-blocked.png": "2x2.png"}
         for name, token in replacements.items():
             width, height = image_sizes[token]
             expected_images[name] = {"width": width, "height": height, "tainted": True}
-        expected_images.update({"rule-except.png": {"loadError": True}, "rule-tie.png": {"loadError": True}})
+        for name in ("equal-first.png", "equal-reverse.png", "rule-except.png", "rule-tie.png"):
+            expected_images[name] = {"loadError": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
                     "video": {"width": 32, "height": 32, "duration": 1},
                     "videoControl": {"width": 32, "height": 32, "duration": 1},

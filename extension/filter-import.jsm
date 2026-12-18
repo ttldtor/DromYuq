@@ -707,6 +707,9 @@ function compileRedirects(engine, bytes, dispositions, lines) {
     return [];
   }
   const groups = [];
+  const acceptedLines = new Set();
+  const refusedLines = new Map();
+  let refusedException = false;
   try {
     for (const selected of selectedGroups.values()) {
       const text = selected.map(row => row.rule).join("\n") + "\n";
@@ -725,18 +728,40 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
         throw new ImportError("Could not compile replacement filters.");
       }
+      let anyAccepted = false;
       for (let index = 0; index < selected.length; ++index) {
-        if (outcomes[index] !== IMPORTED) {
-          // Never retain modifiers or implicit blocks after losing a scoped exception or another group.
-          releaseCsp(engine, groups);
-          for (const row of candidates) {
-            dispositions[row.line - 1] = outcomes[index] === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED;
-          }
-          return [];
+        const row = selected[index];
+        const outcome = outcomes[index];
+        if (outcome === IMPORTED) {
+          acceptedLines.add(row.line);
+          anyAccepted = true;
+        } else {
+          refusedLines.set(row.line, outcome === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED);
+          refusedException = refusedException || row.exception;
+        }
+      }
+      if (!anyAccepted) {
+        groups.pop();
+        engine.release(handle);
+      }
+    }
+    if (refusedException) {
+      // A refused modifier exception must not activate a replacement that it could suppress.
+      // Keep admitted legacy blocks and preserve the ordinary decision when replacements are uncertain.
+      for (let index = groups.length - 1; index >= 0; --index) {
+        const group = groups[index];
+        if (group.legacy) {
+          group.blockOnly = true;
+        } else {
+          groups.splice(index, 1);
+          engine.release(group.handle);
         }
       }
     }
-    for (const row of candidates) dispositions[row.line - 1] = IMPORTED;
+    for (const row of candidates) {
+      dispositions[row.line - 1] = refusedLines.get(row.line) ||
+        (acceptedLines.has(row.line) && (!refusedException || row.legacy) ? IMPORTED : UNSUPPORTED);
+    }
     return groups;
   } catch (error) {
     releaseCsp(engine, groups);

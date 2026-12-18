@@ -851,6 +851,7 @@ function replacementMatch(state, request, spec, sourceHost, party) {
       continue;
     }
     if (group.legacy && (!legacyLine || sourceLine < legacyLine)) legacyLine = sourceLine;
+    if (group.blockOnly) continue;
     const uri = type === "script" ? SCRIPT_REPLACEMENT :
       type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
