@@ -2907,23 +2907,31 @@ void firstLabelWildcards() {
   using dromyuq::Party;
 
   std::vector<std::uint8_t> dispositions;
-  const auto rules = importFilters(
-    "||asset.edge.*/promo/\n@@||asset.edge.*/promo/allow$script\n"
-    "||cas.*.asset.test^$script,important\n||ho*st.test/path\n",
-    dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}),
-        "A wildcard hostname needs a complete first label");
-  expectContext(rules, Decision::BLOCK, 1,
-                "https://asset.other.asset.edge.test:8443/promo/a.js",
-                Party::THIRD, "asset.other.asset.edge.test");
-  expectContext(rules, Decision::BLOCK, 1,
-                "https://asset.edge.test/?next=/promo/a.js", Party::THIRD,
+  const auto rules = importFilters("||asset.edge.*/promo/\n@@||asset.edge.*/promo/allow$script\n"
+                                   "||cas.*.asset.test^$script,important\n||ho*st.test/path\n"
+                                   "||filemoon-*/js/baf.js\n||util-*.example.test^\n"
+                                   "@@||filemoon-*/js/baf.js?ready$script\n||*.example.test/path\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 1, 1, 2}),
+        "A wildcard hostname needs a nonempty first label prefix");
+  expectContext(rules, Decision::BLOCK, 4, "https://sub.hostname-st.test/path", Party::THIRD, "sub.hostname-st.test");
+  expectContext(rules, Decision::BLOCK, 5, "https://sub.filemoon-abc.test/js/baf.js", Party::THIRD,
+                "sub.filemoon-abc.test");
+  expectContext(rules, Decision::BLOCK, 6, "https://util-one.example.test/asset", Party::THIRD,
+                "util-one.example.test");
+  expectContext(rules, Decision::EXCEPTION, 7, "https://filemoon-a.test/js/baf.js?ready", Party::THIRD,
+                "filemoon-a.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://notfilemoon-abc.test/js/baf.js", Party::THIRD,
+                "notfilemoon-abc.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://filemoon-one@ordinary.test/js/baf.js", Party::THIRD,
+                "ordinary.test");
+  expectContext(rules, Decision::BLOCK, 1, "https://asset.other.asset.edge.test:8443/promo/a.js", Party::THIRD,
+                "asset.other.asset.edge.test");
+  expectContext(rules, Decision::BLOCK, 1, "https://asset.edge.test/?next=/promo/a.js", Party::THIRD,
                 "asset.edge.test");
-  expectContext(rules, Decision::BLOCK, 1,
-                "https://account:pass@asset.edge.test/promo/a.js", Party::THIRD,
+  expectContext(rules, Decision::BLOCK, 1, "https://account:pass@asset.edge.test/promo/a.js", Party::THIRD,
                 "asset.edge.test");
-  expectContext(rules, Decision::NO_MATCH, 0,
-                "https://asset.edge.test@other.test/promo/a.js", Party::THIRD,
+  expectContext(rules, Decision::NO_MATCH, 0, "https://asset.edge.test@other.test/promo/a.js", Party::THIRD,
                 "other.test");
   expectContext(rules, Decision::NO_MATCH, 0,
                 "https://other.test/asset.edge.test/promo/a.js", Party::THIRD,
