@@ -1380,7 +1380,7 @@ function startup(data) {
     state = openNative(data);
     documentTools.start();
     popupPolicy.start(shouldRejectNonHttpPopup);
-    scriptletTools.start();
+    scriptletTools.start(writeTestLog);
     Services.obs.addObserver(observer, REQUEST, false);
     requestRegistered = true;
     for (const topic of RESPONSES) {

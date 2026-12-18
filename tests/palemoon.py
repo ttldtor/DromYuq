@@ -4431,6 +4431,7 @@ def check_xhr_scriptlet(args, stand, profile_root, report):
         finally:
             browser.close()
             item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 

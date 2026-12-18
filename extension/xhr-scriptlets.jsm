@@ -29,7 +29,8 @@ function responseDescriptors(url, phase) {
   return descriptors;
 }
 
-function install(window, page, rules, wrap, matches) {
+function install(window, page, rules, wrap, matches, checkpoint = () => {}) {
+  checkpoint("install-global-api", { present: typeof Cu.getGlobalForObject === "function" });
   if (typeof Cu.getGlobalForObject !== "function") {
     return [];
   }
@@ -37,25 +38,42 @@ function install(window, page, rules, wrap, matches) {
   const NativeXHR = window.XMLHttpRequest;
   const NativeEvent = window.Event;
   const nativePrototype = NativeXHR.prototype;
+  checkpoint("install-native-capture", { captured: true });
   const ownerGlobal = Cu.waiveXrays(Cu.getGlobalForObject(nativePrototype));
+  checkpoint("install-owner-capture", { captured: true });
   const prototype = Cu.waiveXrays(nativePrototype);
   const dispatch = window.EventTarget.prototype.dispatchEvent;
   const native = {};
   for (const name of ["open", "send", "abort"]) {
     const intrinsic = Object.getOwnPropertyDescriptor(nativePrototype, name);
     const current = Object.getOwnPropertyDescriptor(prototype, name);
-    if (!intrinsic || !current || typeof intrinsic.value !== "function" || !current.configurable ||
-        Cu.isProxy(intrinsic.value) || Cu.waiveXrays(intrinsic.value) !== current.value) {
+    checkpoint("install-method-" + name, { intrinsic: Boolean(intrinsic), current: Boolean(current),
+      callable: Boolean(intrinsic && typeof intrinsic.value === "function"),
+      configurable: Boolean(current && current.configurable) });
+    if (!intrinsic || !current || typeof intrinsic.value !== "function" || !current.configurable) {
+      checkpoint("install-method-" + name + "-guard", { accepted: false });
+      return [];
+    }
+    const nonProxy = !Cu.isProxy(intrinsic.value);
+    const identity = nonProxy && Cu.waiveXrays(intrinsic.value) === current.value;
+    checkpoint("install-method-" + name + "-identity", { nonProxy, identity });
+    if (!identity) {
+      checkpoint("install-method-" + name + "-guard", { accepted: false });
       return [];
     }
     native[name] = intrinsic.value;
+    checkpoint("install-method-" + name + "-guard", { accepted: true });
   }
   for (const name of ["readyState", "responseType", "timeout", "withCredentials"]) {
     const descriptor = Object.getOwnPropertyDescriptor(nativePrototype, name);
+    checkpoint("install-getter-" + name, { own: Boolean(descriptor),
+      callable: Boolean(descriptor && typeof descriptor.get === "function") });
     if (!descriptor || typeof descriptor.get !== "function" || Cu.isProxy(descriptor.get)) {
+      checkpoint("install-getter-" + name + "-guard", { accepted: false });
       return [];
     }
     native[name] = descriptor.get;
+    checkpoint("install-getter-" + name + "-guard", { accepted: true });
   }
   const installedGeneration = generation;
   const instances = new WeakMap();
@@ -69,16 +87,21 @@ function install(window, page, rules, wrap, matches) {
 
   function receiver(value) {
     try {
+      checkpoint("receiver-entry", { object: value !== null && typeof value === "object" });
       if (value === null || typeof value !== "object" || Cu.isProxy(value)) {
         return null;
       }
       // The captured native getter validates the receiver's actual DOM brand without prototype traversal.
       Reflect.apply(native.readyState, value, []);
-      if (Cu.waiveXrays(Cu.getGlobalForObject(value)) !== ownerGlobal) {
+      checkpoint("receiver-brand", { accepted: true });
+      const sameGlobal = Cu.waiveXrays(Cu.getGlobalForObject(value)) === ownerGlobal;
+      checkpoint("receiver-global", { accepted: sameGlobal });
+      if (!sameGlobal) {
         return null;
       }
       return Cu.waiveXrays(value);
     } catch (_) {
+      checkpoint("receiver-throw", { threw: true });
       return null;
     }
   }
@@ -152,6 +175,8 @@ function install(window, page, rules, wrap, matches) {
 
   function prepareResponse(xhr, state) {
     try {
+      checkpoint("response-prepare", { extensible: Object.isExtensible(xhr),
+        ownFieldsAbsent: !RESPONSE_NAMES.some(name => Object.getOwnPropertyDescriptor(xhr, name)) });
       if (!Object.isExtensible(xhr) || RESPONSE_NAMES.some(name => Object.getOwnPropertyDescriptor(xhr, name))) {
         return false;
       }
@@ -210,15 +235,25 @@ function install(window, page, rules, wrap, matches) {
   }
 
   function supportsOpen(args) {
+    checkpoint("open-shape", { arity: args.length === 2 || args.length === 3,
+      async: args.length === 2 || args[2] === true,
+      methodString: typeof args[0] === "string", urlString: typeof args[1] === "string",
+      methodBounded: typeof args[0] === "string" && args[0].length <= MAX_METHOD_LENGTH,
+      urlBounded: typeof args[1] === "string" && args[1].length <= MAX_URL_LENGTH });
     if ((args.length !== 2 && (args.length !== 3 || args[2] !== true)) ||
         typeof args[0] !== "string" || args[0].length > MAX_METHOD_LENGTH ||
         typeof args[1] !== "string" || args[1].length > MAX_URL_LENGTH) {
       return false;
     }
+    checkpoint("open-base-enter", { entered: true });
     const base = Services.io.newURI(window.document.baseURI, null, null);
+    checkpoint("open-base-return", { parsed: true });
     const uri = Services.io.newURI(args[1], null, base);
-    return (uri.scheme === "http" || uri.scheme === "https") &&
+    const http = uri.scheme === "http" || uri.scheme === "https";
+    const matched = http &&
       rules.some(rule => matches(rule, args[1], args[0]));
+    checkpoint("open-rule", { uriParsed: true, http, matched });
+    return matched;
   }
 
   function emptyBody(args) {
@@ -256,9 +291,11 @@ function install(window, page, rules, wrap, matches) {
         try {
           candidate = supportsOpen(args);
         } catch (_) {
+          checkpoint("open-check-throw", { threw: true });
           // The original open owns URI and argument errors.
         }
       }
+      checkpoint("open-candidate", { receiver: Boolean(xhr), enabled: enabled(), candidate });
       let state = null;
       if (candidate) {
         for (const entry of tracked) {
@@ -273,7 +310,9 @@ function install(window, page, rules, wrap, matches) {
             // Register before native OPENED events, whose handlers may immediately call send or reopen.
             instances.set(xhr, state);
             tracked.add(state);
+            checkpoint("open-tracked", { tracked: true });
           } catch (_) {
+            checkpoint("open-track-throw", { threw: true });
             state = null;
           }
         }
@@ -290,6 +329,8 @@ function install(window, page, rules, wrap, matches) {
     send(original, value, args) {
       const xhr = receiver(value);
       const state = xhr && instances.get(xhr);
+      checkpoint("send-entry", { receiver: Boolean(xhr), state: Boolean(state), enabled: enabled(),
+        alreadySent: Boolean(state && state.sent), emptyBody: emptyBody(args) });
       if (!state) {
         return Reflect.apply(original, value, args);
       }
@@ -307,13 +348,17 @@ function install(window, page, rules, wrap, matches) {
           // Unsupported native state keeps the ordinary method and its own errors.
         }
       }
-      if (!supported || !prepareResponse(xhr, state)) {
+      checkpoint("send-supported", { supported });
+      const prepared = supported && prepareResponse(xhr, state);
+      checkpoint("send-prepared", { prepared });
+      if (!prepared) {
         retire(state);
         return Reflect.apply(original, value, args);
       }
       state.sent = true;
       state.synthetic = true;
       state.strong = xhr;
+      checkpoint("send-suppressed", { suppressed: true });
       // Privileged Promise jobs share the microtask queue without consulting page Promise or then properties.
       let completion = Promise.resolve().then(() => undefined);
       for (let phase = 1; phase <= 4; phase++) {
@@ -341,6 +386,7 @@ function install(window, page, rules, wrap, matches) {
   try {
     for (const name of ["open", "send", "abort"]) {
       const method = wrap(page, name, handlers[name], prototype);
+      checkpoint("install-wrap-" + name, { wrapped: Boolean(method) });
       if (!method) {
         throw new Error("Unavailable XHR method descriptor");
       }

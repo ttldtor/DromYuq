@@ -73,6 +73,20 @@ let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
+let xhrDiagnostic = null;
+let xhrDiagnosticRemaining = 256;
+
+function xhrCheckpoint(label, flags) {
+  if (!xhrDiagnostic || xhrDiagnosticRemaining === 0) {
+    return;
+  }
+  xhrDiagnosticRemaining--;
+  try {
+    xhrDiagnostic("xhr-checkpoint " + label + " " + JSON.stringify(flags));
+  } catch (_) {
+    // Diagnostic output never changes the original browser path.
+  }
+}
 
 
 function readArgument(body, from, delimiter) {
@@ -301,6 +315,10 @@ function parseAction(body, exception) {
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     const request = parseFetch(args);
+    xhrCheckpoint("parse", { accepted: Boolean(request), argumentShape: args.length === 2,
+      url: Boolean(request && request.predicates.has("url")), method: Boolean(request && request.predicates.has("method")),
+      urlRegex: Boolean(request && request.predicates.get("url") && request.predicates.get("url").regex),
+      methodRegex: Boolean(request && request.predicates.get("method") && request.predicates.get("method").regex) });
     return request ? Object.assign(request, { family: "xhr", key: "xhr:" + args[1] }) : null;
   }
   if (token === "json-prune") {
@@ -1066,6 +1084,10 @@ const observer = {
           }
         }
       }
+      if (active.some(rule => rule.family === "xhr")) {
+        xhrCheckpoint("selection", { selected: selected.some(rule => rule.family === "xhr"),
+          applicable: applicable.some(rule => rule.family === "xhr") });
+      }
       if (!applicable.length) {
         return;
       }
@@ -1076,8 +1098,12 @@ const observer = {
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       if (xhrRules.length) {
         try {
-          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches));
+          xhrCheckpoint("install-call", { entered: true });
+          const xhrRecords = XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCheckpoint);
+          xhrCheckpoint("install-return", { installed: xhrRecords.length !== 0 });
+          records.push(...xhrRecords);
         } catch (_) {
+          xhrCheckpoint("install-throw", { threw: true });
           // An unavailable native XHR contract does not prevent independent scriptlets from installing.
         }
       }
@@ -1184,7 +1210,9 @@ const observer = {
   }
 };
 
-function start() {
+function start(diagnostic = null) {
+  xhrDiagnostic = typeof diagnostic === "function" ? diagnostic : null;
+  xhrDiagnosticRemaining = 256;
   if (!registered) {
     Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
     registered = true;
@@ -1210,6 +1238,7 @@ function stop() {
     registered = false;
     clear();
     seen = new WeakSet();
+    xhrDiagnostic = null;
   }
 }
 
