@@ -3236,29 +3236,38 @@ void sampleFixedHostCost() {
     }
 
     std::vector<std::uint8_t> dispositions;
-    const auto rules = importFilters(source, dispositions);
+    const auto baseline = importFilters(source, dispositions);
+    check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
+          "Fixed host cost fixture reaches the shared rule-count budget");
+    for (std::size_t index = 0; index <= dromyuq::MAX_LATE_FIXED_HOST_RULES; ++index) {
+      const auto host = sharedHost ? "same.test" : "late" + std::to_string(index) + ".test";
+      source += "||" + host + pathPrefix + "late" + std::to_string(index) + "^\n";
+    }
+
+    const auto reserve = importFilters(source, dispositions);
+    const auto extra = sharedHost ? dromyuq::MAX_LATE_FIXED_HOST_RULES_PER_KEY : dromyuq::MAX_LATE_FIXED_HOST_RULES;
+    std::vector<std::uint8_t> expected(dromyuq::MAX_FIXED_HOST_RULES + extra, 1);
+    expected.resize(dromyuq::MAX_FIXED_HOST_RULES + dromyuq::MAX_LATE_FIXED_HOST_RULES + 1, 5);
+    check(dispositions == expected, "The late quota preserves prior admissions and caps extra candidates");
+    const auto lateHost = sharedHost ? "same.test" : "late0.test";
+    expectContext(reserve, Decision::BLOCK, dromyuq::MAX_FIXED_HOST_RULES + 1,
+                  "https://" + std::string(lateHost) + pathPrefix + "late0?x", dromyuq::Party::UNKNOWN, lateHost);
+
     const std::string host = sharedHost ? "same.test" : "host4095.test";
     const auto url =
       "https://" + host + pathPrefix + 'z' + std::string(16000, 'a');
-    const auto begin = Clock::now();
-
-    check(dispositions ==
-            std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
-          "Fixed host cost fixture reaches the full rule-count budget");
-
-    for (int index = 0; index < MATCHES; ++index) {
-      expectContext(rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN,
-                    host);
+    for (const auto *rules : {&baseline, &reserve}) {
+      const auto begin = Clock::now();
+      for (int index = 0; index < MATCHES; ++index) {
+        expectContext(*rules, Decision::NO_MATCH, 0, url, dromyuq::Party::UNKNOWN, host);
+      }
+      const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+      const auto ruleCount = dromyuq::MAX_FIXED_HOST_RULES + (rules == &reserve ? extra : 0);
+      std::cout << "fixed_rules=" << ruleCount
+                << " scenario=" << (sharedHost ? "same-host-shared-prefix-miss" : "mostly-unrelated-hosts-prefix-miss")
+                << " url_bytes=" << url.size() << " match_calls=" << MATCHES
+                << " match_ns=" << elapsed.count() / MATCHES << '\n';
     }
-
-    const std::chrono::duration<double, std::nano> elapsed =
-      Clock::now() - begin;
-
-    std::cout << "fixed_rules=" << dromyuq::MAX_FIXED_HOST_RULES << " scenario="
-              << (sharedHost ? "same-host-shared-prefix-miss"
-                             : "mostly-unrelated-hosts-prefix-miss")
-              << " url_bytes=" << url.size() << " match_calls=" << MATCHES
-              << " match_ns=" << elapsed.count() / MATCHES << '\n';
   }
 }
 
