@@ -3672,7 +3672,7 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
 def check_inline_font(args, stand, profile_root, report):
     row = report["inline_font"] = {"scenarios": [], "errors": []}
     block = "||127.0.0.1^$inline-font\n"
-    exception = "@@||127.0.0.1/inline-font-test?$inline-font\n"
+    exception = f"@@||127.0.0.1:{stand.server_port}/inline-font-test?$inline-font\n"
     cases = (
         ("baseline", "", "", True, True),
         ("static", block, "", False, True),
