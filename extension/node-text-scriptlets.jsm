@@ -32,6 +32,8 @@ function start(document, rules) {
   let budget = MAX_ADDED_NODES;
   let textBudget = MAX_DOCUMENT_TEXT;
   let observing = true;
+  let attached = true;
+  let finalDrain = false;
 
   function matches(node) {
     if (node.namespaceURI !== HTML_NAMESPACE || !filters.has(node.nodeName)) {
@@ -62,20 +64,31 @@ function start(document, rules) {
     return text.length !== 0 && filters.get(node.nodeName).some(literal => text.includes(literal));
   }
 
+  function readsAllowed() {
+    if (!observing) {
+      return false;
+    }
+    if (!finalDrain && document.readyState !== "loading") {
+      stop();
+      return false;
+    }
+    return true;
+  }
+
   function applyNode(node) {
-    if (!budget) {
+    if (!readsAllowed() || !budget) {
       stop();
       return false;
     }
     --budget;
-    if (node.ownerDocument === document && matches(node)) {
+    if (node.ownerDocument === document && matches(node) && observing) {
       node.textContent = "";
     }
     return true;
   }
 
   function apply(records) {
-    if (records.length > budget) {
+    if (!readsAllowed() || records.length > budget) {
       stop();
       return;
     }
@@ -126,7 +139,8 @@ function start(document, rules) {
 
   function before(event) {
     const node = event.target;
-    if (!event.isTrusted || !event.cancelable || !node || node.ownerDocument !== document ||
+    if (!attached || !readsAllowed() || !event.isTrusted || !event.cancelable || !node ||
+        node.ownerDocument !== document ||
         node.nodeName !== "SCRIPT" || node.hasAttribute("src")) {
       return;
     }
@@ -158,11 +172,11 @@ function start(document, rules) {
     node.textContent = "";
   }
 
-  function stop() {
-    if (!observing) {
+  function detach() {
+    if (!attached) {
       return;
     }
-    observing = false;
+    attached = false;
     observer.disconnect();
     document.removeEventListener(SCRIPT_EVENT, before, true);
     document.removeEventListener("readystatechange", ready);
@@ -170,23 +184,40 @@ function start(document, rules) {
       window.clearTimeout(timer);
       timer = null;
     }
+  }
+
+  function stop() {
+    observing = false;
+    detach();
     pending = [];
   }
 
   function ready() {
-    if (document.readyState !== "loading") {
-      const remaining = observer.takeRecords();
-      if (remaining.length > budget - pending.length) {
-        stop();
-        return;
-      }
-      const queued = pending.concat(remaining);
+    if (!attached || document.readyState === "loading") {
+      return;
+    }
+    const remaining = observer.takeRecords();
+    if (remaining.length > budget - pending.length) {
       stop();
+      return;
+    }
+    const queued = pending.concat(remaining);
+    pending = [];
+    detach();
+    // A replacement may stop this instance during a synchronous mutation callback.
+    finalDrain = true;
+    try {
       apply(queued);
+    } finally {
+      stop();
     }
   }
 
-  const observer = new window.MutationObserver(records => apply(records));
+  const observer = new window.MutationObserver(records => {
+    if (attached) {
+      apply(records);
+    }
+  });
   observer.observe(document, { childList: true, subtree: true });
   if (filters.has("SCRIPT")) {
     document.addEventListener(SCRIPT_EVENT, before, true);
