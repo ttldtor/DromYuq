@@ -679,13 +679,7 @@ const referenceFindOwner = declaration(objectPruneSource, "function objectFindOw
 const referenceObjectPrune = declaration(objectPruneSource, "export function objectPruneFn(",
   "registerScriptlet(objectPruneFn,").replace(/^export /, "");
 const referenceJsonPrune = declaration(pruneSource, "function jsonPrune(", "registerScriptlet(jsonPrune,");
-const initPattern = declaration(safeSource, "        initPattern(", "        testPattern(");
-const jsonSafe = {
-  ...safe,
-  ...runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }),
-  Object_hasOwn: (object, key) => Object.prototype.hasOwnProperty.call(object, key),
-  String_split: String.prototype.split,
-};
+const jsonSafe = { ...safe, Object_hasOwn: (object, key) => Object.prototype.hasOwnProperty.call(object, key) };
 jsonFixture.reference = { version: fixture.reference.version, decisions: jsonFixture.scenarios.map(row => {
   let intercept;
   const install = runInNewContext(referenceFindOwner + referenceObjectPrune + referenceJsonPrune + "\njsonPrune;", {
