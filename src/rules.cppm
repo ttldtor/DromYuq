@@ -150,8 +150,11 @@ inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_MEMBERSHIPS = 256;
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_HOST_BYTES = 16 * 1024;
 /// Final reserve for simple negative-source ordinary path wildcards.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_RULES = 4;
+/// Maximum excluded source hostnames carried by one late path rule.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_DOMAINS_PER_RULE = 4;
+/// Maximum total pattern bytes carried by the late negative path reserve.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_BYTES = 1024;
+/// Maximum source hostname memberships carried by the late negative path reserve.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS = 16;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
