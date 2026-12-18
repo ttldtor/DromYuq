@@ -128,6 +128,16 @@ inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
 /// Additional distinct hostname memberships available to extended source scopes.
 inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
+/// Separate final reserve for large source-scoped fixed-host exceptions.
+inline constexpr std::size_t MAX_LARGE_EXCEPTION_RULES = 4;
+/// Maximum source hostname memberships charged to the large exception reserve.
+inline constexpr std::size_t MAX_LARGE_EXCEPTION_MEMBERS = 512;
+/// Maximum source hostname payload bytes charged to the large exception reserve.
+inline constexpr std::size_t MAX_LARGE_EXCEPTION_HOST_BYTES = 16 * 1024;
+/// Maximum number of complete cancellation controls for the large exception reserve.
+inline constexpr std::size_t MAX_LARGE_EXCEPTION_CONTROLS = 16;
+/// Maximum combined identity bytes for the large exception cancellation controls.
+inline constexpr std::size_t MAX_LARGE_EXCEPTION_CONTROL_BYTES = 128 * 1024;
 /// Separate late source-scoped hostname-label exception reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_EXCEPTIONS = 4;
 /// Maximum total raw NFA states in the late scoped label reserve.
@@ -863,14 +873,12 @@ private:
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
                                                       std::uint32_t line);
-  static std::expected<Rule, std::uint32_t> parseFilterRule(std::string_view text, std::uint32_t line,
-                                                            FilterScopes &scopes,
-                                                            CancellationIdentity *identity = nullptr,
-                                                            bool *matchCase = nullptr,
-                                                            ImportPriority *priority = nullptr);
-  static std::optional<HostScope>
-  parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
-                 std::string *identity);
+  static std::expected<Rule, std::uint32_t>
+  parseFilterRule(std::string_view text, std::uint32_t line, FilterScopes &scopes,
+                  CancellationIdentity *identity = nullptr, bool *matchCase = nullptr,
+                  ImportPriority *priority = nullptr, std::size_t scopeLimit = MAX_EXTENDED_SOURCE_DOMAINS);
+  static std::optional<HostScope> parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
+                                                 std::string *identity, std::size_t scopeLimit);
   static std::expected<Ruleset, std::uint32_t>
   importList(std::string_view text, std::span<std::uint8_t> dispositions,
              std::uint32_t &lines, bool extended,
@@ -937,6 +945,8 @@ private:
   std::vector<Ruleset> scopedRules;
   std::vector<Ruleset> lateScopedLabelRules;
   ScopeIndex lateScopedLabelIndex;
+  std::vector<Ruleset> largeScopedExceptionRules;
+  ScopeIndex largeScopedExceptionIndex;
   /// Fallback rules retained after the shared scope group budget is full.
   std::vector<OpaquePopupRule> opaquePopupRules;
   std::vector<OpaqueGlobRule> opaqueGlobRules;
@@ -1802,7 +1812,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
 std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                                                                      FilterScopes &scopes,
                                                                      CancellationIdentity *identity, bool *matchCase,
-                                                                     ImportPriority *priority) {
+                                                                     ImportPriority *priority, std::size_t scopeLimit) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -1902,17 +1912,15 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         identity->badfilter = true;
       } else if (!scopes.source && (option.starts_with("domain=") ||
                                     option.starts_with("from="))) {
-        scopes.source = parseHostScope(option.substr(option.find('=') + 1),
-                                       scopeEntries, scopes.limited,
-                                       identity ? &sourceIdentity : nullptr);
+        scopes.source = parseHostScope(option.substr(option.find('=') + 1), scopeEntries, scopes.limited,
+                                       identity ? &sourceIdentity : nullptr, scopeLimit);
 
         if (!scopes.source) {
           return std::unexpected(line);
         }
       } else if (!scopes.destination && option.starts_with("to=")) {
-        scopes.destination = parseHostScope(option.substr(3), scopeEntries,
-                                           scopes.limited,
-                                           identity ? &destinationIdentity : nullptr);
+        scopes.destination = parseHostScope(option.substr(3), scopeEntries, scopes.limited,
+                                            identity ? &destinationIdentity : nullptr, scopeLimit);
 
         if (!scopes.destination) {
           return std::unexpected(line);
@@ -1924,9 +1932,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
           return std::unexpected(line);
         }
 
-        denyallow = parseHostScope(hosts, scopeEntries,
-                                   scopes.limited,
-                                   identity ? &denyallowIdentity : nullptr);
+        denyallow =
+          parseHostScope(hosts, scopeEntries, scopes.limited, identity ? &denyallowIdentity : nullptr, scopeLimit);
 
         if (!denyallow) {
           return std::unexpected(line);
@@ -2168,9 +2175,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   return rule;
 }
 
-std::optional<Ruleset::HostScope>
-Ruleset::parseHostScope(std::string_view value, std::size_t &entries,
-                        bool &limited, std::string *identity) {
+std::optional<Ruleset::HostScope> Ruleset::parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
+                                                          std::string *identity, std::size_t scopeLimit) {
   HostScope scope;
 
 
@@ -2187,7 +2193,7 @@ Ruleset::parseHostScope(std::string_view value, std::size_t &entries,
       return std::nullopt;
     }
 
-    if (++entries > MAX_EXTENDED_SOURCE_DOMAINS) {
+    if (++entries > scopeLimit) {
       limited = true;
     } else {
       auto normalized = std::string(domain);
@@ -2371,6 +2377,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   std::ranges::fill(limitReasons, ImportLimitReason::NONE);
+
+  const auto originalText = text;
 
   Ruleset output;
   std::vector<Rule> fragments;
@@ -3238,6 +3246,121 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       limitReasons[line.number - 1] = ImportLimitReason::NONE;
   }
   output.lateScopedLabelIndex.finish();
+
+  if (extended) {
+    // Validate the entire raw scope before the larger parser can allocate its members or identity.
+    const auto boundedLargeSource = [](std::string_view text) {
+      const auto dollar = text.find('$');
+      constexpr auto MAX_RAW_FIXED_PREFIX = MAX_NETWORK_PATTERN_BYTES + std::string_view{"@@||^"}.size();
+      if (dollar == text.npos || dollar > MAX_RAW_FIXED_PREFIX)
+        return false;
+      auto options = text.substr(dollar + 1);
+      std::size_t sources = 0;
+      while (true) {
+        const auto comma = options.find(',');
+        const auto option = options.substr(0, comma);
+        if (option.starts_with("domain=") || option.starts_with("from=")) {
+          const auto hosts = option.substr(option.find('=') + 1);
+          const auto members = static_cast<std::size_t>(std::ranges::count(hosts, '|')) + 1;
+          if (++sources != 1 || hosts.size() > MAX_LARGE_EXCEPTION_HOST_BYTES ||
+              members <= MAX_EXTENDED_SOURCE_DOMAINS || members > MAX_LARGE_EXCEPTION_MEMBERS)
+            return false;
+        } else if (option.starts_with("to=") || option.starts_with("denyallow=")) {
+          return false;
+        }
+        if (comma == options.npos)
+          break;
+        options.remove_prefix(comma + 1);
+      }
+      return sources == 1;
+    };
+    const auto parseLarge = [&](ImportLine line, FilterScopes &scope, CancellationIdentity &identity) {
+      if (!line.candidate || !line.text.starts_with("@@||") || !boundedLargeSource(line.text))
+        return std::expected<Rule, std::uint32_t>(std::unexpected(line.number));
+      return parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr, MAX_LARGE_EXCEPTION_MEMBERS);
+    };
+    std::map<std::string, ResourceMask> largeCancellations;
+    std::vector<std::uint32_t> controlLines;
+    std::size_t controlBytes = 0;
+    bool controlsFit = true;
+    auto remaining = originalText;
+    std::uint32_t scanLine = 0;
+    ConditionalState scanDepth;
+    while (!remaining.empty()) {
+      const auto line = nextImportLine(remaining, scanLine, scanDepth);
+      if (!line.text.contains("badfilter"))
+        continue;
+      FilterScopes scope;
+      CancellationIdentity identity;
+      const auto rule = parseLarge(line, scope, identity);
+      if (!rule || !identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
+          scope.strictParty != StrictParty::ANY || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
+          rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES)
+        continue;
+      if (controlLines.size() >= MAX_LARGE_EXCEPTION_CONTROLS ||
+          identity.key->size() > MAX_LARGE_EXCEPTION_CONTROL_BYTES - controlBytes) {
+        controlsFit = false;
+        break;
+      }
+      controlBytes += identity.key->size();
+      controlLines.push_back(line.number);
+      largeCancellations[*identity.key] |= identity.atoms;
+    }
+    if (controlsFit) {
+      for (const auto line : controlLines) {
+        dispositions[line - 1] = static_cast<std::uint8_t>(ImportDisposition::BADFILTER);
+        if (!limitReasons.empty())
+          limitReasons[line - 1] = ImportLimitReason::NONE;
+      }
+      remaining = originalText;
+      scanLine = 0;
+      scanDepth = {};
+      std::size_t membersUsed = 0;
+      std::size_t bytesUsed = 0;
+      while (!remaining.empty()) {
+        const auto line = nextImportLine(remaining, scanLine, scanDepth);
+        if (dispositions[line.number - 1] != static_cast<std::uint8_t>(ImportDisposition::LIMIT))
+          continue;
+        FilterScopes scope;
+        CancellationIdentity identity;
+        auto rule = parseLarge(line, scope, identity);
+        if (!rule || identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
+            scope.strictParty != StrictParty::ANY || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
+            rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES || (rule->resources & EXPLICIT_RESOURCE_MASK) != 0)
+          continue;
+        if (const auto cancelled = largeCancellations.find(*identity.key); cancelled != largeCancellations.end()) {
+          if ((identity.atoms & cancelled->second & TYPELESS_ATOM) != 0)
+            rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
+          rule->resources &= ~(identity.atoms & cancelled->second & ~TYPELESS_ATOM);
+        }
+        if (rule->resources == 0) {
+          dispositions[line.number - 1] = static_cast<std::uint8_t>(ImportDisposition::CANCELLED);
+          if (!limitReasons.empty())
+            limitReasons[line.number - 1] = ImportLimitReason::NONE;
+          continue;
+        }
+        const auto members = scope.source->positive.size() + scope.source->negative.size();
+        std::size_t hostBytes = 0;
+        for (const auto *domains : {&scope.source->positive, &scope.source->negative})
+          for (const auto &domain : *domains)
+            hostBytes += domain.size();
+        if (output.largeScopedExceptionRules.size() >= MAX_LARGE_EXCEPTION_RULES ||
+            members > MAX_LARGE_EXCEPTION_MEMBERS - membersUsed ||
+            hostBytes > MAX_LARGE_EXCEPTION_HOST_BYTES - bytesUsed)
+          continue;
+        membersUsed += members;
+        bytesUsed += hostBytes;
+        output.largeScopedExceptionIndex.add(scope.source, output.largeScopedExceptionRules.size());
+        Ruleset matcher;
+        matcher.fixedHostRules.push_back(std::move(*rule));
+        output.largeScopedExceptionRules.push_back(std::move(matcher));
+        dispositions[line.number - 1] = static_cast<std::uint8_t>(ImportDisposition::IMPORTED);
+        if (!limitReasons.empty())
+          limitReasons[line.number - 1] = ImportLimitReason::NONE;
+      }
+      output.largeScopedExceptionIndex.finish();
+    }
+  }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -4416,6 +4539,17 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
       const auto index = std::countr_zero(pending);
       result = combineMatch(
         result, lateScopedLabelRules[index].matchContextImpl(request, normalized, party, wildcardCandidates));
+      pending &= pending - 1;
+    }
+  }
+
+  if (!opaque && !largeScopedExceptionRules.empty()) {
+    const auto selected = largeScopedExceptionIndex.select(sourceHost);
+    auto pending = selected[0];
+    while (pending != 0) {
+      const auto index = std::countr_zero(pending);
+      result = combineMatch(
+        result, largeScopedExceptionRules[index].matchContextImpl(request, normalized, party, wildcardCandidates));
       pending &= pending - 1;
     }
   }

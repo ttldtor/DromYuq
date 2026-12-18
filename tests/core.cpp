@@ -3166,6 +3166,76 @@ void lateScopedLabelExceptions() {
                 "gtm.idealo.example");
 }
 
+void largeScopedFixedExceptions() {
+  using dromyuq::Party;
+  std::vector<std::string> hosts;
+  for (std::size_t index = 0; index < 447; ++index)
+    hosts.push_back("owner" + std::to_string(index) + ".test");
+  hosts.push_back("1.2.3.4");
+  hosts.push_back("last.test");
+  const auto join = [](const auto &entries) {
+    std::string result;
+    for (const auto &entry : entries) {
+      if (!result.empty())
+        result += '|';
+      result += entry;
+    }
+    return result;
+  };
+  const auto scope = join(hosts);
+  std::ranges::reverse(hosts);
+  const auto reversed = join(hosts);
+  const std::string prefix = "@@||googletagmanager.com/gtm.js$domain=";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(prefix + scope + "\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>{1}, "A 449-member scope enters the separate fixed-host reserve");
+  expectSite(rules, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "child.last.test.",
+             "googletagmanager.com");
+  expectSite(rules, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "1.2.3.4.",
+             "googletagmanager.com");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "5.1.2.3.4",
+             "googletagmanager.com");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD,
+                "googletagmanager.com");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://near-googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "near-googletagmanager.com");
+
+  const auto cancelled = importFilters(prefix + scope + "\n" + prefix + reversed + ",badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Reordered complete large-scope badfilter cancels");
+  expectSite(cancelled, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  std::ranges::reverse(hosts);
+  hosts.back() = "different.test";
+  const auto different = importFilters(prefix + scope + "\n" + prefix + join(hosts) + ",badfilter\n", dispositions);
+  expectSite(different, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  const auto partial =
+    importFilters(prefix + scope + ",script,image\n" + prefix + reversed + ",script,badfilter\n", dispositions);
+  expectSite(partial, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com", Resource::SCRIPT);
+  expectSite(partial, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com", Resource::IMAGE);
+  const auto negativeTail = importFilters(prefix + scope + "|~excluded.last.test\n", dispositions);
+  expectSite(negativeTail, Decision::EXCEPTION, 1, "https://sub.googletagmanager.com/gtm.js.additional", Party::THIRD,
+             "other.last.test", "sub.googletagmanager.com");
+  expectSite(negativeTail, Decision::NO_MATCH, 0, "https://sub.googletagmanager.com/gtm.js.additional", Party::THIRD,
+             "child.excluded.last.test", "sub.googletagmanager.com");
+  const auto allCancelled = importFilters(prefix + scope + "\n" + prefix + reversed + ",all,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "A complete all-type control cancels the typeless atom");
+  expectSite(allCancelled, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  const auto important = importFilters(prefix + scope + "\n||googletagmanager.com/gtm.js$important\n", dispositions);
+  expectSite(important, Decision::BLOCK, 2, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  std::string crowded = prefix + scope + "\n";
+  for (std::size_t index = 0; index <= dromyuq::MAX_LARGE_EXCEPTION_CONTROLS; ++index)
+    crowded += prefix + scope + ",badfilter\n";
+  const auto rejected = importFilters(crowded, dispositions);
+  check(dispositions.front() == 5, "Overflowing the independent control budget disables the late reserve");
+  expectSite(rejected, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+}
+
 void shortSchemeWildcards() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6238,6 +6308,7 @@ int main() {
   firstLabelWildcards();
   extraHostLabelWildcards();
   lateScopedLabelExceptions();
+  largeScopedFixedExceptions();
   schemeWildcardIndex();
   shortSchemeWildcards();
   indexedGenericOverflow();
