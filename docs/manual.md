@@ -300,7 +300,10 @@ a required literal of at least ten bytes can use a further 64 patterns and 4,096
 states, with up to four additional candidates per indexed prefix.
 When the generic automaton budget fills, unscoped patterns with a contiguous
 literal of at least six bytes can use a separate budget of 64 automata and
-2,048 states. The two indexed groups share the same URL scan.
+2,048 states. The indexed groups share the same URL scan. After those
+allocations, up to 128 more ordinary rules can use the same index when they
+contain a single literal body, optionally with edge wildcards and URL anchors.
+These rules compare literal text directly and use no automaton states.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 
