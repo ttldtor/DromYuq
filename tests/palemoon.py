@@ -6027,7 +6027,8 @@ def check_set_cookie_reload(args, stand, profile_root, report):
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/set-cookie-proof/page?run={run}&form={form}"
+                page = f"http://{host}:{stand.server_port}/set-cookie-proof/page"
+                stand.runs[warm]["next"] = f"{page}?run={run}&form={form}"
             case = stand.runs[run]
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No set-cookie result for {label}")
@@ -8472,7 +8473,8 @@ def check_ipv6_filter(args, stand, profile_root, report):
     for label, host in (("compressed", "[::1]"), ("expanded", "[0:0:0:0:0:0:0:1]")):
         for kind in ("blocked", "allowed"):
             name = label + "-" + kind
-            requests.append({"name": name, "url": f"http://{host}:{stand.server_port}/ipv6-filter-proof/{kind}.js?run={run}&pattern={name}",
+            url = f"http://{host}:{stand.server_port}/ipv6-filter-proof/{kind}.js"
+            requests.append({"name": name, "url": f"{url}?run={run}&pattern={name}",
                              "image": False, "trackScriptExecutions": True})
     stand.runs[run]["pattern_cases"] = requests
     browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
@@ -8524,7 +8526,8 @@ def check_dot_js_third_party(args, stand, profile_root, report):
                                              ("first", "app.dromyuq.test", "", True),
                                              ("near", "third.other.test", "X", True)):
             name = f"{label}-{index}"
-            requests.append({"name": name, "url": f"http://{host}:{port}/asset{fragment}{suffix}?run={run}&pattern={name}",
+            url = f"http://{host}:{port}/asset{fragment}{suffix}"
+            requests.append({"name": name, "url": f"{url}?run={run}&pattern={name}",
                              "image": False, "trackScriptExecutions": True, "allowed": allowed})
     stand.runs[run]["pattern_cases"] = requests
     row["oracle"] = {"rules": rules, "origin": f"http://app.dromyuq.test:{port}/pattern-test?run={run}",
