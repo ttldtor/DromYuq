@@ -272,7 +272,9 @@ and 256 KiB of pattern text per list. Automata with a complete hostname key
 use a separate limit of 256 patterns and 9,216 states. At most 16 such patterns
 and 768 states may apply across the destination's hostname suffixes and all
 scopes. A hostname wildcard such as `||example.*/promo/` starts only at a
-complete matching label in the actual request hostname. After that start,
+matching label boundary in the actual request hostname. The text before the
+first wildcard can also be the start of the first label, as in
+`||filemoon-*/js/baf.js`. From that boundary,
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. Unkeyed automata retain the

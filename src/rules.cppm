@@ -759,7 +759,8 @@ private:
     WEBSOCKET,
     TYPED_EMPTY,
     POPUP_REGEX,
-    EXTENDED_NETWORK
+    EXTENDED_NETWORK,
+    PARTIAL_HOST_LABEL
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -898,7 +899,11 @@ std::string_view withoutRootDot(std::string_view host) noexcept {
 
 bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
 
-enum class HostSyntax { COMPLETE, PREFIX };
+enum class HostSyntax {
+  COMPLETE,
+  PREFIX
+};
+constexpr std::size_t MAX_HOST_LABEL_BYTES = 63;
 
 bool validHost(std::string_view host,
                HostSyntax syntax = HostSyntax::COMPLETE) noexcept {
@@ -906,7 +911,6 @@ bool validHost(std::string_view host,
     return false;
   }
 
-  constexpr std::size_t MAX_LABEL_BYTES = 63;
   constexpr std::size_t IPV4_LABELS = 4;
   constexpr unsigned int MAX_OCTET = 255;
 
@@ -921,7 +925,7 @@ bool validHost(std::string_view host,
     const auto dot = host.find('.');
     const auto label = host.substr(0, dot);
 
-    if (label.empty() || label.size() > MAX_LABEL_BYTES ||
+    if (label.empty() || label.size() > MAX_HOST_LABEL_BYTES ||
         label.front() == '-' || label.back() == '-') {
       return false;
     }
@@ -1353,6 +1357,7 @@ struct NetworkSyntax {
   bool end = false;
   bool hostPrefix = false;
   bool hostLabel = false;
+  bool partialHostLabel = false;
   bool schemeWildcard = false;
 };
 
@@ -1410,13 +1415,23 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const auto firstDot = host.find('.');
 
     if (wildcard != host.npos) {
-      if (firstDot == host.npos || firstDot >= wildcard ||
-          !validHost(host.substr(0, firstDot), HostSyntax::PREFIX)) {
+      const bool partial = wildcard < firstDot;
+      const auto bytes = partial ? wildcard : firstDot;
+      const auto prefix = host.substr(0, bytes);
+      if (prefix.empty() || prefix.size() > MAX_HOST_LABEL_BYTES) {
         return std::nullopt;
       }
 
-      syntax.domainBytes = static_cast<std::uint16_t>(firstDot);
+      // A partial label can include the hyphens before its wildcard suffix.
+      const auto lastNonHyphen = prefix.find_last_not_of('-');
+      const auto check = partial ? prefix.substr(0, lastNonHyphen == prefix.npos ? 0 : lastNonHyphen + 1) : prefix;
+      if (!validHost(check, HostSyntax::PREFIX)) {
+        return std::nullopt;
+      }
+
+      syntax.domainBytes = static_cast<std::uint16_t>(bytes);
       syntax.hostLabel = true;
+      syntax.partialHostLabel = partial;
     } else if (boundary == body.npos) {
       if (!syntax.end && firstDot != host.npos &&
           validHost(withoutRootDot(host), HostSyntax::PREFIX)) {
@@ -1944,6 +1959,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                      (unstarred.starts_with('.') && unstarred.contains('?') && !unstarred.contains('/')))) {
       *priority = ImportPriority::EXTENDED_NETWORK;
     }
+    if (priority && syntax->partialHostLabel) {
+      *priority = ImportPriority::PARTIAL_HOST_LABEL;
+    }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
                    : syntax->schemeWildcard ? NetworkKind::SCHEME_WILDCARD
@@ -2170,7 +2188,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
   using DeferredImports =
-    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::EXTENDED_NETWORK)>;
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PARTIAL_HOST_LABEL)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2187,7 +2205,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (!identity.badfilter) {
         return;
       }
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeCancellations.push_back(line);
         return;
       }
@@ -2239,12 +2257,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     while (!remaining.empty()) {
       cancel(nextImportLine(remaining, controlLine, controlDepth), true, true);
     }
-    for (const auto &group : deferredCancellations) {
+    for (const auto &group : std::span(deferredCancellations).first(deferredCancellations.size() - 1)) {
       for (const auto &line : group) {
         cancel(line, false, false);
       }
     }
     for (const auto &line : deferredLargeCancellations) {
+      cancel(line, false, false);
+    }
+    for (const auto &line : deferredCancellations.back()) {
       cancel(line, false, false);
     }
   }
@@ -2299,7 +2320,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeRules.push_back(classified);
         return;
       }
@@ -2622,11 +2643,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredPopupOverflowRules) {
     admit(line, false, false, false);
   }
-  for (const auto &line : deferredRules.back()) {
+  for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::EXTENDED_NETWORK) - 1]) {
     admit(line, false, false, false);
   }
   lateOverflowPhase = true;
   for (const auto &line : deferredLateOverflowRules) {
+    admit(line, false, false, false);
+  }
+  for (const auto &line : deferredRules.back()) {
     admit(line, false, false, false);
   }
 
@@ -3052,7 +3076,8 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
       return false;
     }
 
-    label = std::string_view(rule.pattern).substr(0, rule.domainBytes + 1);
+    const auto boundary = rule.pattern[rule.domainBytes];
+    label = std::string_view(rule.pattern).substr(0, rule.domainBytes + (boundary == '.'));
     const auto host = url.substr(authority.hostBegin, authority.hostEnd - authority.hostBegin);
     auto first = host.find(label);
     while (first != host.npos && first != 0 && host[first - 1] != '.') {
