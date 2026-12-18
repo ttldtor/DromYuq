@@ -152,7 +152,8 @@ enum class ImportDisposition : std::uint8_t {
   BADFILTER = 8    ///< Accepted compile-time cancellation, never a runtime rule.
 };
 
-/** Classify physical lines before filter grammar processing.
+/**
+ * Classify physical lines before filter grammar processing.
  * @param text Borrowed input, bounded by MAX_IMPORT_BYTES and MAX_IMPORT_LINES.
  * @param dispositions Writable non-overlapping storage for every physical line.
  * @param lines Receives the count on success, or zero on rejection.

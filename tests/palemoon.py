@@ -5268,6 +5268,8 @@ def check_import_bundle(args, stand, profile_root, probe, report):
                (wrong_crc, "ZIP member failed its integrity check: index.txt."))
     browser = None
 
+    decisions = {"ad": (1, 5), "control": (1, 8), "ok": (2, 17), "pixel": (0, 0)}
+
     def stop():
         try:
             (profile / "import-stop").touch()
@@ -5283,7 +5285,7 @@ def check_import_bundle(args, stand, profile_root, probe, report):
         offset = len(diagnostic_lines(profile))
         run = stand.new_run(label)
         stand.advance(current, run)
-        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout)
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout, decisions)
         return run
 
     try:
@@ -5325,7 +5327,7 @@ def check_import_bundle(args, stand, profile_root, probe, report):
         row["status"].append(restored)
         if restored["imported"] != "3 active rules":
             raise RuntimeError(f"Stored archive alone did not restore its included rules: {restored!r}")
-        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout)
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout, decisions)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:

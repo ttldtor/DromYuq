@@ -101,7 +101,8 @@ enum DromYuqPreparseDisposition {
   DROMYUQ_PREPARSE_INVALID = 4    /**< Invalid UTF-8, NUL, or bare CR. */
 };
 
-/** Classify physical lines using the filter import conditional environment.
+/**
+ * Classify physical lines using the filter import conditional environment.
  * @param bytes Borrowed input bytes; null is allowed only when size is zero.
  * @param size Input length, at most 8 MiB.
  * @param dispositions Writable non-overlapping storage; null only for empty input and zero capacity.
