@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-159 non-HTTP same-tab and window attribution
+name: DRYQ-177 JavaScript and data popup attribution
 on:
   push:
     branches:
-      - task/DRYQ-159-CORE-verify-nonhttp-popup-and-same-tab-destinations
+      - task/DRYQ-177-CORE-qualify-javascript-and-data-popup-attribution
 
 
 permissions:

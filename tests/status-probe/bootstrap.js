@@ -364,6 +364,7 @@ function startup() {
           const knownSource = [originURL, principalURL, windowURL, openerURL]
             .some(value => value && value.includes("/nonhttp129/opener?"));
           const knownTarget = url && (url.startsWith("blob:http://127.0.0.1:") ||
+            (url.startsWith("javascript:") && url.includes("data-opaque-probe")) ||
             url === "data:text/html,<title>data</title>" ||
             url === "data:text/html,<title>reused</title>");
           if (policyEvents.length < 100 && (knownSource || knownTarget)) {
