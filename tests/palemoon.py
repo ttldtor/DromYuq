@@ -1235,6 +1235,7 @@ dryqScriptResult.control = [
   dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
 ];
 window.__dryqAcs237 = 9;
+</script><script>
 setTimeout(() => {
   /* dryq-active237 */
   dryqScriptResult.callback = [
