@@ -4298,6 +4298,96 @@ void lateIndexedOverflow() {
                 Resource::SCRIPT);
 }
 
+void opaquePopupRules() {
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("|about:blank$popup,domain=owner.test\n"
+                                   "|blob:$popup,domain=owner.test\n"
+                                   "@@$popup,domain=except.test\n"
+                                   "|blob:$popup,domain=blocked.test,to=~bad.test\n"
+                                   "|blob:$popup,domain=strict.test,strict3p\n"
+                                   "@@|about:blank$popup,domain=owner.test\n"
+                                   "@@|about:blank$popup,domain=owner.test,badfilter\n"
+                                   "|javascript:*setTimeout$popup\n"
+                                   "@@|javascript:*setTimeout$popup,domain=script-allowed.test\n"
+                                   "|data:text$popup,domain=~clker.test\n"
+                                   "@@|data:text^$popup,domain=allowed.test\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 7, 8, 1, 1, 1, 1}),
+        "Opaque popup rules compile with scoped cancellation");
+  check(rules.matchOpaquePopup("about:blank", "owner.test").decision == Decision::BLOCK,
+        "About blank matches its scoped blocking rule");
+  check(rules.matchOpaquePopup("blob:https://site.test/id", "owner.test").decision == Decision::BLOCK,
+        "Blob popup matches its scoped blocking rule");
+  check(rules.matchOpaquePopup("about:blank", "except.test").decision == Decision::EXCEPTION,
+        "A source-scoped empty popup exception matches an opaque popup");
+  for (const auto source : {"blocked.test", "strict.test", "", "bad host"}) {
+    check(rules.matchOpaquePopup("blob:https://site.test/id", source).decision == Decision::NO_MATCH,
+          "Unknown destination and invalid sources exclude constrained rules");
+  }
+  for (const auto url : {"about:config", "about:blank?x", "blob:", "blob:bad url"}) {
+    check(rules.matchOpaquePopup(url, "owner.test").decision == Decision::NO_MATCH,
+          "Unsupported or malformed popup URLs do not match");
+  }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/", dromyuq::Party::THIRD, "owner.test", "site.test",
+             Resource::POPUP);
+
+  std::string saturated = "@@$popup,domain=example.test\n";
+  for (std::size_t index = 1; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    saturated += "/existing" + std::to_string(index) + "$script,domain=source" + std::to_string(index) + ".test\n";
+  }
+  saturated += "|about:$popup,domain=owner.example.test\n";
+  saturated += "|blob:$popup,domain=owner.test|~blocked.owner.test\n";
+  saturated += "|about:$popup,domain=cancel.test\n|about:$popup,domain=cancel.test,badfilter\n";
+  saturated += "|data:text$popup,domain=~clker.test\n";
+  saturated += "@@|data:text^$popup,domain=allowed.test\n";
+  const auto full = importFilters(saturated, dispositions);
+  const auto first = dromyuq::MAX_SOURCE_SCOPES + 1;
+  check(dispositions[dromyuq::MAX_SOURCE_SCOPES - 1] == 1 && dispositions[first - 1] == 1 && dispositions[first] == 1 &&
+          dispositions[first + 1] == 7 && dispositions[first + 2] == 8 && dispositions[first + 3] == 1 &&
+          dispositions[first + 4] == 1,
+        "Opaque scheme fallback preserves existing groups and cancellation");
+  check(full.matchOpaquePopup("about:blank", "owner.example.test").decision == Decision::EXCEPTION,
+        "An existing broad source exception overrides the reserved prefix");
+  check(rules.matchOpaquePopup("javascript:void(setTimeout(f, 1))", "origin.test").decision == Decision::BLOCK &&
+          rules.matchOpaquePopup("javascript:void(setTimeout(f, 1))", "script-allowed.test").decision ==
+            Decision::EXCEPTION,
+        "JavaScript popup anchors preserve scoped exceptions");
+  check(full.matchOpaquePopup("data:text/html,Example", "origin.test").decision == Decision::BLOCK &&
+          full.matchOpaquePopup("data:text/html,Example", "clker.test").decision == Decision::NO_MATCH &&
+          full.matchOpaquePopup("data:text/html,Example", "allowed.test").decision == Decision::EXCEPTION &&
+          full.matchOpaquePopup("data:textual,Example", "allowed.test").decision == Decision::BLOCK,
+        "Data popup anchors preserve excluded sources and separator exceptions");
+  const auto matched = full.matchOpaquePopup("blob:https://site.test/id", "owner.test");
+  check(matched.decision == Decision::BLOCK && matched.line == first + 1,
+        "Reserved blob prefix matches its source and retains its physical line");
+  check(full.matchOpaquePopup("blob:https://site.test/id", "blocked.owner.test").decision == Decision::NO_MATCH &&
+          full.matchOpaquePopup("blob:https://site.test/id", "other.test").decision == Decision::NO_MATCH &&
+          full.matchOpaquePopup("about:blank", "cancel.test").decision == Decision::NO_MATCH,
+        "Reserved rules preserve exclusions, unrelated sources and badfilter");
+
+  std::string capped = saturated;
+  for (std::size_t index = 0; index < dromyuq::MAX_OPAQUE_POPUP_RULES; ++index) {
+    capped += "|blob:$popup,domain=reserve" + std::to_string(index) + ".test\n";
+  }
+  importFilters(capped, dispositions);
+  check(dispositions[dispositions.size() - 3] == 1 && dispositions[dispositions.size() - 2] == 5 &&
+          dispositions.back() == 5,
+        "Opaque source fallback has a finite rule limit");
+
+  std::string membershipBound = saturated;
+  for (std::size_t group = 0; group < 4; ++group) {
+    membershipBound += "|blob:$popup,domain=";
+    for (std::size_t index = 0; index < dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
+      membershipBound +=
+        (index ? "|" : "") + std::string("g") + std::to_string(group) + "n" + std::to_string(index) + ".test";
+    }
+    membershipBound += '\n';
+  }
+  importFilters(membershipBound, dispositions);
+  check(dispositions[dispositions.size() - 2] == 1 && dispositions.back() == 5,
+        "Opaque source fallback caps aggregate normalized memberships");
+}
+
 void popupIndexedOverflow() {
   using dromyuq::Party;
   std::string source;
@@ -5484,6 +5574,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
   otherFilters();

@@ -80,6 +80,14 @@ inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
+/// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
+inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
+/// Maximum source hostname memberships retained by opaque-scheme popup fallback rules.
+inline constexpr std::size_t MAX_OPAQUE_POPUP_MEMBERSHIPS = 512;
+/// Maximum compiled JavaScript and data popup expressions in an imported list.
+inline constexpr std::size_t MAX_OPAQUE_GLOB_RULES = 16;
+/// Maximum source hostname memberships for JavaScript and data popup expressions.
+inline constexpr std::size_t MAX_OPAQUE_GLOB_MEMBERSHIPS = 512;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum normalized hostname entries accepted in one extended source scope.
@@ -442,6 +450,13 @@ public:
   Match matchRequestWithSite(Request request, std::string_view url, Party party,
                              std::string_view sourceHost) const noexcept;
 
+  /** Match a non-HTTP popup with unknown destination and party.
+   * @param url Borrowed raw ASCII popup URL.
+   * @param sourceHost Borrowed authoritative source hostname.
+   * @return Matching decision; invalid inputs return no match.
+   */
+  Match matchOpaquePopup(std::string_view url, std::string_view sourceHost) const noexcept;
+
 private:
   using ResourceMask = std::uint16_t;
 
@@ -686,11 +701,14 @@ private:
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
-  static constexpr std::size_t SCOPE_WORDS =
-    (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
+  static constexpr std::size_t SCOPE_WORDS = (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
-  enum class StrictParty : std::uint8_t { ANY, SAME_HOST, DIFFERENT_HOST };
+  enum class StrictParty : std::uint8_t {
+    ANY,
+    SAME_HOST,
+    DIFFERENT_HOST
+  };
 
   struct HostScope {
     std::vector<std::string> positive;
@@ -717,6 +735,17 @@ private:
     bool operator==(const FilterScopes &other) const {
       return source == other.source && destination == other.destination && strictParty == other.strictParty;
     }
+  };
+
+  /// An opaque scheme-prefix rule with its bounded source scope.
+  struct OpaquePopupRule {
+    Rule rule;
+    HostScope source;
+  };
+
+  struct OpaqueGlobRule {
+    NetworkPattern pattern;
+    HostScope source;
   };
 
   struct ScopeEntry {
@@ -764,7 +793,9 @@ private:
     EXTENDED_NETWORK,
     PARTIAL_HOST_LABEL,
     SHORT_SCHEME_NETWORK,
-    SCOPED_POPUP_PUNCTUATION
+    SCOPED_POPUP_PUNCTUATION,
+    OPAQUE_POPUP,
+    OPAQUE_GLOB
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -784,17 +815,20 @@ private:
              GenericNetworkCapacity *capacity = nullptr,
              std::uint32_t patternLimit = MAX_NETWORK_PATTERNS);
 
-  Match matchImported(std::string_view host, Resource resource,
-                      Party party) const noexcept;
+  Match matchImported(std::string_view host, Resource resource, Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
+  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
+                      bool opaque) const noexcept;
   Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
   void sortNetworkRules();
   Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
+  static NetworkPattern compileNetworkPattern(Rule rule);
+  static bool matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept;
   void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex);
   WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
   static UrlAuthority urlAuthority(std::string_view url, Request request) noexcept;
@@ -832,6 +866,9 @@ private:
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
+  /// Fallback rules retained after the shared scope group budget is full.
+  std::vector<OpaquePopupRule> opaquePopupRules;
+  std::vector<OpaqueGlobRule> opaqueGlobRules;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
   std::optional<StrictScopeMasks> strictScopes;
@@ -1365,6 +1402,7 @@ struct NetworkSyntax {
   bool schemeWildcard = false;
   bool shortSchemeWildcard = false;
   bool scopedPopupPunctuation = false;
+  bool opaqueGlob = false;
 };
 
 constexpr std::size_t WILDCARD_KEY_BYTES = 6;
@@ -1392,7 +1430,7 @@ std::uint64_t appendWildcardKeyByte(std::uint64_t prefix, char byte) noexcept {
   return ((prefix << 8) | static_cast<unsigned char>(byte)) & WILDCARD_KEY_MASK;
 }
 
-std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scopedPopup) noexcept {
+std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scopedPopup, bool popupOnly) noexcept {
   NetworkSyntax syntax{pattern};
   const bool domain = pattern.starts_with("||");
 
@@ -1477,9 +1515,12 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     syntax.scopedPopupPunctuation =
       scopedPopup && (body == "/&*^" ||
                       (body.starts_with('^') && requiredNetworkLiteral(body).size() >= MIN_LATE_GENERIC_LITERAL_BYTES));
-    const bool safePrefix = syntax.schemeWildcard || syntax.shortSchemeWildcard || syntax.scopedPopupPunctuation ||
-                            rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('&') || dashPattern ||
-                            (pathInitial && rest.contains('/')) || (rest.starts_with('.') && rest.contains('?'));
+    const bool opaquePopup = scopedPopup && syntax.start && (rest.starts_with("about:") || rest.starts_with("blob:"));
+    syntax.opaqueGlob = popupOnly && syntax.start && (body.starts_with("javascript:") || body.starts_with("data:"));
+    const bool safePrefix = opaquePopup || syntax.opaqueGlob || syntax.schemeWildcard || syntax.shortSchemeWildcard ||
+                            syntax.scopedPopupPunctuation || rest.starts_with('/') || rest.starts_with('?') ||
+                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
+                            (rest.starts_with('.') && rest.contains('?'));
 
     if (!safePrefix) {
       return std::nullopt;
@@ -1945,11 +1986,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
 
   const bool literal = validFragment(pattern);
-  const bool scopedPopup =
-    included == resourceBit(Resource::POPUP) && excluded == 0 && scopes.source && !scopes.source->positive.empty();
+  const bool popupOnly = included == resourceBit(Resource::POPUP) && excluded == 0;
+  const bool scopedPopup = popupOnly && scopes.source && !scopes.source->positive.empty();
   const auto syntax = pattern == "*" && scopes.hasHostnameScope() ? std::optional{NetworkSyntax{pattern}}
                       : literal                                   ? std::nullopt
-                                                                  : networkSyntax(pattern, scopedPopup);
+                                                                  : networkSyntax(pattern, scopedPopup, popupOnly);
 
   if (!literal && !syntax) {
     return std::unexpected(line);
@@ -1965,6 +2006,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
             party};
 
   if (syntax) {
+    if (syntax->opaqueGlob) {
+      if (scopes.destination || scopes.strictParty != StrictParty::ANY) {
+        return std::unexpected(line);
+      }
+    }
     const auto firstNonWildcard = syntax->body.find_first_not_of('*');
     const auto unstarred =
       firstNonWildcard == syntax->body.npos ? std::string_view{} : syntax->body.substr(firstNonWildcard);
@@ -1980,6 +2026,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
     if (priority && syntax->scopedPopupPunctuation) {
       *priority = ImportPriority::SCOPED_POPUP_PUNCTUATION;
+    }
+    if (priority && scopedPopup && syntax->start &&
+        (syntax->body.starts_with("about:") || syntax->body.starts_with("blob:"))) {
+      *priority = ImportPriority::OPAQUE_POPUP;
+    }
+    if (priority && syntax->opaqueGlob) {
+      *priority = ImportPriority::OPAQUE_GLOB;
     }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
@@ -2206,8 +2259,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports =
-    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::SCOPED_POPUP_PUNCTUATION)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::OPAQUE_GLOB)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2330,6 +2382,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool lateOverflowPhase = false;
   bool lateGenericPhase = false;
   std::size_t extraScopeMemberships = 0;
+  std::size_t opaquePopupMemberships = 0;
+  std::size_t opaqueGlobMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
     const auto number = classified.number;
@@ -2401,8 +2455,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool keyed = rule && rule->isNetwork() && !fixed && !labeled &&
                          rule->domainBytes != 0;
       const bool networkTooLong = rule && rule->isNetwork() && rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES;
+      const bool opaqueGlob = priority == ImportPriority::OPAQUE_GLOB;
       const bool genericLimited =
-        rule && rule->isNetwork() && !fixed && !keyed && !labeled && !schemeWildcard &&
+        rule && rule->isNetwork() && !fixed && !keyed && !labeled && !schemeWildcard && !opaqueGlob &&
         (networkCount >= patternLimit || rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates);
       // Overflow must not claim source groups needed by rules already admitted through the generic path.
       const bool indexedOverflow = genericLimited && !networkTooLong && !scope.active() &&
@@ -2552,6 +2607,20 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                           ? ImportLimitReason::LITERAL_BYTES
                           : ImportLimitReason::LITERAL_INDEX_BYTES;
         }
+      } else if (opaqueGlob) {
+        const auto count = scope.source ? scope.source->positive.size() + scope.source->negative.size() : 0;
+        if (output.opaqueGlobRules.size() >= MAX_OPAQUE_GLOB_RULES) {
+          disposition = ImportDisposition::LIMIT;
+          limitReason = ImportLimitReason::NETWORK_COUNT;
+        } else if (count > MAX_OPAQUE_GLOB_MEMBERSHIPS - opaqueGlobMemberships) {
+          disposition = ImportDisposition::LIMIT;
+          limitReason = ImportLimitReason::SCOPE_MEMBERSHIPS;
+        } else {
+          opaqueGlobMemberships += count;
+          output.opaqueGlobRules.push_back(
+            {compileNetworkPattern(std::move(*rule)), scope.source ? std::move(*scope.source) : HostScope{}});
+          disposition = ImportDisposition::IMPORTED;
+        }
       } else {
         auto *matcher = &output;
         auto *literals = &fragments;
@@ -2591,7 +2660,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             (rule->appliesTo(Resource::SPECIFICHIDE) ? 2u : 0u);
         }
 
-        if (!matcher) {
+        const auto opaqueMembers = scope.source ? scope.source->positive.size() + scope.source->negative.size() : 0;
+        const bool opaqueFallback = !matcher && limitReason == ImportLimitReason::NONE &&
+                                    priority == ImportPriority::OPAQUE_POPUP && scope.source && !scope.destination &&
+                                    scope.strictParty == StrictParty::ANY && rule->startAnchor && !rule->endAnchor &&
+                                    (rule->pattern == "about:" || rule->pattern == "blob:") &&
+                                    output.opaquePopupRules.size() < MAX_OPAQUE_POPUP_RULES &&
+                                    opaqueMembers <= MAX_OPAQUE_POPUP_MEMBERSHIPS - opaquePopupMemberships;
+        if (opaqueFallback) {
+          opaquePopupMemberships += opaqueMembers;
+          output.opaquePopupRules.push_back({std::move(*rule), std::move(*scope.source)});
+          disposition = ImportDisposition::IMPORTED;
+        } else if (!matcher) {
           disposition = ImportDisposition::LIMIT;
           if (limitReason == ImportLimitReason::NONE) {
             limitReason = ImportLimitReason::SCOPE_SETS;
@@ -2936,7 +3016,7 @@ void Ruleset::sortNetworkRules() {
   std::ranges::sort(regexRules, {}, sourceLine);
 }
 
-void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex) {
+Ruleset::NetworkPattern Ruleset::compileNetworkPattern(Rule rule) {
   std::size_t written = 0;
 
   for (const char character : rule.pattern) {
@@ -2971,7 +3051,13 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     }
   }
 
+  return compiled;
+}
+
+void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex) {
+  auto compiled = compileNetworkPattern(std::move(rule));
   if (useLiteralIndex) {
+    const auto literal = std::string_view(compiled.rule.pattern).substr(compiled.literalBegin, compiled.literalLength);
     std::uint64_t prefix = 0;
     for (const auto byte : literal.substr(0, WILDCARD_KEY_BYTES)) {
       prefix = appendWildcardKeyByte(prefix, byte);
@@ -2994,8 +3080,9 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
   patterns.push_back(std::move(compiled));
 }
 
-Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url,
-                                            Request request) noexcept {
+Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url, Request request) noexcept {
+  if (request.host.empty() || url.size() < request.scheme.size() + 3)
+    return {};
   const auto begin = request.scheme.size() + 3;
   const auto delimiter = url.find_first_of("/?", begin);
   const auto end = delimiter == url.npos ? url.size() : delimiter;
@@ -3689,10 +3776,45 @@ Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
   return matchRequestWithSite(request, url, party, {});
 }
 
-Match Ruleset::matchRequestWithSite(
-  Request request, std::string_view url, Party party,
-  std::string_view sourceHost) const noexcept {
-  if (!validRequest(request)) {
+Match Ruleset::matchRequestWithSite(Request request, std::string_view url, Party party,
+                                    std::string_view sourceHost) const noexcept {
+  return matchSiteImpl(request, url, party, sourceHost, false);
+}
+
+bool Ruleset::matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept {
+  const auto matches = [&](const std::string &domain) {
+    const bool exact = domain.find_first_not_of("0123456789.") == domain.npos;
+    return matchesHost(source, domain, exact);
+  };
+  return (scope.positive.empty() || std::ranges::any_of(scope.positive, matches)) &&
+         !std::ranges::any_of(scope.negative, matches);
+}
+
+Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHost) const noexcept {
+  const auto delimiter = url.find(':');
+  if (delimiter == url.npos || delimiter + 1 == url.size() || url.size() > MAX_URL_BYTES) {
+    return {};
+  }
+  const auto scheme = url.substr(0, delimiter);
+  const bool scriptOrData = scheme == "javascript" || scheme == "data";
+  if (!scriptOrData && url != "about:blank" && scheme != "blob") {
+    return {};
+  }
+  const auto minimumByte = scriptOrData ? 0x20u : 0x21u;
+  if (std::ranges::any_of(url,
+                          [minimumByte](char c) {
+                            const auto byte = static_cast<unsigned char>(c);
+                            return byte < minimumByte || byte > 0x7e || c == '#';
+                          }) ||
+      sourceHost.size() > MAX_HOST_BYTES || !validHost(withoutRootDot(sourceHost))) {
+    return {};
+  }
+  return matchSiteImpl({scheme, {}, {}, Resource::POPUP}, url, Party::UNKNOWN, sourceHost, true);
+}
+
+Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
+                             bool opaque) const noexcept {
+  if (!opaque && !validRequest(request)) {
     return {};
   }
 
@@ -3700,16 +3822,17 @@ Match Ruleset::matchRequestWithSite(
   std::array<char, MAX_URL_BYTES> canonical;
   std::string_view normalized;
 
-  if (!url.empty() && url.size() <= MAX_URL_BYTES &&
-      url.starts_with(request.scheme) &&
-      url.substr(request.scheme.size()).starts_with("://")) {
+  if (!url.empty() && url.size() <= MAX_URL_BYTES && url.starts_with(request.scheme) &&
+      (opaque ? url.substr(request.scheme.size()).starts_with(':')
+              : url.substr(request.scheme.size()).starts_with("://"))) {
+    const auto minimumByte = opaque && (request.scheme == "javascript" || request.scheme == "data") ? 0x20u : 0x21u;
     bool valid = true;
 
     for (std::size_t index = 0; index < url.size(); ++index) {
       const auto character = url[index];
       const auto byte = static_cast<unsigned char>(character);
 
-      if (byte <= 0x20 || byte > 0x7E || character == '#') {
+      if (byte < minimumByte || byte > 0x7E || character == '#') {
         valid = false;
 
         break;
@@ -3749,10 +3872,30 @@ Match Ruleset::matchRequestWithSite(
   };
   matchRegex(*this);
 
+  if (opaque) {
+    const auto source = withoutRootDot(sourceHost);
+    for (const auto &entry : opaquePopupRules) {
+      if (entry.rule.appliesToParty(party) && normalized.starts_with(entry.rule.pattern) &&
+          matchesOpaqueSource(entry.source, source)) {
+        result = combineMatch(result, entry.rule.asMatch());
+      }
+    }
+    if (request.scheme == "javascript" || request.scheme == "data") {
+      for (const auto &entry : opaqueGlobRules) {
+        const auto &rule = entry.pattern.rule;
+        const auto literal =
+          std::string_view(rule.pattern).substr(entry.pattern.literalBegin, entry.pattern.literalLength);
+        if (rule.appliesToParty(party) && normalized.contains(literal) && matchesOpaqueSource(entry.source, source) &&
+            matchesNetwork(entry.pattern, normalized, {})) {
+          result = combineMatch(result, rule.asMatch());
+        }
+      }
+    }
+  }
+
   if (scopedRules.empty()) {
-    return exhausted && result.decision != Decision::EXCEPTION && !result.important
-             ? Match{Decision::INDETERMINATE, 0}
-             : result;
+    return exhausted && result.decision != Decision::EXCEPTION && !result.important ? Match{Decision::INDETERMINATE, 0}
+                                                                                    : result;
   }
 
   auto selected = sourceIndex.select(sourceHost);
@@ -3768,14 +3911,13 @@ Match Ruleset::matchRequestWithSite(
   if (strictScopes) {
     const auto source = withoutRootDot(sourceHost);
     const bool known = sourceHost.size() <= MAX_HOST_BYTES && validHost(source);
-    const bool sameHost = known && std::ranges::equal(
-      source, withoutRootDot(request.host), {}, asciiLower, asciiLower);
+    const bool sameHost = known && std::ranges::equal(source, withoutRootDot(request.host), {}, asciiLower, asciiLower);
 
     for (std::size_t word = 0; word < selected.size(); ++word) {
-      if (!sameHost) {
+      if (opaque || !sameHost) {
         selected[word] &= ~strictScopes->sameHost[word];
       }
-      if (!known || sameHost) {
+      if (opaque || !known || sameHost) {
         selected[word] &= ~strictScopes->differentHost[word];
       }
     }
@@ -3807,15 +3949,15 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
   if (singletonLiteral) {
     const auto &rule = *singletonLiteral;
 
-    if (rule.appliesTo(request.resource) && rule.appliesToParty(party) &&
-        !url.empty() && url.find(rule.pattern) != url.npos) {
+    if (rule.appliesTo(request.resource) && rule.appliesToParty(party) && !url.empty() &&
+        url.find(rule.pattern) != url.npos) {
       return rule.asMatch();
     }
 
     return {};
   }
 
-  const auto hostMatch = matchRequestImpl(request, party);
+  const auto hostMatch = request.host.empty() ? Match{} : matchRequestImpl(request, party);
 
   if (url.empty()) {
     return hostMatch;

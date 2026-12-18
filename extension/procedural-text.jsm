@@ -32,6 +32,7 @@ function matchesText(document, element, rule, budget) {
   let tail = "";
   let beforePadding = "";
   const padded = alternatives && alternatives.padded;
+  const exact = alternatives && alternatives.exact;
   const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -54,6 +55,13 @@ function matchesText(document, element, rule, budget) {
     }
     if (match) {
       if (tail.length + node.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(node.data)) {
+        return false;
+      }
+      tail += node.data;
+      continue;
+    }
+    if (exact) {
+      if (tail.length + node.length > alternatives.longest) {
         return false;
       }
       tail += node.data;
@@ -92,6 +100,10 @@ function matchesText(document, element, rule, budget) {
     budget.text -= tailLength * alternatives.values.length;
     return budget.text < 0 ? null : alternatives.values.some(value => beforePadding.endsWith(value));
   }
+  if (exact) {
+    budget.text -= tail.length * alternatives.values.length;
+    return budget.text < 0 ? null : alternatives.values.includes(tail);
+  }
   return match ? match(tail, budget) : false;
 }
 
@@ -110,7 +122,25 @@ function matchesRule(document, element, rule, budget) {
 }
 
 function matchesRelation(document, element, relation, rule, budget) {
-  const { direct, subject } = relation;
+  const { direct, subject, adjacent } = relation;
+  if (adjacent) {
+    for (let sibling = element.nextSibling; sibling; sibling = sibling.nextSibling) {
+      if (--budget.nodes < 0) {
+        return null;
+      }
+      if (sibling.nodeType !== ELEMENT_NODE) {
+        continue;
+      }
+      if (--budget.selectors < 0) {
+        return null;
+      }
+      if (!sibling.matches(subject)) {
+        return false;
+      }
+      return relation.relation ? matchesRelation(document, sibling, relation.relation, rule, budget) : true;
+    }
+    return false;
+  }
   const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
   for (let child = direct ? element.firstChild : walker.nextNode(); child;
        child = direct ? child.nextSibling : walker.nextNode()) {
@@ -138,6 +168,7 @@ function matchesRelation(document, element, relation, rule, budget) {
 function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
+  const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
@@ -170,6 +201,10 @@ function collect(document, session) {
         }
         continue;
       }
+      if (rule.edit) {
+        edits.push({ node, ...rule.edit });
+        continue;
+      }
       let target = node;
       if (rule.sibling) {
         target = node.nextElementSibling;
@@ -186,12 +221,12 @@ function collect(document, session) {
       if (!removed.has(target)) {
         hidden.add(target);
       }
-      if (!session.hasRemoval && !session.hasSiblings) {
+      if (!session.hasRemoval && !session.hasSiblings && !session.hasEdits) {
         break;
       }
     }
   }
-  return { hidden, removed };
+  return { hidden, removed, edits };
 }
 
 function setHidden(session, hidden) {
@@ -254,6 +289,22 @@ function schedule(reference, session) {
               node.remove();
             }
           }
+          for (const { node, attribute, name } of effects.edits) {
+            if (sessions.get(document) !== session) {
+              return;
+            }
+            if (!document.contains(node)) {
+              continue;
+            }
+            if (attribute) {
+              const target = node.getAttributeNode(name);
+              if (target && target.name === name) {
+                node.removeAttributeNode(target);
+              }
+            } else if (node.classList.contains(name)) {
+              node.classList.remove(name);
+            }
+          }
         }
       } catch (error) {
         if (sessions.get(document) === session) {
@@ -276,6 +327,7 @@ function start(document, rules) {
       rules, attribute, marked: new Set(), pending: false,
       hasRemoval: rules.some(rule => rule.remove),
       hasSiblings: rules.some(rule => rule.sibling),
+      hasEdits: rules.some(rule => rule.edit),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {

@@ -172,8 +172,8 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 15);
-assert.equal(terminalRules.filter(rule => rule.exception).length, 6);
+assert.equal(terminalRules.length, 18);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 8);
 assert.notEqual(terminalRules[3].key, terminalRules[4].key, "A flat exception must not cancel an explicit nested relation");
 assert.equal(terminalRules[3].key, terminalRules[5].key, "A matching nested exception must cancel the explicit relation");
 assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target the same compiled child selector");
@@ -183,7 +183,19 @@ assert.equal(terminalRules[9].key, terminalRules[11].key, "A matching exception 
 
 assert.equal(terminalRules[13].key, terminalRules[14].key, "An exact exception targets the zero-width suffix condition");
 
+assert.equal(terminalRules[15].key, terminalRules[16].key, "Exception must target the anchored Unicode condition");
+assert.notEqual(terminalRules[15].key, terminalRules[17].key, "Equivalent expansion must not cancel the original");
+
 const terminalElements = [
+  { id: "exact-text-split", classes: ["exact-text"], children: [
+    { tag: "a", classes: [], text: "An", children: [
+      { tag: "span", classes: [], text: "ún" }, { tag: "span", classes: [], text: "cio" },
+    ] },
+  ] },
+  ...[
+    ["exact-text-ascii", "Anuncio"], ["exact-text-short", "広告"], ["exact-text-prefix", "Prefix AD"],
+    ["exact-text-newline", "AD\n"], ["exact-text-class-near", "Anáncio"],
+  ].map(([id, text]) => ({ id, classes: ["exact-text"], children: [{ tag: "a", classes: [], text }] })),
   { id: "padded-text-split", classes: ["padded-text"], children: [
     { tag: "a", classes: [], text: "Prefix Spon", children: [
       { tag: "span", classes: [], text: "sorisé" },
@@ -259,6 +271,7 @@ documentNode.children = [...terminalElements, { classes: ["mixed"], children: mi
   .map(spec => element(spec, ""));
 const terminalIds = descendants(documentNode).map(({ id }) => id).filter(Boolean).concat("mixed-boundary");
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
+  page = Object.fromEntries(Object.entries(page).filter(([id]) => !id.startsWith("adjacent-")));
   const active = terminalRules.filter(rule => applies(rule, host));
   const exceptions = new Set(active.filter(rule => rule.exception).map(rule => rule.key));
   const hidden = new Set(active.filter(rule => !rule.exception && !exceptions.has(rule.key))
@@ -269,7 +282,19 @@ const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
     Object.entries(reference).every(([name, value]) => page[name] === value) };
 });
 assert.equal(terminalDecisions.length, 3);
-terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions };
+const adjacentParser = new AstFilterParser();
+const adjacentRules = terminal.adjacentOracleRules.trim().split("\n").map(rule => {
+  adjacentParser.parse(rule);
+  assert.ok(adjacentParser.isCosmeticFilter() && !adjacentParser.hasError(), "Pinned uBO rejected " + rule);
+  const compiled = JSON.parse(adjacentParser.result.compiled);
+  return { selector: compiled.selector, tasks: compiled.tasks, exception: adjacentParser.result.exception };
+});
+adjacentParser.finish();
+assert.equal(adjacentRules.length, 2);
+assert.deepEqual(adjacentRules.map(rule => rule.exception), [false, true]);
+assert.deepEqual(adjacentRules[0].selector, adjacentRules[1].selector);
+assert.deepEqual(adjacentRules[0].tasks, adjacentRules[1].tasks);
+terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions, adjacentRules };
 assert.deepEqual(terminalDecisions.filter(row => !row.agrees), [], "Terminal has behavior differs from upstream");
 const removal = matrix.text_removal;
 assert.ok(removal && !removal.errors.length, "Missing successful text removal fixture");
@@ -306,6 +331,32 @@ const removalDecisions = removal.scenarios.map(({ host, page }) => {
 assert.equal(removalDecisions.length, 3);
 removal.reference = { version: fixture.reference.version, decisions: removalDecisions };
 assert.deepEqual(removalDecisions.filter(row => !row.agrees), [], "Text removal behavior differs from upstream selection");
+const actions = [
+  ["dromyuq.test##.attr-edit:remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
+  ["dromyuq.test##.class-edit:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["dromyuq.test###class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@##class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@#.class-edit:remove-class('obsolete')", ["remove-class", "obsolete"]],
+  ["dromyuq.test#?#.text-edit:has-text(Sponsored):remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
+];
+const actionParser = new AstFilterParser();
+const compiledActions = actions.map(([rule, action]) => {
+  actionParser.parse(rule);
+  assert.ok(actionParser.isCosmeticFilter() && !actionParser.hasError(), "Pinned uBO rejected " + rule);
+  const compiled = JSON.parse(actionParser.result.compiled);
+  assert.deepEqual(compiled.action, action);
+  return { compiled, exception: actionParser.result.exception };
+});
+actionParser.finish();
+assert.equal(compiledActions[2].exception, false);
+assert.equal(compiledActions[3].exception, true);
+assert.deepEqual(compiledActions[2].compiled, compiledActions[3].compiled);
+assert.equal(compiledActions[4].exception, true);
+assert.equal(compiledActions[1].compiled.selector, compiledActions[4].compiled.selector);
+assert.notEqual(compiledActions[1].compiled.raw, compiledActions[4].compiled.raw);
+assert.deepEqual(compiledActions[5].compiled.tasks, [["has-text", "Sponsored"]]);
+matrix.cosmetic_filter.actionReference = { version: fixture.reference.version, rules: compiledActions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

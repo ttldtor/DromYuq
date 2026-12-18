@@ -209,6 +209,13 @@ excludes the indicated resource type. See the [Adblock Plus filter reference](ht
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
+Development builds also match scoped `|about:$popup,domain=example.test`
+and `|blob:$popup,domain=example.test` rules on verified new tabs or windows.
+These targets have an opener hostname and an unknown destination party.
+Verified JavaScript and data popup attempts accept anchored rules such as
+`|javascript:*setTimeout$popup` and `|data:text$popup,domain=~example.test`.
+Matching exceptions use the same opener and URL conditions. On the tested
+Pale Moon configuration, attempted data windows otherwise stayed blank.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
 can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.
@@ -328,7 +335,10 @@ value removes every matching raw parameter name. A value beginning with `~`
 removes all names except the named literal. Omitting the value removes the entire
 query. A literal exception targets the same modifier value. An exception without
 a value covers matching query removals. Parameters that remain keep their order
-and existing escaping.
+and existing escaping. A bounded ASCII regular expression can match the raw name
+joined by an equals sign to the percent-decoded value. The expression can be
+negated or use the case-insensitive flag. Each query occurrence is evaluated
+independently, including repeated parameter names.
 
 ### Response headers
 
@@ -451,6 +461,20 @@ color functions such as `rgb()` and `hsl()` and their alpha variants,
 and CSS transform functions such as `translate()` or `rotate()`.
 Style actions currently require native CSS selectors. Procedural style
 actions are planned.
+
+### Removing page attributes and classes
+
+Scoped actions such as `example.test##.banner:remove-attr(data-promo)` and
+`example.test##.banner:remove-class(promo)` remove one literal name from each
+matching element. Plain CSS and supported terminal text conditions can select
+elements. The action must end the selector. A matching `#@#` exception cancels
+that action on its scope.
+
+Names use the supported ASCII attribute or class syntax, up to 128 characters.
+Regular expression arguments are reported as skipped. The actions apply to new
+matching elements while filtering is active. Removing the list stops future
+changes. Attributes and classes already removed stay removed until the page
+restores them or reloads.
 
 ### Removing page elements
 
@@ -722,6 +746,8 @@ opened by a tab on that site. The same hostname precedence and switch
 values apply. While on, the switch takes priority over imported popup
 exceptions. Setting it to off lets the imported popup rules decide.
 The browser must identify a verified opener as described under popup filtering.
+The switch also covers verified blob windows and tabs. Explicit about:blank
+targets use static popup rules.
 
 ### Strict navigation by site
 

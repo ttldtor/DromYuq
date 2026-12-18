@@ -13,6 +13,7 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
+const MAX_ANCHORED_ALTERNATIVES = 32;
 const MAX_HAS_LEVELS = 4;
 const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
@@ -20,6 +21,9 @@ const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const XPATH_OPERATOR = ":xpath(";
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
+const REMOVE_ATTR_OPERATOR = ":remove-attr(";
+const REMOVE_CLASS_OPERATOR = ":remove-class(";
+const MAX_ACTION_NAME_LENGTH = 128;
 const STYLE_FUNCTIONS = new Set([
   "calc", "min", "max", "clamp", "rgb", "rgba", "hsl", "hsla",
   "matrix", "matrix3d", "perspective", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
@@ -178,7 +182,39 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseExactUnicodeAlternatives(pattern) {
+  const group = /^\^\(\?:([^()]+)\)\$$/.exec(pattern);
+  if (!group) {
+    return null;
+  }
+
+  const values = [];
+  for (const alternative of group[1].split("|")) {
+    const choice = /^([^\^$.*+?()[\]{}\\]*)(?:\[([^\[\]\\^\-\uD800-\uDFFF]+)\]([^\^$.*+?()[\]{}\\]*))?$/.exec(alternative);
+    if (!choice || !alternative) {
+      return null;
+    }
+    const [, prefix, characters, suffix] = choice;
+    if (values.length + (characters ? characters.length : 1) > MAX_ANCHORED_ALTERNATIVES) {
+      return null;
+    }
+    if (!characters) {
+      values.push(prefix);
+      continue;
+    }
+    for (const character of characters) {
+      values.push(prefix + character + suffix);
+    }
+  }
+  // Preserve the expression identity for exceptions across equivalent expansions.
+  return { values, longest: Math.max(...values.map(value => value.length)), exact: true, source: pattern };
+}
+
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
+  if (!ignoreCase && pattern.startsWith("^")) {
+    const alternatives = parseExactUnicodeAlternatives(pattern);
+    return alternatives ? { alternatives } : null;
+  }
   const padded = /^\((?:\?:)?(.+)\)\[\\u200b-\\u200d\\ufeff\]\*\$$/i.exec(pattern);
   const choices = padded ? padded[1] : pattern;
   if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(choices)) {
@@ -233,8 +269,8 @@ function isTextSubject(fragment, subject, compound = false) {
 function parseTextRelation(fragment, relative, level = 1, scopedDescendant = false) {
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
-  const child = direct ? selectorTokenAt(selector, ">", true) : -1;
-  const descendant = direct ? selectorTokenAt(selector, " ", true) : -1;
+  const child = selectorTokenAt(selector, ">", true);
+  const descendant = direct || child >= 0 ? selectorTokenAt(selector, " ", true) : -1;
   const separator = descendant >= 0 && (child < 0 || descendant < child) ? descendant : child;
   const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
   const lastChild = ":last-child";
@@ -326,7 +362,33 @@ function parseTextSelector(selector, fragment, operator, separator) {
   return { ...rule, needle };
 }
 
+function parseAdjacentRelation(relative, fragment) {
+  const selector = relative.slice(1).trim();
+  const separator = selectorTokenAt(selector, " ", true);
+  const subject = separator < 0 ? selector : selector.slice(0, separator);
+  if (!isTextSubject(fragment, subject, true)) {
+    return null;
+  }
+
+  if (separator < 0) {
+    return { subject, adjacent: true };
+  }
+
+  const descendant = selector.slice(separator + 1).trim();
+  const negation = ":not(";
+  const position = selectorTokenAt(descendant, negation, true);
+  const valid = position < 0 ? isTextSubject(fragment, descendant, true) :
+    descendant.endsWith(")") && descendant.length <= MAX_TEXT_SUBJECT_LENGTH &&
+    isTextSubject(fragment, descendant.slice(0, position), true) &&
+    isTextSubject(fragment, descendant.slice(position + negation.length, -1), true) &&
+    isValidSelector(fragment, descendant);
+  return valid ? { subject, adjacent: true, relation: { subject: descendant, direct: false } } : null;
+}
+
 function parseHasRelation(relative, fragment, level) {
+  if (relative.startsWith("+")) {
+    return parseAdjacentRelation(relative, fragment);
+  }
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
   const position = selectorTokenAt(selector, HAS_OPERATOR, true);
@@ -429,12 +491,25 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
   const value = selector.slice(position + operator.length, -1).trim();
   const removal = (operator === REMOVE_OPERATOR && !value) ||
     (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value));
+  const isAttributeRemoval = operator === REMOVE_ATTR_OPERATOR;
+  const isClassRemoval = operator === REMOVE_CLASS_OPERATOR;
+  let edit;
+  if (isAttributeRemoval || isClassRemoval) {
+    const name = parseTextArgument(value);
+    const validName = isAttributeRemoval ? /^[a-z_][a-z0-9_.:-]*$/i : /^-?[a-z_][a-z0-9_-]*$/i;
+    if (!name || name.length > MAX_ACTION_NAME_LENGTH || !validName.test(name)) {
+      return null;
+    }
+    // Upstream exceptions distinguish the spelling of otherwise equivalent action arguments.
+    edit = { attribute: isAttributeRemoval, name, source: value };
+  }
+  const action = edit ? { edit } : { remove: true };
   const alias = ":-abp-contains(";
   const aliasAt = subject.includes(alias) ? selectorTokenAt(subject, alias, true) : -1;
   const normalized = aliasAt < 0 ? subject : subject.slice(0, aliasAt) + TEXT_OPERATOR +
     subject.slice(aliasAt + alias.length);
   const textAt = normalized.includes(TEXT_OPERATOR) ? selectorTokenAt(normalized, TEXT_OPERATOR, true) : -1;
-  if (removal && selector.endsWith(end) && textAt > 0 && !marker.includes("$") &&
+  if ((removal || edit) && selector.endsWith(end) && textAt > 0 && !marker.includes("$") &&
       (domains.limit || domains.positive.length)) {
     const bytes = selectorBytes(selector);
     if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
@@ -444,7 +519,7 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     if (!procedural || procedural.relation || procedural.sibling) {
       return null;
     }
-    return { domains, selector: { ...procedural, remove: true }, bytes, exception: marker.includes("@") };
+    return { domains, selector: { ...procedural, ...action }, bytes, exception: marker.includes("@") };
   }
   if (marker.includes("?") || !selector.endsWith(end) ||
       (marker.includes("$") && operator !== "{") ||
@@ -457,11 +532,11 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     return { limit: true };
   }
   const exception = marker.includes("@");
-  if (operator === REMOVE_OPERATOR) {
-    return value ? null : { domains, selector: { subject, remove: true }, bytes, exception };
+  if (removal || edit) {
+    return { domains, selector: { subject, ...action }, bytes, exception };
   }
-  if (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value)) {
-    return { domains, selector: { subject, remove: true }, bytes, exception };
+  if (operator === REMOVE_OPERATOR) {
+    return null;
   }
   const style = styleDeclarations(value, declaration);
   return style ? { domains, selector: { subject, style }, bytes, exception } : null;
@@ -508,7 +583,7 @@ function parseCosmetic(text, fragment, declaration) {
   const original = text.slice(separator[0].length).trim();
   const flattened = flattenNestedTextHas(original, fragment);
   const selector = flattened || original;
-  for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR]) {
+  for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR, REMOVE_ATTR_OPERATOR, REMOVE_CLASS_OPERATOR]) {
     if (selector.includes(operator)) {
       const position = selectorTokenAt(selector, operator, true);
       if (position >= 0) {
@@ -776,11 +851,15 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (rule.edit) {
+        sum += rule.edit.name.length + rule.edit.source.length;
+      }
       if (rule.xpath) {
         sum += rule.xpath.source.length;
       }
       if (rule.alternatives) {
-        sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
+        sum += (rule.alternatives.source || "").length +
+          rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }
       for (const root of [rule.relation, rule.requiredRelation]) {
         for (let relation = root; relation; relation = relation.relation) {
