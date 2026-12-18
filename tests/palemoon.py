@@ -1564,9 +1564,10 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   const adjustedTimeout = setTimeout(function dryqSpeedTimeout(value) {
     timers.adjustedTimeout = value === "timeout-argument";
   }, 1000, "timeout-argument");
+  // The adjusted 30ms interval stays outside the independent 10-20ms prevention rule.
   const adjustedInterval = setInterval(function dryqSpeedInterval(value) {
     timers.adjustedInterval = value === "interval-argument";
-  }, 1000, "interval-argument");
+  }, 3000, "interval-argument");
   const adjustmentControl = setTimeout(function dryqSpeedTimeout() { timers.adjustmentControl = true; }, 32);
   const match = setTimeout(function dryqBlocked(left, right) { timers.timeoutMatch = true; }, 8);
   const mismatch = setTimeout(function dryqBlocked(left, right) { timers.delayControl = true; }, 32);

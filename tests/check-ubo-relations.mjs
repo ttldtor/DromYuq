@@ -498,6 +498,15 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
 const adjustTimeout = declaration(scriptletsSource, "function adjustSetTimeout(", "builtinScriptlets.push({");
 const adjustInterval = declaration(scriptletsSource, "function adjustSetInterval(", "builtinScriptlets.push({");
 const adjustedTimerDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  timerInterceptors.clear();
+  if (host === "site.dromyuq.test") {
+    timerFunctions[0](expectedTimerPattern, "8");
+    timerFunctions[1]("!/DRYQREPEATCONTROL|unused212/i", "10-20");
+  }
+  const finalCallback = (method, call) => {
+    const callArgs = [call.callback, call.delay, call.argument];
+    return timerInterceptors.get(method)?.({ callArgs, reflect: () => callArgs[0] }) ?? call.callback;
+  };
   const ordinary = (callback, delay, argument) => ({ callback, delay, argument });
   const self = { setTimeout: ordinary, setInterval: ordinary };
   const adjust = runInNewContext(adjustTimeout + adjustInterval + "\n[adjustSetTimeout, adjustSetInterval];",
@@ -505,17 +514,22 @@ const adjustedTimerDecisions = constants.scenarios.flatMap(({ host, page }) => {
   if (host === "site.dromyuq.test") {
     adjust[0]("/DRYQSPEEDTIMEOUT/i", "1000", "0.015");
     adjust[1]("dryqSpeedInterval", "*", ".01");
+    // A 1000ms source interval becomes 10ms and is then intentionally prevented by the earlier rule.
+    const overlap = self.setInterval("function dryqSpeedInterval(value) {}", 1000, "retained");
+    assert.equal(overlap.delay, 10);
+    assert.notEqual(finalCallback("setInterval", overlap), overlap.callback);
   }
   return [
     ["adjustedTimeout", "setTimeout", "function dryqSpeedTimeout(value) {}", 1000],
-    ["adjustedInterval", "setInterval", "function dryqSpeedInterval(value) {}", 1000],
+    ["adjustedInterval", "setInterval", "function dryqSpeedInterval(value) {}", 3000],
     ["adjustmentControl", "setTimeout", "function dryqSpeedTimeout() {}", 32],
   ].map(([field, method, source, delay]) => {
     const native = self[method](source, delay, "retained");
     assert.equal(native.callback, source);
     assert.equal(native.argument, "retained");
-    assert.equal(page.timers[field], native.delay < 200, host + " " + field);
-    return { host, field, delay: native.delay };
+    const prevented = finalCallback(method, native) !== source;
+    assert.equal(page.timers[field], !prevented && native.delay < 200, host + " " + field);
+    return { host, field, delay: native.delay, prevented };
   });
 });
 constants.adjustedTimerReference = { version: fixture.reference.version, decisions: adjustedTimerDecisions };
