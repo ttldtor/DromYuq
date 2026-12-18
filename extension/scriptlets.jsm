@@ -9,6 +9,7 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
+const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
@@ -60,12 +61,22 @@ const CALLABLES = new Map([
 ]);
 
 let active = [];
+let trustedDigest = null;
 let hasEntityScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 
+
+function configuredTrustDigest() {
+  try {
+    const value = Services.prefs.getCharPref(TRUSTED_LIST_PREF).trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(value) ? value : null;
+  } catch (error) {
+    return null;
+  }
+}
 
 function readArgument(body, from, delimiter) {
   let value = "";
@@ -219,7 +230,7 @@ function parseStorage(args, storage, trusted) {
   if (remove && /^\/.+\/[gimsu]*$/.test(name)) {
     return null;
   }
-  return { family: "storage", storage, name, value, remove,
+  return { family: "storage", storage, name, value, remove, requiresTrust: trusted,
            key: "storage:" + JSON.stringify([storage, trusted, ...args.slice(1)]) };
 }
 
@@ -880,8 +891,9 @@ const observer = {
         }
       }
       const applicable = [];
+      const trustStillGranted = trustedDigest !== null && trustedDigest === configuredTrustDigest();
       for (const rule of selected) {
-        if (!exceptions.has(rule.key)) {
+        if (!exceptions.has(rule.key) && (!rule.requiresTrust || trustStillGranted)) {
           if (rule.family === "storage") {
             applyStorageRule(window, rule);
           } else {
@@ -991,9 +1003,10 @@ function start() {
   }
 }
 
-function replace(rules) {
+function replace(rules, sourceDigest = null) {
   clear();
   active = rules || [];
+  trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
   // Existing documents are intentionally not revisited after a rule replacement.
@@ -1001,6 +1014,7 @@ function replace(rules) {
 
 function stop() {
   active = [];
+  trustedDigest = null;
   hasEntityScopes = false;
   try {
     if (registered) {
@@ -1013,4 +1027,4 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, replace, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, start, stop });

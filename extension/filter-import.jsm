@@ -858,25 +858,26 @@ function compileTextRegex(engine, handle, pattern, ignoreCase) {
   };
 }
 
-function isTrustedList(bytes) {
+function trustDigest(bytes) {
+  const expected = ScriptletFilters.configuredTrustDigest();
+  if (!expected) {
+    return null;
+  }
   try {
-    const expected = Services.prefs.getCharPref("extensions.dromyuq.trustedListSHA256").trim().toLowerCase();
-    if (!/^[a-f0-9]{64}$/.test(expected)) {
-      return false;
-    }
     const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
     hash.init(Ci.nsICryptoHash.SHA256);
     hash.update(bytes, bytes.length);
     const actual = Array.from(hash.finish(false), byte => byte.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-    return actual === expected;
+    return actual === expected ? actual : null;
   } catch (error) {
-    return false;
+    return null;
   }
 }
 
 function compile(engine, bytes) {
   // Evaluate the stored input as a whole before expanding any archive entries.
-  const trustedSource = isTrustedList(bytes);
+  const digest = trustDigest(bytes);
+  const trustedSource = digest !== null;
   const zip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
   const archive = zip ? expandArchive(engine, bytes) : null;
   if (archive) {
@@ -934,10 +935,9 @@ function compile(engine, bytes) {
     }
     report.cosmeticCount = compiled.acceptedLines.length;
     report.scriptletCount = scriptlets.acceptedLines.length;
-    report.trustedSource = trustedSource;
     report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount;
     report.preview = preview(report);
-    return { handle, report, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
+    return { handle, report, trustedDigest: digest, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
              csp, redirects, queryRules, headerRules };
   } catch (error) {
     releaseCsp(engine, headerRules);

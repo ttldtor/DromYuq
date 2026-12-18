@@ -88,6 +88,9 @@ async function runReloads(dialog) {
       if (button.disabled) {
         throw new Error("The Reload rules button is disabled.");
       }
+      if (profileFile("revoke-trust-" + index + ".go").exists()) {
+        Services.prefs.clearUserPref("extensions.dromyuq.trustedListSHA256");
+      }
       button.doCommand();
       writeResult(snapshot(dialog), "reload-" + index + ".json");
       ++index;

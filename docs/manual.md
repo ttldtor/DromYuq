@@ -479,8 +479,8 @@ for one exact input, create the string preference
 enter the 64-character SHA-256 of that file. For a ZIP bundle, use the SHA-256
 of the whole archive. Then import the file or reload the rules. DromYuq shows
 whether the hash matched in the status window. Any byte change requires a
-matching new digest. Clear the preference and reload the rules to revoke
-trust for future actions.
+matching new digest. Clearing the preference revokes trust for actions in
+new documents, including while the previous list remains loaded.
 
 `trusted-set-local-storage-item` and `trusted-set-session-storage-item`
 accept literal values up to 128 UTF-16 code units within the storage scope

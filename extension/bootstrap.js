@@ -132,7 +132,10 @@ const statusProvider = {
 };
 
 function serializeStatus() {
-  return JSON.stringify({ ...status, blockedRequests: engine ? engine.blockedRequests : 0 });
+  const digest = engine && engine.trustedImportDigest;
+  const trusted = Boolean(digest && digest === scriptletTools.configuredTrustDigest());
+  const importDetail = (status.importDetail || "") + (trusted ? " Trusted by its SHA-256." : "");
+  return JSON.stringify({ ...status, importDetail, blockedRequests: engine ? engine.blockedRequests : 0 });
 }
 
 function publishStatus(rules, detail = "") {
@@ -468,6 +471,7 @@ function loadImport(state, file, persist) {
     const previousQueryRules = state.queryRules;
     const previousHeaderRules = state.headerRules;
     state.imported = candidate.handle;
+    state.trustedImportDigest = candidate.trustedDigest;
     state.csp = candidate.csp;
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
@@ -479,13 +483,10 @@ function loadImport(state, file, persist) {
     adopted = true;
     try {
       state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
-      if (candidate.report.trustedSource) {
-        state.importDetail += " Trusted by its SHA-256.";
-      }
       if (!replaceCosmetics(candidate.cosmetics)) {
         state.importDetail += " Could not update element hiding.";
       }
-      scriptletTools.replace(candidate.scriptlets);
+      scriptletTools.replace(candidate.scriptlets, candidate.trustedDigest);
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
@@ -544,7 +545,8 @@ function removeImport() {
     state.inlinePolicyTypes = 0;
     state.importReport = null;
     try {
-      state.importDetail = "Imported list removed.";
+      state.trustedImportDigest = null;
+    state.importDetail = "Imported list removed.";
       if (!replaceCosmetics(null)) {
         state.importDetail += " Could not clear element hiding.";
       }

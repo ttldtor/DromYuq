@@ -1175,7 +1175,7 @@ localStorage.setItem("dryq-old-other", "keep");
 sessionStorage.setItem("dryq-unlisted", "unchanged");
 localStorage.setItem("dryq-trusted", "original");
 sessionStorage.setItem("dryq-trusted", "session-original");
-location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
+location.replace("/scriptlet-storage/check" + location.search);''' if seed else
                 '''report({
   local: localStorage.getItem("dryq-value"),
   session: sessionStorage.getItem("dryq-value"),
@@ -1187,7 +1187,12 @@ location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
 });''')
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
-const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)}).then(() => {
+  if (!new URLSearchParams(location.search).has("transition")) return;
+  setInterval(() => fetch("/next?run=" + run).then(response => {
+    if (response.status === 200) return response.text().then(url => location.replace(url));
+  }), 300);
+});
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
@@ -4173,7 +4178,7 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
-def check_storage_scriptlet(args, stand, profile_root, report):
+def check_storage_scriptlet(args, stand, profile_root, probe, report):
     row = report["storage_scriptlet"] = {"scenarios": [], "errors": []}
     rules = (
         "127.0.0.1##+js(set-local-storage-item, dryq-value, YeS)\n",
@@ -4184,11 +4189,12 @@ def check_storage_scriptlet(args, stand, profile_root, report):
         "127.0.0.1##+js(trusted-set-session-storage-item, dryq-trusted, 'session arbitrary, value')\n",
     )
     cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"),
-             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"))
+             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"), ("trusted-zip", "127.0.0.1"))
     for label, host in cases:
         excepted = label == "excepted"
-        applies = label in ("active", "trusted", "modified")
-        trusted = label == "trusted"
+        applies = label in ("active", "modified", "trusted-zip")
+        trusted = label in ("trusted", "trusted-zip")
+        transition = label == "trusted"
         profile = create_profile(profile_root, "storage-scriptlet-" + label)
         if host != "127.0.0.1":
             with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -4196,11 +4202,19 @@ def check_storage_scriptlet(args, stand, profile_root, report):
                              'user_pref("network.dns.disableIPv6", true);\n'
                              f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        profile_rules = "".join(rules)
+        profile_rules = "".join(rules[4:] if transition else rules)
+        if transition:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "reload-probe").touch()
         if excepted:
             profile_rules += "".join(rule.replace("##", "#@#", 1) for rule in rules[:3])
         encoded = profile_rules.encode("utf-8")
-        if label in ("trusted", "modified"):
+        if label == "trusted-zip":
+            zipped = io.BytesIO()
+            with zipfile.ZipFile(zipped, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("index.txt", encoded)
+            encoded = zipped.getvalue()
+        if trusted or label == "modified":
             digest = hashlib.sha256(encoded).hexdigest()
             with (profile / "user.js").open("a", encoding="utf-8") as output:
                 output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
@@ -4208,7 +4222,8 @@ def check_storage_scriptlet(args, stand, profile_root, report):
             encoded += b"\n"
         (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         run = stand.new_run("storage-scriptlet-" + label)
-        url = f"http://{host}:{stand.server_port}/scriptlet-storage/seed?run={run}"
+        origin = f"http://{host}:{stand.server_port}/scriptlet-storage/seed"
+        url = f"{origin}?run={run}" + ("&transition=1" if transition else "")
         browser = Browser(args.browser, profile, url)
         item = {"scenario": label, "host": host, "trusted": trusted, "rules": profile_rules}
         row["scenarios"].append(item)
@@ -4228,9 +4243,28 @@ def check_storage_scriptlet(args, stand, profile_root, report):
                         "trustedSession": "session arbitrary, value" if trusted else "session-original"}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+            if transition:
+                (profile / "revoke-trust-1.go").touch()
+                (profile / "reload-1.go").touch()
+                reload = read_status_probe(browser, args.timeout, "reload-1.json")
+                if "error" in reload:
+                    raise RuntimeError(reload["error"])
+                next_run = stand.new_run("storage-scriptlet-revoked")
+                with stand.lock:
+                    case["next"] = f"{origin}?run={next_run}"
+                revoked = stand.runs[next_run]
+                if not revoked["ready"].wait(args.timeout):
+                    raise RuntimeError("No storage result after revoking trust")
+                with stand.lock:
+                    item["after_revoke"] = revoked["result"]
+                expected.update(trustedLocal="original", trustedSession="session-original")
+                if item["after_revoke"] != expected:
+                    raise RuntimeError(f"Trusted actions remained active after revocation: {item['after_revoke']!r}")
         except (OSError, RuntimeError) as error:
             row["errors"].append(str(error))
         finally:
+            if transition:
+                (profile / "reload-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -7873,7 +7907,7 @@ def main():
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, report)
+        check_storage_scriptlet(args, stand, profiles, probe, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
