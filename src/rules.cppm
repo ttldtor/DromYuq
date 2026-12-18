@@ -731,8 +731,9 @@ private:
   // Keyed storage allows at most floor((25600 + 63*576)/64) = 967 word blocks
   // and 967*1040 + 576*96 + 25600 = 1086576 additional live payload bytes.
   // The per-destination keyed limit selects at most 27 additional word blocks.
-  // First-label wildcard storage adds at most 67 word blocks and 75568 payload
-  // bytes. Every stored first-label wildcard can contribute to one request.
+  // First-label wildcards add at most 67 word blocks and 75568 payload bytes.
+  // The late label index adds at most 47 word blocks and 52976 payload bytes.
+  // One request can select every stored label, including labels in different ranges.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
   // The generic and popup overflow banks share 2048 states. Up to 88 automata use 118 word blocks,
   // 88 six-byte keys with IDs, and at most 134624 live payload bytes.

@@ -2992,11 +2992,14 @@ void extraHostLabelWildcards() {
             "||asset.edge.*/promo/force$script,important\n"
             "||asset.edge.*/canceled$script\n"
             "||asset.edge.*/canceled$script,badfilter\n"
-            "||edge*/out-of-index\n";
+            "||edge*/out-of-index\n"
+            "||edge.*/tie/item$script,important\n"
+            "||asset.edge.*/tie/item$script,important\n"
+            "||asset.edge.*/tie/$script,important\n";
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto extra = std::span<const std::uint8_t>(dispositions).subspan(BASE_LIMIT);
-  const std::array<std::uint8_t, 7> expected{1, 1, 1, 1, 7, 8, 5};
+  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 5, 1, 1, 1};
   check(std::ranges::equal(extra, expected), "Additional label capacity preserves admission, cancellations and limits");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 1, "https://asset.other.asset.edge.test:9443/promo/a.js",
@@ -3015,6 +3018,9 @@ void extraHostLabelWildcards() {
                 "asset.edge.test");
   expectContext(rules, Decision::NO_MATCH, 0, "https://asset.edge.test/canceled", Party::THIRD, "asset.edge.test");
 
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 8, "https://asset.edge.test/tie/item", Party::THIRD,
+                "asset.edge.test");
+
   constexpr auto EXTRA_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
   const auto extraEnd = source.find("||asset.edge.*/promo/");
   source.resize(extraEnd);
@@ -3024,6 +3030,18 @@ void extraHostLabelWildcards() {
   importFilters(source, dispositions);
   check(dispositions[BASE_LIMIT + EXTRA_LIMIT - 1] == 1 && dispositions.back() == 5,
         "An indexed label cannot exceed the shared extra pattern count");
+
+  source.resize(extraEnd);
+  constexpr std::string_view LABEL_START = "many.*/";
+  constexpr auto STATES_PER_RULE = dromyuq::MAX_NETWORK_PATTERN_BYTES;
+  constexpr auto STATE_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_STATES / STATES_PER_RULE;
+  const auto pattern = std::string(LABEL_START) + std::string(STATES_PER_RULE - LABEL_START.size() - 2, 'p') + "^";
+  for (std::size_t index = 0; index <= STATE_LIMIT; ++index) {
+    source += "||" + pattern + "\n";
+  }
+  importFilters(source, dispositions);
+  check(dispositions[BASE_LIMIT + STATE_LIMIT - 1] == 1 && dispositions.back() == 5,
+        "The indexed label state budget applies before the extra pattern count");
 }
 
 void shortSchemeWildcards() {
