@@ -50,12 +50,15 @@ try {
   for (const [name, rules, url = "https://sub.ads.test/path?x=1"] of tests) {
     await engine.useLists([{ name, raw: rules.join("\n") + "\n" }]);
     const context = new FilteringContext();
-    context.setURL(url);
+    // Invalidate the reference URL tokenizer's cache between freshly compiled lists.
+    const distinct = new URL(url);
+    distinct.searchParams.set("dryqcase", name);
+    context.setURL(distinct.href);
     context.setType("image");
     context.setDocOriginFromURL("https://page.test/");
     const decision = staticEngine.matchRequest(context);
     const directives = staticEngine.redirectRequest(redirectEngine, context);
-    results.push({ name, url, rules, decision, redirectURL: context.redirectURL || null,
+    results.push({ name, url: distinct.href, rules, decision, redirectURL: context.redirectURL || null,
       directives: directives ? directives.map(d => ({ value: d.value, bits: d.bits, raw: d.logData().raw })) : [] });
   }
   process.stdout.write(JSON.stringify({ reference: "uBlock Origin 1.77.4", results }, null, 2) + "\n");
