@@ -67,7 +67,8 @@ enum DromYuqResource {
   DROMYUQ_SPECIFICHIDE = 11, /**< Synthetic specific-hiding exception lookup. */
   DROMYUQ_OBJECT = 12,       /**< Embedded object or its subrequest, contextual only. */
   DROMYUQ_PING = 13,         /**< HTTP anchor ping or Beacon request, contextual only. */
-  DROMYUQ_WEBSOCKET = 14     /**< WebSocket handshake with its logical URL, contextual only. */
+  DROMYUQ_WEBSOCKET = 14,    /**< WebSocket handshake with its logical URL, contextual only. */
+  DROMYUQ_OTHER = 15         /**< Other HTTP resource requests, contextual only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */

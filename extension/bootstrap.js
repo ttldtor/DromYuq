@@ -70,6 +70,7 @@ const RESOURCE_SPECIFICHIDE = 11;
 const RESOURCE_OBJECT = 12;
 const RESOURCE_PING = 13;
 const RESOURCE_WEBSOCKET = 14;
+const RESOURCE_OTHER = 15;
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -1074,6 +1075,8 @@ const observer = {
       } else if (imported && (type === Ci.nsIContentPolicy.TYPE_PING ||
                              type === Ci.nsIContentPolicy.TYPE_BEACON)) {
         resource = RESOURCE_PING;
+      } else if (imported && type === Ci.nsIContentPolicy.TYPE_OTHER && loadingHost(info)) {
+        resource = RESOURCE_OTHER;
       } else if (imported && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
         // The channel exposes the HTTP upgrade URL. Filter the logical WebSocket URL.
         resource = RESOURCE_WEBSOCKET;
@@ -1189,7 +1192,8 @@ const observer = {
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
           (resource <= RESOURCE_SUBDOCUMENT || popup || documentDiagnostics || path.startsWith("/resource-type/") ||
            path.startsWith("/font-resource/") || path.startsWith("/object-resource/") ||
-           path.startsWith("/ping-resource/") || path.startsWith("/websocket-resource/"))) {
+           path.startsWith("/ping-resource/") || path.startsWith("/websocket-resource/") ||
+           path.startsWith("/other-resource/"))) {
         writeTestLog("match type=" + type + " status=" + result +
                      " decision=" + decision.value + " line=" + line.value);
       }

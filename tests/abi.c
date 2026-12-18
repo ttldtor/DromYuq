@@ -612,7 +612,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, DROMYUQ_WEBSOCKET + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
+  CHECK(matchContext(rules, DROMYUQ_OTHER + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
         DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);

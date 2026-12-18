@@ -113,19 +113,21 @@ enum class Resource {
   SPECIFICHIDE,
   OBJECT,
   PING,
-  WEBSOCKET
+  WEBSOCKET,
+  OTHER
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
-inline constexpr std::array ALL_HTTP_RESOURCES{
-  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::MEDIA,  Resource::FONT,  Resource::OBJECT,      Resource::PING,       Resource::WEBSOCKET};
+inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+                                               Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
+                                               Resource::FONT,       Resource::OBJECT,         Resource::PING,
+                                               Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
   Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET};
+  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -447,7 +449,8 @@ private:
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
     (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT)) |
-    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET));
+    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET)) |
+    (1u << static_cast<unsigned>(Resource::OTHER));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -573,7 +576,7 @@ private:
   static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 45 MiB plus 172 bytes per possible root, including both party indexes in
+  // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -581,7 +584,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
   // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 172);
+  static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -1505,6 +1508,7 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"ping", Resource::PING},
                                Option{"beacon", Resource::PING},
                                Option{"websocket", Resource::WEBSOCKET},
+                               Option{"other", Resource::OTHER},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},
