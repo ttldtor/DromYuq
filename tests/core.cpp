@@ -5136,6 +5136,35 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void slashSuffixFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/fdn/bootstrap/|$script\n@@/allow/bootstrap/|$script\n"
+                                   "/cancel/bootstrap/|$script\n/cancel/bootstrap/|$script,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8}), "Slash suffix preserves exceptions and cancellation");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/fdn/BOOTSTRAP/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/?x=1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/x", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::EXCEPTION, 2, "https://site.test/allow/bootstrap/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel/bootstrap/", Party::THIRD);
+
+  std::string source;
+  for (std::size_t index = 0; index + 2 < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "/earlier-" + std::to_string(index) + "$script,badfilter\n";
+  source += "/late/suffix/|$script,badfilter\n/old-rule$script,badfilter\n"
+            "/method-old$script,method=get,badfilter\n/old-rule$script\n/late/suffix/|$script\n";
+  const auto saturated = importFilters(source, dispositions);
+  const auto first = dromyuq::MAX_BADFILTER_IDENTITIES - 2;
+  check(dispositions[first] == 5 && dispositions[first + 1] == 8 && dispositions[first + 2] == 8 &&
+          dispositions[first + 3] == 7 && dispositions[first + 4] == 5,
+        "Slash suffix controls cannot displace ordinary or method cancellations");
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/old-rule", Party::THIRD);
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/late/suffix/", Party::THIRD);
+}
+
 void pingFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6397,6 +6426,7 @@ int main() {
   opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
+  slashSuffixFilters();
   otherFilters();
   allResourceFilters();
   inlineScriptScopePriority();

@@ -1561,7 +1561,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
 
   const auto body = syntax.body;
 
-  if (body.size() < 3 || (body.starts_with('/') && body.ends_with('/'))) {
+  const bool anchoredSlashLiteral = !domain && !syntax.start && syntax.end && body.starts_with('/') &&
+                                    body.ends_with('/') && body.find_first_of("*^") == body.npos &&
+                                    validFragment(body.substr(0, body.size() - 1));
+  if (body.size() < 3 || (body.starts_with('/') && body.ends_with('/') && !anchoredSlashLiteral)) {
     return std::nullopt;
   }
 
@@ -2167,6 +2170,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   if (!literal && !syntax) {
     return std::unexpected(line);
   }
+  if (syntax && syntax->end && !syntax->start && syntax->body.starts_with('/') && syntax->body.ends_with('/') &&
+      !syntax->body.contains('*') && !syntax->body.contains('^') && scopes.active()) {
+    return std::unexpected(line);
+  }
 
   Rule rule{.pattern = std::string(literal ? pattern : syntax->body),
             .line = line,
@@ -2434,13 +2441,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
   auto methodCancellationLimit = ImportLimitReason::NONE;
+  auto slashCancellationLimit = ImportLimitReason::NONE;
   using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::ALL_TYPES)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
     std::vector<ImportLine> deferredLargeCancellations;
     std::vector<ImportLine> deferredMethodCancellations;
+    std::vector<ImportLine> deferredSlashCancellations;
     bool methodCancellationPhase = false;
+    bool slashCancellationPhase = false;
     const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
@@ -2451,6 +2461,13 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      const bool slashSuffix = rule && !scope.active() && rule->endAnchor && !rule->startAnchor &&
+                               rule->pattern.starts_with('/') && rule->pattern.ends_with('/') &&
+                               !rule->pattern.contains('*') && !rule->pattern.contains('^');
+      if (slashSuffix && !slashCancellationPhase) {
+        deferredSlashCancellations.push_back(line);
         return;
       }
       if (rule && scope.methodPresent && !methodCancellationPhase) {
@@ -2501,6 +2518,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES)) {
         methodCancellationLimit = limitReason;
       }
+      if (slashSuffix &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES)) {
+        slashCancellationLimit = limitReason;
+      }
 
       dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
       if (!limitReasons.empty()) {
@@ -2531,6 +2552,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
     methodCancellationPhase = true;
     for (const auto &line : deferredMethodCancellations) {
+      cancel(line, false, false);
+    }
+    slashCancellationPhase = true;
+    for (const auto &line : deferredSlashCancellations) {
       cancel(line, false, false);
     }
   }
@@ -2606,6 +2631,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredDirectSeparatorRules;
   std::vector<ImportLine> deferredDirectPairRules;
   std::vector<ImportLine> deferredFinalIndexedRules;
+  std::vector<ImportLine> deferredSlashSuffixRules;
+  bool slashSuffixPhase = false;
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredPrefixLabelRules;
   std::vector<ImportLine> deferredMethodRules;
@@ -2649,6 +2676,19 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      const bool slashSuffix = rule && !scope.active() && rule->endAnchor && !rule->startAnchor &&
+                               rule->pattern.starts_with('/') && rule->pattern.ends_with('/') &&
+                               !rule->pattern.contains('*') && !rule->pattern.contains('^');
+      if (slashSuffix && !identity.badfilter && slashCancellationLimit != ImportLimitReason::NONE) {
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty())
+          limitReasons[number - 1] = slashCancellationLimit;
+        return;
+      }
+      if (slashSuffix && !identity.badfilter && !slashSuffixPhase) {
+        deferredSlashSuffixRules.push_back(classified);
+        return;
+      }
       if (rule && scope.methodPresent && !identity.badfilter && methodCancellationLimit != ImportLimitReason::NONE) {
         dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
         if (!limitReasons.empty())
@@ -3445,7 +3485,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredMethodRules) {
     admit(line, false, false, false);
   }
-
+  slashSuffixPhase = true;
+  for (const auto &line : deferredSlashSuffixRules) {
+    admit(line, false, false, false);
+  }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);

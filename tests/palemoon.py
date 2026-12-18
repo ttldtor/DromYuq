@@ -1070,7 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         url = urlsplit(self.path)
         run = parse_qs(url.query).get("run", [""])[0]
-        if not run and url.path.startswith("/source-domain/"):
+        if not run and (url.path.startswith("/source-domain/") or
+                        url.path in ("/fdn/bootstrap/", "/fdn/bootstrap")):
             run = parse_qs(urlsplit(self.headers.get("Referer", "")).query).get("run", [""])[0]
         if not run:
             match = re.match(r"^/(?:pattern|query-prune)/([0-9a-f]{32})/", url.path)
@@ -3668,7 +3669,8 @@ def check_literal_patterns(args, stand, profile_root, report):
     url = f"{origin}/literal-patterns-test?run={run}"
     rules = (".js?i=*&referrer_url=\n.js?rh=*&bh=\n"
              "/addyn|*;adtech;\n/addyn|*|adtech;\n/adiframe|*|adtech;\n/ads/!rotator/*\n"
-             "%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n")
+             "%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n"
+             "/fdn/bootstrap/|$script\n")
     cases = (
         ("filename-query", "/bundle.js?i=7&referrer_url=somewhere", False),
         ("filename-alias", "/bundle.js?rh=7&bh=somewhere", False),
@@ -3691,8 +3693,12 @@ def check_literal_patterns(args, stand, profile_root, report):
         ("beacon-encoded", "/asset.js?q=%2frw%2Fbeacon_value", False),
         ("beacon-decoded", "/asset.js?q=/rw/beacon_value", True),
         ("beacon-double", "/asset.js?q=%252Frw%252Fbeacon_value", True),
+        ("terminal-slash", "/fdn/bootstrap/", False),
+        ("terminal-query", "/fdn/bootstrap/?extra=1", True),
+        ("terminal-no-slash", "/fdn/bootstrap", True),
     )
-    requests = [{"name": name, "url": origin + path + ("&" if "?" in path else "?") + f"run={run}"}
+    requests = [{"name": name, "url": origin + path + ("" if name in ("terminal-slash", "terminal-no-slash") else
+                  ("&" if "?" in path else "?") + f"run={run}")}
                 for name, path, _ in cases]
     stand.runs[run]["literal_pattern_requests"] = requests
     row["oracle"] = {"rules": rules, "origin": url, "requests": requests}

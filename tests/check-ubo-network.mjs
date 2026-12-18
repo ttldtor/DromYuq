@@ -299,7 +299,7 @@ try {
     const decision = engine.matchRequest({ originURL: literals.oracle.origin, url, type: "script" });
     return { name, decision, agrees: (decision !== 1) === literals.page[name] };
   });
-  assert.equal(literalDecisions.length, 21);
+  assert.equal(literalDecisions.length, 24);
   literals.reference = { version: fixture.reference.version, decisions: literalDecisions };
 
   const headers = matrix.header_filter;
