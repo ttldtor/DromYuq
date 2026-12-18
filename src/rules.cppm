@@ -1450,14 +1450,21 @@ Match combineMatch(Match first, Match second) noexcept {
   return first.line <= second.line ? first : second;
 }
 
-bool validQueryBrackets(std::string_view pattern) noexcept {
-  bool query = false;
+bool validQueryBrackets(std::string_view pattern, bool opaque = false) noexcept {
+  const auto bracket = pattern.find_first_of("[]");
+  if (bracket == pattern.npos) {
+    return true;
+  }
+  if (opaque || pattern.find('?') >= bracket) {
+    return false;
+  }
+
   bool open = false;
   std::size_t contents = 0;
   constexpr std::size_t MAX_BRACKET_CONTENT_BYTES = 64;
-  for (const char character : pattern) {
+  for (const char character : pattern.substr(bracket)) {
     if (character == '[') {
-      if (!query || open)
+      if (open)
         return false;
       open = true;
       contents = 0;
@@ -1470,8 +1477,6 @@ bool validQueryBrackets(std::string_view pattern) noexcept {
       if (++contents > MAX_BRACKET_CONTENT_BYTES ||
           (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '_' && lower != '-'))
         return false;
-    } else if (character == '?') {
-      query = true;
     }
   }
   return !open;
@@ -1676,7 +1681,8 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     }
   }
 
-  if (!validQueryBrackets(body))
+  const bool opaque = syntax.opaqueGlob || (syntax.start && (body.starts_with("about:") || body.starts_with("blob:")));
+  if (!validQueryBrackets(body, opaque))
     return std::nullopt;
   constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|[]";
   bool alphanumeric = false;
