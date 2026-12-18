@@ -5354,6 +5354,47 @@ void samplePopupCost() {
   }
 }
 
+void hostKeyedScopeReserve() {
+  using dromyuq::Party;
+  constexpr auto scopeLimit = dromyuq::MAX_SOURCE_SCOPES;
+  std::string source;
+  for (std::size_t index = 0; index < scopeLimit; ++index) {
+    source += "/existing.js$script,domain=scope" + std::to_string(index) + ".test\n";
+  }
+
+  source += "||ads.reserve.test/banner.js$script,domain=owner.test|~skip.owner.test\n";
+  source += "||ads.reserve.test/static/*/counter.js$script,domain=owner.test|~skip.owner.test\n";
+  source += "@@||ads.reserve.test/banner.js$script,domain=except.owner.test\n";
+  source += "/unanchored.js$script,domain=new.test\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_KEYED_REQUEST_PATTERNS; ++index) {
+    source += "||shared.reserve.test/slot.js$script,domain=owner" + std::to_string(index) + ".test\n";
+  }
+  source += "||child.shared.reserve.test/blocked.js$script,domain=extra.test\n";
+  source += "||child.other.test/allowed.js$script,domain=extra.test\n";
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[scopeLimit - 1] == 1 && dispositions[scopeLimit] == 1 && dispositions[scopeLimit + 1] == 1 &&
+          dispositions[scopeLimit + 2] == 1 && dispositions[scopeLimit + 3] == 5 &&
+          dispositions[dispositions.size() - 2] == 5 && dispositions.back() == 1,
+        "Late scope admission preserves ordinary capacity and bounds an overlapping destination chain");
+
+  expectSite(rules, Decision::BLOCK, scopeLimit + 1, "https://child.ads.reserve.test/banner.js", Party::THIRD,
+             "owner.test", "child.ads.reserve.test");
+  expectSite(rules, Decision::BLOCK, scopeLimit + 2, "https://ads.reserve.test/static/v1/counter.js", Party::THIRD,
+             "owner.test", "ads.reserve.test");
+  expectSite(rules, Decision::EXCEPTION, scopeLimit + 3, "https://ads.reserve.test/banner.js", Party::THIRD,
+             "except.owner.test", "ads.reserve.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.reserve.test/banner.js", Party::THIRD, "skip.owner.test",
+             "ads.reserve.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://lookalike-ads.reserve.test/banner.js", Party::THIRD, "owner.test",
+             "lookalike-ads.reserve.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://ads.reserve.test/banner.js", Party::THIRD, "owner.test",
+             "ads.reserve.test", Resource::IMAGE);
+  expectSite(rules, Decision::BLOCK, dispositions.size(), "https://child.other.test/allowed.js", Party::THIRD,
+             "extra.test", "child.other.test");
+}
+
 void sampleSourceCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -5781,6 +5822,7 @@ int main() {
   sampleSchemeWildcardCost();
   sampleGenericOverflowCost();
   sampleLateGenericCost();
+  hostKeyedScopeReserve();
   sampleSourceCost();
   sampleFixedHostCost();
   scopedFixedHostReserve();
