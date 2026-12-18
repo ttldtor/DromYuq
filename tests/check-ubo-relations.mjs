@@ -592,6 +592,60 @@ for (const { scenario, page } of fetchFixture.scenarios) {
 }
 fetchFixture.reference = { version: fixture.reference.version, decisions: fetchDecisions };
 
+const storageFixture = matrix.storage_scriptlet;
+assert.ok(storageFixture && !storageFixture.errors.length, "Missing successful storage scriptlet fixture");
+const [storageSource, cookieSource] = await Promise.all([
+  readFile(join(root, "js/resources/localstorage.js"), "utf8"),
+  readFile(join(root, "js/resources/cookie.js"), "utf8"),
+]);
+const referenceStorage = declaration(storageSource,
+  "export function setLocalStorageItemFn(", "registerScriptlet(setLocalStorageItemFn,").replace(/^export /, "");
+const allowedStorageValues = declaration(cookieSource,
+  "export function getSafeCookieValuesFn(", "registerScriptlet(getSafeCookieValuesFn,").replace(/^export /, "");
+function storageMock(entries) {
+  const values = new Map(entries);
+  return {
+    get length() { return values.size; },
+    key: index => [...values.keys()][index] ?? null,
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+}
+const storageParser = new AstFilterParser();
+storageFixture.reference = { version: fixture.reference.version, decisions: storageFixture.scenarios.map(row => {
+  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"]]);
+  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"]]);
+  const apply = runInNewContext(allowedStorageValues + referenceStorage + "\nsetLocalStorageItemFn;", {
+    self: { localStorage, sessionStorage }, safeSelf: () => safe,
+  }, { timeout: 1000 });
+  const active = [];
+  const exceptions = new Set();
+  for (const rule of row.rules.trim().split("\n")) {
+    storageParser.parse(rule);
+    assert.ok(storageParser.isScriptletFilter() && !storageParser.hasError(), rule);
+    const args = storageParser.getScriptletArgs();
+    if (rule.includes("#@#")) {
+      exceptions.add(JSON.stringify(args));
+    } else {
+      active.push(args);
+    }
+  }
+  for (const args of active.filter(args => !exceptions.has(JSON.stringify(args)))) {
+    const [token, key, value] = args;
+    apply(token === "set-session-storage-item" ? "session" : "local", false, key, value);
+  }
+  const expected = {
+    local: localStorage.getItem("dryq-value"),
+    session: sessionStorage.getItem("dryq-value"),
+    removed: localStorage.getItem("dryq-old"),
+    neighbor: localStorage.getItem("dryq-old-other"),
+    unlisted: sessionStorage.getItem("dryq-unlisted"),
+  };
+  assert.deepEqual(row.page, expected, row.scenario);
+  return { scenario: row.scenario, expected };
+}) };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

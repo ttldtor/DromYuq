@@ -1165,6 +1165,28 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
+            seed = path.endswith("/seed")
+            action = (
+                '''localStorage.setItem("dryq-value", "before");
+sessionStorage.setItem("dryq-value", "session-before");
+localStorage.setItem("dryq-old", "remove-me");
+localStorage.setItem("dryq-old-other", "keep");
+sessionStorage.setItem("dryq-unlisted", "unchanged");
+location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
+                '''report({
+  local: localStorage.getItem("dryq-value"),
+  session: sessionStorage.getItem("dryq-value"),
+  removed: localStorage.getItem("dryq-old"),
+  neighbor: localStorage.getItem("dryq-old-other"),
+  unlisted: sessionStorage.getItem("dryq-unlisted"),
+});''')
+            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+try { ACTION } catch (error) { report({error: String(error)}); }
+</script>''').replace("ACTION", action).encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4145,6 +4167,49 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_storage_scriptlet(args, stand, profile_root, report):
+    row = report["storage_scriptlet"] = {"scenarios": [], "errors": []}
+    rules = (
+        "127.0.0.1##+js(set-local-storage-item, dryq-value, YeS)\n",
+        "127.0.0.1##+js(set-session-storage-item, dryq-value, emptyArr)\n",
+        "127.0.0.1##+js(set-local-storage-item, dryq-old, $remove$)\n",
+        "127.0.0.1##+js(set-session-storage-item, dryq-unlisted, unsupported215)\n",
+    )
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "storage-scriptlet-" + label)
+        stage(profile, args.xpi)
+        profile_rules = "".join(rules)
+        if excepted:
+            profile_rules += "".join(rule.replace("##", "#@#", 1) for rule in rules[:3])
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        run = stand.new_run("storage-scriptlet-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-storage/seed?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": profile_rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No storage scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"local": "before" if excepted else "YeS",
+                        "session": "session-before" if excepted else "[]",
+                        "removed": "remove-me" if excepted else None,
+                        "neighbor": "keep", "unlisted": "unchanged"}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_fetch_scriptlet(args, stand, profile_root, report):
@@ -7783,6 +7848,7 @@ def main():
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
+        check_storage_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -7807,6 +7873,8 @@ def main():
         checks.append(report["rmnt_scriptlet"])
     if "fetch_scriptlet" in report:
         checks.append(report["fetch_scriptlet"])
+    if "storage_scriptlet" in report:
+        checks.append(report["storage_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:

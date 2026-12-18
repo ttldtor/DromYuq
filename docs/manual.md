@@ -455,6 +455,22 @@ Request objects, complex options, custom bodies and response
 overrides remain outside this subset. The importer reports unsupported rule forms
 in the skipped-lines report, including property conditions with additional colons.
 
+### Setting and removing site storage items
+
+`set-local-storage-item` and `set-session-storage-item` can set a literal key
+in the matching top-level HTTP(S) page's local or session storage. They accept
+the untrusted storage values defined by uBlock Origin 1.77.4, including common
+Boolean and consent text, integers from −32,767 to 32,767, empty strings,
+`emptyArr` and `emptyObj`. Omit the value to write an empty string.
+An exact `$remove$` value removes that literal key. Hostname, entity and
+scriptlet exceptions apply.
+
+Keys support up to 256 UTF-16 code units, and values support up to 128.
+The action runs when an eligible document opens. Local storage changes persist
+under the browser's usual origin rules and exception rules prevent future
+writes. Regex deletion, arbitrary trusted values and automatic reload are
+reported as skipped.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET
