@@ -20,6 +20,7 @@ const MAX_TEXT_UNITS = 512 * 1024;
 const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
 const MAX_ATTRIBUTES_PER_ELEMENT = 64;
+const MAX_COMPUTED_STYLE_READS = 256;
 const JS_WHITESPACE = /\s/;
 
 const sessions = new WeakMap();
@@ -158,7 +159,25 @@ function matchesAttributes(element, predicates, budget, ownedMarker) {
   return false;
 }
 
+function matchesComputedContent(document, element, predicate, budget) {
+  if (--budget.styles < 0) return null;
+  let value;
+  try {
+    // Keep both DOM calls behind Xrays; page replacements of either binding are not consulted.
+    const window = Cu.unwaiveXrays(Cu.unwaiveXrays(document).defaultView);
+    const style = window && window.getComputedStyle(Cu.unwaiveXrays(element), predicate.pseudo);
+    if (!style) return null;
+    value = Cu.unwaiveXrays(style).getPropertyValue("content");
+  } catch (_) { return null; }
+  if (typeof value !== "string" || value.length > MAX_REGEX_TEXT_UNITS) return null;
+  budget.text -= value.length;
+  if (budget.text < 0) return null;
+  if (!predicate.match) return value === predicate.literal;
+  return /[^\x00-\x7F]/.test(value) ? false : predicate.match(value, budget);
+}
+
 function matchesRule(document, element, rule, budget, ownedMarker) {
+  if (rule.computedContent) return matchesComputedContent(document, element, rule.computedContent, budget);
   if (rule.attributes) return matchesAttributes(element, rule.attributes, budget, ownedMarker);
   if (rule.xpath) {
     return ProceduralXPath.matches(document, element, rule.xpath, budget);
@@ -236,7 +255,8 @@ function collect(document, session) {
   const removed = new Set();
   const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
-                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS,
+                   styles: MAX_COMPUTED_STYLE_READS, xpathRoots: new WeakMap() };
   let rules = session.rules;
   if (session.hasPath) {
     // The document and Location stay protected; page-defined properties and hash text are not consulted.
@@ -375,6 +395,9 @@ function schedule(reference, session) {
       try {
         // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
         const effects = collect(document, session);
+        if (sessions.get(document) !== session) {
+          return;
+        }
         setHidden(session, effects ? effects.hidden : new Set());
         if (effects) {
           for (const node of effects.removed) {

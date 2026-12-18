@@ -2237,6 +2237,18 @@ setTimeout(function() {
   fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
 }, 1000);</script>'''.encode('utf-8')
             mime = "text/html; charset=utf-8"
+        elif path == "/matches-pseudo/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+.before::before { content: "Sponsored"; } .after::after { content: "Advertisement"; }
+.wrong::after { content: "Sponsored"; } .near::before { content: "Ordinary"; }
+.other { color: red; }
+</style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
+<div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control" class="other">x</div>
+<script>setTimeout(function() { const result = {};
+['before','after','wrong','near','control'].forEach(function(id) { const s = getComputedStyle(document.getElementById(id));
+result[id] = s.display === 'none' || s.visibility === 'hidden'; });
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/matches-attr/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="any-match" data-trackid="">Match any value</div>
@@ -3931,6 +3943,42 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_matches_pseudo(args, stand, profile_root, report):
+    rules = ('site.dromyuq.test#?#.probe:matches-css-before(content: "Sponsored")\n'
+             'site.dromyuq.test#?#.probe:matches-css-after(content: /^"Advertisement"$/)\n'
+             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n')
+    row = report["matches_pseudo"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-pseudo-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-pseudo-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-pseudo/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No pseudo CSS result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"before": host == "site.dromyuq.test", "after": host != "other.test",
+                        "wrong": False, "near": False, "control": False}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_matches_attr(args, stand, profile_root, report):
@@ -8606,6 +8654,7 @@ def main():
         check_procedural_relations(args, stand, profiles, probe, report)
         check_matches_path(args, stand, profiles, report)
         check_matches_attr(args, stand, profiles, report)
+        check_matches_pseudo(args, stand, profiles, report)
         check_xpath_inequality(args, stand, profiles, report)
         check_terminal_has(args, stand, profiles, report)
         check_literal_patterns(args, stand, profiles, report)
@@ -8699,6 +8748,8 @@ def main():
         checks.append(report["matches_path"])
     if "matches_attr" in report:
         checks.append(report["matches_attr"])
+    if "matches_pseudo" in report:
+        checks.append(report["matches_pseudo"])
     if "procedural_regex" in report:
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:

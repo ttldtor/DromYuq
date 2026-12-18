@@ -838,6 +838,23 @@ empty value.
 
 [uBlock Origin attribute syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-attrarg)
 
+### Computed pseudo-element content
+
+Use `example.test##.promo:matches-css-before(content: "Sponsored")` or
+`example.test##.promo:matches-css-after(content: /^"Advertisement"$/)` to
+hide the selected element when its pseudo-element has the specified
+computed content. Literal matching includes the quotation marks in the
+CSSOM value. The supported finite ASCII regex syntax also accepts the
+optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
+
+These terminal operators require a hostname scope and an explicit CSS
+selector. Other CSS properties and procedural chaining are skipped. The
+procedural pass is limited to 256 computed-style reads. DOM mutations
+can schedule a new pass. Changes confined to a stylesheet, a media
+query, or rendering may take until the next DOM-triggered pass.
+
+[uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
+
 ### Scoping cosmetic rules by document path
 
 Use `example.test##:matches-path(/shop) .promo` to hide the selector on a

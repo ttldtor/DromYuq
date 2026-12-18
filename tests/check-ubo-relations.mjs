@@ -193,6 +193,39 @@ fixture.reference = {
   compiled_rules: rules, upward_compiled_rules: upwardRules,
   upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
+const pseudoFixture = matrix.matches_pseudo;
+assert.ok(pseudoFixture && !pseudoFixture.errors.length, "Missing pseudo CSS fixture");
+const pseudoParser = new AstFilterParser();
+const pseudoRules = pseudoFixture.rules.trim().split("\n").map(rule => {
+  pseudoParser.parse(rule);
+  assert.ok(pseudoParser.isCosmeticFilter() && !pseudoParser.hasError(), rule);
+  return {rule, compiled: JSON.parse(pseudoParser.result.compiled), exception: pseudoParser.result.exception};
+});
+pseudoParser.finish();
+const pseudoWindow = {getComputedStyle: (node, pseudo) => ({content: node[pseudo] || 'none'})};
+const pseudoTasks = runInNewContext(
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesCSSTask extends", "class PSelectorMatchesMediaTask") +
+  "\n[PSelectorMatchesCSSTask, PSelectorMatchesCSSBeforeTask, PSelectorMatchesCSSAfterTask];",
+  {window: pseudoWindow}, {timeout: 1000});
+const pseudoNodes = {before: {'::before': '"Sponsored"'}, after: {'::after': '"Advertisement"'},
+  wrong: {'::after': '"Sponsored"'}, near: {'::before': '"Ordinary"'}, control: {}};
+const pseudoDecisions = pseudoFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(Object.keys(pseudoNodes).map(key => [key, false]));
+  if (host !== 'other.test') for (const [index, rule] of pseudoRules.entries()) {
+    if (rule.exception || (index === 0 && host === 'except.site.dromyuq.test')) continue;
+    const task = rule.compiled.tasks[0];
+    const Task = task[0] === 'matches-css-before' ? pseudoTasks[1] :
+      task[0] === 'matches-css-after' ? pseudoTasks[2] : pseudoTasks[0];
+    for (const [key, node] of Object.entries(pseudoNodes)) {
+      if (key === 'control') continue;
+      const output = []; new Task(task).transpose(node, output);
+      if (output.length) expected[key] = true;
+    }
+  }
+  assert.deepEqual(page, expected, host); return {host, expected};
+});
+pseudoFixture.reference = {version: 'uBlock Origin 1.77.4 source tag', compiled: pseudoRules, decisions: pseudoDecisions};
 const alternativeFixture = matrix.anchored_alternatives;
 assert.ok(alternativeFixture && !alternativeFixture.errors.length, "Missing anchored alternatives fixture");
 const alternativeParser = new AstFilterParser();
