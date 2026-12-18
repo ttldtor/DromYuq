@@ -7,6 +7,7 @@ var EXPORTED_SYMBOLS = ["FilterImport"];
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { CosmeticFilters } = Cu.import("chrome://dromyuq/content/cosmetic.jsm", {});
+const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm", {});
 const { ScriptletFilters } = Cu.import("chrome://dromyuq/content/scriptlets.jsm", {});
 
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
@@ -918,6 +919,13 @@ function compile(engine, bytes) {
     for (const line of scriptlets.limitedLines) {
       dispositions[line - 1] = COSMETIC_LIMIT;
     }
+    const html = HTMLFilters.compile(cosmeticCandidates(bytes, dispositions, lines));
+    for (const line of html.acceptedLines) {
+      dispositions[line - 1] = IMPORTED;
+    }
+    for (const line of html.limitedLines) {
+      dispositions[line - 1] = COSMETIC_LIMIT;
+    }
     csp = compileCsp(engine, bytes, dispositions, lines);
     redirects = compileRedirects(engine, bytes, dispositions, lines);
     queryRules = compileQueryRules(engine, handle, bytes, dispositions, lines);
@@ -935,10 +943,11 @@ function compile(engine, bytes) {
     }
     report.cosmeticCount = compiled.acceptedLines.length;
     report.scriptletCount = scriptlets.acceptedLines.length;
-    report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount;
+    report.htmlCount = html.acceptedLines.length;
+    report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount - report.htmlCount;
     report.preview = preview(report);
     return { handle, report, trustedDigest: digest, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
-             csp, redirects, queryRules, headerRules };
+             csp, redirects, queryRules, headerRules, html: html.index };
   } catch (error) {
     releaseCsp(engine, headerRules);
     releaseCsp(engine, queryRules);

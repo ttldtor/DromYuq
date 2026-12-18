@@ -1026,6 +1026,22 @@ hiding and `$elemhide` suppresses both. Their aliases are `ghide`,
 
 [Static cosmetic filtering exceptions in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#generichide)
 
+## HTML filtering before parsing
+
+A scoped rule such as example.test##^#ad removes an eligible element
+with the literal ID ad before the browser parses the response.
+Use except.example.test#@#^#ad to keep the element on that host.
+The destination hostname determines scope for pages and frames.
+
+This subset applies to successful UTF-8 HTML responses of up to 16 KiB
+with a known length and identity encoding. The document must use an
+explicit standards-mode HTML, head, and body. The body can contain text
+and balanced div and span elements with optional unique ASCII IDs.
+Other markup, cached responses and compressed responses retain their
+original bytes. Reloading the rules cancels any pending rewrite.
+
+[uBlock Origin HTML filter syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#html-filters)
+
 ## Dynamic rules and site switches
 
 Save `dromyuq-dynamic-rules.txt` as UTF-8 alongside the manual rules file in

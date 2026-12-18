@@ -57,6 +57,9 @@ const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const POPUP_POLICY_MODULE = "chrome://dromyuq/content/popup-policy.jsm";
+const HTML_FILTERS_MODULE = "chrome://dromyuq/content/html-filters.jsm";
+const HTML_RESPONSE_MODULE = "chrome://dromyuq/content/html-response.jsm";
+const MAX_ACTIVE_HTML_RESPONSES = 8;
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_PATH_BYTES = 16 * 1024;
@@ -103,6 +106,9 @@ let scriptletTools = null;
 let dynamicTools = null;
 let documentTools = null;
 let popupPolicy = null;
+let htmlFilters = null;
+let htmlResponse = null;
+const activeHTMLResponses = new Set();
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -290,7 +296,7 @@ function openNative(data) {
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
-             hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
+             hasImportedNetworkRules: false, html: null, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
@@ -482,6 +488,7 @@ function loadImport(state, file, mode) {
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
     state.headerRules = candidate.headerRules;
+    replaceHTMLIndex(state, candidate.html);
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
@@ -571,6 +578,7 @@ function removeImport() {
     state.redirects = [];
     state.queryRules = [];
     state.headerRules = [];
+    replaceHTMLIndex(state, null);
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
@@ -1060,16 +1068,43 @@ function blockLargeMediaResponse(state, channel) {
   }
 }
 
+function replaceHTMLIndex(state, index) {
+  state.html = index;
+  for (const response of activeHTMLResponses) response.invalidate();
+}
+
+function installHTMLResponse(state, channel, host, topHost) {
+  if (!host || host.length > MAX_HOST_BYTES || !topHost || !htmlFilters || !htmlResponse ||
+      activeHTMLResponses.size >= MAX_ACTIVE_HTML_RESPONSES ||
+      (state.dynamic && dynamicTools.disablesCosmetics(state.dynamic, topHost))) return;
+
+  const index = state.html;
+  const ids = htmlFilters.select(index, host);
+  if (!ids.length) return;
+
+  let response = null;
+  let released = false;
+  response = htmlResponse.install(channel, ids,
+    () => engine === state && state.html === index &&
+      (!state.dynamic || !dynamicTools.disablesCosmetics(state.dynamic, topHost)),
+    () => {
+      released = true;
+      if (response) activeHTMLResponses.delete(response);
+    });
+  if (response && !released) activeHTMLResponses.add(response);
+}
+
 const responseObserver = {
   observe(subject, topic) {
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
+    const htmlRules = state && state.html && topic === "http-on-examine-response";
     const inlinePolicies = state && state.imported && state.inlinePolicyTypes;
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
     const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
     if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
-                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch)) {
+                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules)) {
       return;
     }
     try {
@@ -1094,6 +1129,7 @@ const responseObserver = {
       }
       const host = uri.asciiHost;
       const topHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : topDocumentHost(channel, true);
+      if (htmlRules) installHTMLResponse(state, channel, host, topHost);
       const scriptingDisabled = scriptingSwitch && dynamicTools.disablesScripting(state.dynamic, topHost);
       const fontsDisabled = remoteFontSwitch && dynamicTools.blocksRemoteFonts(state.dynamic, topHost);
       const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
@@ -1413,6 +1449,8 @@ function startup(data) {
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
     popupPolicy = Cu.import(POPUP_POLICY_MODULE, {}).PopupPolicy;
+    htmlFilters = Cu.import(HTML_FILTERS_MODULE, {}).HTMLFilters;
+    htmlResponse = Cu.import(HTML_RESPONSE_MODULE, {}).HTMLResponse;
     state = openNative(data);
     documentTools.start();
     popupPolicy.start(shouldRejectNonHttpPopup);
@@ -1469,6 +1507,7 @@ function closeNative(state) {
     state.redirects = [];
     state.queryRules = [];
     state.headerRules = [];
+    replaceHTMLIndex(state, null);
     try {
       if (imported && cosmeticTools) {
         replaceCosmetics(null);
@@ -1529,6 +1568,9 @@ function shutdown() {
     }
   } finally {
     effectiveTLD = null;
+    // In-flight listeners still need their stream module to finish delivery after disable.
+    htmlResponse = null;
+    htmlFilters = null;
     if (documentTools) {
       documentTools.stop();
       documentTools = null;

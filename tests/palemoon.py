@@ -8,6 +8,7 @@ import base64
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+import gzip
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -1151,7 +1152,42 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(command).encode("ascii")) if command else self.send(204)
             return
 
-        if path == "/test":
+        if path == "/html-rule/parent":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search), run = query.get('run');
+window.addEventListener('load', function() {
+  const frame = document.getElementById('sample');
+  frame.addEventListener('load', function() {
+    try { const doc = frame.contentDocument;
+      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({
+        standards: doc.compatMode === 'CSS1Compat', ad: !!doc.getElementById('ad'),
+        text: doc.getElementById('content').textContent,
+        tail: doc.getElementById('tail').textContent})});
+    } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
+  }, {once:true});
+  frame.src = '/html-rule/sample?run=' + run + '&form=' + query.get('form');
+}, {once:true});</script><iframe id="sample"></iframe>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/html-rule/sample":
+            form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            extra = '<p>unsupported</p>' if form == 'malformed' else ''
+            body = ('<!doctype html><html><head></head><body>'
+                    '<div id="ad"><span>Advertisement</span></div>'
+                    '<div id="content">Привет 광고 Werbung</div>' + extra +
+                    '<div id="tail">original-tail</div></body></html>').encode('utf-8')
+            mime = "text/html; charset=utf-8"
+            if form == 'gzip':
+                encoded = gzip.compress(body, mtime=0)
+                with self.server.lock:
+                    self.record("GET", path, run, case, 200, len(encoded))
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
+        elif path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/rmnt203/page":
             body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
@@ -3026,6 +3062,50 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_html_rule(args, stand, profile_root, report):
+    rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
+    row = report["html_rule"] = {"rules": rules, "scenarios": [], "errors": []}
+    scenarios = (("active", "site.dromyuq.test", "valid", False),
+                 ("exception", "except.site.dromyuq.test", "valid", True),
+                 ("out-of-scope", "other.test", "valid", True),
+                 ("gzip", "site.dromyuq.test", "gzip", True),
+                 ("malformed", "site.dromyuq.test", "malformed", True))
+    for label, host, form, ad_present in scenarios:
+        profile = create_profile(profile_root, "html-rule-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "host": host, "form": form}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/html-rule/parent?run={run}&form={form}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No HTML rule result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
+            samples = [event for event in item["http"] if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
+            if item["page"] != expected or len(samples) != 1:
+                raise RuntimeError(f"{label}: unexpected HTML result {item['page']!r}, sample GETs={len(samples)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_cosmetic_filter(args, stand, profile_root, probe, report):
@@ -8593,6 +8673,8 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--html-rule-only", action="store_true",
+                        help="run the isolated imported HTML rule and pass-through checks only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -8625,73 +8707,77 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        exercise(args, stand, profiles, report)
-        probe = check_status_dialogs(args, profiles, report)
-        check_reload(args, stand, profiles, probe, report)
-        check_popup_attribution(args, stand, profiles, probe, report)
-        check_navigation_owner(args, stand, profiles, report)
-        check_document_filter(args, stand, profiles, report)
-        check_strict_site_switch(args, stand, profiles, report)
-        check_dynamic_rules(args, stand, profiles, probe, report)
-        check_popup_filter(args, stand, profiles, probe, report)
-        check_popup_site_switch(args, stand, profiles, probe, report)
-        check_dynamic_url_rules(args, stand, profiles, probe, report)
-        check_import(args, stand, profiles, probe, report)
-        check_import_bundle(args, stand, profiles, probe, report)
-        check_badfilter_import(args, stand, profiles, probe, report)
-        check_regex_import(args, stand, profiles, probe, report)
-        if args.upgrade_from is not None:
-            check_upgrade(args, stand, profiles, probe, report)
-        check_party_filter(args, stand, profiles, probe, report)
-        check_party_aliases(args, stand, profiles, probe, report)
-        check_subdocument_filter(args, stand, profiles, probe, report)
-        check_stylesheet_exclusion(args, stand, profiles, probe, report)
-        check_cosmetic_entities(args, stand, profiles, probe, report)
-        check_cosmetic_filter(args, stand, profiles, probe, report)
-        check_procedural_text(args, stand, profiles, probe, report)
-        check_anchored_alternatives(args, stand, profiles, report)
-        check_procedural_regex(args, stand, profiles, probe, report)
-        check_procedural_relations(args, stand, profiles, probe, report)
-        check_matches_path(args, stand, profiles, report)
-        check_matches_attr(args, stand, profiles, report)
-        check_matches_pseudo(args, stand, profiles, report)
-        check_xpath_inequality(args, stand, profiles, report)
-        check_terminal_has(args, stand, profiles, report)
-        check_literal_patterns(args, stand, profiles, report)
-        check_text_removal(args, stand, profiles, report)
-        check_escaped_text_subject(args, stand, profiles, report)
-        check_large_cosmetic_scope(args, stand, profiles, probe, report)
-        check_cosmetic_site_switch(args, stand, profiles, probe, report)
-        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-        check_resource_types(args, stand, profiles, probe, report)
-        check_media_resource(args, stand, profiles, probe, report)
-        check_font_resource(args, stand, profiles, probe, report)
-        check_inline_font(args, stand, profiles, report)
-        check_object_resource(args, stand, profiles, report)
-        check_ping_resource(args, stand, profiles, report)
-        check_no_scripting(args, stand, profiles, report)
-        check_large_media_switch(args, stand, profiles, report)
-        check_imported_csp(args, stand, profiles, probe, report)
-        check_local_replacements(args, stand, profiles, probe, report)
-        check_opaque_popup_filter(args, stand, profiles, report)
-        check_csp_report_switch(args, stand, profiles, report)
-        check_query_prune(args, stand, profiles, report)
-        check_header_filter(args, stand, profiles, report)
-        check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, probe, report)
-        check_attribute_scriptlet(args, stand, profiles, report)
-        check_json_scriptlet(args, stand, profiles, report)
-        check_current_script_abort(args, stand, profiles, report)
-        check_constant_scriptlet(args, stand, profiles, report)
-        check_rmnt_scriptlet(args, stand, profiles, report)
-        check_scoped_request_types(args, stand, profiles, report)
-        check_other_resource(args, stand, profiles, report)
-        check_websocket_resource(args, stand, profiles, report)
-        check_remote_font_switch(args, stand, profiles, probe, report)
-        check_source_domains(args, stand, profiles, probe, report)
-        check_network_patterns(args, stand, profiles, probe, report)
-        if args.filter_list is not None:
-            check_real_list(args, profiles, probe, report)
+        if args.html_rule_only:
+            check_html_rule(args, stand, profiles, report)
+        else:
+            exercise(args, stand, profiles, report)
+            probe = check_status_dialogs(args, profiles, report)
+            check_reload(args, stand, profiles, probe, report)
+            check_popup_attribution(args, stand, profiles, probe, report)
+            check_navigation_owner(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report)
+            check_strict_site_switch(args, stand, profiles, report)
+            check_dynamic_rules(args, stand, profiles, probe, report)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
+            check_dynamic_url_rules(args, stand, profiles, probe, report)
+            check_import(args, stand, profiles, probe, report)
+            check_import_bundle(args, stand, profiles, probe, report)
+            check_badfilter_import(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
+            if args.upgrade_from is not None:
+                check_upgrade(args, stand, profiles, probe, report)
+            check_party_filter(args, stand, profiles, probe, report)
+            check_party_aliases(args, stand, profiles, probe, report)
+            check_subdocument_filter(args, stand, profiles, probe, report)
+            check_stylesheet_exclusion(args, stand, profiles, probe, report)
+            check_cosmetic_entities(args, stand, profiles, probe, report)
+            check_cosmetic_filter(args, stand, profiles, probe, report)
+            check_html_rule(args, stand, profiles, report)
+            check_procedural_text(args, stand, profiles, probe, report)
+            check_anchored_alternatives(args, stand, profiles, report)
+            check_procedural_regex(args, stand, profiles, probe, report)
+            check_procedural_relations(args, stand, profiles, probe, report)
+            check_matches_path(args, stand, profiles, report)
+            check_matches_attr(args, stand, profiles, report)
+            check_matches_pseudo(args, stand, profiles, report)
+            check_xpath_inequality(args, stand, profiles, report)
+            check_terminal_has(args, stand, profiles, report)
+            check_literal_patterns(args, stand, profiles, report)
+            check_text_removal(args, stand, profiles, report)
+            check_escaped_text_subject(args, stand, profiles, report)
+            check_large_cosmetic_scope(args, stand, profiles, probe, report)
+            check_cosmetic_site_switch(args, stand, profiles, probe, report)
+            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+            check_resource_types(args, stand, profiles, probe, report)
+            check_media_resource(args, stand, profiles, probe, report)
+            check_font_resource(args, stand, profiles, probe, report)
+            check_inline_font(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report)
+            check_large_media_switch(args, stand, profiles, report)
+            check_imported_csp(args, stand, profiles, probe, report)
+            check_local_replacements(args, stand, profiles, probe, report)
+            check_opaque_popup_filter(args, stand, profiles, report)
+            check_csp_report_switch(args, stand, profiles, report)
+            check_query_prune(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_attribute_scriptlet(args, stand, profiles, report)
+            check_json_scriptlet(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+            check_scoped_request_types(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
+            check_websocket_resource(args, stand, profiles, report)
+            check_remote_font_switch(args, stand, profiles, probe, report)
+            check_source_domains(args, stand, profiles, probe, report)
+            check_network_patterns(args, stand, profiles, probe, report)
+            if args.filter_list is not None:
+                check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -8760,6 +8846,8 @@ def main():
         checks.append(report["cosmetic_entities"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
+    if "html_rule" in report:
+        checks.append(report["html_rule"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:

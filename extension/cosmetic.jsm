@@ -62,29 +62,6 @@ const live = new Set();
 const cache = new Map();
 let cacheBytes = 0;
 
-function parseDomains(text) {
-  if (!text) {
-    return { positive: [], negative: [] };
-  }
-  const entries = text.split(",");
-  if (entries.length > MAX_EXPANDED_DOMAINS) {
-    return { limit: true };
-  }
-  const positive = [];
-  const negative = [];
-  for (const entry of entries) {
-    const excluded = entry.charAt(0) === "~";
-    const domain = (excluded ? entry.slice(1) : entry).toLowerCase();
-    const name = domain.endsWith(ENTITY_SUFFIX) ? domain.slice(0, -ENTITY_SUFFIX.length) : domain;
-    if (!name || name.length > 253 || name.split(".").some(label =>
-      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-      return null;
-    }
-    (excluded ? negative : positive).push(domain);
-  }
-  return { positive, negative };
-}
-
 function selectorBytes(selector) {
   // The importer only supplies UTF-8 already validated by the native parser.
   return encodeURIComponent(selector).replace(/%[0-9A-F]{2}/g, "x").length;
@@ -739,7 +716,7 @@ function parseCosmetic(text, fragment, declaration) {
     return null;
   }
   const [, domainList, marker] = separator;
-  const domains = parseDomains(domainList);
+  const domains = HostnameScopes.parseDomains(domainList, MAX_EXPANDED_DOMAINS);
   if (!domains) {
     return null;
   }
