@@ -1,0 +1,20 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-324 Intel procedural regex diagnostics
+on:
+  push:
+    branches:
+      - task/DRYQ-324-CORE-diagnose-intel-procedural-unhide
+permissions:
+  contents: read
+jobs:
+  mac_x64:
+    uses: ./.github/workflows/procedural-regex-diagnostic.yml
+    with:
+      target: macos-x64
+      runner: macos-26-intel
+      machine: AMD64
+      platform: Darwin_x86_64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.intel64.dmg
+      browser_sha256: e65d31dcf058a7c9608c254109ce5365d71d85db157635d26214e0155fc9109b
