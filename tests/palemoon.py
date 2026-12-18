@@ -7840,6 +7840,53 @@ def check_party_aliases(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_query_brackets(args, stand, profile_root, report):
+    rules = "?[AQB]&ndh=1&t=\n/cdn-cgi/pe/bag2?r[]=*eth-pocket.de\n"
+    row = report["query_brackets"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "query-brackets")
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("query-brackets-warm"), stand.new_run("query-brackets")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    specs = (("aqb-raw", "/asset.js?[AQB]&ndh=1&t=x", False),
+             ("aqb-encoded", "/asset.js?%5BAQB%5D&ndh=1&t=x", True),
+             ("aqb-near", "/asset.js?[AQC]&ndh=1&t=x", True),
+             ("bag-raw", "/cdn-cgi/pe/bag2?r[]=xeth-pocket.de", False),
+             ("bag-encoded", "/cdn-cgi/pe/bag2?r%5B%5D=xeth-pocket.de", True),
+             ("bag-near", "/cdn-cgi/pe/bag2?r[]=xeth-pocketXde", True),
+             ("bag-wrong-key", "/cdn-cgi/pe/bag2?s[]=xeth-pocket.de", True))
+    requests = [{"name": name, "url": origin + path + f"&run={run}&pattern={name}",
+                 "image": False, "trackScriptExecutions": True} for name, path, _ in specs]
+    stand.runs[run]["pattern_cases"] = requests
+    row["oracle"] = {"rules": rules, "origin": f"{origin}/pattern-test?run={run}", "requests": requests}
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No query bracket browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        for (name, _, allowed), request in zip(specs, requests):
+            parsed = urlsplit(request["url"])
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    e["path"] == parsed.path and e["query"] == parsed.query]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{name}: expected {expected!r}, got {row['page'].get(name)!r}; GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Query bracket browser did not quit gracefully")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -10051,6 +10098,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--query-brackets-only", action="store_true",
+                         help="run the loopback literal bracket query checks only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10083,7 +10132,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.query_brackets_only:
+            check_query_brackets(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10305,6 +10356,8 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "query_brackets" in report:
+        checks.append(report["query_brackets"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

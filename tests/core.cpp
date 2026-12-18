@@ -1006,6 +1006,24 @@ void punctuationLedUrlFragments() {
                 "adsrv.example.test");
 }
 
+void queryBracketFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("?[AQB]&ndh=1&t=\n/cdn-cgi/pe/bag2?r[]=*eth-pocket.de\n"
+                                   "/bad[path]?x=1\n?x=[bad\n?x=bad]\n?x=[[bad]]\n"
+                                   "?x=[a*b]\n?cancel[]=ok\n?cancel[]=ok$badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 2, 2, 2, 2, 2, 7, 8}),
+        "Only balanced literal query brackets are admitted and canceled normally");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/?[AQB]&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?%5BAQB%5D&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?[AQX]&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/cdn-cgi/pe/bag2?r[]=abceth-pocket.de", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cdn-cgi/pe/bag2?r%5B%5D=abceth-pocket.de",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?cancel[]=ok", Party::THIRD);
+}
+
 void percentEncodedUrlFragments() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6423,6 +6441,7 @@ int main() {
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
   percentEncodedUrlFragments();
+  queryBracketFilters();
   conditionalImports();
   regexImportFilters();
   popupRegexFilters();
