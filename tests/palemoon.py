@@ -5596,7 +5596,7 @@ def check_imported_csp(args, stand, profile_root, probe, report):
 
 def check_remove_attr_stay(args, stand, profile_root, report):
     rules = ("site.dromyuq.test##+js(ra, class|style, [data-stay], stay)\n"
-             "site.dromyuq.test##+js(ra, class|style, [data-once])\n"
+             "site.dromyuq.test##+js(ra, class|style, [data-once], complete)\n"
              "site.dromyuq.test##+js(set-attr, .feedback, title, true)\n"
              "site.dromyuq.test##+js(ra, title, .feedback, stay)\n"
              "except.site.dromyuq.test#@#+js(remove-attr, class|style, [data-stay], stay)\n")
@@ -5662,6 +5662,14 @@ def check_remove_attr_stay(args, stand, profile_root, report):
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
+            if host == "site.dromyuq.test":
+                (profile / "import-stop").touch()
+                try:
+                    state = read_status_probe(browser, 2, "import-done.json")
+                    if state.get("error"):
+                        row["errors"].append(state["error"])
+                except (OSError, RuntimeError) as error:
+                    row["errors"].append(str(error))
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
