@@ -520,6 +520,16 @@ as skipped.
 
 [uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
 
+### Removing selected attributes
+
+`remove-attr` (also `ra`) removes supported passive HTML attributes once.
+Separate names with vertical bars, and optionally provide a CSS selector.
+The same attribute allowlist as `set-attr` applies. Without a timing
+argument, it runs when the rule is installed in an eligible document.
+Use `complete` or `idle` to wait for the full document. Scope and
+matching exceptions apply. Persistent removal and delayed stop options
+are reported as skipped.
+
 ### Setting selected attributes
 
 `set-attr` sets an attribute on matching HTML elements in the specified
@@ -536,6 +546,21 @@ prefix. Copied values and optional timing arguments are reported as skipped.
 Replacing or removing the imported list stops the old rule's observation.
 Attribute values already assigned
 to the document remain in place.
+
+### Pruning parsed JSON fields
+
+`json-prune` removes named fields from the result of `JSON.parse()` on
+matching top-level pages. Separate literal dotted paths with spaces. An
+optional second argument names the paths that must all exist before any
+field is removed. An own property with a value of `null` or `false`
+still exists for this check. Each list may contain up to 16 paths with up to
+eight segments per path. The filter examines string inputs up to one million
+UTF-16 code units.
+
+Wildcard path segments, special array selectors, prototype names, stack
+conditions and additional options are outside this subset. Calls that
+supply a reviver keep their ordinary browser path. Scope and scriptlet
+exceptions apply.
 
 ### Query parameter removal
 

@@ -66,6 +66,10 @@ inline constexpr std::size_t MAX_KEYED_REQUEST_STATES = 768;
 inline constexpr std::size_t MAX_LABEL_NETWORK_PATTERNS = 48;
 /// Raw state charge for first-label wildcard automata across all scopes.
 inline constexpr std::size_t MAX_LABEL_NETWORK_STATES = 1280;
+/// Additional wildcard automata indexed by a mandatory complete hostname label.
+inline constexpr std::size_t MAX_EXTRA_LABEL_NETWORK_PATTERNS = 32;
+/// Raw state charge for wildcard automata admitted after the first-label limit.
+inline constexpr std::size_t MAX_EXTRA_LABEL_NETWORK_STATES = 1024;
 /// Stored scheme-delimiter wildcard automata across all scopes.
 inline constexpr std::size_t MAX_SCHEME_WILDCARD_PATTERNS = 64;
 /// Raw state charge for scheme-delimiter wildcard automata.
@@ -727,8 +731,9 @@ private:
   // Keyed storage allows at most floor((25600 + 63*576)/64) = 967 word blocks
   // and 967*1040 + 576*96 + 25600 = 1086576 additional live payload bytes.
   // The per-destination keyed limit selects at most 27 additional word blocks.
-  // First-label wildcard storage adds at most 67 word blocks and 75568 payload
-  // bytes. Every stored first-label wildcard can contribute to one request.
+  // First-label wildcards add at most 67 word blocks and 75568 payload bytes.
+  // The late label index adds at most 47 word blocks and 52976 payload bytes.
+  // One request can select every stored label, including labels in different ranges.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
   // The generic and popup overflow banks share 2048 states. Up to 88 automata use 118 word blocks,
   // 88 six-byte keys with IDs, and at most 134624 live payload bytes.
@@ -888,6 +893,7 @@ private:
   std::vector<Rule> scopedTypedWildcards;
   std::vector<NetworkPattern> networkPatterns;
   std::vector<NetworkPattern> labelNetworkPatterns;
+  std::vector<NetworkPattern> extraLabelNetworkPatterns;
   std::vector<NetworkPattern> indexedWildcards;
   /// Popup-only automata selected through their separate literal-key index.
   std::vector<NetworkPattern> popupIndexedWildcards;
@@ -2417,6 +2423,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   hostKeyedScopes.storageLimit = {MAX_HOST_KEYED_SOURCE_SCOPES, MAX_HOST_KEYED_SOURCE_SCOPES};
   std::size_t labelNetworkCount = 0;
   std::size_t labelNetworkStates = 0;
+  std::size_t extraLabelNetworkCount = 0;
+  std::size_t extraLabelNetworkStates = 0;
   std::size_t schemeWildcardCount = 0;
   std::size_t schemeWildcardStates = 0;
   std::size_t indexedOverflowCount = 0;
@@ -2466,6 +2474,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredExtraIndexedRules;
+  std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredHostKeyedScopes;
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
@@ -2473,6 +2482,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool extraIndexedPhase = false;
+  bool extraLabelPhase = false;
   bool hostKeyedScopePhase = false;
   bool lateGenericPhase = false;
   bool lateFixedPhase = false;
@@ -2600,6 +2610,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                             : rule->pattern.size() + 1 > MAX_LABEL_NETWORK_STATES - labelNetworkStates
                               ? ImportLimitReason::LABEL_NETWORK_STATES
                               : ImportLimitReason::NONE;
+      const bool additionalLabel = labelLimit == ImportLimitReason::LABEL_NETWORK_COUNT &&
+                                   rule->pattern[rule->domainBytes] == '.' && !identity.badfilter &&
+                                   rule->resources != 0 && !scope.limited;
+      if (additionalLabel && !extraLabelPhase) {
+        deferredExtraLabelRules.push_back(classified);
+        return;
+      }
+      const bool extraLabelAdmitted =
+        additionalLabel && extraLabelNetworkCount < MAX_EXTRA_LABEL_NETWORK_PATTERNS &&
+        rule->pattern.size() + 1 <= MAX_EXTRA_LABEL_NETWORK_STATES - extraLabelNetworkStates;
       auto schemeLimit = ImportLimitReason::NONE;
       if (schemeWildcard && !networkLimited) {
         if (schemeWildcardCount >= MAX_SCHEME_WILDCARD_PATTERNS) {
@@ -2687,7 +2707,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       } else if (rule->resources == 0) {
         disposition = ImportDisposition::CANCELLED;
       } else if (scope.limited || networkLimited || scopedTypedLimited || fixedLimited || literalLimited ||
-                 keyedLimit != ImportLimitReason::NONE || labelLimit != ImportLimitReason::NONE ||
+                 keyedLimit != ImportLimitReason::NONE ||
+                 (labelLimit != ImportLimitReason::NONE && !extraLabelAdmitted) ||
                  schemeLimit != ImportLimitReason::NONE || indexedOverflowLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
         if (scope.limited) {
@@ -2724,7 +2745,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           }
         } else if (keyedLimit != ImportLimitReason::NONE) {
           limitReason = keyedLimit;
-        } else if (labelLimit != ImportLimitReason::NONE) {
+        } else if (labelLimit != ImportLimitReason::NONE && !extraLabelAdmitted) {
           limitReason = labelLimit;
         } else if (schemeLimit != ImportLimitReason::NONE) {
           limitReason = schemeLimit;
@@ -2861,6 +2882,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           ++scopedTypedCount;
           matcher->scopedTypedWildcards.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
+        } else if (extraLabelAdmitted) {
+          ++extraLabelNetworkCount;
+          extraLabelNetworkStates += rule->pattern.size() + 1;
+          matcher->extraLabelNetworkPatterns.push_back(compileNetworkPattern(std::move(*rule)));
+          disposition = ImportDisposition::IMPORTED;
         } else if (rule->isNetwork()) {
           const auto cost = rule->pattern.size() + 1;
           if (keyed) {
@@ -2970,6 +2996,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     admit(line, false, false, false);
   }
 
+  extraLabelPhase = true;
+  for (const auto &line : deferredExtraLabelRules) {
+    admit(line, false, false, false);
+  }
+
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
   std::ranges::sort(output.popupWildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -2986,8 +3017,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         scope.matcher.hostRules.empty() && scope.matcher.fixedHostRules.empty() &&
         scope.matcher.hostPrefixRules.empty() && scope.matcher.scopedTypedWildcards.empty() &&
         scope.matcher.networkPatterns.empty() && scope.matcher.labelNetworkPatterns.empty() &&
-        scope.matcher.indexedWildcards.empty() && scope.matcher.popupIndexedWildcards.empty() &&
-        scope.matcher.regexRules.empty()) {
+        scope.matcher.extraLabelNetworkPatterns.empty() && scope.matcher.indexedWildcards.empty() &&
+        scope.matcher.popupIndexedWildcards.empty() && scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
     } else {
       scope.matcher.buildFragments(scope.fragments);
@@ -3201,6 +3232,9 @@ void Ruleset::sortNetworkRules() {
     return compiled.rule.line;
   };
   std::ranges::sort(labelNetworkPatterns, {}, sourceLine);
+  std::ranges::sort(extraLabelNetworkPatterns, {}, [](const NetworkPattern &compiled) {
+    return std::pair{std::string_view(compiled.rule.pattern).substr(0, compiled.rule.domainBytes), compiled.rule.line};
+  });
   std::ranges::sort(indexedWildcards, {}, sourceLine);
   std::ranges::sort(popupIndexedWildcards, {}, sourceLine);
   std::ranges::sort(regexRules, {}, sourceLine);
@@ -3543,8 +3577,8 @@ Ruleset::WildcardCandidates Ruleset::selectIndexedWildcards(std::string_view url
 
 Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
                             const WildcardCandidates &wildcardCandidates) const noexcept {
-  if (networkPatterns.empty() && labelNetworkPatterns.empty() && indexedWildcards.empty() &&
-      (request.resource != Resource::POPUP || popupIndexedWildcards.empty())) {
+  if (networkPatterns.empty() && labelNetworkPatterns.empty() && extraLabelNetworkPatterns.empty() &&
+      indexedWildcards.empty() && (request.resource != Resource::POPUP || popupIndexedWildcards.empty())) {
     return {};
   }
 
@@ -3586,6 +3620,25 @@ Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
     return result;
   };
   auto result = combineMatch(matchRange(labelNetworkPatterns), matchRange(indexedWildcards, true));
+  if (!extraLabelNetworkPatterns.empty() && authority.hostEnd != 0) {
+    const auto key = [](const NetworkPattern &compiled) {
+      return std::string_view(compiled.rule.pattern).substr(0, compiled.rule.domainBytes);
+    };
+    auto host = url.substr(authority.hostBegin, authority.hostEnd - authority.hostBegin);
+    std::bitset<MAX_EXTRA_LABEL_NETWORK_PATTERNS> visited;
+    for (auto dot = host.find('.'); dot != host.npos; dot = host.find('.')) {
+      const auto label = host.substr(0, dot);
+      host.remove_prefix(dot + 1);
+      const auto range = std::ranges::equal_range(extraLabelNetworkPatterns, label, {}, key);
+      if (!range.empty()) {
+        const auto index = static_cast<std::size_t>(range.begin() - extraLabelNetworkPatterns.begin());
+        if (!visited.test(index)) {
+          visited.set(index);
+          result = combineMatch(result, matchRange({range.begin(), range.end()}));
+        }
+      }
+    }
+  }
   if (request.resource == Resource::POPUP) {
     result = combineMatch(result, matchRange(popupIndexedWildcards, true));
   }

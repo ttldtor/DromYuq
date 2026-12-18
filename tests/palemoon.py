@@ -1169,14 +1169,15 @@ window.addEventListener("load", () => setTimeout(() => {
             body, mime = pixel(), "image/png"
         elif path == "/scriptlet-attribute/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
-<div id="initial" data-dryq-target data-dryq-value="before"></div>
-<div id="control" data-dryq-value="control"></div>
+<div id="initial" data-dryq-target data-dryq-value="before" data-remove="yes" title="visible" aria-description="passive" onmouseenter="return false"></div>
+<div id="control" data-dryq-value="control" data-remove="yes" title="visible" aria-description="passive"></div>
 <section id="nested"><div><div id="child"><div id="grandchild"></div></div></div></section>
 <div id="text-only"></div>
 <script>
 const run = new URLSearchParams(location.search).get("run");
 const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
   key => [key, node.getAttribute("data-dryq-" + key)]));
+const removed = node => [node.getAttribute("data-remove"), node.getAttribute("title")];
 function ready() {
   setTimeout(() => {
     const readMark = name => document.getElementById(name).getAttribute("data-mark");
@@ -1188,18 +1189,48 @@ function ready() {
       const late = document.createElement("div");
       late.setAttribute("data-dryq-target", "");
       late.setAttribute("data-dryq-value", "before");
+      late.setAttribute("data-remove", "yes");
+      late.title = "visible";
+      late.setAttribute("aria-description", "passive");
       document.body.appendChild(late);
       setTimeout(() => {
         const initial = document.getElementById("initial");
         const control = document.getElementById("control");
         const data = {initial: read(initial), late: read(late), control: read(control),
-                      handler: initial.getAttribute("onclick"), nested, afterText};
+                      handler: initial.getAttribute("onclick"), nested, afterText,
+                      removed: [initial, late, document.getElementById("control")].map(removed),
+                      mouseHandler: initial.getAttribute("onmouseenter"),
+                      passive: [initial, late, document.getElementById("control")].map(
+                        node => node.getAttribute("aria-description"))};
         fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
       }, 350);
     }, 350);
   }, 350);
 }
 window.addEventListener("load", ready, {once: true});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-json/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const base = {ads: {banner: "ad", keep: "content"}, impression: 4, meta: {enabled: false, flags: null}};
+const matching = JSON.parse(JSON.stringify(base));
+const missingNeedle = JSON.parse('{"impression":4,"ads":{"banner":"ad","keep":"content"},"meta":{"enabled":false}}');
+let proxyReads = 0;
+const revived = JSON.parse(JSON.stringify(base), (key, value) => key === "" ? new Proxy(value, {
+  get(target, property) { proxyReads++; return target[property]; },
+}) : value);
+let nativeSyntaxError = false;
+try { JSON.parse("{"); } catch (error) { nativeSyntaxError = error instanceof SyntaxError; }
+const proto = JSON.parse('{"__proto__":{"dryqDoesNotPollute":true}}');
+fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
+  matching, missingNeedle, proxyReads, nativeSyntaxError,
+  revived: Object.getOwnPropertyDescriptor(revived, "impression").value,
+  primitive: JSON.parse("43"),
+  prototypeClean: !("dryqDoesNotPollute" in Object.prototype),
+  ownPrototypeField: Object.prototype.hasOwnProperty.call(proto, "__proto__"),
+})});
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
@@ -4335,13 +4366,17 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
              f"127.0.0.1##+js(set-attr, {target}, data-dryq-unsupported, word)\n"
              f"127.0.0.1##+js(set-attr, {target}, onclick, 1)\n"
              "127.0.0.1##+js(set-attr, #nested div:not([data-mark]) > div, data-mark, true)\n"
-             "127.0.0.1##+js(set-attr, #text-only:not(:empty), data-mark, true)\n")
+             "127.0.0.1##+js(set-attr, #text-only:not(:empty), data-mark, true)\n"
+             f"127.0.0.1##+js(ra, data-remove|title, {target}, complete)\n"
+             f"127.0.0.1##+js(remove-attr, onmouseenter, {target}, complete)\n"
+             "127.0.0.1##+js(remove-attr, aria-description, , idle)\n")
     for label, excepted in (("active", False), ("excepted", True)):
         profile = create_profile(profile_root, "attribute-scriptlet-" + label)
         stage(profile, args.xpi)
         profile_rules = rules
         if excepted:
-            profile_rules += f"127.0.0.1#@#+js(set-attr, {target}, data-dryq-count, 0008)\n"
+            profile_rules += (f"127.0.0.1#@#+js(set-attr, {target}, data-dryq-count, 0008)\n"
+                              f"127.0.0.1#@#+js(remove-attr, data-remove|title, {target}, complete)\n")
         (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("attribute-scriptlet-" + label)
         url = f"http://127.0.0.1:{stand.server_port}/scriptlet-attribute/page?run={run}"
@@ -4359,7 +4394,54 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
             target_expected = {"value": "TrUe", "count": None if excepted else "8", "empty": "", "unsupported": None}
             control = {"value": "control", "count": None, "empty": None, "unsupported": None}
             expected = {"initial": target_expected, "late": target_expected, "control": control, "handler": None,
-                        "nested": ["true", "true"], "afterText": None}
+                        "nested": ["true", "true"], "afterText": None,
+                        "removed": [["yes", "visible"] if excepted else [None, None], ["yes", "visible"],
+                                    ["yes", "visible"]], "mouseHandler": "return false",
+                        "passive": [None, "passive", None]}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_json_scriptlet(args, stand, profile_root, report):
+    row = report["json_scriptlet"] = {"scenarios": [], "errors": []}
+    filter_text = "127.0.0.1##+js(json-prune, ads.banner impression, meta.enabled meta.flags)\n"
+    prototype_rule = "127.0.0.1##+js(json-prune, __proto__.dryqDoesNotPollute)\n"
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "json-scriptlet-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text + prototype_rule
+        if excepted:
+            rules += filter_text.replace("##", "#@#", 1)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("json-scriptlet-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-json/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No JSON scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            matching = {"ads": {"keep": "content"}, "meta": {"enabled": False, "flags": None}}
+            if excepted:
+                matching["ads"]["banner"] = "ad"
+                matching["impression"] = 4
+            expected = {"matching": matching,
+                        "missingNeedle": {"impression": 4, "ads": {"banner": "ad", "keep": "content"},
+                                          "meta": {"enabled": False}},
+                        "proxyReads": 0, "nativeSyntaxError": True, "revived": 4, "primitive": 43,
+                        "prototypeClean": True, "ownPrototypeField": True}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
@@ -8137,6 +8219,7 @@ def main():
         check_fetch_scriptlet(args, stand, profiles, report)
         check_storage_scriptlet(args, stand, profiles, probe, report)
         check_attribute_scriptlet(args, stand, profiles, report)
+        check_json_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -8163,6 +8246,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "json_scriptlet" in report:
+        checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:
         checks.append(report["attribute_scriptlet"])
     if "other_resource" in report:
