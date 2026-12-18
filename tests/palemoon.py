@@ -1354,6 +1354,19 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/text-removal-test":
+            body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
+<style id="target">/* page-shell */</style><style id="control">/* ordinary */</style>
+<script>
+var run = new URLSearchParams(location.search).get("run");
+setTimeout(function() {
+  var result = {target: !!document.getElementById("target"), control: !!document.getElementById("control")};
+  var request = new XMLHttpRequest();
+  request.open("POST", "/result?run=" + run);
+  request.send(JSON.stringify(result));
+}, 1500);
+</script></head><body></body></html>''').encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/terminal-has-test":
             body = ('''<!doctype html><link rel="icon" href="data:,">
 <div id="has-yes" class="terminal"><ul class="product"></ul></div>
@@ -2721,6 +2734,43 @@ def check_escaped_text_subject(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_text_removal(args, stand, profile_root, report):
+    row = report["text_removal"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test#?#head > style:-abp-contains(page-shell) {remove:true;}\n"
+             "except.site.dromyuq.test#@?#head > style:has-text(page-shell):remove()\n")
+    row["oracleRules"] = rules
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "text-removal-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("text-removal-" + host)
+        url = f"http://{host}:{stand.server_port}/text-removal-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No text removal result for {host}")
+            expected = {"target": host != "site.dromyuq.test", "control": True}
+            item["page"] = case["result"]
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
 
 
 def check_terminal_has(args, stand, profile_root, report):
@@ -6148,6 +6198,7 @@ def main():
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_terminal_has(args, stand, profiles, report)
+        check_text_removal(args, stand, profiles, report)
         check_escaped_text_subject(args, stand, profiles, report)
         check_large_cosmetic_scope(args, stand, profiles, probe, report)
         check_cosmetic_site_switch(args, stand, profiles, probe, report)
@@ -6194,6 +6245,8 @@ def main():
         checks.append(report["large_cosmetic_scope"])
     if "escaped_text_subject" in report:
         checks.append(report["escaped_text_subject"])
+    if "text_removal" in report:
+        checks.append(report["text_removal"])
     if "terminal_has" in report:
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:
