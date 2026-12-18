@@ -1187,6 +1187,17 @@ const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.s
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/xhr-binding/page":
+            native_probe = Path(__file__).with_name("xhr-binding-probe.js").read_bytes()
+            body = b"""<!DOCTYPE html><link rel="icon" href="data:,"><script>""" + native_probe + b"""
+const run = new URLSearchParams(location.search).get("run");
+const endpoint = new URL("/xhr-binding/control?run=" + run, location.href);
+const save = result => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+dryqProbeXHROpen(endpoint.href).then(save, error => save({error: String(error)}));
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-binding/control":
+            body, mime = b"native XHR binding check", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -2099,7 +2110,7 @@ setTimeout(function() {
                 self.record("POST", path, run, case, 200, len(body))
             self.send(200, body)
             return
-        if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
+        if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 32768:
             self.send(404)
             return
         result = json.loads(self.rfile.read(length))
