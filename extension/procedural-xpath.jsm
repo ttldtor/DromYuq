@@ -174,7 +174,7 @@ function predicateMatches(document, element, predicate, budget) {
   }
   const { kind, name, value } = predicate;
   if (name) {
-    const attr = element.getAttribute(name);
+    const attr = element.getAttributeNS(null, name);
     if (attr !== null) {
       budget.text -= attr.length;
       if (budget.text < 0) {
@@ -230,7 +230,7 @@ function readValues(document, initial, path, budget) {
         continue;
       }
 
-      const value = node.getAttribute(path.attribute);
+      const value = node.getAttributeNS(null, path.attribute);
       if (value === null) {
         continue;
       }

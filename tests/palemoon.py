@@ -1102,6 +1102,9 @@ class Handler(BaseHTTPRequestHandler):
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/xpath-inequality-test":
             fixture = case["xpath_inequality_fixture"]
+            setup = ('var img = document.createElement("img"); img.alt = "Promoted";'
+                     'img.setAttributeNS("urn:dromyuq-fixture", "src", "/xpath-inequality/a");'
+                     'document.getElementById("subject").appendChild(img);') if fixture["namespaced"] else ""
             subject_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["subject"])
             reference_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["reference"])
             expression = ('self::*[.//img[@alt="Promoted"]/@src != '
@@ -1114,7 +1117,8 @@ class Handler(BaseHTTPRequestHandler):
                     f'alpha{subject_imgs}</section></div>'
                     f'<div data-test="homepage-section-reference"><section data-container>'
                     f'{fixture["reference_text"]}{reference_imgs}</section></div>'
-                    '<script>setTimeout(function() {'
+                    f'<script>{setup}'
+                    'setTimeout(function() {'
                     'const subject = document.getElementById("subject");'
                     f'const oracle = document.evaluate({json.dumps(expression)}, subject, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue !== null;'
                     'const style = getComputedStyle(subject);'
@@ -3048,6 +3052,7 @@ def check_xpath_inequality(args, stand, profile_root, report):
              f'except.site.dromyuq.test#@?#{selector}\n')
     cases = (
         ("empty-left", [], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
+        ("namespaced-src", [], ["/xpath-inequality/b"], "1", False, "site.dromyuq.test"),
         ("empty-right", ["/xpath-inequality/a"], [], "1", False, "site.dromyuq.test"),
         ("equal-singletons", ["/xpath-inequality/a"], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
         ("different", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True, "site.dromyuq.test"),
@@ -3070,7 +3075,8 @@ def check_xpath_inequality(args, stand, profile_root, report):
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("xpath-inequality-" + label)
         case = stand.runs[run]
-        case["xpath_inequality_fixture"] = {"subject": subject, "reference": reference, "reference_text": reference_text}
+        case["xpath_inequality_fixture"] = {"subject": subject, "reference": reference, "reference_text": reference_text,
+                                            "namespaced": label == "namespaced-src"}
         browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/xpath-inequality-test?run={run}")
         item = {"scenario": label, "pid": browser.process.pid, "expectedXPath": expected}
         row["scenarios"].append(item)
