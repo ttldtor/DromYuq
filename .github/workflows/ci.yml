@@ -157,7 +157,7 @@ jobs:
           ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${ubuntu_apt[@]}" update
           sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends \
-            clang-20 clang-tools-20 g++-14 libgtk-3-0t64 libdbus-glib-1-2 \
+            clang-20 clang-tools-20 g++-14 libgtk-3-0t64 libdbus-glib-1-2 libavcodec60 \
             openbox wmctrl xauth xvfb
       - name: Build, test and package
         run: |

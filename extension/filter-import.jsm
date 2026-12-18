@@ -195,18 +195,19 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
         throw new ImportError("Could not compile replacement filters.");
       }
+      let hasImported = false;
       for (let index = 0; index < selected.length; ++index) {
-        if (outcomes[index] !== IMPORTED) {
-          releaseCsp(engine, groups);
-          for (const row of candidates) {
-            dispositions[row.line - 1] = outcomes[index] === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED;
-          }
-          return [];
+        const outcome = outcomes[index];
+        const line = selected[index].line - 1;
+        if (outcome === IMPORTED || outcome === NETWORK_LIMIT) {
+          dispositions[line] = outcome;
         }
+        hasImported = hasImported || outcome === IMPORTED;
       }
-    }
-    for (const row of candidates) {
-      dispositions[row.line - 1] = IMPORTED;
+      if (!hasImported) {
+        groups.pop();
+        engine.release(handle);
+      }
     }
     return groups;
   } catch (error) {
