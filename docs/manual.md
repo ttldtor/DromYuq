@@ -319,7 +319,9 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use an explicit hostname and a simple property name. Supported values
+The `set` alias is also accepted. Use a simple property name and an explicit hostname or entity, such as
+`example.*`. Entity matching uses the registrable domain, so the example also matches
+`www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
 and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
 Each page receives its own empty container. Fixed callables use `noopFunc`,

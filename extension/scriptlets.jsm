@@ -4,8 +4,9 @@
 
 var EXPORTED_SYMBOLS = ["ScriptletFilters"];
 
-const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES = 128;
 const MAX_DOMAINS = 16;
@@ -25,6 +26,7 @@ const CALLABLES = new Map([
 ]);
 
 let active = [];
+let hasEntityScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
@@ -45,7 +47,9 @@ function parse(source) {
     const text = raw.trim();
     const excluded = text.startsWith("~");
     const host = (excluded ? text.slice(1) : text).toLowerCase();
-    if (host.length > 253 || !host.split(".").every(label =>
+    const suffix = HostnameScopes.entitySuffix;
+    const name = host.endsWith(suffix) ? host.slice(0, -suffix.length) : host;
+    if (name.length > 253 || !name.split(".").every(label =>
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
       return null;
     }
@@ -104,10 +108,6 @@ function compile(sources) {
            limitedLines: limitedLines.length ? acceptedLines.concat(limitedLines) : [] };
 }
 
-function applies(rule, host) {
-  const matches = domain => host === domain || host.endsWith("." + domain);
-  return rule.positive.some(matches) && !rule.negative.some(matches);
-}
 
 function constantForPage(rule, page) {
   if (rule.callable) {
@@ -164,7 +164,9 @@ const observer = {
         return;
       }
       const host = uri.asciiHost.toLowerCase().replace(/\.$/, "");
-      const selected = active.filter(rule => applies(rule, host));
+      const keys = new Set(HostnameScopes.keys(host, hasEntityScopes));
+      const selected = active.filter(rule => rule.positive.some(domain => keys.has(domain)) &&
+        !rule.negative.some(domain => keys.has(domain)));
       if (selected.some(rule => rule.exception && rule.broad)) {
         return;
       }
@@ -220,11 +222,14 @@ function start() {
 function replace(rules) {
   clear();
   active = rules || [];
+  const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
+  hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
   // Existing documents are intentionally not revisited after a rule replacement.
 }
 
 function stop() {
   active = [];
+  hasEntityScopes = false;
   try {
     if (registered) {
       Services.obs.removeObserver(observer, DOCUMENT_TOPIC);

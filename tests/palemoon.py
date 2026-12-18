@@ -1235,6 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
   const lower = window.__dryqLower === -32767;
   const upper = window.__dryqUpper === 32767;
   const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
+  const entity = window.__dryqEntity === true;
+  const entityException = window.__dryqEntityException === true;
   const array = window.__dryqArray;
   const object = window.__dryqObject;
   const containers = Array.isArray(array) && array.length === 0 &&
@@ -1279,7 +1281,8 @@ class Handler(BaseHTTPRequestHandler):
   }
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
-                          lower, upper, rejectedInteger, containers, referenceStays, callableResult})});
+                          lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
+                          entityException})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3905,11 +3908,20 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqTrueFunction, trueFunc)\n"
              "site.dromyuq.test##+js(set, __dryqFalseFunction, falseFunc)\n"
              "site.dromyuq.test##+js(set, __dryqThrowFunction, throwFunc)\n"
-             "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n")
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n"
+             "dromyuq.*,~except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "dromyuq.*##+js(set, __dryqEntityException, true)\n"
+             "except.site.dromyuq.*#@#+js(set, __dryqEntityException, true)\n")
     row["oracleRules"] = rules
-    cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
-             ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
-    for host, constant, additional in cases:
+    cases = (
+        ("site.dromyuq.test", True, True, True),
+        ("except.site.dromyuq.test", False, True, False),
+        ("broad.site.dromyuq.test", False, False, False),
+        ("other.test", False, False, False),
+        ("site.dromyuq.co.uk", False, False, True),
+        ("site.notdromyuq.co.uk", False, False, False),
+    )
+    for host, constant, additional, entity in cases:
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -3932,7 +3944,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
                         "rejectedInteger": True, "containers": additional, "referenceStays": additional,
-                        "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional}}
+                        "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
+                        "entity": entity, "entityException": entity}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")

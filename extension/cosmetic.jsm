@@ -6,6 +6,7 @@ var EXPORTED_SYMBOLS = ["CosmeticFilters"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { ProceduralText } = Cu.import("chrome://dromyuq/content/procedural-text.jsm", {});
 const { ProceduralXPath } = Cu.import("chrome://dromyuq/content/procedural-xpath.jsm", {});
 
@@ -41,7 +42,7 @@ const MAX_CACHE_BYTES = 8 * 1024 * 1024;
 const SHEET_PREFIX = "data:text/css;charset=utf-8,";
 const HIDE_DECLARATION = "{display:none!important;}\n";
 const DOCUMENT_TOPIC = "document-element-inserted";
-const ENTITY_SUFFIX = ".*";
+const ENTITY_SUFFIX = HostnameScopes.entitySuffix;
 
 let active = null;
 let cosmeticPolicy = null;
@@ -748,19 +749,6 @@ function compile(lines, compileRegex) {
   return { cosmetics, acceptedLines, limitedLines };
 }
 
-function suffixes(host) {
-  const result = [];
-  for (let offset = 0; offset < host.length;) {
-    result.push(host.slice(offset));
-    const dot = host.indexOf(".", offset);
-    if (dot < 0) {
-      break;
-    }
-    offset = dot + 1;
-  }
-  return result;
-}
-
 function sheetChunks(selectors) {
   const sheets = [];
   let chunk = SHEET_PREFIX;
@@ -779,30 +767,8 @@ function sheetChunks(selectors) {
   return sheets;
 }
 
-function scopeKeys(host, hasEntityScopes) {
-  const keys = suffixes(host);
-  if (!hasEntityScopes) {
-    return keys;
-  }
-  try {
-    const service = Cc["@mozilla.org/network/effective-tld-service;1"]
-      .getService(Ci.nsIEffectiveTLDService);
-    const base = service.getBaseDomainFromHost(host);
-    const publicSuffix = base.indexOf(".");
-    if (publicSuffix > 0 && (host === base || host.endsWith("." + base))) {
-      const prefix = host.slice(0, host.length - (base.length - publicSuffix));
-      for (const name of suffixes(prefix)) {
-        keys.push(name + ENTITY_SUFFIX);
-      }
-    }
-  } catch (error) {
-    // IP addresses and single-label hosts have no registrable domain.
-  }
-  return keys;
-}
-
 function effectsForHost(host, modes) {
-  const labels = scopeKeys(host, active.hasEntityScopes);
+  const labels = HostnameScopes.keys(host, active.hasEntityScopes);
   // Include negative domains in the key: they can change generic rules too.
   const key = modes + ":" + labels.filter(domain => active.domains.has(domain) ||
     active.excludedDomains.has(domain)).join(",");
