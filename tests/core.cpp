@@ -3032,7 +3032,8 @@ void indexedGenericOverflow() {
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancelled/ad", Party::THIRD);
 
   source = fullLegacy;
-  for (std::size_t index = 0; index <= dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+  for (std::size_t index = 0; index <= dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS +
+                                        dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
     source += "/extra-" + std::to_string(index) + "*ad^\n";
   }
   source += "://seed*/a\n";
@@ -4108,7 +4109,6 @@ void objectFilters() {
   static_cast<void>(importFilters(fullIndex, dispositions));
   auto expected =
     std::vector<std::uint8_t>(1 + dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS, 1);
-  expected.front() = 5;
   check(dispositions == expected, "New object options leave previous wildcard admissions available");
 
   std::string controls;
@@ -4180,6 +4180,32 @@ void extendedNetworkCharacters() {
                 Party::THIRD, "site.test", Resource::POPUP);
   expectContext(fullIndex, Decision::NO_MATCH, 0, "https://site.test/extended16|x|marker;", Party::THIRD, "site.test",
                 Resource::POPUP);
+}
+
+void lateIndexedOverflow() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  const auto popupLine = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
+  source += "/popup-reserved*tail$popup\n";
+  for (std::size_t index = 0; index <= dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/late-ordinary" + std::to_string(index) + "*tail$script\n";
+  }
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[popupLine - 1] == 1 && dispositions[dispositions.size() - 2] == 1 && dispositions.back() == 5,
+        "Late ordinary index preserves the popup reserve and has a separate eight-rule limit");
+  expectContext(rules, Decision::BLOCK, popupLine, "https://site.test/popup-reserved/x/tail", Party::THIRD, "site.test",
+                Resource::POPUP);
+  expectContext(rules, Decision::BLOCK, popupLine + 8, "https://site.test/late-ordinary7/x/tail", Party::THIRD,
+                "site.test", Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/late-ordinary8/x/tail", Party::THIRD, "site.test",
+                Resource::SCRIPT);
 }
 
 void popupIndexedOverflow() {
@@ -5290,6 +5316,7 @@ int main() {
   fontUnionsAndLegacy();
   objectFilters();
   extendedNetworkCharacters();
+  lateIndexedOverflow();
   popupIndexedOverflow();
   pingFilters();
   websocketFilters();
