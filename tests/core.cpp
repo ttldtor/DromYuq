@@ -1554,7 +1554,7 @@ void networkPriorityAndLimits() {
                 Party::FIRST, "site.test", Resource::SUBDOCUMENT);
 
   const auto unsupported = importFilters(
-    "||host.test|\n||ho*st.test/path\n||host*test/path\n|bareword|\n"
+    "||host.test|\n||*host.test/path\n||-host*.test/path\n|bareword|\n"
     "/(?=regex)/\n/invalid[0-9]^\n/path[bad]\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if false &&\n/path^\n!#else\n/path*\n!#endif\n",
