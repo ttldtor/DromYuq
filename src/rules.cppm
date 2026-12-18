@@ -76,6 +76,10 @@ inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
+/// Maximum normalized hostname entries accepted in one extended source scope.
+inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
+/// Additional distinct hostname memberships available to extended source scopes.
+inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
 /// Maximum total compiled regex states across all scopes.
@@ -159,6 +163,7 @@ enum class ImportLimitReason : std::uint8_t {
   FIXED_HOST_BYTES, ///< Shared fixed hostname pattern bytes are exhausted.
   SCOPE_ENTRIES,    ///< The rule has too many hostname scope entries.
   SCOPE_SETS,       ///< The list has too many distinct hostname scope groups.
+  SCOPE_MEMBERSHIPS, ///< The extended scope membership budget is exhausted.
   REGEX_COMPILE,    ///< Regex compiler rejected a construction limit.
   REGEX_COUNT,      ///< Shared compiled regex count is exhausted.
   REGEX_STATES,     ///< Shared compiled regex state budget is exhausted.
@@ -678,6 +683,7 @@ private:
     std::optional<HostScope> destination;
     StrictParty strictParty = StrictParty::ANY;
     bool limited = false;
+    bool extended = false;
 
     bool hasHostnameScope() const noexcept {
       return source.has_value() || destination.has_value();
@@ -687,7 +693,9 @@ private:
       return hasHostnameScope() || strictParty != StrictParty::ANY;
     }
 
-    bool operator==(const FilterScopes &) const = default;
+    bool operator==(const FilterScopes &other) const {
+      return source == other.source && destination == other.destination && strictParty == other.strictParty;
+    }
   };
 
   struct ScopeEntry {
@@ -1666,6 +1674,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     std::ranges::sort(negative);
     negative.erase(std::unique(negative.begin(), negative.end()), negative.end());
   }
+  scopes.extended = scopeEntries > MAX_SOURCE_DOMAINS;
 
   const auto party = partySides == FIRST_PARTY_SIDE   ? PartyRestriction::FIRST
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
@@ -1791,7 +1800,7 @@ Ruleset::parseHostScope(std::string_view value, std::size_t &entries,
       return std::nullopt;
     }
 
-    if (++entries > MAX_SOURCE_DOMAINS) {
+    if (++entries > MAX_EXTENDED_SOURCE_DOMAINS) {
       limited = true;
     } else {
       auto normalized = std::string(domain);
@@ -1984,7 +1993,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   if (extended) {
     DeferredImports deferredCancellations;
-    const auto cancel = [&](ImportLine line, bool deferNewTypes) {
+    std::vector<ImportLine> deferredLargeCancellations;
+    const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
       }
@@ -1994,6 +2004,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      if (rule && scope.extended && deferLarge) {
+        deferredLargeCancellations.push_back(line);
         return;
       }
       if (rule && deferNewTypes && priority != ImportPriority::BASE) {
@@ -2042,12 +2056,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     std::uint32_t controlLine = 0;
     std::uint32_t controlDepth = 0;
     while (!remaining.empty()) {
-      cancel(nextImportLine(remaining, controlLine, controlDepth), true);
+      cancel(nextImportLine(remaining, controlLine, controlDepth), true, true);
     }
     for (const auto &group : deferredCancellations) {
       for (const auto &line : group) {
-        cancel(line, false);
+        cancel(line, false, false);
       }
+    }
+    for (const auto &line : deferredLargeCancellations) {
+      cancel(line, false, false);
     }
   }
 
@@ -2077,8 +2094,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t regexBytes = 0;
   DeferredImports deferredRules;
   std::vector<ImportLine> deferredScopedWebsocketRules;
+  std::vector<ImportLine> deferredLargeRules;
+  std::size_t extraScopeMemberships = 0;
 
-  const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket) {
+  const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
     const auto number = classified.number;
     const auto line = classified.text;
     auto disposition = classified.disposition;
@@ -2093,6 +2112,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      if (rule && scope.extended && deferLarge) {
+        deferredLargeRules.push_back(classified);
+        return;
+      }
       // Earlier syntax retains its admission priority. Matching still uses physical line order.
       if (rule && deferNewTypes && priority != ImportPriority::BASE) {
         deferredRules[static_cast<std::size_t>(priority) - 1].push_back(classified);
@@ -2273,8 +2296,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             });
 
           if (found == scopes.end() && scopes.size() < MAX_SOURCE_SCOPES) {
-            scopes.push_back({std::move(scope), {}, {}});
-            found = scopes.end() - 1;
+            const auto count = [](const std::optional<HostScope> &hosts) {
+              return hosts ? hosts->positive.size() + hosts->negative.size() : 0;
+            };
+            const auto memberships = count(scope.source) + count(scope.destination);
+            const auto extra = memberships > MAX_SOURCE_DOMAINS ? memberships - MAX_SOURCE_DOMAINS : 0;
+            if (extra <= MAX_EXTRA_SCOPE_MEMBERSHIPS - extraScopeMemberships) {
+              extraScopeMemberships += extra;
+              scopes.push_back({std::move(scope), {}, {}});
+              found = scopes.end() - 1;
+            } else {
+              limitReason = ImportLimitReason::SCOPE_MEMBERSHIPS;
+            }
           }
 
           if (found == scopes.end()) {
@@ -2293,7 +2326,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
         if (!matcher) {
           disposition = ImportDisposition::LIMIT;
-          limitReason = ImportLimitReason::SCOPE_SETS;
+          if (limitReason == ImportLimitReason::NONE) {
+            limitReason = ImportLimitReason::SCOPE_SETS;
+          }
         } else if (regexProgram) {
           ++regexCount;
           regexStates += regexProgram->stateCount();
@@ -2351,18 +2386,21 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::uint32_t number = 0;
   std::uint32_t conditionalDepth = 0;
   while (!text.empty()) {
-    admit(nextImportLine(text, number, conditionalDepth), true, true);
+    admit(nextImportLine(text, number, conditionalDepth), true, true, true);
   }
   for (const auto &group : std::span(deferredRules).first(deferredRules.size() - 1)) {
     for (const auto &line : group) {
-      admit(line, false, true);
+      admit(line, false, true, false);
     }
   }
   for (const auto &line : deferredScopedWebsocketRules) {
-    admit(line, false, false);
+    admit(line, false, false, false);
   }
   for (const auto &line : deferredRules.back()) {
-    admit(line, false, false);
+    admit(line, false, false, false);
+  }
+  for (const auto &line : deferredLargeRules) {
+    admit(line, false, false, false);
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
