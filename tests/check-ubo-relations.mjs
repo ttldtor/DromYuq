@@ -624,6 +624,9 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   for (const rule of row.rules.trim().split("\n")) {
     storageParser.parse(rule);
     assert.ok(storageParser.isScriptletFilter() && !storageParser.hasError(), rule);
+    if (!rule.startsWith(row.host + "#")) {
+      continue;
+    }
     const args = storageParser.getScriptletArgs();
     if (rule.includes("#@#")) {
       exceptions.add(JSON.stringify(args));

@@ -4177,17 +4177,25 @@ def check_storage_scriptlet(args, stand, profile_root, report):
         "127.0.0.1##+js(set-local-storage-item, dryq-old, $remove$)\n",
         "127.0.0.1##+js(set-session-storage-item, dryq-unlisted, unsupported215)\n",
     )
-    for label, excepted in (("active", False), ("excepted", True)):
+    cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"))
+    for label, host in cases:
+        excepted = label == "excepted"
+        applies = label == "active"
         profile = create_profile(profile_root, "storage-scriptlet-" + label)
+        if host != "127.0.0.1":
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write('\nuser_pref("network.proxy.type", 0);\n'
+                             'user_pref("network.dns.disableIPv6", true);\n'
+                             f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
         profile_rules = "".join(rules)
         if excepted:
             profile_rules += "".join(rule.replace("##", "#@#", 1) for rule in rules[:3])
         (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("storage-scriptlet-" + label)
-        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-storage/seed?run={run}"
+        url = f"http://{host}:{stand.server_port}/scriptlet-storage/seed?run={run}"
         browser = Browser(args.browser, profile, url)
-        item = {"scenario": label, "rules": profile_rules}
+        item = {"scenario": label, "host": host, "rules": profile_rules}
         row["scenarios"].append(item)
         try:
             case = stand.runs[run]
@@ -4197,9 +4205,9 @@ def check_storage_scriptlet(args, stand, profile_root, report):
                     raise RuntimeError(f"No storage scriptlet result for {label}")
             with stand.lock:
                 item["page"] = case["result"]
-            expected = {"local": "before" if excepted else "YeS",
-                        "session": "session-before" if excepted else "[]",
-                        "removed": "remove-me" if excepted else None,
+            expected = {"local": "YeS" if applies else "before",
+                        "session": "[]" if applies else "session-before",
+                        "removed": None if applies else "remove-me",
                         "neighbor": "keep", "unlisted": "unchanged"}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
