@@ -20,6 +20,7 @@ const MAX_TEXT_UNITS = 512 * 1024;
 const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
 const MAX_ATTRIBUTES_PER_ELEMENT = 64;
+const JS_WHITESPACE = /\s/;
 
 const sessions = new WeakMap();
 
@@ -34,6 +35,8 @@ function matchesText(document, element, rule, budget) {
   let beforePadding = "";
   const padded = alternatives && alternatives.padded;
   const exact = alternatives && alternatives.exact;
+  const whitespace = alternatives && alternatives.whitespace;
+  let trailingWhitespace = false;
   const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -59,6 +62,21 @@ function matchesText(document, element, rule, budget) {
         return false;
       }
       tail += node.data;
+      continue;
+    }
+    if (whitespace) {
+      // Only a bounded literal survives between the leading and trailing JS-whitespace runs.
+      // State crosses text-node boundaries, including empty nodes and split UTF-16 literals.
+      const text = node.data;
+      for (let index = 0; index < text.length; index++) {
+        const character = text.charAt(index);
+        if (JS_WHITESPACE.test(character)) {
+          trailingWhitespace = trailingWhitespace || tail.length > 0;
+        } else {
+          if (trailingWhitespace || tail.length >= alternatives.longest) return false;
+          tail += character;
+        }
+      }
       continue;
     }
     if (exact) {

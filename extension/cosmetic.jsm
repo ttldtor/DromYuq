@@ -215,6 +215,15 @@ function parseExactUnicodeAlternatives(pattern) {
   return { values, longest: Math.max(...values.map(value => value.length)), exact: true, source: pattern };
 }
 
+function parseWhitespaceAlternatives({ pattern, ignoreCase }) {
+  if (ignoreCase) return null;
+  const wrapped = /^\^\\s\*\((?:\?:)?(.+)\)\\s\*\$$/.exec(pattern);
+  if (!wrapped) return null;
+  const alternatives = parseExactUnicodeAlternatives("^(?:" + wrapped[1] + ")$");
+  if (!alternatives || alternatives.values.some(value => !value || /\s/.test(value))) return null;
+  return { alternatives: { ...alternatives, whitespace: true, source: pattern } };
+}
+
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
   if (!ignoreCase && pattern.startsWith("^")) {
     const alternatives = parseExactUnicodeAlternatives(pattern);
@@ -360,6 +369,8 @@ function parseTextSelector(selector, fragment, operator, separator) {
     if (!regex) {
       return null;
     }
+    const whitespace = parseWhitespaceAlternatives(regex);
+    if (whitespace) return { ...rule, ...whitespace };
     const unicode = /[^\x00-\x7F]|\\u200b/i.test(regex.pattern);
     const predicate = unicode ? parseUnicodeAlternatives(regex) : { regex };
     return predicate ? { ...rule, ...predicate } : null;

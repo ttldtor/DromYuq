@@ -193,6 +193,37 @@ fixture.reference = {
   compiled_rules: rules, upward_compiled_rules: upwardRules,
   upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
+const alternativeFixture = matrix.anchored_alternatives;
+assert.ok(alternativeFixture && !alternativeFixture.errors.length, "Missing anchored alternatives fixture");
+const alternativeParser = new AstFilterParser();
+const alternativeRules = alternativeFixture.rules.trim().split("\n").map(rule => {
+  alternativeParser.parse(rule);
+  assert.ok(alternativeParser.isCosmeticFilter() && !alternativeParser.hasError(), `Pinned uBO rejected ${rule}`);
+  const compiled = JSON.parse(alternativeParser.result.compiled);
+  assert.equal(compiled.tasks.length, 1);
+  assert.equal(compiled.tasks[0][0], "has-text");
+  return {rule, compiled, exception: alternativeParser.result.exception};
+});
+alternativeParser.finish();
+assert.deepEqual(alternativeRules[0].compiled, alternativeRules[1].compiled);
+const HasText = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorHasTextTask extends", "class PSelectorIfTask") +
+  "\nPSelectorHasTextTask;", {}, { timeout: 1000 });
+const alternativeDecisions = alternativeFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(alternativeFixture.elements.map(item => {
+    const output = [];
+    if (item.classed && host === "site.dromyuq.test") {
+      new HasText(alternativeRules[0].compiled.tasks[0]).transpose({textContent: item.text}, output);
+    }
+    return [item.id, output.length !== 0];
+  }));
+  assert.deepEqual(page, expected, host);
+  return {host, expected};
+});
+alternativeFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: alternativeRules,
+  decisions: alternativeDecisions};
 const attrFixture = matrix.matches_attr;
 assert.ok(attrFixture && !attrFixture.errors.length, "Missing successful matches-attr fixture");
 const attrParser = new AstFilterParser();

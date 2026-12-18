@@ -2219,6 +2219,24 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/anchored-alternatives/page":
+            body = '''<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
+<div id="english" class="probe"> Advertisement </div>
+<div id="german" class="probe">&#160;Werbung&#160;</div>
+<div id="split" class="probe">&#160;<span>广</span><span>告</span> </div>
+<div id="early" class="probe">prefix Advertisement</div>
+<div id="late" class="probe">Werbung suffix</div>
+<div id="internal" class="probe">Adver tisement</div>
+<div id="without-class">广告</div>
+<script>setTimeout(function() {
+  const result = {};
+  ['english', 'german', 'split', 'early', 'late', 'internal', 'without-class'].forEach(function(id) {
+    const style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === 'none' || style.visibility === 'hidden';
+  });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+}, 1000);</script>'''.encode('utf-8')
+            mime = "text/html; charset=utf-8"
         elif path == "/matches-attr/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="any-match" data-trackid="">Match any value</div>
@@ -3253,6 +3271,51 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
             close_browser(browser)
     if row["errors"]:
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
+
+
+def check_anchored_alternatives(args, stand, profile_root, report):
+    selector = r"[class]:has-text(/^\s*(Advertisement|Werbung|广告)\s*$/)"
+    rules = (f"site.dromyuq.test#?#{selector}\n"
+             f"except.site.dromyuq.test#@?#{selector}\n")
+    elements = [{"id": "english", "text": " Advertisement ", "classed": True},
+                {"id": "german", "text": "\u00a0Werbung\u00a0", "classed": True},
+                {"id": "split", "text": "\u00a0广告 ", "classed": True},
+                {"id": "early", "text": "prefix Advertisement", "classed": True},
+                {"id": "late", "text": "Werbung suffix", "classed": True},
+                {"id": "internal", "text": "Adver tisement", "classed": True},
+                {"id": "without-class", "text": "广告", "classed": False}]
+    row = report["anchored_alternatives"] = {"rules": rules, "elements": elements, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "anchored-alternatives-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("anchored-alternatives-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/anchored-alternatives/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No anchored alternatives result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {element["id"]: host == "site.dromyuq.test" and
+                        element["id"] in ("english", "german", "split") for element in elements}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_procedural_text(args, stand, profile_root, probe, report):
@@ -8538,6 +8601,7 @@ def main():
         check_cosmetic_entities(args, stand, profiles, probe, report)
         check_cosmetic_filter(args, stand, profiles, probe, report)
         check_procedural_text(args, stand, profiles, probe, report)
+        check_anchored_alternatives(args, stand, profiles, report)
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_matches_path(args, stand, profiles, report)
@@ -8639,6 +8703,8 @@ def main():
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:
         checks.append(report["procedural_text"])
+    if "anchored_alternatives" in report:
+        checks.append(report["anchored_alternatives"])
     if "cosmetic_entities" in report:
         checks.append(report["cosmetic_entities"])
     if "cosmetic_filter" in report:
