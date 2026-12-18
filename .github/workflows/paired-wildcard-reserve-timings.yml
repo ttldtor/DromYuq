@@ -1,0 +1,77 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-270 paired indexed wildcard timings
+on:
+  push:
+    branches:
+      - task/DRYQ-270-CORE-measure-final-wildcard-cost
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: experiment
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: baseline
+          ref: c500caee52f56b425fcf45cf4e5339fd73032b02
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: indexed
+          ref: 81ef01285f6f099626d1c34ac010887366d207e1
+          persist-credentials: false
+      - name: Set up the common compiler and build tools
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/dromyuq-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/python" -m pip install --disable-pip-version-check cmake==4.4.2
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends clang-20 clang-tools-20 g++-14
+      - name: Build exact sources and measure with alternating order
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/paired-wildcard-reserves"
+          mkdir "$evidence"
+          test "$(git -C baseline rev-parse HEAD)" = c500caee52f56b425fcf45cf4e5339fd73032b02
+          test "$(git -C indexed rev-parse HEAD)" = 81ef01285f6f099626d1c34ac010887366d207e1
+          lscpu > "$evidence/cpu.txt"
+          clang++-20 --version > "$evidence/compiler.txt"
+          variants=(baseline indexed)
+          for variant in "${variants[@]}"; do
+            source="$variant/tests/core.cpp"
+            awk '
+              /^int main\(\) \{/ {
+                while ((getline line < "experiment/tests/wildcard-reserve-timing.inc") > 0) print line
+                print; print "  compareWildcardReserveCosts();"; next
+              }
+              { print }
+            ' "$source" > "$source.tmp"
+            mv "$source.tmp" "$source"
+            cmake -S "$variant" -B "$variant/build" -G 'Ninja Multi-Config' \
+              -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
+            cmake --build "$variant/build" --config Release --target core_test
+          done
+          for ((round = 0; round < 9; ++round)); do
+            for ((offset = 0; offset < 2; ++offset)); do
+              variant="${variants[(round + offset) % 2]}"
+              log="$evidence/${variant}-$round.log"
+              ctest --test-dir "$variant/build" -C Release -V -R '^core$' --no-tests=error > "$log"
+              grep 'wildcard_reserve_shape=' "$log" | sed "s/^/$round $variant /" | tee -a "$evidence/measurements.txt"
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: paired-wildcard-reserve-timings
+          path: ${{ runner.temp }}/paired-wildcard-reserves
+          if-no-files-found: warn
