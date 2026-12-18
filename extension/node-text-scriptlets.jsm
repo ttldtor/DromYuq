@@ -87,7 +87,7 @@ function start(document, rules) {
     }
     --budget;
     if (node.ownerDocument === document && matches(node) && observing) {
-      node.textContent = "";
+      node.setAttribute("data-dryq341-observer", "matched");
     }
     return true;
   }
@@ -157,6 +157,7 @@ function start(document, rules) {
     if (!matches(node)) {
       return;
     }
+    node.setAttribute("data-dryq341-event", "entered");
 
     // Dynamic inline scripts run before their insertion is delivered to the observer.
     const queued = observer.takeRecords();
@@ -171,10 +172,12 @@ function start(document, rules) {
       }
     }
     if (document.currentScript || couldBeDynamic(node)) {
+      node.setAttribute("data-dryq341-event", "dynamic");
       return;
     }
     // Measure whether this browser executes the newly assigned source or an earlier snapshot.
     node.textContent = node.textContent.split("D341_ORIGINAL").join("D341_MODIFIED");
+    node.setAttribute("data-dryq341-event", "updated");
   }
 
   function detach() {

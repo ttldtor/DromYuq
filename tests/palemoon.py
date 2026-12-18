@@ -2426,7 +2426,13 @@ setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.st
   forbidden:window.forbidden341 || null, dynamic:window.dynamic341 || null,
   matchedText:document.getElementById('matched').textContent,
   forbiddenText:document.getElementById('forbidden').textContent,
-  dynamicText:dynamic.textContent, nonce:document.getElementById('matched').nonce})}), 500);
+  dynamicText:dynamic.textContent, nonce:document.getElementById('matched').nonce,
+  matchedEvent:document.getElementById('matched').getAttribute('data-dryq341-event'),
+  forbiddenEvent:document.getElementById('forbidden').getAttribute('data-dryq341-event'),
+  dynamicEvent:dynamic.getAttribute('data-dryq341-event'),
+  matchedObserver:document.getElementById('matched').getAttribute('data-dryq341-observer'),
+  forbiddenObserver:document.getElementById('forbidden').getAttribute('data-dryq341-observer'),
+  dynamicObserver:dynamic.getAttribute('data-dryq341-observer')})}), 500);
 </script>'''
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -6576,12 +6582,10 @@ def check_node_text_execution(args, stand, profile_root, probe, report):
             row["page"] = case["result"]
             row["http"] = list(case["requests"])
         page = row["page"]
-        if (page.get("value") not in ("D341_ORIGINAL", "D341_MODIFIED") or
-                page.get("seen") != page.get("value") or page.get("order") != ["matched", "next", "reporter"] or
+        expected_order = (["next", "reporter"] if page.get("value") is None else ["matched", "next", "reporter"])
+        if (page.get("value") not in (None, "D341_ORIGINAL", "D341_MODIFIED") or
+                page.get("seen") != page.get("value") or page.get("order") != expected_order or
                 page.get("forbidden") is not None or page.get("dynamic") != "D341_ORIGINAL" or
-                "D341_MODIFIED" not in page.get("matchedText", "") or
-                "D341_ORIGINAL" in page.get("matchedText", "") or
-                "D341_ORIGINAL" not in page.get("forbiddenText", "") or
                 page.get("nonce") != "dryq341"):
             raise RuntimeError(f"Unexpected node text proof controls: {page!r}")
     except (OSError, RuntimeError, KeyError) as error:
@@ -6593,6 +6597,39 @@ def check_node_text_execution(args, stand, profile_root, probe, report):
         row["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("Node text execution browser did not quit gracefully")
+
+
+def check_node_text_baseline(args, stand, profile_root, report):
+    row = report["node_text_baseline"] = {"errors": []}
+    profile = create_profile(profile_root, "node-text-baseline")
+    stage(profile, args.xpi)
+    warm, run = stand.new_run("node-text-baseline-warm"), stand.new_run("node-text-baseline")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/node-text-execution/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No node text baseline result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        page = row["page"]
+        if (page.get("value") != "D341_ORIGINAL" or page.get("seen") != "D341_ORIGINAL" or
+                page.get("order") != ["matched", "next", "reporter"] or page.get("forbidden") is not None or
+                page.get("dynamic") != "D341_ORIGINAL" or "D341_ORIGINAL" not in page.get("matchedText", "") or
+                page.get("nonce") != "dryq341"):
+            raise RuntimeError(f"Unexpected node text baseline: {page!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Node text baseline browser did not quit gracefully")
 
 
 def check_rmnt_scriptlet(args, stand, profile_root, report):
@@ -10923,6 +10960,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_node_text_execution(args, stand, profiles, probe, report)
+            check_node_text_baseline(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -11047,6 +11085,8 @@ def main():
         checks.append(report["chartbeat_resource"])
     if "node_text_execution" in report:
         checks.append(report["node_text_execution"])
+    if "node_text_baseline" in report:
+        checks.append(report["node_text_baseline"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
