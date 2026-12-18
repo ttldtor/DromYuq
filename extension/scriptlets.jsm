@@ -10,6 +10,7 @@ const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES = 128;
 const MAX_DOMAINS = 16;
 const MAX_DOCUMENTS = 128;
+const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const RESERVED = new Set(("await break case catch class const continue debugger default delete do else enum export " +
   "extends false finally for function if implements import in instanceof interface let new null package private " +
   "protected public return static super switch this throw true try typeof var void while with yield " +
@@ -54,10 +55,24 @@ function parse(source) {
   const args = match[3].split(",").map(value => value.trim());
   if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
       !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) ||
-      RESERVED.has(args[1]) || !VALUES.has(args[2])) {
+      RESERVED.has(args[1])) {
     return null;
   }
-  return { positive, negative, exception, name: args[1], value: VALUES.get(args[2]), key: args[1] + ":" + args[2] };
+  const token = args[2];
+  let value;
+  let container;
+  if (VALUES.has(token)) {
+    value = VALUES.get(token);
+  } else if (token === "[]" || token === "emptyArr") {
+    container = "array";
+  } else if (token === "{}" || token === "emptyObj") {
+    container = "object";
+  } else if (/^-?\d+$/.test(token) && Math.abs(Number(token)) <= MAX_INTEGER_MAGNITUDE) {
+    value = Number(token);
+  } else {
+    return null;
+  }
+  return { positive, negative, exception, name: args[1], value, container, key: args[1] + ":" + token };
 }
 
 function compile(sources) {
@@ -149,8 +164,8 @@ const observer = {
         if (rule.name in page) {
           continue;
         }
-        // The getter returns a fixed primitive. The setter never calls or coerces page input.
-        const value = rule.value;
+        // Empty containers belong to this page. The setter never calls or coerces page input.
+        const value = rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
         const getter = Cu.exportFunction(() => value, page);
         let ownedGetter;
         let ownedSetter;
