@@ -1,0 +1,124 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-283 combined stack abort and XHR audit
+on:
+  push:
+    branches:
+      - task/DRYQ-283-CORE-audit-stack-and-xhr-scriptlets
+
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Import ${{ matrix.list.name }} in Pale Moon
+    strategy:
+      fail-fast: false
+      matrix:
+        list:
+          - name: easylist
+            url: https://raw.githubusercontent.com/easylist/easylist/697473755544c89a090da4639cc85455ea973092/easylist.txt
+            sha256: 76f1c033496b853a8cf44fbeace56ce578667974c816e8e5815056c8f158f513
+          - name: easyprivacy
+            url: https://raw.githubusercontent.com/easylist/easylist/697473755544c89a090da4639cc85455ea973092/easyprivacy.txt
+            sha256: 30491679db4fe2ce02ea96b84ad45e1d8c0f94bc2e9dd057ff9ce8c9f6e4da32
+          - name: ubo-2026
+            url: https://raw.githubusercontent.com/uBlockOrigin/uAssets/4d6a3276a74cf860acd7b741ae864d9ec0c69f43/filters/filters-2026.txt
+            sha256: 1b2a258ad3d6b2e420e26d6c659536bd03586df1c330585b5cf0e4b793effa16
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install build tools and browser test dependencies
+        run: |
+          tools="$RUNNER_TEMP/dromyuq-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/python" -m pip install --disable-pip-version-check cmake==4.4.2
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends \
+            clang-20 clang-tools-20 g++-14 libgtk-3-0t64 libdbus-glib-1-2 \
+            openbox wmctrl xauth xvfb libavcodec60
+
+      - name: Build native import diagnostics
+        run: |
+          cmake -S . -B build -G 'Ninja Multi-Config' \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
+          cmake --build build --config Release --target import_diagnostics package_xpi core_test
+
+      - name: Record native wildcard comparison
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/easylist-audit-evidence"
+          ctest --test-dir build -C Release -V -R '^core$' | tee "$RUNNER_TEMP/easylist-audit-evidence/core.txt"
+
+      - name: Download and verify audit inputs
+        run: |
+          easylist="$RUNNER_TEMP/easylist.txt"
+          curl --fail --location --retry 3 --max-filesize 8388608 \
+            '${{ matrix.list.url }}' \
+            --output "$easylist"
+          echo '${{ matrix.list.sha256 }}  '"$easylist" \
+            | sha256sum --check
+
+          packages=(build/DromYuq-*-Release.xpi)
+          [[ ${#packages[@]} -eq 1 && -f "${packages[0]}" ]]
+          xpi="$RUNNER_TEMP/DromYuq-0.2.0-linux-x64.xpi"
+          cp "${packages[0]}" "$xpi"
+          mkdir -p "$RUNNER_TEMP/easylist-audit-evidence"
+          sha256sum "$xpi" | cut -d' ' -f1 > "$RUNNER_TEMP/easylist-audit-evidence/xpi-sha256.txt"
+
+          archive="$RUNNER_TEMP/palemoon.tar.xz"
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 \
+            --max-time 120 --retry-max-time 180 \
+            'https://rm-eu.palemoon.org/release/palemoon-35.1.0.linux-x86_64-gtk3.tar.xz' \
+            --output "$archive"
+          echo 'f535ba10712eeb301f6f81c662ffeca21d21c854c54fe4308a53e3e5708ed290  '"$archive" \
+            | sha256sum --check
+          mkdir "$RUNNER_TEMP/browser"
+          tar -xf "$archive" -C "$RUNNER_TEMP/browser"
+
+      - name: Record native per-line import limits
+        run: |
+          mkdir -p "$RUNNER_TEMP/easylist-audit-evidence"
+          build/Release/import_diagnostics --stdin \
+            < "$RUNNER_TEMP/easylist.txt" \
+            > "$RUNNER_TEMP/easylist-audit-evidence/native-import.json"
+
+      - name: Run loopback browser audit
+        run: |
+          xvfb-run -a bash -euo pipefail -c '
+            openbox --sm-disable >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            for _ in {1..20}; do
+              if wmctrl -m >/dev/null 2>&1; then
+                break
+              fi
+              sleep 0.25
+            done
+            wmctrl -m
+            python3 tests/palemoon.py --browser "$1" --xpi "$2" \
+              --profiles "$RUNNER_TEMP/palemoon-profiles" \
+              --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
+              --filter-list "$RUNNER_TEMP/easylist.txt" \
+              --import-diagnostics "$PWD/build/Release/import_diagnostics" --timeout 90
+          ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" \
+            "$RUNNER_TEMP/DromYuq-0.2.0-linux-x64.xpi"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: list-audit-${{ matrix.list.name }}
+          path: |
+            ${{ runner.temp }}/palemoon-evidence/matrix.json
+            ${{ runner.temp }}/easylist-audit-evidence/native-import.json
+            ${{ runner.temp }}/easylist-audit-evidence/xpi-sha256.txt
+            ${{ runner.temp }}/easylist-audit-evidence/core.txt
+          if-no-files-found: warn
