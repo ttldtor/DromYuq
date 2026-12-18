@@ -1355,7 +1355,7 @@ ImportLine nextImportLine(std::string_view &text, std::uint32_t &number, Conditi
     result.disposition = ImportDisposition::DIRECTIVE;
   } else {
     result.candidate = valid && !line.empty() && !line.starts_with('!') && line != "[Adblock Plus 2.0]" &&
-                       line != "[Adblock Plus]" && line != "[Adblock]";
+                       line != "[Adblock Plus 1.1]" && line != "[Adblock Plus]" && line != "[Adblock]";
   }
 
   if (!valid) {
