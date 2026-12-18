@@ -4910,7 +4910,7 @@ def check_constant_handlers_reload(args, stand, profile_root, probe, report):
             row["before"] = case["result"]
         if row["before"] != {"active": {"script": True, "image": True}}:
             raise RuntimeError(f"Initial handler shadows missing: {row['before']!r}")
-        rules.unlink()
+        rules.write_text("||unused-handler-reload.example^\n", encoding="utf-8")
         (profile / "reload-1.go").touch()
         row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
         if ("error" in row["reload"] or row["reload"].get("filtering") != "Active" or
