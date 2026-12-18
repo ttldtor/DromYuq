@@ -279,7 +279,9 @@ applies to ordinary requests outside the excluded source hostname.
 
 This form covers ordinary HTTP request types and preserves source-domain
 and exception checks. It is limited to slash-led literal and wildcard
-patterns and ordinary resource options.
+patterns and ordinary resource options. When the regular source-scope budget
+is full, a reserve can retain up to four simple path wildcards with
+only excluded source hostnames.
 
 [Document rules in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#document)
 
