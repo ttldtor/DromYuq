@@ -44,8 +44,11 @@ function install(window, page, rules, wrap, matches) {
   for (const name of ["open", "send", "abort"]) {
     const intrinsic = Object.getOwnPropertyDescriptor(nativePrototype, name);
     const current = Object.getOwnPropertyDescriptor(prototype, name);
-    if (!intrinsic || !current || typeof intrinsic.value !== "function" || !current.configurable ||
-        Cu.isProxy(intrinsic.value) || Cu.waiveXrays(intrinsic.value) !== current.value) {
+    // Descriptor values need their own normalization even when the prototype owner was waived.
+    if (!intrinsic || !current || typeof intrinsic.value !== "function" ||
+        typeof current.value !== "function" || !current.configurable ||
+        Cu.isProxy(intrinsic.value) || Cu.isProxy(current.value) ||
+        Cu.waiveXrays(intrinsic.value) !== Cu.waiveXrays(current.value)) {
       return [];
     }
     native[name] = intrinsic.value;
