@@ -1373,7 +1373,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
 const url = name => "/large-media/" + name + "?run=" + run;
-const image = name => new Promise(resolve => {
+const image = source => new Promise(resolve => {
   const img = new Image();
   img.onload = () => resolve(true);
   img.onerror = () => resolve(false);
@@ -1828,38 +1828,47 @@ const media = id => new Promise(resolve => {
     node.onerror = () => { clearTimeout(timer); resolve({error: node.error && node.error.code, currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc}); };
   }
 });
-const image = name => new Promise(resolve => {
+const image = source => new Promise(resolve => {
   const node = new Image();
   const timer = setTimeout(() => resolve({timeout: true}), 5000);
   node.onload = () => {
     clearTimeout(timer);
+    const size = {width: node.naturalWidth, height: node.naturalHeight};
     try {
       const canvas = document.createElement("canvas");
-      canvas.width = node.naturalWidth;
-      canvas.height = node.naturalHeight;
+      canvas.width = size.width;
+      canvas.height = size.height;
       const context = canvas.getContext("2d");
       context.drawImage(node, 0, 0);
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
       const transparent = pixels.every((value, index) => index % 4 !== 3 || value === 0);
-      resolve({width: canvas.width, height: canvas.height, transparent});
+      resolve(Object.assign(size, {transparent}));
     } catch (error) {
-      resolve({error: String(error)});
+      resolve(error.name === "SecurityError" ? Object.assign(size, {tainted: true}) : {error: String(error)});
     }
   };
   node.onerror = () => { clearTimeout(timer); resolve({loadError: true}); };
-  node.src = path(name);
+  node.src = source;
 });
 const images = ["replace.gif", "replace-2x2.png", "replace-3x2.png", "replace-32x32.png",
                 "allow.png", "dynamic-allow.png", "dynamic-block.png", "wrong-party.png",
                 "wrong-scope.png", "equal-first.png", "equal-reverse.png", "control.png"];
+const rawImages = ["1x1.gif", "2x2.png", "3x2.png", "32x32.png"];
 Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"),
-             media("replacement"), media("control"), media("direct"), Promise.all(images.map(image))])
-  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect, imageResults]) => fetch("/result?run=" + run, {
-    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks,
-      images: Object.fromEntries(images.map((name, index) => [name, imageResults[index]]))}),
-  }));
+             media("replacement"), media("control"), media("direct"),
+             Promise.all(images.map(name => image(path(name)))),
+             Promise.all(rawImages.map(name => image("/replacement-payload/" + name + "?run=" + run)))])
+  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect, imageResults, payloads]) =>
+    fetch("/result?run=" + run, {
+      method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect,
+        marks, images: Object.fromEntries(images.map((name, index) => [name, imageResults[index]])),
+        imagePayloads: Object.fromEntries(rawImages.map((name, index) => [name, payloads[index]])),
+      }),
+    }));
 </script>''').encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path.startswith("/replacement-payload/"):
+            body, mime = case["replacement_images"][path.rsplit("/", 1)[-1]]
         elif path.startswith("/replacement/") and path.endswith((".gif", ".png")):
             body, mime = pixel(), "image/png"
         elif path == "/replacement/control.mp4":
@@ -5323,7 +5332,22 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         decoded = base64.b64decode(encoded, validate=True)
         if not decoded:
             raise RuntimeError("Empty code-owned media replacement payload")
-        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded})
+        images = re.search(r"const IMAGE_REPLACEMENTS = new Map\(\[(.*?)\n\]\);", source, re.S)
+        if images is None:
+            raise RuntimeError("Missing code-owned image replacements")
+        image_replacements = {}
+        image_assets = r'\["([^"]+)", "data:(image/(?:gif|png));base64," \+(.*?)\]'
+        for token, mime, fragments in re.findall(image_assets, images.group(1), re.S):
+            payload = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', fragments))
+            contents = base64.b64decode(payload, validate=True)
+            magic = b"GIF89a" if mime == "image/gif" else b"\x89PNG\r\n\x1a\n"
+            if not contents.startswith(magic):
+                raise RuntimeError(f"Incorrect packaged MIME for {token}")
+            image_replacements[token] = (contents, mime)
+        if set(image_replacements) != {"1x1.gif", "2x2.png", "3x2.png", "32x32.png"}:
+            raise RuntimeError("Incomplete set of packaged image replacements")
+        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded,
+                               "replacement_images": image_replacements})
         row["media_fixture"] = {"bytes": len(decoded), "sha256": hashlib.sha256(decoded).hexdigest()}
     except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         row["errors"].append(str(error))
@@ -5344,21 +5368,22 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         allowed = {"allow.js", "dynamic-allow.js", "control.js"}
         allowed_images = {"allow.png", "dynamic-allow.png", "wrong-party.png", "wrong-scope.png", "control.png"}
         allowed_requests = allowed | allowed_images | {"control.mp4"}
-        expected_images = {
-            "replace.gif": {"width": 1, "height": 1, "transparent": True},
-            "replace-2x2.png": {"width": 2, "height": 2, "transparent": True},
-            "replace-3x2.png": {"width": 3, "height": 2, "transparent": True},
-            "replace-32x32.png": {"width": 32, "height": 32, "transparent": True},
-            "dynamic-block.png": {"width": 2, "height": 2, "transparent": True},
-            "equal-first.png": {"width": 3, "height": 2, "transparent": True},
-            "equal-reverse.png": {"width": 2, "height": 2, "transparent": True},
-            **{name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images},
-        }
+        image_sizes = {"1x1.gif": (1, 1), "2x2.png": (2, 2), "3x2.png": (3, 2), "32x32.png": (32, 32)}
+        expected_payloads = {token: {"width": width, "height": height, "transparent": True}
+                             for token, (width, height) in image_sizes.items()}
+        expected_images = {name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images}
+        replacements = {"replace.gif": "1x1.gif", "replace-2x2.png": "2x2.png", "replace-3x2.png": "3x2.png",
+                        "replace-32x32.png": "32x32.png", "dynamic-block.png": "2x2.png",
+                        "equal-first.png": "3x2.png", "equal-reverse.png": "2x2.png"}
+        for name, token in replacements.items():
+            width, height = image_sizes[token]
+            expected_images[name] = {"width": width, "height": height, "tainted": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
                     "video": {"width": 32, "height": 32, "duration": 1},
                     "videoControl": {"width": 32, "height": 32, "duration": 1},
                     "videoDirect": {"width": 32, "height": 32, "duration": 1},
-                    "marks": {name: True for name in allowed}, "images": expected_images}
+                    "marks": {name: True for name in allowed}, "images": expected_images,
+                    "imagePayloads": expected_payloads}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
                        if event["method"] == "GET" and event["path"].startswith("/replacement/"))
         if row["page"] != expected or set(seen) != allowed_requests or any(count < 1 for count in seen.values()):
