@@ -1,0 +1,20 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-250 Exact Apple silicon on macOS 15
+on:
+  push:
+    branches:
+      - task/DRYQ-250-CORE-qualify-indexes-and-scriptlets-on-macos15-arm
+permissions:
+  contents: read
+jobs:
+  mac_arm64:
+    uses: ./.github/workflows/exact-macos-qualification.yml
+    with:
+      target: macos-arm64
+      runner: macos-15
+      machine: ARM64
+      platform: Darwin_aarch64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
+      browser_sha256: f658034aee97fe1a6e8fe7578a90f746b5dd97a060c567054028d17ca3db5922
