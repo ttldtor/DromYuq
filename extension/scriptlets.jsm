@@ -1232,7 +1232,7 @@ function installStackAborts(page, document, window, rules, records) {
     }
     grouped.get(rule.name).push(rule);
   }
-  const before = records.length;
+  let hasActiveTrap = false;
   for (const [name, group] of grouped) {
     try {
       const captured = snapshot.targets.get(name);
@@ -1247,12 +1247,9 @@ function installStackAborts(page, document, window, rules, records) {
       const previous = current.descriptor;
       let value = previous.value;
       let live = true;
+      let installed = null;
       let get, set;
-      const owns = () => {
-        const descriptor = Object.getOwnPropertyDescriptor(page, name);
-        return descriptor && descriptor.configurable && descriptor.enumerable === previous.enumerable &&
-          descriptor.get === get && descriptor.set === set;
-      };
+      const owns = () => installed !== null && sameStackDescriptor(page, name, installed);
       function validate() {
         let failure = null;
         try {
@@ -1299,11 +1296,33 @@ function installStackAborts(page, document, window, rules, records) {
           Object.defineProperty(page, name, Object.assign({}, previous, { value }));
         }
       } });
+      try {
+        // Native Window definition and read-back invoke no page callbacks. Authenticate subsequent access
+        // with these actual page accessors, not the differently wrapped exportFunction return values.
+        const descriptor = stackDescriptor(page, name);
+        if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
+            !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
+            Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+          live = false;
+          continue;
+        }
+        installed = descriptor;
+        if (!owns()) {
+          installed = null;
+          live = false;
+          continue;
+        }
+        hasActiveTrap = true;
+      } catch (_) {
+        installed = null;
+        live = false;
+        // Uncertain identity permits neither aborting nor restoration of a possibly page-owned slot.
+      }
     } catch (_) {
       // An unavailable global does not prevent independent property traps.
     }
   }
-  if (records.length !== before) {
+  if (hasActiveTrap) {
     const suppress = event => {
       if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
         event.preventDefault();
