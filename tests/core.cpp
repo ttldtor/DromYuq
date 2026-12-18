@@ -4597,7 +4597,7 @@ void directIndexedWildcards() {
             "/o*whole-right-fragment/*\n";
   constexpr auto PAIR_LIMIT = dromyuq::MAX_DIRECT_PAIR_PATTERNS;
   for (std::size_t index = 0; index < PAIR_LIMIT - 1; ++index) {
-    source += "/o*pair-last-" + std::to_string(10 + index) + "/$image\n";
+    source += "/o*pair-last-" + std::to_string(10 + index) + ".png$image\n";
   }
   const auto boundedPairs = importFilters(source, dispositions);
   const auto lateDispositions = std::span<const std::uint8_t>(dispositions).subspan(pairStart - 1);
@@ -4613,8 +4613,8 @@ void directIndexedWildcards() {
                 "site.test");
   expectContext(boundedPairs, Decision::BLOCK, pairStart + 1, "https://site.test/O-middle-WHOLE-RIGHT-FRAGMENT/path",
                 Party::THIRD, "site.test");
-  const auto lastAccepted = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 3) + "/";
-  const auto firstRejected = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 2) + "/";
+  const auto lastAccepted = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 3) + ".png";
+  const auto firstRejected = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 2) + ".png";
   expectContext(boundedPairs, Decision::BLOCK, pairStart + PAIR_LIMIT - 1, lastAccepted, Party::THIRD, "site.test",
                 Resource::IMAGE);
   expectContext(boundedPairs, Decision::NO_MATCH, 0, firstRejected, Party::THIRD, "site.test", Resource::IMAGE);
