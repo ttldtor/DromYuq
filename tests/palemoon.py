@@ -1127,6 +1127,42 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/scriptlet-fetch/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = path => path + "?run=" + run;
+  async function observe(input, options) {
+    const pending = options === undefined ? fetch(input) : fetch(input, options);
+    const isPromise = pending instanceof Promise;
+    const response = await pending;
+    return {promise: isPromise, response: response instanceof Response, status: response.status,
+      statusText: response.statusText, url: response.url,
+      length: response.headers.get("content-length"), body: await response.text()};
+  }
+  try {
+    const raw = url("/scriptlet-fetch/ad");
+    const ad = await observe(raw);
+    const head = await observe(url("/scriptlet-fetch/head"), {method:"HEAD"});
+    const control = await observe(url("/scriptlet-fetch/control"));
+    const request = await observe(new Request(url("/scriptlet-fetch/ad-request")));
+    let reads = 0;
+    const options = {get method() { reads++; return "GET"; }};
+    const complex = await observe(url("/scriptlet-fetch/ad-options"), options);
+    let controlReads = 0;
+    const controlOptions = {get method() { controlReads++; return "GET"; }};
+    const complexControl = await observe(url("/scriptlet-fetch/options-control"), controlOptions);
+    await fetch(url("/result"), {method:"POST", body:JSON.stringify({raw, ad, head, control, request, complex,
+      complexControl, reads, controlReads})});
+  } catch (error) {
+    await fetch(url("/result"), {method:"POST", body:JSON.stringify({error:String(error)})});
+  }
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/scriptlet-fetch/"):
+            body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/xpath-inequality-test":
             fixture = case["xpath_inequality_fixture"]
             setup = ('var img = document.createElement("img"); img.alt = "Promoted";'
@@ -1872,6 +1908,17 @@ setTimeout(function() {
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
+
+    def do_HEAD(self):
+        path, run, case = self.route()
+        if case is None or path != "/scriptlet-fetch/head":
+            self.send(404)
+            return
+        with self.server.lock:
+            self.record("HEAD", path, run, case, 200, 0)
+        self.send_response(200)
+        self.send_header("Content-Length", "13")
+        self.end_headers()
 
     def do_POST(self):
         path, run, case = self.route()
@@ -4018,6 +4065,61 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_fetch_scriptlet(args, stand, profile_root, report):
+    row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
+    rules = ("127.0.0.1##+js(no-fetch-if, url:/scriptlet-fetch/ad)\n"
+             "127.0.0.1##+js(no-fetch-if, method:HEAD)\n")
+    for label, excepted in (("active", False), ("url-exception", True)):
+        profile = create_profile(profile_root, "fetch-scriptlet-" + label)
+        stage(profile, args.xpi)
+        profile_rules = rules + ("127.0.0.1#@#+js(prevent-fetch, url:/scriptlet-fetch/ad)\n" if excepted else "")
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        run = stand.new_run("fetch-scriptlet-" + label)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/scriptlet-fetch/page?run={run}")
+        item = {"scenario": label, "rules": profile_rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No fetch scriptlet result for {label}")
+            with stand.lock:
+                page = case["result"]
+                events = list(case["requests"])
+            item.update({"page": page, "http": events})
+            if "error" in page:
+                raise RuntimeError(f"{label}: page error: {page['error']}")
+            for name in ("ad", "head", "control", "request", "complex", "complexControl"):
+                result = page[name]
+                if not result["promise"] or not result["response"] or result["status"] != 200 or result["statusText"] != "OK":
+                    raise RuntimeError(f"{label}: invalid {name} response: {result!r}")
+            synthetic = ("head",) if excepted else ("ad", "head")
+            for name in synthetic:
+                result = page[name]
+                expected_url = page["raw"] if name == "ad" else f"/scriptlet-fetch/head?run={run}"
+                if result["body"] != "" or result["length"] != "0" or result["url"] != expected_url:
+                    raise RuntimeError(f"{label}: invalid synthetic {name}: {result!r}")
+            for name in (("ad",) if excepted else ()) + ("control", "request", "complex", "complexControl"):
+                if page[name]["body"] != "real response":
+                    raise RuntimeError(f"{label}: {name} did not receive the real response: {page[name]!r}")
+            if page["reads"] != 1 or page["controlReads"] != 1:
+                raise RuntimeError(f"{label}: wrapper caused extra getter reads: {page!r}")
+            hits = [(event["method"], event["path"]) for event in events]
+            for name in ("control", "ad-request", "ad-options", "options-control"):
+                if hits.count(("GET", "/scriptlet-fetch/" + name)) != 1:
+                    raise RuntimeError(f"{label}: incorrect HTTP hits: {hits!r}")
+            if hits.count(("GET", "/scriptlet-fetch/ad")) != int(excepted) or ("HEAD", "/scriptlet-fetch/head") in hits:
+                raise RuntimeError(f"{label}: unexpected blocked HTTP hits: {hits!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_constant_scriptlet(args, stand, profile_root, report):
@@ -7518,6 +7620,7 @@ def main():
         check_csp_report_switch(args, stand, profiles, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
+        check_fetch_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_other_resource(args, stand, profiles, report)
@@ -7537,6 +7640,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "fetch_scriptlet" in report:
+        checks.append(report["fetch_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:

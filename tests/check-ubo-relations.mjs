@@ -488,6 +488,58 @@ const eventDecisions = constants.scenarios.flatMap(({ host, page }) => eventCase
 constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions,
   eventDecisions };
 
+const fetchFixture = matrix.fetch_scriptlet;
+assert.ok(fetchFixture && !fetchFixture.errors.length, "Missing successful fetch scriptlet fixture");
+const [fetchSource, fetchUtils] = await Promise.all([
+  readFile(join(root, "js/resources/prevent-fetch.js"), "utf8"),
+  readFile(join(root, "js/resources/utils.js"), "utf8"),
+]);
+const fetchFunctions = ["collateFetchArgumentsFn", "parsePropertiesToMatchFn", "matchObjectPropertiesFn", "generateContentFn"]
+  .map(name => declaration(fetchUtils, "export function " + name + "(", "registerScriptlet(" + name + ",").replace(/^export /, ""));
+const fetchImplementation = declaration(fetchSource, "function preventFetchFn(", "registerScriptlet(preventFetchFn,");
+const initPattern = declaration(safeSource, "        initPattern(", "        patternToRegex(");
+Object.assign(safe, runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }), {
+  String_split: String.prototype.split, String_includes: String.prototype.includes,
+  JSON_stringify: JSON.stringify, Object_defineProperties: Object.defineProperties,
+});
+const fetchInterceptors = [];
+const installFetch = runInNewContext(fetchFunctions.join("\n") + fetchImplementation + "\npreventFetchFn;", {
+  self: { setTimeout }, Response, safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => {
+    assert.equal(method, "fetch");
+    fetchInterceptors.push(implementation);
+  },
+}, { timeout: 1000 });
+const fetchDecisions = [];
+for (const { scenario, page } of fetchFixture.scenarios) {
+  fetchInterceptors.length = 0;
+  if (scenario === "active") {
+    installFetch(false, "url:/scriptlet-fetch/ad");
+  }
+  installFetch(false, "method:HEAD");
+  for (const [field, url, init] of [
+    ["ad", page.raw, undefined],
+    ["head", page.raw.replace("/ad", "/head"), { method: "HEAD" }],
+    ["control", page.raw.replace("/ad", "/control"), undefined],
+  ]) {
+    const callArgs = [url, init];
+    const reflect = index => index >= 0
+      ? fetchInterceptors[index]({ callArgs, reflect: () => reflect(index - 1) }) : null;
+    const upstream = await reflect(fetchInterceptors.length - 1);
+    const observed = page[field];
+    assert.equal(observed.length === "0", upstream !== null, scenario + " " + field);
+    if (upstream !== null) {
+      assert.equal(observed.url, upstream.url);
+      assert.equal(observed.status, upstream.status);
+      assert.equal(observed.statusText, upstream.statusText);
+      assert.equal(observed.body, await upstream.text());
+      assert.equal(observed.length, upstream.headers.get("content-length"));
+    }
+    fetchDecisions.push({ scenario, field, synthetic: upstream !== null });
+  }
+}
+fetchFixture.reference = { version: fixture.reference.version, decisions: fetchDecisions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

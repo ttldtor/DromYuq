@@ -12,6 +12,9 @@ const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
+const MAX_FETCH_URL_LENGTH = 16 * 1024;
+const FETCH_INIT_KEYS = ["method", "headers", "body", "referrer", "referrerPolicy", "mode", "credentials",
+                         "cache", "redirect", "integrity", "keepalive", "signal", "window", "duplex", "priority", "url"];
 const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
@@ -102,6 +105,26 @@ function plainLiteral(token) {
   return value;
 }
 
+function parseFetch(args) {
+  if (args.length !== 2 || !args[1]) {
+    return null;
+  }
+  const predicates = new Map();
+  for (const token of args[1].split(/\s+/)) {
+    const colon = token.indexOf(":");
+    const property = colon < 0 ? "url" : token.slice(0, colon);
+    if ((property !== "url" && property !== "method") || predicates.has(property)) {
+      return null;
+    }
+    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1));
+    if (!predicate || !predicate.literal) {
+      return null;
+    }
+    predicates.set(property, predicate);
+  }
+  return { family: "fetch", predicates, key: "fetch:" + args[1] };
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -117,6 +140,9 @@ function parseAction(body, exception) {
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
+  }
+  if (token === "prevent-fetch" || token === "no-fetch-if") {
+    return parseFetch(args);
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = plainLiteral(args[1] || "");
@@ -339,6 +365,89 @@ function preventEventListeners(page, rules) {
     .map(owner => wrapPageMethod(page, name, block, owner)).filter(Boolean);
 }
 
+function fetchMethod(options, objectPrototype) {
+  if (options === undefined || options === null) {
+    return { method: undefined };
+  }
+  if (typeof options !== "object" || Cu.isProxy(options) || Cu.getClassName(options, true) !== "Object") {
+    return null;
+  }
+  const init = Cu.waiveXrays(options);
+  const prototype = Object.getPrototypeOf(init);
+  if (prototype !== null && prototype !== objectPrototype) {
+    return null;
+  }
+
+  let method;
+  for (const key of FETCH_INIT_KEYS) {
+    // Exotic options, including inherited RequestInit properties, keep native fetch behavior.
+    if (prototype && Object.getOwnPropertyDescriptor(prototype, key)) {
+      return null;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(init, key);
+    if (!descriptor) {
+      continue;
+    }
+    if (key !== "method" || typeof descriptor.value !== "string") {
+      return null;
+    }
+    method = descriptor.value;
+  }
+  return { method };
+}
+
+function fetchMatches(rule, url, method) {
+  for (const [property, predicate] of rule.predicates) {
+    const value = property === "url" ? url : method;
+    if (value === undefined || value.includes(predicate.literal) === predicate.negated) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function preventFetch(page, rules) {
+  const { Request, Response, Promise, Object: PageObject } = page;
+  if (typeof Request !== "function" || typeof Response !== "function" || !Promise || !PageObject) {
+    return null;
+  }
+  const objectPrototype = Cu.waiveXrays(PageObject.prototype);
+  const resolve = Promise.resolve;
+  const headers = Cu.waiveXrays(Cu.cloneInto({ "content-length": "0" }, page));
+  Object.setPrototypeOf(headers, null);
+  const responseInit = Cu.waiveXrays(Cu.cloneInto({}, page));
+  Object.setPrototypeOf(responseInit, null);
+  responseInit.headers = headers;
+
+  return wrapPageMethod(page, "fetch", (original, receiver, args) => {
+    const [url, options] = args;
+    if (typeof url === "string" && url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
+      try {
+        const details = fetchMethod(options, objectPrototype);
+        if (details && rules.some(rule => fetchMatches(rule, url, details.method))) {
+          // Let the browser validate the URL and method before substituting the response.
+          if (details.method === undefined) {
+            new Request(url);
+          } else {
+            const requestInit = Cu.waiveXrays(Cu.cloneInto({ method: details.method }, page));
+            Object.setPrototypeOf(requestInit, null);
+            new Request(url, requestInit);
+          }
+          const response = new Response("", responseInit);
+          Object.defineProperties(Cu.waiveXrays(response), {
+            url: { value: url },
+            statusText: { value: "OK" },
+          });
+          return Reflect.apply(resolve, Promise, [response]);
+        }
+      } catch (error) {
+        // Leave URL conversion errors and inaccessible objects to native fetch.
+      }
+    }
+    return Reflect.apply(original, receiver, args);
+  });
+}
+
 function clear() {
   for (const reference of documents) {
     const document = reference.get();
@@ -443,6 +552,13 @@ const observer = {
           if (timer) {
             records.push(timer);
           }
+        }
+      }
+      const fetchRules = applicable.filter(rule => rule.family === "fetch");
+      if (fetchRules.length) {
+        const fetch = preventFetch(page, fetchRules);
+        if (fetch) {
+          records.push(fetch);
         }
       }
       const listenerRules = applicable.filter(rule => rule.family === "listener");

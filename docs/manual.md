@@ -391,6 +391,18 @@ Host and entity scopes and scriptlet exceptions apply. Regular expressions,
 element selectors and method protection are reported as skipped. Listeners
 provided as objects use the browser's regular registration path.
 
+### Preventing matching fetch calls
+
+`prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
+`method:` values in page fetch calls. A leading `!` negates a literal predicate.
+Supported options are a string URL and an optional plain options object with an
+explicit method. A match resolves to a browser Response with an empty body and
+status 200. Scoped exceptions use the original fetch.
+
+Request objects, complex options, regular expressions, custom bodies and response
+overrides remain outside this subset. The importer reports unsupported rule forms
+in the skipped-lines report.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET
