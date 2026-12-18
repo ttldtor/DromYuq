@@ -685,11 +685,23 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   const initial = new Element("before");
   const control = new Element("control");
   const targets = [initial];
+  const parent = new Element("parent");
+  const child = new Element("child");
+  const grandchild = new Element("grandchild");
+  const textTarget = new Element("text");
+  let hasText = false;
   const callbacks = [];
   const observers = [];
   const document = { documentElement: new Element("root"), querySelectorAll(selector) {
-    assert.equal(selector, "[data-dryq-target]");
-    return [...targets];
+    if (selector === "[data-dryq-target]") {
+      return [...targets];
+    }
+    if (selector === "#nested div:not([data-mark]) > div") {
+      return [parent, child].flatMap((node, index) =>
+        node.getAttribute("data-mark") === null ? [[child, grandchild][index]] : []);
+    }
+    assert.equal(selector, "#text-only:not(:empty)");
+    return hasText ? [textTarget] : [];
   } };
   const setAttr = runInNewContext(refSetAttrFn + refSetAttr + "\nsetAttr;", {
     safeSelf: () => safe, runAt: action => action(), document,
@@ -712,13 +724,19 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     }
   }
   active.filter(args => !exceptions.has(JSON.stringify(args))).forEach(args => setAttr(...args));
+  const nested = [child, grandchild].map(node => node.getAttribute("data-mark"));
+  hasText = true;
+  observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 3 }] }]));
+  callbacks.splice(0).forEach(callback => callback());
+  const afterText = textTarget.getAttribute("data-mark");
   const late = new Element("before");
   targets.push(late);
   observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 1 }] }]));
   callbacks.splice(0).forEach(callback => callback());
   const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
     key => [key, node.getAttribute("data-dryq-" + key)]));
-  const expected = { initial: read(initial), late: read(late), control: read(control), handler: initial.getAttribute("onclick") };
+  const expected = { initial: read(initial), late: read(late), control: read(control),
+    handler: initial.getAttribute("onclick"), nested, afterText };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };

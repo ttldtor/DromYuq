@@ -10,8 +10,8 @@ const MAX_SELECTOR_LENGTH = 512;
 const MAX_ATTRIBUTE_LENGTH = 64;
 const MAX_ATTRIBUTE_INTEGER = 32767;
 const MAX_VISITED_ELEMENTS = 8192;
-const MAX_SELECTOR_CHECKS = 32768;
 const MAX_MUTATION_RECORDS = 256;
+const MAX_ADDED_NODE_CHECKS = 1024;
 const SAFE_ATTRIBUTES = new Set([
   "class", "id", "title", "hidden", "disabled", "checked", "selected", "readonly", "required", "multiple",
   "open", "tabindex", "role",
@@ -71,7 +71,6 @@ function start(document, rules) {
   let stopped = false;
   let started = false;
   let visits = MAX_VISITED_ELEMENTS;
-  let checks = MAX_SELECTOR_CHECKS;
 
   function stop() {
     if (stopped) {
@@ -95,25 +94,29 @@ function start(document, rules) {
       return;
     }
     try {
-      // Recheck the bounded document so contextual selectors also see new siblings and ancestors.
-      const walker = document.createTreeWalker(document, window.NodeFilter.SHOW_ELEMENT);
-      for (let element = walker.nextNode(); element; element = walker.nextNode()) {
-        if (visits === 0) {
-          stop();
-          return;
-        }
-        visits--;
-        if (element.namespaceURI !== HTML_NAMESPACE) {
-          continue;
-        }
-        for (const rule of rules) {
-          if (checks === 0) {
+      for (const rule of rules) {
+        // Snapshot each rule before writing: an attribute write can change later selector matches.
+        // A fresh bounded walk preserves rule order; at most MAX_VISITED_ELEMENTS references survive a pass.
+        const targets = [];
+        const walker = document.createTreeWalker(document, window.NodeFilter.SHOW_ELEMENT);
+        for (let element = walker.nextNode(); element; element = walker.nextNode()) {
+          if (visits === 0) {
             stop();
             return;
           }
-          checks--;
-          if (Reflect.apply(matches, element, [rule.selector]) &&
-              Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
+          visits--;
+          if (element.namespaceURI !== HTML_NAMESPACE) {
+            continue;
+          }
+          if (Reflect.apply(matches, element, [rule.selector])) {
+            targets.push(element);
+          }
+        }
+        for (const element of targets) {
+          if (stopped) {
+            return;
+          }
+          if (Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
             Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
             // Synchronous DOM mutation listeners may reload rules and stop this pass.
             if (stopped) {
@@ -135,7 +138,29 @@ function start(document, rules) {
       stop();
       return;
     }
-    if (timer || !records.some(record => record.addedNodes.length !== 0)) {
+    if (timer) {
+      return;
+    }
+    // Text-only additions do not trigger the pinned scriptlet's rescan or consume its scan budget.
+    let remaining = MAX_ADDED_NODE_CHECKS;
+    let addedElement = false;
+    for (const record of records) {
+      for (let index = 0; index < record.addedNodes.length; index++) {
+        if (remaining === 0) {
+          stop();
+          return;
+        }
+        remaining--;
+        if (record.addedNodes[index].nodeType === window.Node.ELEMENT_NODE) {
+          addedElement = true;
+          break;
+        }
+      }
+      if (addedElement) {
+        break;
+      }
+    }
+    if (!addedElement) {
       return;
     }
     try {

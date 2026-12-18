@@ -1169,22 +1169,31 @@ window.addEventListener("load", () => setTimeout(() => {
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="initial" data-dryq-target data-dryq-value="before"></div>
 <div id="control" data-dryq-value="control"></div>
+<section id="nested"><div><div id="child"><div id="grandchild"></div></div></div></section>
+<div id="text-only"></div>
 <script>
 const run = new URLSearchParams(location.search).get("run");
 const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
   key => [key, node.getAttribute("data-dryq-" + key)]));
 function ready() {
   setTimeout(() => {
-    const late = document.createElement("div");
-    late.setAttribute("data-dryq-target", "");
-    late.setAttribute("data-dryq-value", "before");
-    document.body.appendChild(late);
+    const readMark = name => document.getElementById(name).getAttribute("data-mark");
+    const nested = ["child", "grandchild"].map(readMark);
+    const textTarget = document.getElementById("text-only");
+    textTarget.appendChild(document.createTextNode("updated"));
     setTimeout(() => {
-      const initial = document.getElementById("initial");
-      const control = document.getElementById("control");
-      const data = {initial: read(initial), late: read(late), control: read(control),
-                    handler: initial.getAttribute("onclick")};
-      fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+      const afterText = readMark("text-only");
+      const late = document.createElement("div");
+      late.setAttribute("data-dryq-target", "");
+      late.setAttribute("data-dryq-value", "before");
+      document.body.appendChild(late);
+      setTimeout(() => {
+        const initial = document.getElementById("initial");
+        const control = document.getElementById("control");
+        const data = {initial: read(initial), late: read(late), control: read(control),
+                      handler: initial.getAttribute("onclick"), nested, afterText};
+        fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+      }, 350);
     }, 350);
   }, 350);
 }
@@ -4296,7 +4305,9 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
              f"127.0.0.1##+js(set-attr, {target}, data-dryq-count, 0008)\n"
              f"127.0.0.1##+js(set-attr, {target}, data-dryq-empty)\n"
              f"127.0.0.1##+js(set-attr, {target}, data-dryq-unsupported, word)\n"
-             f"127.0.0.1##+js(set-attr, {target}, onclick, 1)\n")
+             f"127.0.0.1##+js(set-attr, {target}, onclick, 1)\n"
+             "127.0.0.1##+js(set-attr, #nested div:not([data-mark]) > div, data-mark, true)\n"
+             "127.0.0.1##+js(set-attr, #text-only:not(:empty), data-mark, true)\n")
     for label, excepted in (("active", False), ("excepted", True)):
         profile = create_profile(profile_root, "attribute-scriptlet-" + label)
         stage(profile, args.xpi)
@@ -4319,7 +4330,8 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 item["page"] = case["result"]
             target_expected = {"value": "TrUe", "count": None if excepted else "8", "empty": "", "unsupported": None}
             control = {"value": "control", "count": None, "empty": None, "unsupported": None}
-            expected = {"initial": target_expected, "late": target_expected, "control": control, "handler": None}
+            expected = {"initial": target_expected, "late": target_expected, "control": control, "handler": None,
+                        "nested": ["true", "true"], "afterText": None}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:

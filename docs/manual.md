@@ -499,7 +499,8 @@ insertions. Accepted attributes are `class`, `id`, `title`, `hidden`,
 `disabled`, `checked`, `selected`, `readonly`, `required`, `multiple`,
 `open`, `tabindex`, `role`, and names with an `aria-` or `data-`
 prefix. Copied values and optional timing arguments are reported as skipped.
-Reload stops the old rule's observation. Attribute values already assigned
+Replacing or removing the imported list stops the old rule's observation.
+Attribute values already assigned
 to the document remain in place.
 
 ### Query parameter removal
