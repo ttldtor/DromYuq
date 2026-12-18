@@ -4496,11 +4496,16 @@ void directIndexedWildcards() {
             "|*/direct-flex/*|\n"
             "/direct-separator^\n"
             "|https://site.test/direct-locked^|$script\n"
-            "|https://site.test^$ping\n";
+            "|https://site.test^$ping\n"
+            "@@/direct-separator/allow^\n"
+            "/direct-separator/force^$important\n"
+            "@@/direct-separator/force^\n"
+            "/cancel-separator^$script\n"
+            "/cancel-separator^$script,badfilter\n";
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto late = std::span<const std::uint8_t>(dispositions).subspan(FIRST - 1);
-  const std::array<std::uint8_t, 12> expected{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  const std::array<std::uint8_t, 17> expected{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 8};
   check(std::ranges::equal(late, expected),
         "Direct indexes extend saturated wildcard banks with established separator semantics");
 
@@ -4537,6 +4542,10 @@ void directIndexedWildcards() {
                 Resource::PING);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.tests/path", Party::THIRD, "site.tests", Resource::PING);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test:8443/path", Party::THIRD);
+
+  expectContext(rules, Decision::EXCEPTION, FIRST + 12, "https://site.test/direct-separator/allow/asset", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 13, "https://site.test/direct-separator/force/asset", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel-separator/asset", Party::THIRD);
 
   source.resize(baseSize);
   constexpr auto LIMIT = dromyuq::MAX_DIRECT_OVERFLOW_PATTERNS;
