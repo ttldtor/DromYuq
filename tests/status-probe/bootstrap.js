@@ -371,7 +371,7 @@ function startup() {
     registrar.registerFactory(PRELOAD_POLICY_CLASS, "DromYuq preload probe", PRELOAD_POLICY_CONTRACT,
       preloadPolicyFactory);
     try {
-      Services.catMan.addCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, PRELOAD_POLICY_CONTRACT, false, true);
+      Cc["@mozilla.org/categorymanager;1"].getService(Ci.nsICategoryManager).addCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, PRELOAD_POLICY_CONTRACT, false, true);
     } catch (error) {
       registrar.unregisterFactory(PRELOAD_POLICY_CLASS, preloadPolicyFactory);
       preloadPolicyFactory = null;
@@ -472,7 +472,7 @@ function startup() {
 function shutdown() {
   if (preloadPolicyFactory) {
     try {
-      Services.catMan.deleteCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, false);
+      Cc["@mozilla.org/categorymanager;1"].getService(Ci.nsICategoryManager).deleteCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, false);
     } finally {
       Components.manager.QueryInterface(Ci.nsIComponentRegistrar).unregisterFactory(
         PRELOAD_POLICY_CLASS, preloadPolicyFactory);
