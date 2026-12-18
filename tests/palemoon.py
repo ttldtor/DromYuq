@@ -1834,6 +1834,17 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   document.documentElement.appendChild(frame);
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-wide/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {late: window.__dryqWideLate319 === true,
+  exception: window.__dryqWideExcept319 === true,
+  overflow: window.__dryqWideOverflow319 === true,
+  small: window.__dryqWideSmall319 === true};
+try { window.__dryqWideGuard319 = 'page'; result.guardWrite = window.__dryqWideGuard319 === 'page'; }
+catch (error) { result.guardWrite = false; }
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -6236,6 +6247,54 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_scriptlet_wide_scope(args, stand, profile_root, report):
+    scope = ",".join(f"late{index}.test" for index in range(128))
+    overflow = scope + ",overflow.test"
+    malformed_scope = ",".join(["late113.test", "_invalid.test"] + [f"malformed{index}.test" for index in range(15)])
+    rules = (f"{scope}##+js(set, __dryqWideLate319, true)\n"
+             f"{scope}##+js(set, __dryqWideExcept319, true)\n"
+             "late113.test#@#+js(set-constant, __dryqWideExcept319, true)\n"
+             "late113.test##+js(set, __dryqWideOverflow319, true)\n"
+             f"{overflow}#@#+js(set, __dryqWideOverflow319, true)\n"
+             "late113.test##+js(aopw, __dryqWideGuard319)\n"
+             f"{malformed_scope}#@#+js(aopw, __dryqWideGuard319)\n"
+             "late57.test,late113.test##+js(set, __dryqWideSmall319, true)\n")
+    row = report["scriptlet_wide_scope"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("late57.test", "late113.test", "other.test"):
+        profile = create_profile(profile_root, "scriptlet-wide-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("scriptlet-wide-warm"), stand.new_run("scriptlet-wide")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/scriptlet-wide/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No wide scriptlet result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"late": host != "other.test", "exception": host == "late57.test",
+                        "overflow": False, "small": host != "other.test", "guardWrite": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected wide scriptlet behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -6297,7 +6356,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-write, __dryqAbortWrite)\n")
-    wide_scope = ",".join(f"wide-{index}.test" for index in range(16))
+    wide_scope = ",".join(f"wide-{index}.test" for index in range(128))
     rules += (f"{wide_scope},site.dromyuq.test##+js(set, __dryqLimitPositive, true)\n"
               "site.dromyuq.test##+js(set, __dryqLimitExempt, true)\n"
               f"{wide_scope},site.dromyuq.test#@#+js(set-constant, __dryqLimitExempt, true)\n"
@@ -10051,6 +10110,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
+                         help="run the scoped scriptlet membership boundary check only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10083,7 +10144,10 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.scriptlet_wide_scope_only:
+            check_scriptlet_wide_scope(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10275,6 +10339,8 @@ def main():
         checks.append(report["import_bundle"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
+    if "scriptlet_wide_scope" in report:
+        checks.append(report["scriptlet_wide_scope"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
