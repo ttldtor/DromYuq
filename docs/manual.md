@@ -817,6 +817,23 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### Matching attributes in a cosmetic rule
+
+Use `example.test##button:matches-attr("data-token"="approved")` to hide
+a matching element only when the same attribute has the specified name and
+value. Use only a name to match any value, including an empty one.
+`example.test##div[id]:matches-attr("/trackid$/")` matches an attribute name
+ending in `trackid`.
+
+A terminal `:matches-attr()` requires a hostname scope and an explicit CSS
+target. The name and value accept literals or finite regular expressions
+with optional case-insensitive matching. The filter examines at most 64
+page attributes per element and shares the existing procedural budgets.
+An omitted or empty value accepts any value. Use `/^$/` to require an
+empty value.
+
+[uBlock Origin attribute syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-attrarg)
+
 ### Scoping cosmetic rules by document path
 
 Use `example.test##:matches-path(/shop) .promo` to hide the selector on a

@@ -193,6 +193,42 @@ fixture.reference = {
   compiled_rules: rules, upward_compiled_rules: upwardRules,
   upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
+const attrFixture = matrix.matches_attr;
+assert.ok(attrFixture && !attrFixture.errors.length, "Missing successful matches-attr fixture");
+const attrParser = new AstFilterParser();
+const attrRules = attrFixture.rules.trim().split("\n").map(rule => {
+  attrParser.parse(rule);
+  assert.ok(attrParser.isCosmeticFilter() && !attrParser.hasError(), `Pinned uBO rejected ${rule}`);
+  const compiled = JSON.parse(attrParser.result.compiled);
+  assert.equal(compiled.tasks.length, 1);
+  assert.equal(compiled.tasks[0][0], "matches-attr");
+  return {rule, compiled, exception: attrParser.result.exception};
+});
+attrParser.finish();
+const MatchesAttr = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesAttrTask extends", "class PSelectorMatchesCSSTask") +
+  "\nPSelectorMatchesAttrTask;", {}, { timeout: 1000 });
+const attrDecisions = attrFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(attrFixture.elements.map(item => [item.id, false]));
+  if (host !== "other.test") {
+    for (const [index, rule] of attrRules.entries()) {
+      if (rule.exception || (index === 1 && host === "except.site.dromyuq.test")) continue;
+      for (const item of attrFixture.elements) {
+        const selected = index === 0 ? item.tag === "div" && Object.hasOwn(item.attrs, "id") : item.tag === "button";
+        if (!selected) continue;
+        const node = {getAttributeNames: () => Object.keys(item.attrs), getAttribute: name => item.attrs[name]};
+        const output = [];
+        new MatchesAttr(rule.compiled.tasks[0]).transpose(node, output);
+        if (output.length) expected[item.id] = true;
+      }
+    }
+  }
+  assert.deepEqual(page, expected, host);
+  return {host, expected};
+});
+attrFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: attrRules, decisions: attrDecisions};
 const pathFixture = matrix.matches_path;
 assert.ok(pathFixture && !pathFixture.errors.length, "Missing successful matches-path fixture");
 const pathParser = new AstFilterParser();

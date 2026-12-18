@@ -2219,6 +2219,26 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/matches-attr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="any-match" data-trackid="">Match any value</div>
+<div id="any-other" data-trackidx="value">Near name</div>
+<button id="literal-match" data-token="approved">Match</button>
+<button id="literal-near" data-token="unapproved">Near value</button>
+<button id="split" data-token="other" data-other="approved">Split attributes</button>
+<button id="regex-match" data-proof-id="ok7">Regex</button>
+<button id="regex-near" data-proof-id="ok77">Regex near</button>
+<p id="control" data-trackid="yes">Ordinary selector control</p>
+<script>
+setTimeout(function() {
+  const result = {};
+  ['any-match', 'any-other', 'literal-match', 'literal-near', 'split', 'regex-match', 'regex-near', 'control']
+    .forEach(function(id) { const style = getComputedStyle(document.getElementById(id));
+      result[id] = style.display === 'none' || style.visibility === 'hidden'; });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path.startswith("/matches-path/"):
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="shop" class="path-shop">Shop</div>
@@ -3848,6 +3868,57 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_matches_attr(args, stand, profile_root, report):
+    rules = ('site.dromyuq.test##div[id]:matches-attr("/trackid$/")\n'
+             'site.dromyuq.test##button:matches-attr("data-token"="approved")\n'
+             'site.dromyuq.test##button:matches-attr("/^data-proof-/"="/^ok[0-9]$/")\n'
+             'except.site.dromyuq.test#@#button:matches-attr("data-token"="approved")\n')
+    elements = [
+        {"id": "any-match", "tag": "div", "attrs": {"id": "any-match", "data-trackid": ""}},
+        {"id": "any-other", "tag": "div", "attrs": {"id": "any-other", "data-trackidx": "value"}},
+        {"id": "literal-match", "tag": "button", "attrs": {"id": "literal-match", "data-token": "approved"}},
+        {"id": "literal-near", "tag": "button", "attrs": {"id": "literal-near", "data-token": "unapproved"}},
+        {"id": "split", "tag": "button", "attrs": {"id": "split", "data-token": "other", "data-other": "approved"}},
+        {"id": "regex-match", "tag": "button", "attrs": {"id": "regex-match", "data-proof-id": "ok7"}},
+        {"id": "regex-near", "tag": "button", "attrs": {"id": "regex-near", "data-proof-id": "ok77"}},
+        {"id": "control", "tag": "p", "attrs": {"id": "control", "data-trackid": "yes"}},
+    ]
+    row = report["matches_attr"] = {"rules": rules, "elements": elements, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-attr-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-attr-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-attr/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No matches-attr result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = dict.fromkeys((element["id"] for element in elements), False)
+            if host != "other.test":
+                expected["any-match"] = expected["regex-match"] = True
+                expected["literal-match"] = host == "site.dromyuq.test"
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_matches_path(args, stand, profile_root, report):
@@ -8470,6 +8541,7 @@ def main():
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_matches_path(args, stand, profiles, report)
+        check_matches_attr(args, stand, profiles, report)
         check_xpath_inequality(args, stand, profiles, report)
         check_terminal_has(args, stand, profiles, report)
         check_literal_patterns(args, stand, profiles, report)
@@ -8561,6 +8633,8 @@ def main():
         checks.append(report["procedural_relations"])
     if "matches_path" in report:
         checks.append(report["matches_path"])
+    if "matches_attr" in report:
+        checks.append(report["matches_attr"])
     if "procedural_regex" in report:
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:

@@ -19,6 +19,7 @@ const MAX_TEXT_UNITS = 512 * 1024;
 // Match the native text regex ABI limits for ASCII subjects.
 const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
+const MAX_ATTRIBUTES_PER_ELEMENT = 64;
 
 const sessions = new WeakMap();
 
@@ -107,7 +108,40 @@ function matchesText(document, element, rule, budget) {
   return match ? match(tail, budget) : false;
 }
 
-function matchesRule(document, element, rule, budget) {
+function attributePredicate(text, predicate, budget) {
+  if (--budget.selectors < 0 || text.length > MAX_REGEX_TEXT_UNITS) return null;
+  budget.text -= text.length;
+  if (budget.text < 0) return null;
+  if (!predicate.match) return predicate.literal === "" || text === predicate.literal;
+  return /[^\x00-\x7F]/.test(text) ? false : predicate.match(text, budget);
+}
+
+function matchesAttributes(element, predicates, budget, ownedMarker) {
+  const attributes = Cu.unwaiveXrays(Cu.unwaiveXrays(element).attributes);
+  // One extra entry permits the owned hiding marker, which must not sustain its own predicate.
+  if (attributes.length > MAX_ATTRIBUTES_PER_ELEMENT + 1) return null;
+  const marker = attributes.getNamedItem(ownedMarker);
+  if (attributes.length > MAX_ATTRIBUTES_PER_ELEMENT + (marker ? 1 : 0)) return null;
+  let visited = 0;
+  for (let index = 0; index < attributes.length; index++) {
+    if (--budget.nodes < 0) return null;
+    const attribute = Cu.unwaiveXrays(attributes.item(index));
+    if (!attribute || Cu.waiveXrays(attribute.ownerElement) !== Cu.waiveXrays(element)) return null;
+    const name = attribute.name;
+    if (name === ownedMarker) continue;
+    if (++visited > MAX_ATTRIBUTES_PER_ELEMENT) return null;
+    const matchedName = attributePredicate(name, predicates.name, budget);
+    if (matchedName === null) return null;
+    if (!matchedName) continue;
+    // Both predicates apply to this same qualified Attr.name/value pair, never separate attributes.
+    const matchedValue = attributePredicate(attribute.value, predicates.value, budget);
+    if (matchedValue !== false) return matchedValue;
+  }
+  return false;
+}
+
+function matchesRule(document, element, rule, budget, ownedMarker) {
+  if (rule.attributes) return matchesAttributes(element, rule.attributes, budget, ownedMarker);
   if (rule.xpath) {
     return ProceduralXPath.matches(document, element, rule.xpath, budget);
   }
@@ -216,7 +250,7 @@ function collect(document, session) {
       if (!node.matches(rule.subject)) {
         continue;
       }
-      const match = matchesRule(document, node, rule, budget);
+      const match = matchesRule(document, node, rule, budget, session.attribute);
       if (match === null) {
         return null;
       }
