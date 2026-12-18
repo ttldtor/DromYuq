@@ -1830,6 +1830,74 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
             mime = "text/html; charset=utf-8"
         elif path.startswith("/query-prune/"):
             body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
+        elif path == "/scriptlet-stack/warm":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+let remaining = 400;
+const advance = async () => {
+  const response = await fetch("/next?run=" + run);
+  if (response.status === 200) { location.replace(await response.text()); }
+  else if (--remaining > 0) setTimeout(advance, 100);
+};
+advance();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-stack/page":
+            overwrite = json.dumps(case["overwrite"])
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>\n'
+                    f'const overwrite = {overwrite};\n' + """
+const run = new URLSearchParams(location.search).get("run");
+const promise = window.Promise;
+const resize = window.ResizeObserver;
+const errorDescriptor = Object.getOwnPropertyDescriptor(window, "Error");
+const stackOwner = errorDescriptor.value.prototype;
+const stackDescriptor = Object.getOwnPropertyDescriptor(stackOwner, "stack");
+const borrowedStack = stackDescriptor && stackDescriptor.get;
+let tamperCalls = 0;
+const safeLocation = value => typeof value === "string" && !/(?:chrome:|resource:|file:|scriptlets\\.jsm)/i.test(value);
+function probe(action) {
+  try {
+    action();
+    return {outcome: "passed", sanitized: true};
+  } catch (error) {
+    try {
+      return {outcome: error.name, sanitized: typeof borrowedStack === "function" &&
+        safeLocation(error.stack) && safeLocation(error.fileName) &&
+        safeLocation(Reflect.apply(borrowedStack, error, []))};
+    } catch (ignored) {
+      return {outcome: "unreadable error", sanitized: false};
+    }
+  }
+}
+function dryqStackReadNeedle() { return probe(() => window.Promise); }
+function dryqStackWriteNeedle() { return probe(() => { window.ResizeObserver = resize; }); }
+const original = [typeof promise === "function", typeof resize === "function"];
+const ordinary = function dryqOrdinaryPropertyAccess() {
+  const replacement = function TestPromise() {};
+  window.Promise = replacement;
+  const preserved = window.Promise === replacement;
+  window.Promise = promise;
+  return preserved && window.Promise === promise;
+};
+if (overwrite) {
+  Object.defineProperty(stackOwner, "stack", {configurable: true, get() { ++tamperCalls; return ""; }});
+  Object.defineProperty(window, "Error", Object.assign({}, errorDescriptor, {
+    value: function Error() { ++tamperCalls; },
+  }));
+}
+const reading = dryqStackReadNeedle();
+const writing = dryqStackWriteNeedle();
+if (overwrite) {
+  Object.defineProperty(window, "Error", errorDescriptor);
+  if (stackDescriptor) Object.defineProperty(stackOwner, "stack", stackDescriptor);
+  else delete stackOwner.stack;
+}
+const restored = window.ResizeObserver === resize;
+const control = ordinary();
+fetch("/result?run=" + run, {method: "POST",
+  body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
+</script>""").encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -4533,6 +4601,55 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
         finally:
             browser.close()
             item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_stack_abort(args, stand, profile_root, report):
+    row = report["stack_abort"] = {"scenarios": [], "errors": []}
+    filter_text = ("127.0.0.1##+js(aost, Promise, dryqStackReadNeedle)\n"
+                   "127.0.0.1##+js(abort-on-stack-trace, ResizeObserver, dryqStackWriteNeedle)\n")
+    for label in ("active", "excepted", "tampered", "outside-scope"):
+        profile = create_profile(profile_root, "stack-abort-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+            preferences.write('\nuser_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+        stage(profile, args.xpi)
+        rules = filter_text
+        if label == "excepted":
+            rules += "127.0.0.1#@#+js(abort-on-stack-trace, Promise, dryqStackReadNeedle)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm = stand.new_run("stack-abort-warm-" + label)
+        run = stand.new_run("stack-abort-" + label)
+        host = "site.dromyuq.test" if label == "outside-scope" else "127.0.0.1"
+        origin = f"http://{host}:{stand.server_port}"
+        case = stand.runs[run]
+        case["overwrite"] = label == "tampered"
+        browser = Browser(args.browser, profile, f"{origin}/scriptlet-stack/warm?run={warm}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/scriptlet-stack/page?run={run}"
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No stack abort result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            read_outcome = "ReferenceError" if label == "active" else "passed"
+            write_outcome = "ReferenceError" if label in ("active", "excepted") else "passed"
+            expected = {"original": [True, True], "reading": {"outcome": read_outcome, "sanitized": True},
+                        "writing": {"outcome": write_outcome, "sanitized": True}, "restored": True,
+                        "control": True, "tamperCalls": 0}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
@@ -8408,6 +8525,7 @@ def main():
         check_attribute_scriptlet(args, stand, profiles, report)
         check_json_scriptlet(args, stand, profiles, report)
         check_current_script_abort(args, stand, profiles, report)
+        check_stack_abort(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -8436,6 +8554,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "stack_abort" in report:
+        checks.append(report["stack_abort"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:

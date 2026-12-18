@@ -10,6 +10,7 @@ const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.j
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
+const GLOBAL_TOPIC = "content-document-global-created";
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -21,6 +22,10 @@ const MAX_CURRENT_SCRIPT_CHILDREN = 256;
 const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
+const MAX_STACK_TEXT_LENGTH = 16 * 1024;
+const MAX_STACK_CHECKS = 8192;
+const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver"]);
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -95,6 +100,11 @@ let owned = new WeakMap();
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
+let stackGeneration = 0;
+let stackSnapshots = new WeakMap();
+let stackPrototypes = new WeakMap();
+let stackInners = new Map();
+let stackDocuments = new Set();
 
 
 function configuredTrustDigest() {
@@ -384,6 +394,15 @@ function parseAction(body, exception, trustedSource) {
   if (TRUSTED_STORAGE_METHODS.has(token)) {
     return trustedSource || exception ? parseStorage(args, TRUSTED_STORAGE_METHODS.get(token), true) : null;
   }
+  if (token === "abort-on-stack-trace" || token === "aost") {
+    const name = args[1];
+    const needle = args[2];
+    if (args.length !== 3 || !STACK_TARGETS.has(name) || !needle ||
+        needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
+      return null;
+    }
+    return { family: "stackAbort", name, needle, key: "stack-abort:" + JSON.stringify(args.slice(1)) };
+  }
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
@@ -508,10 +527,15 @@ function compile(sources, trustedSource = false) {
 
   const rules = [];
   const acceptedLines = [];
+  // This initial stack slice never silently replaces another property's trapping contract.
+  const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
+    ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
+    .map(({ rule }) => rule.root || rule.name));
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
-    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key))) {
+    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
+        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1069,6 +1093,251 @@ function pruneJSON(page, rules) {
   }, target);
 }
 
+function stackInner(window) {
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  return typeof inner === "number" && Number.isSafeInteger(inner) && inner > 0 ? inner : null;
+}
+
+function stackReferent(reference) {
+  const value = reference && reference.get();
+  return value ? Cu.waiveXrays(value) : null;
+}
+
+function stackDescriptor(owner, name) {
+  if (!owner || Cu.isProxy(owner)) {
+    return null;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor) {
+    return null;
+  }
+  for (const key of ["value", "get", "set"]) {
+    const value = descriptor[key];
+    if (value !== null && (typeof value === "object" || typeof value === "function")) {
+      if (Cu.isProxy(value)) {
+        return null;
+      }
+      descriptor[key] = Cu.waiveXrays(value);
+    }
+  }
+  return descriptor;
+}
+
+function sameStackDescriptor(owner, name, captured) {
+  const descriptor = stackDescriptor(owner, name);
+  return Boolean(descriptor && ["value", "get", "set", "enumerable", "configurable", "writable"]
+    .every(key => descriptor[key] === captured[key]));
+}
+
+function stackConstructor(page, name) {
+  const slot = stackDescriptor(page, name);
+  if (!slot || typeof slot.value !== "function") {
+    return null;
+  }
+  const prototype = stackDescriptor(slot.value, "prototype");
+  if (!prototype || !prototype.value || typeof prototype.value !== "object") {
+    return null;
+  }
+  return { slot, prototype, value: slot.value, owner: prototype.value };
+}
+
+const stackCreationObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) {
+        return;
+      }
+      const document = window.document;
+      const key = document && Cu.waiveXrays(document);
+      const inner = stackInner(window);
+      if (!key || inner === null || stackSnapshots.has(key)) {
+        return;
+      }
+      for (const reference of stackDocuments) {
+        if (!stackReferent(reference)) {
+          stackDocuments.delete(reference);
+        }
+      }
+      for (const [id, reference] of stackInners) {
+        if (!stackReferent(reference)) {
+          stackInners.delete(id);
+        }
+      }
+      if (stackDocuments.size >= MAX_DOCUMENTS || stackInners.has(inner)) {
+        return;
+      }
+      const page = Cu.waiveXrays(window);
+      const error = stackConstructor(page, "Error");
+      const referenceError = stackConstructor(page, "ReferenceError");
+      const getter = error && stackDescriptor(error.owner, "stack");
+      if (!error || !referenceError || !getter || typeof getter.get !== "function" ||
+          Cu.waiveXrays(Object.getPrototypeOf(referenceError.owner)) !== error.owner ||
+          stackPrototypes.has(error.owner)) {
+        return;
+      }
+      const reference = Cu.getWeakReference(key);
+      const targets = new Map();
+      for (const name of STACK_TARGETS) {
+        const descriptor = stackDescriptor(page, name);
+        if (descriptor && typeof descriptor.value === "function" && descriptor.configurable && descriptor.writable) {
+          targets.set(name, descriptor);
+        }
+      }
+      const snapshot = { error, referenceError, getter, targets, inner, document: reference };
+      // Only this pre-content observer seeds provenance. Later observers can merely verify it.
+      stackSnapshots.set(key, snapshot);
+      stackPrototypes.set(error.owner, snapshot);
+      stackInners.set(inner, reference);
+      stackDocuments.add(reference);
+    } catch (_) {
+      // Missing early capabilities disable this family for the document, without a late capture.
+    }
+  },
+};
+
+function verifiedStackSnapshot(page, document, window) {
+  const key = Cu.waiveXrays(document);
+  const snapshot = stackSnapshots.get(key);
+  if (!snapshot || stackReferent(snapshot.document) !== key || snapshot.inner !== stackInner(window) ||
+      stackPrototypes.get(snapshot.error.owner) !== snapshot ||
+      stackReferent(stackInners.get(snapshot.inner)) !== key) {
+    return null;
+  }
+  for (const [name, captured] of [["Error", snapshot.error], ["ReferenceError", snapshot.referenceError]]) {
+    if (!sameStackDescriptor(page, name, captured.slot) ||
+        !sameStackDescriptor(captured.value, "prototype", captured.prototype)) {
+      return null;
+    }
+  }
+  if (!sameStackDescriptor(snapshot.error.owner, "stack", snapshot.getter) ||
+      Cu.waiveXrays(Object.getPrototypeOf(snapshot.referenceError.owner)) !== snapshot.error.owner) {
+    return null;
+  }
+  return snapshot;
+}
+
+function installStackAborts(page, document, window, rules, records) {
+  let snapshot;
+  try {
+    snapshot = verifiedStackSnapshot(page, document, window);
+  } catch (_) { }
+  if (!snapshot) {
+    return;
+  }
+  const generation = stackGeneration;
+  const work = { checks: MAX_STACK_CHECKS, patterns: MAX_STACK_PATTERN_WORK };
+  const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+  const token = generator.generateUUID().toString();
+  const grouped = new Map();
+  for (const rule of rules) {
+    if (!grouped.has(rule.name)) {
+      grouped.set(rule.name, []);
+    }
+    grouped.get(rule.name).push(rule);
+  }
+  let hasActiveTrap = false;
+  for (const [name, group] of grouped) {
+    try {
+      const captured = snapshot.targets.get(name);
+      if (!captured || !sameStackDescriptor(page, name, captured)) {
+        continue;
+      }
+      const current = currentScriptProperty(page, name, false);
+      if (!current || !current.descriptor || current.inherited ||
+          typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
+        continue;
+      }
+      const previous = current.descriptor;
+      let value = previous.value;
+      let live = true;
+      let installed = null;
+      let get, set;
+      const owns = () => installed !== null && sameStackDescriptor(page, name, installed);
+      function validate() {
+        let failure = null;
+        try {
+          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() ||
+              verifiedStackSnapshot(page, document, window) !== snapshot) {
+            return;
+          }
+          work.checks--;
+          // The captured page-native getter renders content-principal frames only. Never throw this probe.
+          const probe = new snapshot.error.value();
+          const text = Reflect.apply(snapshot.getter.get, probe, []);
+          if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) {
+            return;
+          }
+          const cost = Math.max(1, text.length) * group.length;
+          if (cost > work.patterns) {
+            return;
+          }
+          work.patterns -= cost;
+          // Preserve the first content frame: privileged helper frames are absent from this rendering.
+          if (!group.some(rule => text.includes(rule.needle))) {
+            return;
+          }
+          // A separate page-native error never carries the probe object or a rendered privileged trace.
+          failure = new snapshot.referenceError.value(token, "", 0);
+          for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
+              ["stack", "ReferenceError: " + token], ["fileName", ""],
+              ["lineNumber", 0], ["columnNumber", 0]]) {
+            Object.defineProperty(failure, field, { configurable: false, enumerable: false,
+              writable: false, value: safe });
+          }
+        } catch (_) {
+          // Capability/sanitization failure must never export a privileged exception to the page.
+          return;
+        }
+        throw failure;
+      }
+      get = Cu.exportFunction(() => { validate(); return value; }, page);
+      set = Cu.exportFunction(next => { validate(); value = next; }, page);
+      Object.defineProperty(page, name, { configurable: true, enumerable: previous.enumerable, get, set });
+      records.push({ name, stop() {
+        live = false;
+        if (owns()) {
+          Object.defineProperty(page, name, Object.assign({}, previous, { value }));
+        }
+      } });
+      try {
+        // Native Window definition and read-back invoke no page callbacks. Authenticate subsequent access
+        // with these actual page accessors, not the differently wrapped exportFunction return values.
+        const descriptor = stackDescriptor(page, name);
+        if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
+            !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
+            Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+          live = false;
+          continue;
+        }
+        installed = descriptor;
+        if (!owns()) {
+          installed = null;
+          live = false;
+          continue;
+        }
+        hasActiveTrap = true;
+      } catch (_) {
+        installed = null;
+        live = false;
+        // Uncertain identity permits neither aborting nor restoration of a possibly page-owned slot.
+      }
+    } catch (_) {
+      // An unavailable global does not prevent independent property traps.
+    }
+  }
+  if (hasActiveTrap) {
+    const suppress = event => {
+      if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", suppress, true);
+    records.push({ stop: () => window.removeEventListener("error", suppress, true) });
+  }
+}
+
 function scriptAbortSignal(page, window) {
   const PageReferenceError = page.ReferenceError;
   if (typeof PageReferenceError !== "function") {
@@ -1240,6 +1509,7 @@ function clear() {
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
   currentScriptGeneration++;
+  stackGeneration++;
   AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
@@ -1422,6 +1692,10 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
+      const stackRules = applicable.filter(rule => rule.family === "stackAbort");
+      if (stackRules.length) {
+        installStackAborts(page, document, window, stackRules, records);
+      }
       const currentScriptRules = applicable.filter(rule => rule.family === "currentScriptAbort");
       if (abortRules.length || currentScriptRules.length) {
         const signal = scriptAbortSignal(page, window);
@@ -1494,8 +1768,14 @@ const observer = {
 
 function start() {
   if (!registered) {
-    Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
-    registered = true;
+    Services.obs.addObserver(stackCreationObserver, GLOBAL_TOPIC, false);
+    try {
+      Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
+      registered = true;
+    } catch (error) {
+      Services.obs.removeObserver(stackCreationObserver, GLOBAL_TOPIC);
+      throw error;
+    }
   }
 }
 
@@ -1518,12 +1798,20 @@ function stop() {
   hasEntityScopes = false;
   try {
     if (registered) {
-      Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      try {
+        Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      } finally {
+        Services.obs.removeObserver(stackCreationObserver, GLOBAL_TOPIC);
+      }
     }
   } finally {
     registered = false;
     clear();
     seen = new WeakSet();
+    stackSnapshots = new WeakMap();
+    stackPrototypes = new WeakMap();
+    stackInners.clear();
+    stackDocuments.clear();
   }
 }
 
