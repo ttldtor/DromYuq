@@ -1079,10 +1079,12 @@ bool validHost(std::string_view host,
         return false;
       }
     } else {
-      for (const char character : label) {
+      for (std::size_t index = 0; index < label.size(); ++index) {
+        const char character = label[index];
         const auto lower = asciiLower(character);
 
-        if (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '-') {
+        if (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '-' &&
+            !(lower == '_' && index != 0 && dot != host.npos)) {
           return false;
         }
       }

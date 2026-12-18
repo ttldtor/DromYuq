@@ -2613,6 +2613,26 @@ void literalHostPrefixes() {
              Party::THIRD, "page.test", "prefix.test", Resource::IMAGE);
 }
 
+void underscoreHostnames() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||fb_servpub-a.akamaihd.net^\n"
+                                   "||_leading.test^\n||bad_.test^\n||final.test_^\n"
+                                   "||-leading.test^\n||trailing-.test^\n"
+                                   "||cancel_name.test^\n||cancel_name.test^$badfilter\n",
+                                   dispositions);
+  check(dispositions[0] == 1 && dispositions[1] == 2 && dispositions[2] == 1 && dispositions[3] == 2 &&
+          dispositions[4] == 2 && dispositions[5] == 2 && dispositions[6] == 7 && dispositions[7] == 8,
+        "Underscores are allowed only after the first character in non-final labels");
+  expectContext(rules, Decision::BLOCK, 1, "https://fb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "fb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::BLOCK, 1, "https://sub.fb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "sub.fb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://xfb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "xfb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel_name.test/asset", Party::THIRD, "cancel_name.test");
+}
+
 void fixedHostSemantics() {
   using dromyuq::Party;
 
@@ -6454,6 +6474,7 @@ int main() {
   partyLiteralPriorityAndBudget();
   literalHostPrefixes();
   fixedHostSemantics();
+  underscoreHostnames();
   keyedNetworkPriority();
   firstLabelWildcards();
   extraHostLabelWildcards();
