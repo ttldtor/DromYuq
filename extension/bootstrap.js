@@ -61,6 +61,8 @@ const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_PATH_BYTES = 16 * 1024;
 const MAX_FILTER_URL_BYTES = 17000;
+const HTTP_METHODS = ["CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"];
+const NO_HTTP_METHOD = Object.freeze([null, 0]);
 const ABI_VERSION = 1;
 const BLOCK = 1;
 const EXCEPTION = 2;
@@ -277,6 +279,15 @@ function openNative(data) {
     const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
+    const matchWithSiteAndMethod = library.declare("dromyuqMatchWithSiteAndMethod", abi, i32, pointer, chars, u32,
+                                                   chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
+                                                   chars, u32, i32.ptr, u32.ptr);
+    const httpMethodBuffers = new Map();
+    for (const method of HTTP_METHODS) {
+      const buffer = [ctypes.char.array()(method), method.length];
+      httpMethodBuffers.set(method, buffer);
+      httpMethodBuffers.set(method.toLowerCase(), buffer);
+    }
     const matchPopupURL = library.declare("dromyuqMatchPopupURL", abi, i32, pointer, chars, u32,
                                           chars, u32, i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
@@ -286,7 +297,8 @@ function openNative(data) {
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             matchPopupURL, getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
+             matchWithSiteAndMethod, httpMethodBuffers, matchPopupURL,
+             getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
@@ -797,6 +809,14 @@ function dynamicMatch(state, channel, host, resource, url) {
   return dynamicTools.match(state.dynamic, top, host, DYNAMIC_RESOURCE_TYPES[resource], thirdParty, url);
 }
 
+function requestMethodContext(state, channel) {
+  try {
+    return state.httpMethodBuffers.get(channel.requestMethod) || NO_HTTP_METHOD;
+  } catch (error) {
+    return NO_HTTP_METHOD;
+  }
+}
+
 function blockRequest(state, channel) {
   if (channel.status === Cr.NS_OK) {
     channel.cancel(Cr.NS_ERROR_ABORT);
@@ -994,16 +1014,17 @@ function filterResponseHeaders(state, channel, uri, info) {
   const party = requestParty(host, sourceHost);
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const context = [url, url.length - 1, party, source, source ? source.length - 1 : 0,
-                   decision.address(), line.address()];
-  const ordinary = state.matchWithSite(state.imported, ...request, ...context);
+  const context = [url, url.length - 1, party, source, source ? source.length - 1 : 0];
+  const outputs = [decision.address(), line.address()];
+  const ordinary = state.matchWithSiteAndMethod(state.imported, ...request, ...context,
+                                                ...requestMethodContext(state, channel), ...outputs);
   if (ordinary !== 0 || decision.value === EXCEPTION) {
     return;
   }
   const values = new Map();
   let blocked = false;
   for (const group of state.headerRules) {
-    const result = state.matchWithSite(group.handle, ...request, ...context);
+    const result = state.matchWithSite(group.handle, ...request, ...context, ...outputs);
     if (result !== 0) {
       return;
     }
@@ -1326,8 +1347,9 @@ const observer = {
         const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
           ? ctypes.char.array()(sourceHost) : null;
         const party = navigation ? PARTY_FIRST : requestParty(host, sourceHost);
-        result = state.matchWithSite(imported, ...request, url, url ? url.length - 1 : 0, party,
-                                     source, source ? source.length - 1 : 0, ...outputs);
+        result = state.matchWithSiteAndMethod(imported, ...request, url, url ? url.length - 1 : 0, party,
+                                              source, source ? source.length - 1 : 0,
+                                              ...requestMethodContext(state, channel), ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
@@ -1490,6 +1512,8 @@ function closeNative(state) {
     state.importFilters = null;
     state.preparseFilters = null;
     state.matchWithSite = null;
+    state.matchWithSiteAndMethod = null;
+    state.httpMethodBuffers.clear();
     state.matchPopupURL = null;
     state.getCosmeticExceptions = null;
     state.getInlinePolicyTypes = null;

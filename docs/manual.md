@@ -254,6 +254,21 @@ A form submission is blocked without a replay option.
 
 [Document rules in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#document)
 
+### HTTP methods
+
+Add <code>method=</code> to a static network filter to match the request's
+actual HTTP method. For example, <code>/collect$xhr,method=post</code> filters
+POST requests to URLs containing <code>/collect</code>. Separate alternatives
+with <code>|</code> and prefix exclusions with <code>~</code>. The recognized
+names are <code>connect</code>, <code>delete</code>, <code>get</code>,
+<code>head</code>, <code>options</code>, <code>patch</code>, <code>post</code>,
+and <code>put</code>. Rules and requests can use their lowercase or uppercase
+spellings. The importer skips a line if its method list contains an
+unrecognized name. A filter with this option needs a recognized request
+method. It can also use resource and hostname conditions.
+
+[uBlock Origin HTTP method syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#method)
+
 ### URL anchors and wildcards
 
 A single vertical bar pins the start or end of the escaped URL.

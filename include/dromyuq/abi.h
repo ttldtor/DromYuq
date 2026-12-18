@@ -485,6 +485,39 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
   const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,
   uint32_t *line) DROMYUQ_NOEXCEPT;
 
+/** Evaluate a request with an initiating hostname and a borrowed HTTP method.
+ * The ownership, bounds, concurrency and no-alias contracts of
+ * dromyuqMatchWithSite apply to both the request and its method.
+ * @param rules Live borrowed ruleset handle.
+ * @param scheme Canonical HTTP, HTTPS, WS or WSS scheme in lowercase.
+ * @param schemeSize Scheme byte count.
+ * @param host Canonical ASCII request hostname without port.
+ * @param hostSize Request hostname byte count.
+ * @param path UTF-8 path and query without fragment.
+ * @param pathSize Path and query byte count.
+ * @param resource A DromYuqResource value.
+ * @param url Full escaped URL consistent with the scheme and hostname.
+ * @param urlSize URL byte count, zero when url is null.
+ * @param party A DromYuqParty value.
+ * @param sourceHost Authoritative initiating hostname, or null if unknown.
+ * @param sourceHostSize Source hostname byte count.
+ * @param method Borrowed method bytes, or null if methodSize is zero.
+ * @param methodSize Method byte count. Values over 16 are treated as unknown
+ * without reading method. Recognized methods are GET, HEAD, POST, PUT,
+ * DELETE, CONNECT, OPTIONS and PATCH in all-uppercase or all-lowercase
+ * spelling. Unknown methods do not match a method-scoped rule.
+ * @param decision Required writable effective decision, cleared on error.
+ * @param line Required writable one-based effective physical line, cleared on error.
+ * @return DROMYUQ_OK for a valid request or DROMYUQ_INVALID for invalid inputs,
+ * including a null method with nonzero size.
+ */
+DROMYUQ_API int32_t dromyuqMatchWithSiteAndMethod(const DromYuqRules *rules, const char *scheme, uint32_t schemeSize,
+                                                  const char *host, uint32_t hostSize, const char *path,
+                                                  uint32_t pathSize, uint32_t resource, const char *url,
+                                                  uint32_t urlSize, uint32_t party, const char *sourceHost,
+                                                  uint32_t sourceHostSize, const char *method, uint32_t methodSize,
+                                                  int32_t *decision, uint32_t *line) DROMYUQ_NOEXCEPT;
+
 /** Match an opaque popup URL with an authoritative source hostname.
  * @param rules Live borrowed ruleset.
  * @param url Borrowed ASCII about:blank or nonempty blob:, javascript: or data: URL.

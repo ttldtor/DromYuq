@@ -300,6 +300,7 @@ struct Request {
   std::string_view host;   ///< ASCII DNS name or IPv4 address, without a port.
   std::string_view path;   ///< UTF-8 path and query, excluding the fragment.
   Resource resource;       ///< Browser-classified subresource.
+  std::string_view method; ///< Exact HTTP method, or empty when unknown.
 };
 
 /// An immutable collection of parsed rules. Independent reads may overlap.
@@ -792,6 +793,9 @@ private:
     std::optional<HostScope> source;
     std::optional<HostScope> destination;
     StrictParty strictParty = StrictParty::ANY;
+    std::uint8_t methodInclude = 0;
+    std::uint8_t methodExclude = 0;
+    bool methodPresent = false;
     bool limited = false;
     bool extended = false;
 
@@ -800,11 +804,13 @@ private:
     }
 
     bool active() const noexcept {
-      return hasHostnameScope() || strictParty != StrictParty::ANY;
+      return hasHostnameScope() || strictParty != StrictParty::ANY || methodPresent;
     }
 
     bool operator==(const FilterScopes &other) const {
-      return source == other.source && destination == other.destination && strictParty == other.strictParty;
+      return source == other.source && destination == other.destination && strictParty == other.strictParty &&
+             methodPresent == other.methodPresent && methodInclude == other.methodInclude &&
+             methodExclude == other.methodExclude;
     }
   };
 
@@ -918,6 +924,7 @@ private:
   std::vector<RegexRule> regexRules;
   std::vector<Rule> rules;
   std::vector<Rule> hostRules;
+  std::vector<std::array<std::uint8_t, 3>> scopeMethods;
   FragmentIndex fragments;
   FragmentIndex firstPartyFragments;
   std::vector<Rule> scopedTypedWildcards;
@@ -1722,6 +1729,18 @@ std::optional<PartyOption> partyOption(std::string_view option) noexcept {
   return PartyOption{token, side};
 }
 
+std::uint8_t httpMethodBit(std::string_view method) noexcept {
+  constexpr std::array<std::string_view, 8> UPPER{"GET",    "HEAD",    "POST",    "PUT",
+                                                  "DELETE", "CONNECT", "OPTIONS", "PATCH"};
+  constexpr std::array<std::string_view, 8> LOWER{"get",    "head",    "post",    "put",
+                                                  "delete", "connect", "options", "patch"};
+  for (std::size_t index = 0; index < UPPER.size(); ++index) {
+    if (method == UPPER[index] || method == LOWER[index])
+      return static_cast<std::uint8_t>(1u << index);
+  }
+  return 0;
+}
+
 std::size_t fragmentSlot(bool exception, Resource resource,
                          bool thirdParty) noexcept {
   constexpr auto RESOURCE_TYPES = ALL_HTTP_RESOURCES.size();
@@ -1910,10 +1929,31 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       } else if (option == "badfilter" && !regexPattern && identity &&
                  !identity->badfilter) {
         identity->badfilter = true;
-      } else if (!scopes.source && (option.starts_with("domain=") ||
-                                    option.starts_with("from="))) {
-        scopes.source = parseHostScope(option.substr(option.find('=') + 1), scopeEntries, scopes.limited,
+      } else if (option.starts_with("method=") && !scopes.methodPresent) {
+        scopes.methodPresent = true;
+        auto values = option.substr(7);
+        if (values.empty())
+          return std::unexpected(line);
+        while (true) {
+          const auto split = values.find('|');
+          auto name = values.substr(0, split);
+          const bool negative = name.starts_with('~');
+          if (negative)
+            name.remove_prefix(1);
+          const auto bit = httpMethodBit(name);
+          if (!bit)
+            return std::unexpected(line);
+          (negative ? scopes.methodExclude : scopes.methodInclude) |= bit;
+          if (split == values.npos)
+            break;
+          values.remove_prefix(split + 1);
+        }
+        scopes.methodInclude &= static_cast<std::uint8_t>(~scopes.methodExclude);
+      } else if (!scopes.source && (option.starts_with("domain=") || option.starts_with("from="))) {
+        scopes.source = parseHostScope(option.substr(option.find('=') + 1),
+                                       scopeEntries, scopes.limited,
                                        identity ? &sourceIdentity : nullptr, scopeLimit);
+
 
         if (!scopes.source) {
           return std::unexpected(line);
@@ -2033,6 +2073,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     negative.erase(std::unique(negative.begin(), negative.end()), negative.end());
   }
   scopes.extended = scopeEntries > MAX_SOURCE_DOMAINS;
+  if (scopes.methodPresent &&
+      (resources & (COSMETIC_RESOURCE_MASK | INLINE_RESOURCE_MASK | resourceBit(Resource::POPUP))) != 0) {
+    return std::unexpected(line);
+  }
 
   const auto party = partySides == FIRST_PARTY_SIDE   ? PartyRestriction::FIRST
                      : partySides == THIRD_PARTY_SIDE ? PartyRestriction::THIRD
@@ -2054,6 +2098,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       auto &key = *identity->key;
       key.push_back('\0');
       key += sourceIdentity;
+      if (scopes.methodPresent) {
+        key.push_back('\5');
+        key.push_back(static_cast<char>(scopes.methodInclude));
+        key.push_back(static_cast<char>(scopes.methodExclude));
+      }
 
       if (!destinationIdentity.empty()) {
         // Host scope text uses only DNS characters, pipes and nulls.
@@ -2543,6 +2592,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredFinalIndexedRules;
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredPrefixLabelRules;
+  std::vector<ImportLine> deferredMethodRules;
+
   std::vector<ImportLine> deferredHostKeyedScopes;
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
@@ -2557,6 +2608,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool finalIndexedPhase = false;
   bool extraLabelPhase = false;
   bool prefixLabelPhase = false;
+  bool methodPhase = false;
+
   bool hostKeyedScopePhase = false;
   bool lateGenericPhase = false;
   bool lateFixedPhase = false;
@@ -2580,6 +2633,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      if (rule && scope.methodPresent && !identity.badfilter && !methodPhase) {
+        deferredMethodRules.push_back(classified);
+        return;
+      }
       if (rule && scope.extended && deferLarge && priority < ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeRules.push_back(classified);
         return;
@@ -3094,7 +3151,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       }
       if (disposition == ImportDisposition::LIMIT && rule && rule->isException() && labeled && !identity.badfilter &&
-          !scope.limited && !scope.extended && scope.source && !scope.destination &&
+          !scope.limited && !scope.extended && scope.source && !scope.destination && !scope.methodPresent &&
           scope.strictParty == StrictParty::ANY && rule->pattern[rule->domainBytes] == '.' &&
           (rule->resources & EXPLICIT_RESOURCE_MASK) == 0 &&
           (limitReason == ImportLimitReason::SCOPE_SETS || limitReason == ImportLimitReason::LABEL_NETWORK_COUNT ||
@@ -3193,6 +3250,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     admit(line, false, false, false);
   }
 
+  std::vector<ImportLine> deferredPrefixLabelRules;
   directPairPhase = true;
   for (const auto &line : deferredDirectPairRules) {
     admit(line, false, false, false);
@@ -3294,7 +3352,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       CancellationIdentity identity;
       const auto rule = parseLarge(line, scope, identity);
       if (!rule || !identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
-          scope.strictParty != StrictParty::ANY || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
+          scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
           rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES)
         continue;
       if (controlLines.size() >= MAX_LARGE_EXCEPTION_CONTROLS ||
@@ -3325,7 +3383,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         CancellationIdentity identity;
         auto rule = parseLarge(line, scope, identity);
         if (!rule || identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
-            scope.strictParty != StrictParty::ANY || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
+            scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
             rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES || (rule->resources & EXPLICIT_RESOURCE_MASK) != 0)
           continue;
         if (const auto cancelled = largeCancellations.find(*identity.key); cancelled != largeCancellations.end()) {
@@ -3362,6 +3420,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
   }
 
+  methodPhase = true;
+  for (const auto &line : deferredMethodRules) {
+    admit(line, false, false, false);
+  }
+
+
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
   std::ranges::sort(output.popupWildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -3387,6 +3451,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
 
     const auto index = output.scopedRules.size();
+    output.scopeMethods.push_back(
+      {static_cast<std::uint8_t>(scope.scope.methodPresent), scope.scope.methodInclude, scope.scope.methodExclude});
     output.sourceIndex.add(scope.scope.source, index);
     output.destinationIndex.add(scope.scope.destination, index);
 
@@ -4590,6 +4656,13 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
     while (pending != 0) {
       const auto bit = std::countr_zero(pending);
       const auto group = word * SCOPE_WORD_BITS + bit;
+
+      const auto &methods = scopeMethods[group];
+      const auto method = httpMethodBit(request.method);
+      if (methods[0] && (!method || !((methods[1] & method) || (methods[2] && !(methods[2] & method))))) {
+        pending &= pending - 1;
+        continue;
+      }
 
       result =
         combineMatch(result, scopedRules[group].matchContextImpl(request, normalized, party, wildcardCandidates));
