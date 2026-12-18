@@ -86,6 +86,11 @@ function xhrRealmView(window) {
   if (Cu.isProxy(prototype)) {
     return null;
   }
+  const constructor = Object.getOwnPropertyDescriptor(Cu.waiveXrays(window), "XMLHttpRequest");
+  if (!constructor || !Object.prototype.hasOwnProperty.call(constructor, "value") ||
+      typeof constructor.value !== "function" || Cu.isProxy(constructor.value)) {
+    return null;
+  }
   const methods = [];
   for (const name of ["open", "send", "abort"]) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
@@ -94,9 +99,12 @@ function xhrRealmView(window) {
       methods.push(null);
       continue;
     }
-    methods.push(Cu.waiveXrays(descriptor.value));
+    methods.push(Object.freeze({ value: Cu.waiveXrays(descriptor.value), configurable: descriptor.configurable,
+      writable: descriptor.writable, enumerable: descriptor.enumerable }));
   }
-  return { document: Cu.waiveXrays(document), prototype, inner, methods };
+  return { document: Cu.waiveXrays(document), prototype, inner, methods,
+    constructor: Object.freeze({ value: Cu.waiveXrays(constructor.value), configurable: constructor.configurable,
+      writable: constructor.writable, enumerable: constructor.enumerable }) };
 }
 
 const xhrGlobalObserver = {
@@ -107,7 +115,8 @@ const xhrGlobalObserver = {
       const view = xhrRealmView(window);
       if (view && !xhrCaptured.has(view.document)) {
         if (!xhrCapturedPrototypes.has(view.prototype)) {
-          xhrCapturedPrototypes.set(view.prototype, view.methods);
+          xhrCapturedPrototypes.set(view.prototype, Object.freeze({ methods: Object.freeze(view.methods),
+            constructor: view.constructor }));
         }
         xhrCaptured.set(view.document, { prototype: view.prototype, inner: view.inner });
       }
@@ -122,12 +131,17 @@ function xhrCaptureMatches(window, document) {
     const view = xhrRealmView(window);
     const key = Cu.waiveXrays(document);
     const captured = xhrCaptured.get(key);
-    const methods = view && xhrCapturedPrototypes.get(view.prototype);
-    return Boolean(view && captured && view.document === key && captured.prototype === view.prototype &&
-      captured.inner === view.inner && methods &&
-      methods.every((value, index) => value !== null && value === view.methods[index]));
+    const original = view && xhrCapturedPrototypes.get(view.prototype);
+    const same = (left, right) => left && right && left.value === right.value &&
+      left.configurable === right.configurable && left.writable === right.writable && left.enumerable === right.enumerable;
+    if (!view || !captured || view.document !== key || captured.prototype !== view.prototype ||
+        captured.inner !== view.inner || !original || !same(original.constructor, view.constructor) ||
+        !original.methods.every((value, index) => same(value, view.methods[index]))) {
+      return null;
+    }
+    return Object.freeze({ prototype: view.prototype, methods: original.methods, constructor: original.constructor });
   } catch (_) {
-    return false;
+    return null;
   }
 }
 let seen = new WeakSet();
@@ -1133,9 +1147,10 @@ const observer = {
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
-      if (xhrRules.length && xhrCaptureMatches(window, document)) {
+      const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
+      if (xhrCapture) {
         try {
-          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches));
+          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCapture));
         } catch (_) {
           // An unavailable native XHR contract does not prevent independent scriptlets from installing.
         }

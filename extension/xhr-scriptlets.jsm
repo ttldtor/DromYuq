@@ -29,8 +29,8 @@ function responseDescriptors(url, phase) {
   return descriptors;
 }
 
-function install(window, page, rules, wrap, matches) {
-  if (typeof Cu.getGlobalForObject !== "function") {
+function install(window, page, rules, wrap, matches, capture) {
+  if (typeof Cu.getGlobalForObject !== "function" || !capture) {
     return [];
   }
   // Capture native DOM members through Xrays; no page getters or replacement constructors are consulted.
@@ -39,19 +39,27 @@ function install(window, page, rules, wrap, matches) {
   const nativePrototype = NativeXHR.prototype;
   const ownerGlobal = Cu.waiveXrays(Cu.getGlobalForObject(nativePrototype));
   const prototype = Cu.waiveXrays(nativePrototype);
+  const constructor = Object.getOwnPropertyDescriptor(page, "XMLHttpRequest");
+  const expectedConstructor = capture.constructor;
+  if (prototype !== capture.prototype || !constructor || !expectedConstructor ||
+      !Object.prototype.hasOwnProperty.call(constructor, "value") || typeof constructor.value !== "function" ||
+      Cu.isProxy(constructor.value) || Cu.waiveXrays(constructor.value) !== expectedConstructor.value ||
+      constructor.configurable !== expectedConstructor.configurable || constructor.writable !== expectedConstructor.writable ||
+      constructor.enumerable !== expectedConstructor.enumerable) {
+    return [];
+  }
   const dispatch = window.EventTarget.prototype.dispatchEvent;
   const native = {};
-  for (const name of ["open", "send", "abort"]) {
-    const intrinsic = Object.getOwnPropertyDescriptor(nativePrototype, name);
+  for (const [index, name] of ["open", "send", "abort"].entries()) {
     const current = Object.getOwnPropertyDescriptor(prototype, name);
-    // Descriptor values need their own normalization even when the prototype owner was waived.
-    if (!intrinsic || !current || typeof intrinsic.value !== "function" ||
-        typeof current.value !== "function" || !current.configurable ||
-        Cu.isProxy(intrinsic.value) || Cu.isProxy(current.value) ||
-        Cu.waiveXrays(intrinsic.value) !== Cu.waiveXrays(current.value)) {
+    const expected = capture.methods[index];
+    if (!expected || !current || !Object.prototype.hasOwnProperty.call(current, "value") ||
+        typeof current.value !== "function" || !current.configurable || Cu.isProxy(current.value) ||
+        Cu.waiveXrays(current.value) !== expected.value || current.configurable !== expected.configurable ||
+        current.writable !== expected.writable || current.enumerable !== expected.enumerable) {
       return [];
     }
-    native[name] = intrinsic.value;
+    native[name] = expected.value;
   }
   for (const name of ["readyState", "responseType", "timeout", "withCredentials"]) {
     const descriptor = Object.getOwnPropertyDescriptor(nativePrototype, name);
