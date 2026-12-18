@@ -8329,8 +8329,8 @@ def check_xhr_event_proof(args, stand, profile_root, report):
 def check_xhr_event_proof_case(args, stand, profile_root, row, label, path):
     profile = create_profile(profile_root, "xhr-event-proof-" + label)
     with (profile / "user.js").open("a", encoding="utf-8") as preferences:
-        preferences.write('\nuser_pref("extensions.dromyuq.testScheduledXhrEventProof", true);\n'
-                          'user_pref("extensions.dromyuq.testScheduledXhrEventProofProfile", "isolated-scheduled-event");\n')
+        preferences.write('\nuser_pref("extensions.dromyuq.testGatedXhrEventProof", true);\n'
+                          'user_pref("extensions.dromyuq.testGatedXhrEventProofProfile", "isolated-gated-event");\n')
     stage(profile, args.xpi)
     run = stand.new_run("xhr-event-proof")
     case = stand.runs[run]
@@ -8355,7 +8355,7 @@ def check_xhr_event_proof_case(args, stand, profile_root, row, label, path):
         main_fields = {"installed", "helpersData", "helpersNotProxy", "invocationFailed", "cleanupComplete"}
         positive = {"installed", "helpersData", "helpersNotProxy", "cleanupComplete"}
         if (not isinstance(proof, dict) or
-                set(proof) != main_fields | {"opened", "cells", "redispatch", "cleanup", "scheduled"} or
+                set(proof) != main_fields | {"opened", "cells", "redispatch", "cleanup", "scheduled", "gated"} or
                 any(type(proof[key]) is not bool for key in main_fields) or
                 not all(proof[key] for key in positive) or proof["invocationFailed"]):
             raise RuntimeError("The XHR event proof lacks its Boolean controls")
@@ -8395,6 +8395,36 @@ def check_xhr_event_proof_case(args, stand, profile_root, row, label, path):
             raise RuntimeError(f"The bound callback controls were inconclusive: {scheduled!r}")
         # A trusted result completes the experiment but does not qualify this path for production.
         row["candidate_qualified"] = scheduled["observedUntrusted"] and scheduled["afterUntrusted"]
+        if not row["candidate_qualified"] or scheduled["observedTrusted"] or scheduled["afterTrusted"]:
+            raise RuntimeError("The previously proven bound-dispatch control changed")
+        gated = proof["gated"]
+        if (set(gated) != {"captured", "unchanged", "noExceptions", "globalUnchanged", "cases"} or
+                any(gated[name] is not True for name in ("captured", "unchanged", "noExceptions", "globalUnchanged")) or
+                set(gated["cases"]) != {"live", "stale", "ownerChanged"}):
+            raise RuntimeError(f"The gated native callback lacks its controls: {gated!r}")
+        gated_fields = {"created", "shape", "initiallyLive", "scheduled", "gateOnce", "gateNoArguments",
+                        "gateAllowed", "gateDenied", "afterSignal", "delivered", "skipped", "callbackOnce",
+                        "brand", "target", "unsent", "listenerArgumentsOnly", "observedTrusted", "observedUntrusted",
+                        "afterTrusted", "afterUntrusted", "ownerRestored", "ownerPreserved", "failed"}
+        gated_controls = {"created", "shape", "initiallyLive", "scheduled", "gateOnce", "gateNoArguments"}
+        for name, result in gated["cases"].items():
+            if (set(result) != gated_fields or any(type(value) is not bool for value in result.values()) or
+                    result["failed"] or not all(result[key] for key in gated_controls)):
+                raise RuntimeError(f"The private native forEach control was inconclusive for {name}: {result!r}")
+            active = name == "live"
+            if result["gateAllowed"] is not active or result["gateDenied"] is active:
+                raise RuntimeError(f"The gate did not apply its exact state/owner decision for {name}")
+            if (result["delivered"] is not active or result["skipped"] is active or
+                    result["callbackOnce"] is not active):
+                raise RuntimeError(f"The stale gate delivered an event or the live event was lost for {name}")
+            if active and not all(result[key] for key in
+                                  ("afterSignal", "brand", "target", "unsent", "listenerArgumentsOnly")):
+                raise RuntimeError("The native forEach callback leaked arguments or changed its receiver")
+            if (result["ownerPreserved"] is not (name == "ownerChanged") or
+                    result["ownerRestored"] is not (name != "ownerChanged")):
+                raise RuntimeError("The private response ownership cleanup overwrote a changed descriptor")
+        row["gated_qualified"] = (gated["cases"]["live"]["observedUntrusted"] and
+                                  gated["cases"]["live"]["afterUntrusted"])
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
@@ -8428,7 +8458,7 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     parser.add_argument("--xhr-event-proof-only", action="store_true",
-                        help="record bound-timer and native XHR event trust in disposable ordinary and CSP profiles")
+                        help="record gated native callback and XHR event trust in ordinary and CSP test profiles")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")

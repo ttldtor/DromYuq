@@ -100,6 +100,7 @@ let currentScriptGeneration = 0;
 const XHR_EVENT_PROOF_EVENT = "dromyuq-xhr-event-proof";
 const XHR_EVENT_PROOF_RESULT = "__dryqXhrEventProofResult";
 const MAX_XHR_EVENT_PROOF_DOCUMENTS = 4;
+const MAX_XHR_EVENT_PROOF_GLOBALS = 4096;
 let xhrEventProofDocuments = new Set();
 let xhrEventProofRecords = new WeakMap();
 let xhrEventProofCount = 0;
@@ -107,8 +108,8 @@ let xhrEventProofCount = 0;
 function xhrEventProofEnabled() {
   try {
     return Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics") &&
-      Services.prefs.getBoolPref("extensions.dromyuq.testScheduledXhrEventProof") &&
-      Services.prefs.getCharPref("extensions.dromyuq.testScheduledXhrEventProofProfile") === "isolated-scheduled-event";
+      Services.prefs.getBoolPref("extensions.dromyuq.testGatedXhrEventProof") &&
+      Services.prefs.getCharPref("extensions.dromyuq.testGatedXhrEventProofProfile") === "isolated-gated-event";
   } catch (_) {
     return false;
   }
@@ -138,6 +139,14 @@ function xhrEventProofCell() {
     unsentChrome: false, unsentPage: false, once: false };
 }
 
+function xhrGatedProofCell() {
+  return { created: false, shape: false, initiallyLive: false, scheduled: false, gateOnce: false,
+    gateNoArguments: false, gateAllowed: false, gateDenied: false, afterSignal: false,
+    delivered: false, skipped: false, callbackOnce: false, brand: false, target: false, unsent: false,
+    listenerArgumentsOnly: false, observedTrusted: false, observedUntrusted: false,
+    afterTrusted: false, afterUntrusted: false, ownerRestored: false, ownerPreserved: false, failed: false };
+}
+
 function installXhrEventProof(subject) {
   if (!xhrEventProofEnabled() || xhrEventProofCount >= MAX_XHR_EVENT_PROOF_DOCUMENTS) {
     return;
@@ -157,6 +166,8 @@ function installXhrEventProof(subject) {
   }
   const flags = { installed: false, helpersData: false, helpersNotProxy: false, invocationFailed: false,
     cleanupComplete: false,
+    gated: { captured: false, unchanged: false, noExceptions: true, globalUnchanged: false,
+      cases: { live: xhrGatedProofCell(), stale: xhrGatedProofCell(), ownerChanged: xhrGatedProofCell() } },
     scheduled: { captured: false, unchanged: false, submitted: false, ran: false, failed: false,
       afterSignal: false, ordered: false, once: false, brand: false, target: false, unsent: false,
       beforeUntrusted: false, observedTrusted: false, observedUntrusted: false,
@@ -181,6 +192,8 @@ function installXhrEventProof(subject) {
   let installedResultGetter = null;
   let functionSlot = null, functionPrototype = null, dispatchOwner = null, dispatchSlot = null;
   let bindSlot = null, timerSlot = null, clearTimerSlot = null;
+  let arraySlot = null, arrayOwner = null, arrayPrototype = null, forEachSlot = null;
+  let dispatchMetadata = null, forEachMetadata = null;
   let ready = false;
   let live = true;
   let inSignal = false;
@@ -188,6 +201,8 @@ function installXhrEventProof(subject) {
   const instances = [];
   const listeners = [];
   const timerHandles = [];
+  const gatedCases = [];
+  let gatedGlobals = null;
   const inspectFields = ["trusted", "brand", "target", "unsent", "opened"];
 
   function dataDescriptor(owner, name) {
@@ -210,17 +225,41 @@ function installXhrEventProof(subject) {
       descriptor.enumerable === captured.enumerable);
   }
 
+  function bindMetadata(target) {
+    const length = Object.getOwnPropertyDescriptor(target, "length");
+    const name = Object.getOwnPropertyDescriptor(target, "name");
+    return length && name && typeof length.value === "number" && Number.isFinite(length.value) &&
+      typeof name.value === "string" ? { length, name } : null;
+  }
+
+  function sameBindMetadata(target, expected) {
+    const current = bindMetadata(target);
+    return Boolean(current && expected && ["length", "name"].every(name =>
+      ["value", "writable", "enumerable", "configurable", "get", "set"].every(key =>
+        current[name][key] === expected[name][key])));
+  }
+
   try {
     // Capture actual page-native functions before fixture scripts, rather than a privileged Xray facade.
     functionSlot = dataDescriptor(page, "Function");
     functionPrototype = functionSlot && dataDescriptor(functionSlot.value, "prototype");
     dispatchOwner = Cu.waiveXrays(window.EventTarget.prototype);
     dispatchSlot = dataDescriptor(dispatchOwner, "dispatchEvent");
+    dispatchMetadata = dispatchSlot && bindMetadata(dispatchSlot.value);
     bindSlot = functionPrototype && dataDescriptor(functionPrototype.value, "bind");
     timerSlot = dataDescriptor(page, "setTimeout");
     clearTimerSlot = dataDescriptor(page, "clearTimeout");
     flags.scheduled.captured = Boolean(functionSlot && functionPrototype && dispatchSlot &&
-      bindSlot && timerSlot && clearTimerSlot);
+      bindSlot && timerSlot && clearTimerSlot && dispatchMetadata);
+    arraySlot = dataDescriptor(page, "Array");
+    arrayPrototype = arraySlot && Object.getOwnPropertyDescriptor(arraySlot.value, "prototype");
+    if (arrayPrototype && arrayPrototype.value && typeof arrayPrototype.value === "object" &&
+        !Cu.isProxy(arrayPrototype.value)) {
+      arrayOwner = Cu.waiveXrays(arrayPrototype.value);
+      forEachSlot = dataDescriptor(arrayOwner, "forEach");
+      forEachMetadata = forEachSlot && bindMetadata(forEachSlot.value);
+    }
+    flags.gated.captured = Boolean(flags.scheduled.captured && arraySlot && arrayOwner && forEachSlot && forEachMetadata);
   } catch (_) {
     flags.scheduled.captured = false;
   }
@@ -361,6 +400,23 @@ function installXhrEventProof(subject) {
     for (const record of listeners.slice()) {
       try { unlisten(record); } catch (_) { complete = false; }
     }
+    for (const record of gatedCases) {
+      try {
+        const descriptor = Object.getOwnPropertyDescriptor(record.xhr, "readyState");
+        if (descriptor && descriptor.value === 1 && descriptor.configurable && descriptor.enumerable &&
+            !descriptor.writable && descriptor.get === undefined && descriptor.set === undefined) {
+          Reflect.deleteProperty(record.xhr, "readyState");
+        }
+        const remaining = Object.getOwnPropertyDescriptor(record.xhr, "readyState");
+        record.result.ownerRestored = !remaining;
+        record.result.ownerPreserved = record.changed && Boolean(remaining && remaining.value === 2 &&
+          remaining.configurable && remaining.enumerable && !remaining.writable);
+      } catch (_) {
+        complete = false;
+      }
+    }
+    gatedCases.length = 0;
+    gatedGlobals = null;
     for (const xhr of instances) {
       try { Reflect.apply(abort, xhr, []); } catch (_) { complete = false; }
     }
@@ -375,6 +431,116 @@ function installXhrEventProof(subject) {
     ready = true;
   }
 
+  function prepareGatedDispatch() {
+    const currentPrototype = arraySlot && Object.getOwnPropertyDescriptor(arraySlot.value, "prototype");
+    flags.gated.unchanged = Boolean(flags.gated.captured &&
+      sameDataDescriptor(page, "Array", arraySlot) && currentPrototype &&
+      Cu.waiveXrays(currentPrototype.value) === arrayOwner &&
+      currentPrototype.configurable === arrayPrototype.configurable &&
+      currentPrototype.writable === arrayPrototype.writable &&
+      currentPrototype.enumerable === arrayPrototype.enumerable &&
+      sameDataDescriptor(arrayOwner, "forEach", forEachSlot) && sameBindMetadata(forEachSlot.value, forEachMetadata));
+    if (!flags.gated.unchanged) {
+      return;
+    }
+    const globalNames = Object.getOwnPropertyNames(page);
+    if (globalNames.length <= MAX_XHR_EVENT_PROOF_GLOBALS) {
+      gatedGlobals = new Set(globalNames);
+    }
+    const errorHandler = () => { flags.gated.noExceptions = false; };
+    Reflect.apply(add, window, ["error", errorHandler, false]);
+    listeners.push({ xhr: window, handler: errorHandler, type: "error" });
+    for (const label of ["live", "stale", "ownerChanged"]) {
+      const result = flags.gated.cases[label];
+      const xhr = new NativeXHR();
+      instances.push(xhr);
+      Object.defineProperty(xhr, "readyState", { configurable: true, enumerable: true, writable: false, value: 1 });
+      const record = { xhr, result, event: new NativeEvent("readystatechange"), active: true,
+        changed: label === "ownerChanged", gateCalls: 0, calls: 0, noArguments: true };
+      gatedCases.push(record);
+      const owned = () => {
+        const descriptor = Object.getOwnPropertyDescriptor(xhr, "readyState");
+        return descriptor && descriptor.configurable && descriptor.enumerable && !descriptor.writable &&
+          descriptor.value === 1 && descriptor.get === undefined && descriptor.set === undefined;
+      };
+      result.initiallyLive = record.active && Boolean(owned());
+      listen(xhr, function(event) {
+        record.calls++;
+        try {
+          const observed = inspectChrome(event, xhr);
+          result.afterSignal = !inSignal;
+          result.brand = observed.brand;
+          result.target = observed.target;
+          result.unsent = observed.unsent;
+          result.listenerArgumentsOnly = arguments.length === 1;
+          result.observedTrusted = observed.trusted;
+          result.observedUntrusted = !observed.trusted;
+        } catch (_) {
+          result.failed = true;
+        }
+      });
+      const arrayLike = Cu.waiveXrays(Cu.createObjectIn(page));
+      Object.setPrototypeOf(arrayLike, null);
+      const gate = Cu.exportFunction(function() {
+        record.gateCalls++;
+        record.noArguments = record.noArguments && arguments.length === 0;
+        try {
+          const allowed = live && record.active && Boolean(owned());
+          result.gateAllowed = allowed;
+          result.gateDenied = !allowed;
+          return allowed ? 1 : 0;
+        } catch (_) {
+          result.failed = true;
+          return 0;
+        }
+      }, page);
+      Object.defineProperties(arrayLike, {
+        length: { configurable: false, enumerable: false, get: gate },
+        "0": { configurable: false, enumerable: false, writable: false, value: null },
+      });
+      const length = Object.getOwnPropertyDescriptor(arrayLike, "length");
+      const first = Object.getOwnPropertyDescriptor(arrayLike, "0");
+      result.shape = Object.getPrototypeOf(arrayLike) === null && Object.getOwnPropertyNames(arrayLike).length === 2 &&
+        Boolean(length && !length.configurable && typeof length.get === "function" && !length.set &&
+          !length.enumerable && first && !first.configurable && !first.writable && !first.enumerable &&
+          first.value === null);
+      if (!result.shape) {
+        result.failed = true;
+        continue;
+      }
+      const send = Reflect.apply(bindSlot.value, dispatchSlot.value, [Cu.waiveXrays(xhr),
+        Cu.waiveXrays(record.event)]);
+      const callback = Reflect.apply(bindSlot.value, forEachSlot.value, [arrayLike, Cu.waiveXrays(send)]);
+      if (typeof callback !== "function" || Cu.isProxy(callback)) {
+        throw null;
+      }
+      result.created = true;
+      timerHandles.push(Reflect.apply(timerSlot.value, page, [Cu.waiveXrays(callback), 0]));
+      result.scheduled = true;
+      if (label === "stale") {
+        record.active = false;
+      } else if (record.changed) {
+        Object.defineProperty(xhr, "readyState", { configurable: true, enumerable: true, writable: false, value: 2 });
+      }
+    }
+  }
+
+  function inspectGatedDispatch() {
+    const names = Object.getOwnPropertyNames(page);
+    flags.gated.globalUnchanged = Boolean(gatedGlobals && names.length <= MAX_XHR_EVENT_PROOF_GLOBALS &&
+      names.length === gatedGlobals.size && names.every(name => gatedGlobals.has(name)));
+    for (const record of gatedCases) {
+      const result = record.result;
+      result.gateOnce = record.gateCalls === 1;
+      result.gateNoArguments = record.noArguments;
+      result.delivered = record.calls > 0;
+      result.skipped = record.calls === 0;
+      result.callbackOnce = record.calls === 1;
+      result.afterTrusted = inspectChrome(record.event, record.xhr).trusted;
+      result.afterUntrusted = !result.afterTrusted;
+    }
+  }
+
   function scheduleBoundDispatch() {
     const result = flags.scheduled;
     result.unchanged = Boolean(result.captured &&
@@ -382,6 +548,7 @@ function installXhrEventProof(subject) {
       sameDataDescriptor(functionSlot.value, "prototype", functionPrototype) &&
       sameDataDescriptor(functionPrototype.value, "bind", bindSlot) &&
       sameDataDescriptor(dispatchOwner, "dispatchEvent", dispatchSlot) &&
+      sameBindMetadata(dispatchSlot.value, dispatchMetadata) &&
       sameDataDescriptor(page, "setTimeout", timerSlot) &&
       sameDataDescriptor(page, "clearTimeout", clearTimerSlot));
     if (!result.unchanged) {
@@ -423,12 +590,14 @@ function installXhrEventProof(subject) {
       // No source compilation, wrapper callback or privileged dispatcher runs in this measured path.
       timerHandles.push(Reflect.apply(timerSlot.value, page, [Cu.waiveXrays(callback), 0]));
     }
+    prepareGatedDispatch();
     pending = true;
     timerHandles.push(Reflect.apply(timerSlot.value, page, [() => {
       if (!live) {
         return;
       }
       try {
+        inspectGatedDispatch();
         result.ran = counts.every(count => count > 0);
         result.once = counts.every(count => count === 1);
         result.ordered = ordered && next === types.length;
@@ -519,6 +688,8 @@ function installXhrEventProof(subject) {
     createPage = dispatchPage = inspectPage = resultGetter = installedResultGetter = null;
     functionSlot = functionPrototype = dispatchOwner = dispatchSlot = null;
     bindSlot = timerSlot = clearTimerSlot = null;
+    arraySlot = arrayOwner = arrayPrototype = forEachSlot = null;
+    dispatchMetadata = forEachMetadata = null;
     document = documentKey = window = page = null;
   }
 
