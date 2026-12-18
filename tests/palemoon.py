@@ -1237,6 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
   const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
   const entity = window.__dryqEntity === true;
   const entityException = window.__dryqEntityException === true;
+  const globalConstant = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalConstant");
+  const globalActivation = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalActivation");
   const array = window.__dryqArray;
   const object = window.__dryqObject;
   const containers = Array.isArray(array) && array.length === 0 &&
@@ -1289,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen})});
+                          entityException, windowOpen, globalConstant, globalActivation})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3997,7 +3999,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nowoif, _blank)\n"
              "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
              "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
-             "notdromyuq.co.uk##+js(no-window-open-if)\n")
+             "notdromyuq.co.uk##+js(no-window-open-if)\n"
+             "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
+             "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
+             "##+js(set, __dryqGlobalActivation, true)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4006,6 +4011,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
         ("other.test", False, False, False),
         ("site.dromyuq.co.uk", False, False, True),
         ("site.notdromyuq.co.uk", False, False, False),
+        ("global.site.dromyuq.test", False, False, False),
     )
     for host, constant, additional, entity in cases:
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
@@ -4015,7 +4021,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        global_exception = host == "global.site.dromyuq.test"
+        profile_rules = rules + ("#@#+js()\n" if global_exception else "")
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("constant-scriptlet-" + host)
         url = f"http://{host}:{stand.server_port}/scriptlet-constant-test?run={run}"
         browser = Browser(args.browser, profile, url)
@@ -4038,6 +4046,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "rejectedInteger": True, "containers": additional, "referenceStays": additional,
                         "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
                         "entity": entity, "entityException": entity,
+                        "globalConstant": False, "globalActivation": False,
                         "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")}}
             item["page"] = case["result"]
             if item["page"] != expected:

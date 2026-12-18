@@ -87,14 +87,18 @@ function parseAction(body, exception) {
 }
 
 function parse(source) {
-  const match = /^([^#]+)(#@?#)\+js\(([^()]*)\)$/.exec(source);
+  const match = /^([^#]*)(#@?#)\+js\(([^()]*)\)$/.exec(source);
   if (!match) {
     return null;
   }
   const exception = match[2] === "#@#";
+  const global = match[1] === "";
   const action = parseAction(match[3], exception);
-  if (!action) {
+  if (!action || (global && !exception)) {
     return null;
+  }
+  if (global) {
+    return Object.assign(action, { positive: [], negative: [], exception, global });
   }
 
   const scopes = match[1].split(",");
@@ -261,7 +265,7 @@ const observer = {
       const selected = [];
       const exceptions = new Set();
       for (const rule of active) {
-        const positive = rule.positive.some(domain => keys.has(domain));
+        const positive = rule.global || rule.positive.some(domain => keys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
             return;
