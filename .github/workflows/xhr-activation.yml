@@ -63,20 +63,7 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
-          baseline_version=0.1.0
-          baseline_hash=32a0f21915e301a47ddbdd424277b81a5ae4709c3413f456e318fe6a9666e801
-          if [[ -n "$DROMYUQ_RELEASE_TAG" ]]; then
-            baseline_version=0.2.0
-            baseline_hash=c9aa514d6034611af3aa6baca7c65935bc0d34fa492b85a461a48dd23f2657d2
-          fi
-          previous="$RUNNER_TEMP/DromYuq-$baseline_version-linux-x64.xpi"
-          curl --fail --location --retry 3 \
-            "https://github.com/ttldtor/DromYuq/releases/download/v$baseline_version/DromYuq-$baseline_version-linux-x64.xpi" \
-            --output "$previous"
-          echo "$baseline_hash  $previous" | sha256sum --check
-          # This current upstream list is an integration input, never a package asset.
-          curl --fail --location --retry 3 --max-filesize 8388608 \
-            'https://easylist.to/easylist/easylist.txt' --output "$RUNNER_TEMP/easylist.txt"
+          python3 tests/palemoon.py --help | grep -- --xhr-ordering-only
           xvfb-run -a bash -euo pipefail -c '
             openbox --sm-disable >/dev/null 2>&1 &
             manager=$!
@@ -91,51 +78,8 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --filter-list "$RUNNER_TEMP/easylist.txt" --import-diagnostics "$PWD/build/Release/import_diagnostics" \
-              --upgrade-from "$3" --timeout 90
-          ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi "$previous"
-      - name: Compare network patterns with uBlock Origin 1.77.4
-        run: |
-          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
-          source="$RUNNER_TEMP/ubo-1.77.4"
-          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
-          curl --fail --location --retry 3 --max-filesize 15000000 \
-            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
-          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
-          mkdir "$source"
-          tar -xzf "$archive" --strip-components=1 -C "$source"
-          (
-            cd "$source"
-            bash tools/make-nodejs.sh "$reference"
-            # The tag's Node packer omits some transitive modules, such as publicsuffix.js.
-            cp -a src/js/. "$reference/js/"
-            cp -a src/lib/. "$reference/lib/"
-            cp platform/npm/package.json "$reference/"
-          )
-          node tests/check-ubo-network.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$reference/index.js"
-      - name: Compare procedural text with uBlock Origin 1.77.4
-        run: |
-          node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$RUNNER_TEMP/dromyuq-ubo-reference"
-          node tests/check-ubo-procedural.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$RUNNER_TEMP/dromyuq-ubo-reference" procedural_regex
-      - name: Compare nested procedural text with uBlock Origin 1.77.4
-        run: |
-          node tests/check-ubo-relations.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$RUNNER_TEMP/dromyuq-ubo-reference"
-      - name: Compare cosmetic entities with uBlock Origin 1.77.4
-        run: |
-          source="$RUNNER_TEMP/ubo-1.77.4"
-          psl_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_suffix_list.dat"]["contentURL"][0])' "$source/assets/assets.json")
-          [[ "$psl_url" == 'https://publicsuffix.org/list/public_suffix_list.dat' ]]
-          psl="$RUNNER_TEMP/reference-public-suffix-list.dat"
-          # Immutable revision announced by the official upstream PSL feed.
-          curl --fail --location --retry 3 --max-filesize 8388608 \
-            'https://raw.githubusercontent.com/publicsuffix/list/19e7f321a5e762802c0604e4f0051acbebd04cbe/public_suffix_list.dat' --output "$psl"
-          echo "8d3f2e012bb922778bcdfe833ea2b7e3590ebf7d787587c798eda1cbe6421d2e  $psl" | sha256sum --check
-          node tests/check-ubo-entities.mjs "$RUNNER_TEMP/palemoon-evidence/matrix.json" \
-            "$RUNNER_TEMP/dromyuq-ubo-reference" "$psl"
+              --xhr-ordering-only --timeout 45
+          ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
         if: always()

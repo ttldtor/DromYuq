@@ -81,10 +81,14 @@ const MAX_XHR_PROOF_OWNERS = 32;
 const MAX_XHR_PROOF_SIGNALS = 4;
 let xhrGlobalProofRegistered = false;
 let xhrGlobalProofCache = new WeakMap();
+let xhrGlobalProofByPrototype = new WeakMap();
+let xhrGlobalProofByDocument = new WeakMap();
+let xhrGlobalProofByInner = new Map();
 let xhrGlobalProofOwners = new Set();
 let xhrGlobalProofDocuments = new Set();
 let xhrGlobalProofSignals = new WeakMap();
 let xhrGlobalProofLastOwner = null;
+let xhrGlobalProofLastContext = null;
 let xhrGlobalProofCaptures = 0;
 let xhrGlobalProofAttachments = 0;
 
@@ -126,7 +130,70 @@ function xhrProofView(window) {
       typeof intrinsic.value === "function" && !Cu.isProxy(intrinsic.value) &&
       Function.prototype.toString.call(value) === Function.prototype.toString.call(intrinsic.value));
   }
-  return { prototype, owner, methods, nativeSourceMatches };
+  let document = null;
+  let inner = null;
+  let initialBlank = false;
+  try {
+    const nativeDocument = window.document;
+    document = nativeDocument ? Cu.waiveXrays(nativeDocument) : null;
+    initialBlank = Boolean(nativeDocument && nativeDocument.documentURI === "about:blank");
+  }
+  catch (_) { }
+  try {
+    const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+    const value = utils.currentInnerWindowID;
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+      inner = value;
+    }
+  } catch (_) { }
+  return { prototype, owner, methods, nativeSourceMatches, document, inner, initialBlank };
+}
+
+function xhrProofReferent(reference) {
+  const value = reference && reference.get();
+  return value ? Cu.waiveXrays(value) : null;
+}
+
+function xhrProofSnapshot(view, initialBlank) {
+  return { prototype: view.prototype, open: view.methods.open.value, send: view.methods.send.value,
+    abort: view.methods.abort.value, inner: view.inner, initialBlank,
+    document: view.document ? Cu.getWeakReference(view.document) : null };
+}
+
+function xhrProofContext(view, repeated, label, document = null) {
+  const ownerEntry = xhrGlobalProofCache.get(view.owner);
+  const ownerPrototype = xhrProofReferent(ownerEntry && ownerEntry.prototype);
+  const firstOwner = ownerPrototype && xhrGlobalProofByPrototype.get(ownerPrototype);
+  const prototypeEntry = xhrGlobalProofByPrototype.get(view.prototype);
+  const documentEntry = view.document && xhrGlobalProofByDocument.get(view.document);
+  const innerPrototype = view.inner !== null ? xhrProofReferent(xhrGlobalProofByInner.get(view.inner)) : null;
+  const innerEntry = innerPrototype && xhrGlobalProofByPrototype.get(innerPrototype);
+  const last = xhrGlobalProofLastContext;
+  const sameMethods = entry => Boolean(entry && entry.open === view.methods.open.value &&
+    entry.send === view.methods.send.value && entry.abort === view.methods.abort.value);
+  xhrCheckpoint(label + "-context", { documentAvailable: Boolean(view.document), innerAvailable: view.inner !== null,
+    repeatedOwner: view.owner === repeated.owner,
+    repeatedDocument: Boolean(view.document && view.document === repeated.document),
+    repeatedInner: view.inner !== null && view.inner === repeated.inner,
+    repeatedPrototype: view.prototype === repeated.prototype,
+    repeatedOpen: Boolean(view.methods.open.value && view.methods.open.value === repeated.methods.open.value),
+    repeatedSend: Boolean(view.methods.send.value && view.methods.send.value === repeated.methods.send.value),
+    repeatedAbort: Boolean(view.methods.abort.value && view.methods.abort.value === repeated.methods.abort.value),
+    subjectDocumentSame: Boolean(document && Cu.waiveXrays(document) === view.document),
+    firstOwnerLive: Boolean(firstOwner), firstOwnerBlank: Boolean(firstOwner && firstOwner.initialBlank),
+    firstOwnerDocumentSame: Boolean(firstOwner && xhrProofReferent(firstOwner.document) === view.document),
+    firstOwnerInnerSame: Boolean(firstOwner && view.inner !== null && firstOwner.inner === view.inner),
+    firstOwnerMethodsSame: sameMethods(firstOwner),
+    prototypeCaptured: Boolean(prototypeEntry), prototypeMethodsSame: sameMethods(prototypeEntry),
+    documentCaptured: Boolean(documentEntry), documentMethodsSame: sameMethods(documentEntry),
+    documentPrototypeSame: Boolean(documentEntry && documentEntry.prototype === view.prototype),
+    documentInnerSame: Boolean(documentEntry && view.inner !== null && documentEntry.inner === view.inner),
+    innerCaptured: Boolean(innerEntry), innerFirstBlank: Boolean(innerEntry && innerEntry.initialBlank),
+    innerPrototypeSame: Boolean(innerEntry && innerEntry.prototype === view.prototype),
+    innerMethodsSame: sameMethods(innerEntry),
+    lastDocumentSame: Boolean(last && xhrProofReferent(last.document) === view.document),
+    lastPrototypeSame: Boolean(last && xhrProofReferent(last.prototype) === view.prototype),
+    lastInnerSame: Boolean(last && view.inner !== null && last.inner === view.inner) });
 }
 
 function xhrProofCompare(window, document, label) {
@@ -140,9 +207,12 @@ function xhrProofCompare(window, document, label) {
       return;
     }
     const view = xhrProofView(window);
-    const early = xhrGlobalProofCache.get(view.owner);
+    const repeated = xhrProofView(window);
+    const ownerEntry = xhrGlobalProofCache.get(view.owner);
+    const ownerPrototype = xhrProofReferent(ownerEntry && ownerEntry.prototype);
+    const early = ownerPrototype && xhrGlobalProofByPrototype.get(ownerPrototype);
     const last = xhrGlobalProofLastOwner && xhrGlobalProofLastOwner.get();
-    xhrCheckpoint(label, { capturedOwner: Boolean(early), initialBlank,
+    xhrCheckpoint(label, { capturedOwner: Boolean(ownerEntry), initialBlank,
       lastCreatedOwner: Boolean(last && Cu.waiveXrays(last) === view.owner),
       prototypeSame: Boolean(early && early.prototype === view.prototype),
       openSame: Boolean(early && early.open === view.methods.open.value),
@@ -150,6 +220,7 @@ function xhrProofCompare(window, document, label) {
       abortSame: Boolean(early && early.abort === view.methods.abort.value),
       openData: view.methods.open.data, openCallable: view.methods.open.callable,
       openProxy: view.methods.open.proxy, nativeSourceMatches: view.nativeSourceMatches });
+    xhrProofContext(view, repeated, label, document);
     const documentKey = Cu.waiveXrays(document);
     if (!xhrGlobalProofSignals.has(documentKey)) {
       xhrProofSweep(xhrGlobalProofDocuments);
@@ -192,21 +263,37 @@ const xhrProofGlobalObserver = {
         return;
       }
       const view = xhrProofView(window);
+      const repeated = xhrProofView(window);
       const knownOwner = xhrGlobalProofCache.has(view.owner);
       xhrProofSweep(xhrGlobalProofOwners);
-      const capacity = knownOwner || xhrGlobalProofCaptures < MAX_XHR_PROOF_OWNERS;
+      const capacity = xhrGlobalProofCaptures < MAX_XHR_PROOF_OWNERS;
       const complete = ["open", "send", "abort"].every(name => Boolean(view.methods[name].value));
-      if (!knownOwner && capacity && complete) {
-        const reference = Cu.getWeakReference(view.owner);
-        xhrGlobalProofCache.set(view.owner, { prototype: view.prototype,
-          open: view.methods.open.value, send: view.methods.send.value, abort: view.methods.abort.value });
-        xhrGlobalProofOwners.add(reference);
-        xhrGlobalProofLastOwner = reference;
+      if (capacity && complete) {
+        const initialBlank = view.initialBlank;
+        const snapshot = xhrProofSnapshot(view, initialBlank);
+        const prototype = Cu.getWeakReference(view.prototype);
+        if (!xhrGlobalProofByPrototype.has(view.prototype)) {
+          xhrGlobalProofByPrototype.set(view.prototype, snapshot);
+        }
+        if (view.document && !xhrGlobalProofByDocument.has(view.document)) {
+          xhrGlobalProofByDocument.set(view.document, snapshot);
+        }
+        if (view.inner !== null && !xhrGlobalProofByInner.has(view.inner)) {
+          xhrGlobalProofByInner.set(view.inner, prototype);
+        }
+        if (!knownOwner) {
+          const reference = Cu.getWeakReference(view.owner);
+          xhrGlobalProofCache.set(view.owner, { prototype });
+          xhrGlobalProofOwners.add(reference);
+          xhrGlobalProofLastOwner = reference;
+        }
+        xhrGlobalProofLastContext = { prototype, document: snapshot.document, inner: view.inner };
         xhrGlobalProofCaptures++;
       }
       xhrCheckpoint("global-proof-created", { knownOwner, capacity, complete,
-        initialBlank: window.document.documentURI === "about:blank", nativeSourceMatches: view.nativeSourceMatches,
+        initialBlank: view.initialBlank, nativeSourceMatches: view.nativeSourceMatches,
         cached: xhrGlobalProofCache.has(view.owner) });
+      xhrProofContext(view, repeated, "global-proof-created", view.document);
     } catch (_) {
       xhrCheckpoint("global-proof-created-throw", { threw: true });
     }
@@ -228,10 +315,14 @@ function stopXHRGlobalProof() {
     } catch (_) { }
   }
   xhrGlobalProofCache = new WeakMap();
+  xhrGlobalProofByPrototype = new WeakMap();
+  xhrGlobalProofByDocument = new WeakMap();
+  xhrGlobalProofByInner.clear();
   xhrGlobalProofOwners.clear();
   xhrGlobalProofDocuments.clear();
   xhrGlobalProofSignals = new WeakMap();
   xhrGlobalProofLastOwner = null;
+  xhrGlobalProofLastContext = null;
   xhrGlobalProofCaptures = 0;
   xhrGlobalProofAttachments = 0;
 }
