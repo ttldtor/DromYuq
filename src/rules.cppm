@@ -126,8 +126,11 @@ inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
 inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
 /// Separate late source-scoped hostname-label exception reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_EXCEPTIONS = 4;
+/// Maximum total raw NFA states in the late scoped label reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_STATES = 1024;
+/// Maximum source hostname memberships charged to the late scoped label reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_MEMBERSHIPS = 256;
+/// Maximum source hostname payload bytes charged to the late scoped label reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_HOST_BYTES = 16 * 1024;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
