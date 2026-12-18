@@ -117,7 +117,13 @@ and `=336x280,` matches that substring in a resource URL. A fragment such
 as `://adsrv.` matches anywhere in an HTTP or HTTPS resource URL. Matching
 uses the escaped URL, including its query string, and is ASCII
 case-insensitive. Patterns enclosed in slashes are interpreted as regular
-expressions during list import.
+expressions during list import. A destination hostname may contain an underscore
+after the first character of an interior label, as in
+`||fb_servpub-a.akamaihd.net^`. Source-domain conditions use their existing hostname syntax.
+After the HTTP query delimiter, balanced brackets with up to 64 ASCII letters,
+digits, underscores or hyphens inside each pair are literal characters. For
+example, `?r[]=value` can match brackets as written. Spell out `%5B` and `%5D`
+in the pattern to match the encoded form.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
@@ -406,9 +412,11 @@ Each page receives its own empty container. Fixed callables use `noopFunc`,
 supported scriptlets. Omit the hostname to exempt every site. A named exception without a hostname
 cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
 for that scriptlet and arguments at the specified site.
-The importer supports up to 128 rules per family and up to 16 included or excluded
-scopes per rule. An oversized inclusion is skipped. When the importer cannot retain
-an exception or exclusion, it also withholds the matching scriptlet and arguments.
+Each family can include up to 128 rules with at most 16 scopes each. Rules with 17
+to 128 scopes draw from a separate quota of 16 rules per family and 4,096 scope
+entries across all families. Included and excluded scopes both count toward the
+limits. An oversized inclusion is skipped. When the importer cannot retain an
+exception or exclusion, it also withholds the matching scriptlet and arguments.
 A discarded all-scriptlet exception or exhausted exception tracking can withhold
 a whole family. Existing page properties and properties inherited by the page are
 left alone by simple-name rules.

@@ -1455,6 +1455,38 @@ Match combineMatch(Match first, Match second) noexcept {
   return first.line <= second.line ? first : second;
 }
 
+bool validQueryBrackets(std::string_view pattern, bool opaque = false) noexcept {
+  const auto bracket = pattern.find_first_of("[]");
+  if (bracket == pattern.npos) {
+    return true;
+  }
+  if (opaque || pattern.find('?') >= bracket) {
+    return false;
+  }
+
+  bool open = false;
+  std::size_t contents = 0;
+  constexpr std::size_t MAX_BRACKET_CONTENT_BYTES = 64;
+  for (const char character : pattern.substr(bracket)) {
+    if (character == '[') {
+      if (open)
+        return false;
+      open = true;
+      contents = 0;
+    } else if (character == ']') {
+      if (!open)
+        return false;
+      open = false;
+    } else if (open) {
+      const auto lower = asciiLower(character);
+      if (++contents > MAX_BRACKET_CONTENT_BYTES ||
+          (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '_' && lower != '-'))
+        return false;
+    }
+  }
+  return !open;
+}
+
 bool validFragment(std::string_view pattern) noexcept {
   if (pattern.size() < 3 ||
       (pattern.starts_with('/') && pattern.ends_with('/'))) {
@@ -1476,7 +1508,9 @@ bool validFragment(std::string_view pattern) noexcept {
     return false;
   }
 
-  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@";
+  if (!validQueryBrackets(pattern))
+    return false;
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@[]";
   bool alphanumeric = false;
 
   for (const char character : pattern) {
@@ -1650,7 +1684,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     }
   }
 
-  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|";
+  const bool opaque = syntax.opaqueGlob || (syntax.start && (body.starts_with("about:") || body.starts_with("blob:")));
+  if (!validQueryBrackets(body, opaque))
+    return std::nullopt;
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|[]";
   bool alphanumeric = false;
 
   for (const char character : body) {
