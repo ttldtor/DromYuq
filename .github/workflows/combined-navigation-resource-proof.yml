@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 0565e7ca488306a67385ddf097a6b24e1e770991
+          ref: f5ac9f434fe02b4d6a6b9ec9568214bd4425b1db
           persist-credentials: false
       - name: Install build tools and browser test dependencies
         run: |
@@ -31,7 +31,7 @@ jobs:
             openbox wmctrl xauth xvfb
       - name: Build, test and package
         run: |
-          test "$(git rev-parse HEAD)" = 0565e7ca488306a67385ddf097a6b24e1e770991
+          test "$(git rev-parse HEAD)" = f5ac9f434fe02b4d6a6b9ec9568214bd4425b1db
           cmake -S . -B build -G 'Ninja Multi-Config' \
             -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
           cmake --build build --config Debug
