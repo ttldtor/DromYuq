@@ -1430,6 +1430,22 @@ setTimeout(function() {
 }, 1500);
 </script></head><body></body></html>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/literal-patterns-test":
+            requests = case["literal_pattern_requests"]
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const requests={json.dumps(requests)}; const run={json.dumps(run)};'
+                    'const result = {};'
+                    'Promise.all(requests.map(item => new Promise(resolve => {'
+                    'const script=document.createElement("script");'
+                    'script.onload=() => { result[item.name]=true; resolve(); };'
+                    'script.onerror=() => { result[item.name]=false; resolve(); };'
+                    'script.src=item.url; document.head.appendChild(script);'
+                    '}))).then(() => fetch("/result?run="+run, {method:"POST",body:JSON.stringify(result)}));'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif any(urlsplit(item["url"]).path == path and urlsplit(item["url"]).query == urlsplit(self.path).query
+                 for item in case.get("literal_pattern_requests", [])):
+            body, mime = b"void 0;", "application/javascript"
         elif path == "/terminal-has-test":
             body = ('''<!doctype html><link rel="icon" href="data:,">
 <div id="has-yes" class="terminal"><ul class="product"></ul></div>
@@ -2843,6 +2859,56 @@ def check_text_removal(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_literal_patterns(args, stand, profile_root, report):
+    row = report["literal_patterns"] = {"errors": []}
+    profile = create_profile(profile_root, "literal-patterns")
+    stage(profile, args.xpi)
+    run = stand.new_run("literal-patterns")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    url = f"{origin}/literal-patterns-test?run={run}"
+    rules = (".js?i=*&referrer_url=\n.js?rh=*&bh=\n"
+             "/addyn|*;adtech;\n/addyn|*|adtech;\n/adiframe|*|adtech;\n/ads/!rotator/*\n")
+    cases = (
+        ("filename-query", "/bundle.js?i=7&referrer_url=somewhere", False),
+        ("filename-alias", "/bundle.js?rh=7&bh=somewhere", False),
+        ("pipe-semicolon", "/addyn|mid;adtech;asset", False),
+        ("pipe-pair", "/addyn|mid|adtech;asset", False),
+        ("iframe-pipe", "/adiframe|mid|adtech;asset", False),
+        ("exclamation", "/ads/!rotator/banner.js", False),
+        ("escaped-pipe", "/addyn%7Cmid|adtech;asset", True),
+        ("escaped-exclamation", "/ads/%21rotator/banner.js", True),
+        ("absent-field", "/bundle.js?i=7&referrer_uri=somewhere", True),
+    )
+    requests = [{"name": name, "url": origin + path + ("&" if "?" in path else "?") + f"run={run}"}
+                for name, path, _ in cases]
+    stand.runs[run]["literal_pattern_requests"] = requests
+    row["oracle"] = {"rules": rules, "origin": url, "requests": requests}
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    browser = Browser(args.browser, profile, url)
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No literal URL punctuation result")
+        with stand.lock:
+            row.update({"http": list(case["requests"]), "page": case["result"]})
+        expected_page = {name: loaded for name, _, loaded in cases}
+        expected_http = Counter((urlsplit(request["url"]).path, urlsplit(request["url"]).query)
+                                for request in requests if expected_page[request["name"]])
+        actual_http = Counter((event["path"], event["query"]) for event in row["http"]
+                              if event["method"] == "GET" and event["path"] != "/literal-patterns-test")
+        if row["page"] != expected_page or actual_http != expected_http:
+            raise RuntimeError(f"Unexpected URL punctuation decisions: {row['page']!r}; requests: {actual_http!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_terminal_has(args, stand, profile_root, report):
@@ -6420,6 +6486,7 @@ def main():
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
         check_terminal_has(args, stand, profiles, report)
+        check_literal_patterns(args, stand, profiles, report)
         check_text_removal(args, stand, profiles, report)
         check_escaped_text_subject(args, stand, profiles, report)
         check_large_cosmetic_scope(args, stand, profiles, probe, report)
@@ -6471,6 +6538,8 @@ def main():
         checks.append(report["escaped_text_subject"])
     if "text_removal" in report:
         checks.append(report["text_removal"])
+    if "literal_patterns" in report:
+        checks.append(report["literal_patterns"])
     if "terminal_has" in report:
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:

@@ -219,12 +219,22 @@ try {
   assert.equal(pruningDecisions.length, 8);
   pruning.reference = { version: fixture.reference.version, decisions: pruningDecisions };
 
+  const literals = matrix.literal_patterns;
+  assert.ok(literals && !literals.errors.length, "Missing successful URL punctuation fixture");
+  await engine.useLists([{ name: "DromYuq URL punctuation fixture", raw: literals.oracle.rules }]);
+  const literalDecisions = literals.oracle.requests.map(({ name, url }) => {
+    const decision = engine.matchRequest({ originURL: literals.oracle.origin, url, type: "script" });
+    return { name, decision, agrees: (decision !== 1) === literals.page[name] };
+  });
+  assert.equal(literalDecisions.length, 9);
+  literals.reference = { version: fixture.reference.version, decisions: literalDecisions };
+
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   matrix.scheme_fragments_oracle = await checkReferenceCases(engine, "scheme-fragments", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
-    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions, ...popupDecisions, ...pruningDecisions]
+    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions, ...popupDecisions, ...pruningDecisions, ...literalDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);

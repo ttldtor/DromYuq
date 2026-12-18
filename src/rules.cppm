@@ -743,7 +743,8 @@ private:
     PING,
     WEBSOCKET,
     TYPED_EMPTY,
-    POPUP_REGEX
+    POPUP_REGEX,
+    EXTENDED_NETWORK
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1434,14 +1435,15 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     syntax.schemeWildcard =
       rest.starts_with("://") && body.contains('*') && requiredNetworkLiteral(body).size() >= WILDCARD_KEY_BYTES;
     const bool safePrefix = syntax.schemeWildcard || rest.starts_with('/') || rest.starts_with('?') ||
-                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/'));
+                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
+                            (rest.starts_with('.') && rest.contains('?'));
 
     if (!safePrefix) {
       return std::nullopt;
     }
   }
 
-  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^";
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|";
   bool alphanumeric = false;
 
   for (const char character : body) {
@@ -1901,6 +1903,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
             party};
 
   if (syntax) {
+    const auto firstNonWildcard = syntax->body.find_first_not_of('*');
+    const auto unstarred =
+      firstNonWildcard == syntax->body.npos ? std::string_view{} : syntax->body.substr(firstNonWildcard);
+    if (priority && (syntax->body.contains('!') || syntax->body.contains('|') ||
+                     (unstarred.starts_with('.') && unstarred.contains('?') && !unstarred.contains('/')))) {
+      *priority = ImportPriority::EXTENDED_NETWORK;
+    }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
                    : syntax->schemeWildcard ? NetworkKind::SCHEME_WILDCARD
@@ -2126,7 +2135,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::POPUP_REGEX)>;
+  using DeferredImports =
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::EXTENDED_NETWORK)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2358,7 +2368,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         deferredPopupOverflowRules.push_back(classified);
         return;
       }
-      const bool popupIndex = popupOverflow && popupOverflowPhase;
+      const bool popupIndex = popupOverflow && popupOverflowPhase && indexedOverflowLimit != ImportLimitReason::NONE;
       if (popupIndex && popupIndexedOverflowCount < MAX_POPUP_INDEXED_OVERFLOW_PATTERNS &&
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
@@ -2551,7 +2561,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::TYPED_EMPTY) - 1]) {
     admit(line, false, false, false);
   }
-  for (const auto &line : deferredRules.back()) {
+  for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::POPUP_REGEX) - 1]) {
     admit(line, false, false, false);
   }
   for (const auto &line : deferredLargeRules) {
@@ -2559,6 +2569,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
   popupOverflowPhase = true;
   for (const auto &line : deferredPopupOverflowRules) {
+    admit(line, false, false, false);
+  }
+  for (const auto &line : deferredRules.back()) {
     admit(line, false, false, false);
   }
 

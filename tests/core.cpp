@@ -1555,7 +1555,7 @@ void networkPriorityAndLimits() {
 
   const auto unsupported = importFilters(
     "||host.test|\n||ho*st.test/path\n||host*test/path\n|bareword|\n"
-    "/(?=regex)/\n/invalid[0-9]^\n/path|middle\n/path\\escaped*\n"
+    "/(?=regex)/\n/invalid[0-9]^\n/path[bad]\n/path\\escaped*\n"
     "/path^$script,,image\n/path*$third-party,third-party\n"
     "!#if false &&\n/path^\n!#else\n/path*\n!#endif\n",
     dispositions);
@@ -4123,6 +4123,61 @@ void objectFilters() {
   expectContext(preserved, Decision::NO_MATCH, 0, "https://site.test/previous-control", Party::THIRD);
 }
 
+void extendedNetworkCharacters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters(".js?i=*&referrer_url=\n.js?rh=*&bh=\n/addyn|*;adtech;\n/addyn|*|adtech;\n"
+                  "/adiframe|*|adtech;\n/ads/!rotator/*\n/cancel|*|adtech;\n/cancel|*|adtech;$badfilter\n"
+                  "!comment|*|adtech;\n|/anchored*tail|\n",
+                  dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 1, 7, 8, 0, 1}),
+        "URL query fragments and interior punctuation retain cancellation and comment syntax");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.js?i=3&referrer_url=x", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.js?i=3&referrer=x", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a.js?rh=3&bh=4", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/addyn|x;adtech;", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/addyn|x|adtech;", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 5, "https://site.test/adiframe|x|adtech;", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 6, "https://site.test/ads/!rotator/x", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/addyn/x/adtech;", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel|x|adtech;", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/anchored/abc/tail", Party::THIRD);
+
+  std::string saturated = "*.js?i=*&r=\n/n|*|end;\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    saturated += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  const auto bounded = importFilters(saturated, dispositions);
+  check(dispositions[0] == 1 && dispositions[1] == 5 && dispositions.back() == 1,
+        "New grammar cannot consume an earlier generic automaton budget");
+  expectContext(bounded, Decision::BLOCK, dispositions.size(), "https://site.test/b191/x/a?", Party::THIRD);
+
+  std::string fullGeneric;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    fullGeneric += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  std::string extendedPopups;
+  for (std::size_t index = 0; index <= dromyuq::MAX_POPUP_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    extendedPopups += "/extended" + std::to_string(index) + "|*|marker;$popup\n";
+  }
+  const auto ordinarySpace = importFilters(fullGeneric + extendedPopups, dispositions);
+  check(dispositions.back() == 1, "Extended popup patterns use ordinary indexed capacity before the popup reserve");
+  expectContext(ordinarySpace, Decision::BLOCK, dispositions.size(), "https://site.test/extended16|x|marker;",
+                Party::THIRD, "site.test", Resource::POPUP);
+
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    fullGeneric += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  const auto fullIndex = importFilters(fullGeneric + extendedPopups, dispositions);
+  check(dispositions[dispositions.size() - 2] == 1 && dispositions.back() == 5,
+        "Extended popup patterns respect the popup reserve after ordinary indexed capacity is full");
+  expectContext(fullIndex, Decision::BLOCK, dispositions.size() - 1, "https://site.test/extended15|x|marker;",
+                Party::THIRD, "site.test", Resource::POPUP);
+  expectContext(fullIndex, Decision::NO_MATCH, 0, "https://site.test/extended16|x|marker;", Party::THIRD, "site.test",
+                Resource::POPUP);
+}
+
 void popupIndexedOverflow() {
   using dromyuq::Party;
   std::string source;
@@ -5230,6 +5285,7 @@ int main() {
   fontFilters();
   fontUnionsAndLegacy();
   objectFilters();
+  extendedNetworkCharacters();
   popupIndexedOverflow();
   pingFilters();
   websocketFilters();
