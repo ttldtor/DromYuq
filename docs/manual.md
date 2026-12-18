@@ -422,6 +422,15 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
+Two native paths are supported separately: `HTMLScriptElement.prototype.onerror`
+and `HTMLImageElement.prototype.onerror`, with the value `undefined` only. These
+scoped rules require unchanged native descriptors captured before page scripts.
+They shadow fresh property assignments on the eligible derived prototype; existing
+handlers, inline attribute handlers and `addEventListener` listeners remain intact.
+The inherited `HTMLElement.prototype` handlers, other elements and frame realms are
+unchanged. Cleanup removes only the owned shadow. `noopFunc`, `onload` and general
+prototype paths are not supported by this native-handler subset.
+
 ### Aborting reads or writes to page properties
 
 `abort-on-property-read` (`aopr`) can stop a page script when it reads a
@@ -431,10 +440,16 @@ rules accept an explicit hostname or entity scope, and scriptlet exceptions
 apply before installing a property trap.
 
 DromYuq installs a trap on a new property or an existing writable configurable
-data property. Nested names, inherited properties and accessors are outside
+data property. Inherited properties and accessors are outside
 this scope. If multiple traps target the same available property, the first
 applicable trap claims it. Replacing or removing the imported list restores the
 previous definition while the installed descriptor is still in place.
+
+A scoped read filter can address two or three segments, such as aopr with
+pageState.adReady. Each ancestor must be an ordinary object from the same
+page. The trap keeps writes to the final property and releases it after a
+page-owned ancestor replacement or a rules reload. Functions, native console
+properties, and nested write filters fall outside this scope.
 
 ### Preventing scripted window opens
 
@@ -601,6 +616,40 @@ apply.
 The filter observes the current script in the top-level document. It excludes
 external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
 code units per inline script and shares a bounded inspection budget per document.
+
+### Aborting property access by call stack
+
+<code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
+writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals.
+The second argument is a nonempty literal of up to 128 characters. For example,
+<code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
+content stack that includes <code>checkBait</code>.
+
+The filter uses Pale Moon's content stack. It covers top-level HTTP and HTTPS
+documents where the original browser descriptors were captured before page
+scripts. If the page changes the captured error constructor or stack getter,
+the filter leaves the access alone. The importer skips regular expressions,
+negated needles, additional arguments, other targets, and competing traps on the
+same property. uBlock Origin's special inline, injected and stack-depth
+markers and line normalization are outside this subset.
+
+[uBlock Origin abort-on-stack-trace](https://github.com/gorhill/uBlock/wiki/Resources-Library#abort-on-stack-tracejs-)
+
+### Preventing selected XMLHttpRequests
+
+`prevent-xhr` (also `no-xhr-if`) can prevent an asynchronous text XHR on
+an eligible top-level page. Use a URL condition, a `method:` condition, or
+both in one argument. Conditions match the strings passed to `open()`.
+They accept literal text and the finite regular-expression subset described
+above. Hostname and entity scopes and matching scriptlet exceptions apply.
+
+A matching standard request completes with status 200 and empty text without
+contacting the server. Synthetic DOM events are untrusted and run in timer tasks. Their ordering
+relative to page microtasks can differ from uBlock Origin. The response preserves the
+original URL string. This subset covers requests without a body, explicit
+credentials, or timeout. Synchronous requests, other response types,
+custom response content, synthetic headers and abort events are outside
+the supported subset.
 
 ### Pruning parsed JSON fields
 

@@ -972,6 +972,90 @@ currentScriptFixture.reference = { version: fixture.reference.version, decisions
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };
+const xhrFixture = matrix.xhr_scriptlet;
+assert.ok(xhrFixture && !xhrFixture.errors.length, "Missing successful XHR scriptlet fixture");
+const xhrSource = await readFile(join(root, "js/resources/prevent-xhr.js"), "utf8");
+const xhrImplementation = declaration(xhrSource, "function preventXhrFn(", "registerScriptlet(preventXhrFn,");
+const xhrDecisions = [];
+for (const { scenario, page } of xhrFixture.scenarios) {
+  const xhrInterceptors = new Map();
+  const installXhr = runInNewContext(fetchFunctions.join("\n") + xhrImplementation + "\npreventXhrFn;", {
+    Event, scriptletGlobals: {}, safeSelf: () => safe,
+    proxyApplyFn: (method, implementation) => xhrInterceptors.set(method, implementation),
+  }, { timeout: 1000 });
+  if (scenario === "active") {
+    installXhr(false, "url:/scriptlet-xhr/ad method:/^GET$/");
+  }
+  for (const [field, method] of [["matching", "GET"], ["control", "GET"], ["differentMethod", "POST"]]) {
+    const actual = page[field];
+    const raw = new URL(actual.snapshot.responseURL, "http://127.0.0.1");
+    const path = raw.pathname + raw.search;
+    const upstream = await new Promise((resolve, reject) => {
+      const open = xhrInterceptors.get("XMLHttpRequest.prototype.open");
+      const send = xhrInterceptors.get("XMLHttpRequest.prototype.send");
+      if (!open || !send) {
+        resolve(null);
+        return;
+      }
+      const deadline = setTimeout(() => reject(new Error("Pinned XHR did not complete")), 1000);
+      const observedEvents = [];
+      const instance = {
+        responseType: "",
+        dispatchEvent(event) {
+          observedEvents.push([event.type, this.readyState, event instanceof Event, event.isTrusted]);
+          if (event.type === "loadend") {
+            clearTimeout(deadline);
+            resolve({ events: observedEvents, snapshot: {
+              contents: this.responseText, response: this.response,
+              readyState: this.readyState, status: this.status,
+              statusText: this.statusText, responseURL: this.responseURL,
+            } });
+          }
+        },
+      };
+      open({ thisArg: instance, callArgs: [method, path, true], reflect() {} });
+      send({ thisArg: instance, callArgs: [], reflect() { clearTimeout(deadline); resolve(null); } });
+    });
+    assert.equal(actual.snapshot.contents === "", upstream !== null, scenario + " " + field);
+    if (upstream !== null) {
+      assert.deepEqual(actual.snapshot, upstream.snapshot, scenario + " " + field);
+      assert.deepEqual(actual.events, upstream.events, scenario + " " + field);
+    }
+    xhrDecisions.push({ scenario, field, synthetic: upstream !== null });
+  }
+}
+xhrFixture.reference = { version: fixture.reference.version, decisions: xhrDecisions };
+
+const stackAbortFixture = matrix.stack_abort;
+assert.ok(stackAbortFixture && !stackAbortFixture.errors.length, "Missing stack abort fixture");
+const stackSource = await readFile(join(root, "js/resources/stack-trace.js"), "utf8");
+const refMatchesStack = declaration(stackSource, "function matchesStackTraceFn(", "registerScriptlet(matchesStackTraceFn");
+const refStackAbort = declaration(stackSource, "function abortOnStackTrace(", "registerScriptlet(abortOnStackTrace");
+const stackDecisions = stackAbortFixture.scenarios.filter(row => row.scenario !== "tampered").map(row => {
+  const oracle = [
+    "const window = globalThis;",
+    "const self = { location: { href: 'https://page.test/' } };",
+    "const safeSelf = () => ({ Error, String_split: String.prototype.split, RegExp_exec: RegExp.prototype.exec,",
+    "  initPattern: needle => ({needle}), testPattern: (details, stack) => stack.includes(details.needle),",
+    "  parseVarargs: () => ({}), logLevel: 0, uboLog(){} });",
+    "const getExceptionTokenFn = () => 'dryq-stack-reference-token';",
+    "globalThis.ResizeObserver = function ResizeObserver() {};",
+    "const resize = globalThis.ResizeObserver;",
+    refMatchesStack,
+    refStackAbort,
+    row.scenario === "active" ? "abortOnStackTrace('Promise', 'dryqStackReadNeedle');" : "",
+    row.scenario !== "outside-scope" ? "abortOnStackTrace('ResizeObserver', 'dryqStackWriteNeedle');" : "",
+    "const check = action => { try { action(); return 'passed'; } catch (error) { return error.name; } };",
+    "function dryqStackReadNeedle() { return check(() => globalThis.Promise); }",
+    "function dryqStackWriteNeedle() { return check(() => { globalThis.ResizeObserver = resize; }); }",
+    "JSON.stringify([dryqStackReadNeedle(), dryqStackWriteNeedle()]);",
+  ].join("\n");
+  const expected = JSON.parse(runInNewContext(oracle, { URL }, { timeout: 1000, filename: "stack-reference.js" }));
+  assert.deepEqual([row.page.reading.outcome, row.page.writing.outcome], expected, row.scenario);
+  return { scenario: row.scenario, expected };
+});
+assert.equal(stackDecisions.length, 3);
+stackAbortFixture.reference = { version: fixture.reference.version, decisions: stackDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

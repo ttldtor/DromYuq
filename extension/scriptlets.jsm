@@ -9,7 +9,13 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
+const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
+const GLOBAL_TOPIC = "content-document-global-created";
+const NATIVE_HANDLER_PATHS = new Map([
+  ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
+  ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
+]);
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -21,6 +27,10 @@ const MAX_CURRENT_SCRIPT_CHILDREN = 256;
 const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
+const MAX_STACK_TEXT_LENGTH = 16 * 1024;
+const MAX_STACK_CHECKS = 8192;
+const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver"]);
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -92,9 +102,221 @@ let hasEntityScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
+let xhrCaptured = new WeakMap();
+let xhrCapturedPrototypes = new WeakMap();
+
+function xhrRealmView(window) {
+  const document = window.document;
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  if (!document || !Number.isSafeInteger(inner) || inner <= 0) {
+    return null;
+  }
+  const prototype = Cu.waiveXrays(window.XMLHttpRequest.prototype);
+  if (Cu.isProxy(prototype)) {
+    return null;
+  }
+  const constructor = Object.getOwnPropertyDescriptor(Cu.waiveXrays(window), "XMLHttpRequest");
+  if (!constructor || !Object.prototype.hasOwnProperty.call(constructor, "value") ||
+      typeof constructor.value !== "function" || Cu.isProxy(constructor.value)) {
+    return null;
+  }
+  const methods = [];
+  for (const name of ["open", "send", "abort"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+        typeof descriptor.value !== "function" || Cu.isProxy(descriptor.value)) {
+      methods.push(null);
+      continue;
+    }
+    methods.push(Object.freeze({ value: Cu.waiveXrays(descriptor.value), configurable: descriptor.configurable,
+      writable: descriptor.writable, enumerable: descriptor.enumerable }));
+  }
+  const events = XHRScriptlets.captureEventNatives(window);
+  if (!events) return null;
+  return { document: Cu.waiveXrays(document), prototype, inner, methods, events,
+    constructor: Object.freeze({ value: Cu.waiveXrays(constructor.value), configurable: constructor.configurable,
+      writable: constructor.writable, enumerable: constructor.enumerable }) };
+}
+
+const xhrGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) return;
+      const view = xhrRealmView(window);
+      if (view && !xhrCaptured.has(view.document)) {
+        if (!xhrCapturedPrototypes.has(view.prototype)) {
+          xhrCapturedPrototypes.set(view.prototype, Object.freeze({ methods: Object.freeze(view.methods),
+            constructor: view.constructor, events: view.events }));
+        }
+        xhrCaptured.set(view.document, { prototype: view.prototype, inner: view.inner });
+      }
+    } catch (_) {
+      // Unsupported or unavailable realms keep native XHR behavior.
+    }
+  }
+};
+
+function xhrCaptureMatches(window, document) {
+  try {
+    const view = xhrRealmView(window);
+    const key = Cu.waiveXrays(document);
+    const captured = xhrCaptured.get(key);
+    const original = view && xhrCapturedPrototypes.get(view.prototype);
+    const same = (left, right) => left && right && left.value === right.value &&
+      left.configurable === right.configurable && left.writable === right.writable && left.enumerable === right.enumerable;
+    if (!view || !captured || view.document !== key || captured.prototype !== view.prototype ||
+        captured.inner !== view.inner || !original || !same(original.constructor, view.constructor) ||
+        !original.methods.every((value, index) => same(value, view.methods[index])) ||
+        !XHRScriptlets.sameEventNatives(original.events, view.events)) {
+      return null;
+    }
+    return Object.freeze({ prototype: view.prototype, methods: original.methods, constructor: original.constructor,
+      events: original.events, document: Cu.getWeakReference(view.document), inner: view.inner });
+  } catch (_) {
+    return null;
+  }
+}
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
+let stackGeneration = 0;
+let stackSnapshots = new WeakMap();
+let stackPrototypes = new WeakMap();
+let stackInners = new Map();
+let stackDocuments = new Set();
+let handlerSnapshots = new WeakMap();
+let handlerBaseSnapshots = new WeakMap();
+let handlerDocuments = new Set();
+
+function handlerInner(window) {
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  return Number.isSafeInteger(inner) && inner > 0 ? inner : null;
+}
+
+function handlerDescriptor(owner, name) {
+  if (!owner || Cu.isProxy(owner)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor) return null;
+  for (const key of ["value", "get", "set"]) {
+    const value = descriptor[key];
+    if (value !== null && ["object", "function"].includes(typeof value)) {
+      if (Cu.isProxy(value)) return null;
+      descriptor[key] = Cu.waiveXrays(value);
+    }
+  }
+  return descriptor;
+}
+
+function sameHandlerDescriptor(actual, expected) {
+  return Boolean(actual && expected && ["value", "get", "set", "configurable", "enumerable", "writable"]
+    .every(key => actual[key] === expected[key]));
+}
+
+function handlerConstructor(page, name) {
+  const slot = handlerDescriptor(page, name);
+  if (!slot || typeof slot.value !== "function" || !Object.prototype.hasOwnProperty.call(slot, "value")) return null;
+  const prototype = handlerDescriptor(slot.value, "prototype");
+  if (!prototype || !prototype.value || typeof prototype.value !== "object" ||
+      !Object.prototype.hasOwnProperty.call(prototype, "value")) return null;
+  return { slot, prototype, target: prototype.value };
+}
+
+function handlerAccessor(owner, name) {
+  const descriptor = handlerDescriptor(owner, name);
+  return descriptor && typeof descriptor.get === "function" && typeof descriptor.set === "function" &&
+    !Object.prototype.hasOwnProperty.call(descriptor, "value") ? descriptor : null;
+}
+
+function handlerParent(target, parent) {
+  const prototype = Object.getPrototypeOf(target);
+  return prototype && !Cu.isProxy(prototype) && Cu.waiveXrays(prototype) === parent;
+}
+
+const handlerGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) return;
+      const currentDocument = window.document;
+      if (!currentDocument) return;
+      const document = Cu.waiveXrays(currentDocument);
+      if (handlerSnapshots.has(document)) return;
+      // A failed earliest capture must not authorize a later, potentially modified view of this document.
+      handlerSnapshots.set(document, null);
+      const inner = handlerInner(window);
+      if (inner === null) return;
+      for (const reference of handlerDocuments) {
+        if (!reference.get()) handlerDocuments.delete(reference);
+      }
+      if (handlerDocuments.size >= MAX_DOCUMENTS) return;
+      const page = Cu.waiveXrays(window);
+      const base = handlerConstructor(page, "HTMLElement");
+      const inherited = base && handlerAccessor(base.target, "onerror");
+      if (!base || !inherited || !inherited.configurable || handlerBaseSnapshots.has(base.target)) return;
+      const targets = new Map();
+      for (const name of NATIVE_HANDLER_PATHS.values()) {
+        const target = handlerConstructor(page, name);
+        if (target && handlerParent(target.target, base.target) &&
+            !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+      }
+      if (!targets.size) return;
+      const reference = Cu.getWeakReference(document);
+      const snapshot = { document: reference, inner, base, inherited, targets };
+      handlerSnapshots.set(document, snapshot);
+      handlerBaseSnapshots.set(base.target, snapshot);
+      handlerDocuments.add(reference);
+    } catch (_) {
+      // Unavailable early descriptors disable this family; no inherited accessor is invoked as a fallback.
+    }
+  },
+};
+
+function sameHandlerConstructor(page, name, captured) {
+  return sameHandlerDescriptor(handlerDescriptor(page, name), captured.slot) &&
+    sameHandlerDescriptor(handlerDescriptor(captured.slot.value, "prototype"), captured.prototype);
+}
+
+function installNativeHandlers(page, document, window, rules, records) {
+  try {
+    const key = Cu.waiveXrays(document);
+    const snapshot = handlerSnapshots.get(key);
+    const referent = snapshot && snapshot.document.get();
+    if (!snapshot || !referent || Cu.waiveXrays(referent) !== key || Cu.waiveXrays(window.document) !== key ||
+        snapshot.inner !== handlerInner(window) ||
+        handlerBaseSnapshots.get(snapshot.base.target) !== snapshot ||
+        !sameHandlerConstructor(page, "HTMLElement", snapshot.base) ||
+        !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited)) return;
+    const names = new Set(rules.map(rule => rule.constructorName));
+    for (const name of names) {
+      try {
+        const captured = snapshot.targets.get(name);
+        if (!captured || !sameHandlerConstructor(page, name, captured) ||
+            !handlerParent(captured.target, snapshot.base.target) ||
+            Object.getOwnPropertyDescriptor(captured.target, "onerror")) continue;
+        const target = captured.target;
+        let installed = null;
+        Object.defineProperty(target, "onerror", { configurable: true, enumerable: false,
+          get: Cu.exportFunction(() => undefined, page), set: Cu.exportFunction(() => {}, page) });
+        records.push({ stop() {
+          if (sameHandlerDescriptor(handlerAccessor(target, "onerror"), installed)) {
+            Reflect.deleteProperty(target, "onerror");
+          }
+        } });
+        // These are actual installed page accessors, not the differently wrapped exportFunction results.
+        const descriptor = handlerAccessor(target, "onerror");
+        if (descriptor && descriptor.configurable && !descriptor.enumerable &&
+            sameHandlerDescriptor(handlerAccessor(target, "onerror"), descriptor)) installed = descriptor;
+      } catch (_) {
+        // Reject one changed derived slot without touching its siblings or the inherited native handler.
+      }
+    }
+  } catch (_) {
+    // Missing realm provenance leaves native behavior intact.
+  }
+}
 
 
 function configuredTrustDigest() {
@@ -367,6 +589,10 @@ function parseAction(body, exception, trustedSource) {
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
   }
+  if (token === "prevent-xhr" || token === "no-xhr-if") {
+    const request = parseFetch(args);
+    return request ? Object.assign(request, { family: "xhr", key: "xhr:" + args[1] }) : null;
+  }
   if (token === "json-prune") {
     return parseJsonPrune(args);
   }
@@ -384,6 +610,15 @@ function parseAction(body, exception, trustedSource) {
   if (TRUSTED_STORAGE_METHODS.has(token)) {
     return trustedSource || exception ? parseStorage(args, TRUSTED_STORAGE_METHODS.get(token), true) : null;
   }
+  if (token === "abort-on-stack-trace" || token === "aost") {
+    const name = args[1];
+    const needle = args[2];
+    if (args.length !== 3 || !STACK_TARGETS.has(name) || !needle ||
+        needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
+      return null;
+    }
+    return { family: "stackAbort", name, needle, key: "stack-abort:" + JSON.stringify(args.slice(1)) };
+  }
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
@@ -398,11 +633,21 @@ function parseAction(body, exception, trustedSource) {
   }
   if (PROPERTY_ABORTS.has(token)) {
     const name = args[1];
-    if (args.length !== 2 || !validPropertyName(name)) {
+    const operation = PROPERTY_ABORTS.get(token);
+    const segments = (name || "").split(".");
+    if (args.length !== 2 || !segments.every(validPropertyName) || segments.length > 3 ||
+        (segments.length > 1 && (operation !== "read" || segments[0] === "console"))) {
       return null;
     }
-    const operation = PROPERTY_ABORTS.get(token);
-    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
+    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name,
+      root: segments.length > 1 ? segments[0] : null,
+      leaf: segments.length > 1 ? segments[segments.length - 1] : null,
+      intermediate: segments.length === 3 ? segments[1] : null };
+  }
+  if (["set-constant", "set"].includes(token) && args.length === 3 &&
+      NATIVE_HANDLER_PATHS.has(args[1]) && args[2] === "undefined") {
+    return { family: "nativeHandler", constructorName: NATIVE_HANDLER_PATHS.get(args[1]),
+      key: "set:" + args[1] + ":undefined" };
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -508,10 +753,15 @@ function compile(sources, trustedSource = false) {
 
   const rules = [];
   const acceptedLines = [];
+  // This initial stack slice never silently replaces another property's trapping contract.
+  const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
+    ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
+    .map(({ rule }) => rule.root || rule.name));
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
-    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key))) {
+    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
+        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -532,7 +782,13 @@ function constantForPage(rule, page) {
 
 const MAX_CHAIN_PROTOTYPES = 8;
 
-function chainLeafDescriptor(target, name) {
+function samePageChainObject(target, page) {
+  return target !== null && typeof target === "object" && !Cu.isProxy(target) &&
+    Cu.getClassName(target, true) === "Object" && typeof Cu.getGlobalForObject === "function" &&
+    Cu.waiveXrays(Cu.getGlobalForObject(target)) === Cu.waiveXrays(Cu.getGlobalForObject(page));
+}
+
+function chainLeafDescriptor(target, name, page) {
   if (target === null || typeof target !== "object") {
     return null;
   }
@@ -543,6 +799,7 @@ function chainLeafDescriptor(target, name) {
     if (depth >= MAX_CHAIN_PROTOTYPES || Cu.isProxy(current) || Cu.getClassName(current, true) !== "Object") {
       return null;
     }
+    if (page && !samePageChainObject(current, page)) return null;
     // Exported setter arguments arrive through Xrays. Reflect only after the native guards pass.
     current = Cu.waiveXrays(current);
     const ownDescriptor = Object.getOwnPropertyDescriptor(current, name);
@@ -608,6 +865,7 @@ function clearChainLeaves(slot) {
     try {
       if (leaf.shared) {
         const shared = leaf.shared;
+        if (shared.owners) shared.owners.delete(slot);
         if (--shared.references === 0) {
           restoreChainProperty(shared);
           slot.budget.leaves.delete(shared);
@@ -621,6 +879,7 @@ function clearChainLeaves(slot) {
       if (leaf.chain) {
         clearChainLeaves(leaf);
       } else if (leaf.references) {
+        if (leaf.owners) leaf.owners.delete(slot);
         if (--leaf.references !== 0) {
           continue;
         }
@@ -632,6 +891,25 @@ function clearChainLeaves(slot) {
     }
   }
   slot.leaves.length = 0;
+}
+
+function readAncestorsOwned(leaf) {
+  let live = false;
+  // There are at most two parent slots per path and one owner per admitted rule.
+  for (const owner of Array.from(leaf.owners)) {
+    let slot = owner;
+    let owned = true;
+    for (let depth = 0; slot && depth < 2; depth++) {
+      refreshChainOwnership(slot);
+      if (!ownedAccessor(slot)) {
+        owned = false;
+        break;
+      }
+      slot = slot.parent;
+    }
+    if (owned && !slot && leaf.owners.has(owner)) live = true;
+  }
+  return live;
 }
 
 function attachChainLeaves(slot, page, rules) {
@@ -654,30 +932,38 @@ function attachChainLeaves(slot, page, rules) {
       const shared = target && Array.from(slot.budget.leaves).find(record =>
         record.target === target && record.name === rule.leaf && ownedAccessor(record));
       if (shared) {
-        // Different constants cannot both own the same property. Keep the
+        // Different traps cannot both own the same property. Keep the
         // earlier installation and do not claim the conflicting chain.
-        if (shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
+        if (shared.rule.family !== rule.family ||
+            shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
             !Object.is(shared.rule.value, rule.value)) {
           continue;
         }
         shared.references++;
+        if (shared.owners) shared.owners.add(slot);
         slot.leaves.push({ shared });
         continue;
       }
-      const eligible = chainLeafDescriptor(slot.value, rule.leaf);
+      const readAbort = rule.family === "propertyAbort";
+      const eligible = chainLeafDescriptor(slot.value, rule.leaf, readAbort ? page : null);
       if (!eligible || slot.leaves.some(record => record.name === rule.leaf)) {
         continue;
       }
       const previous = eligible.descriptor;
-      const value = constantForPage(rule, page);
-      if (previous && previous.value !== null && previous.value !== undefined && value !== null &&
+      const value = readAbort ? undefined : constantForPage(rule, page);
+      if (!readAbort && previous && previous.value !== null && previous.value !== undefined && value !== null &&
           value !== undefined && typeof previous.value !== typeof value) {
         continue;
       }
       const leaf = { target: eligible.target, name: rule.leaf, value: previous ? previous.value : undefined,
         previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null, assigned: false };
+      if (readAbort) leaf.owners = new Set([slot]);
       const getter = Cu.exportFunction(() => {
         refreshChainOwnership(leaf);
+        if (readAbort) {
+          if (slot.budget.active !== false && readAncestorsOwned(leaf) && ownedAccessor(leaf)) rule.signal.throwError();
+          return leaf.value;
+        }
         return leaf.surrendered ? leaf.value : value;
       }, page);
       const setter = Cu.exportFunction(assigned => {
@@ -689,7 +975,7 @@ function attachChainLeaves(slot, page, rules) {
         if (leaf.surrendered) {
           return;
         }
-        if (value !== null && value !== undefined && assigned !== null && assigned !== undefined &&
+        if (!readAbort && value !== null && value !== undefined && assigned !== null && assigned !== undefined &&
             typeof assigned !== typeof value) {
           restoreChainProperty(leaf);
           leaf.target = null;
@@ -712,12 +998,13 @@ function attachChainLeaves(slot, page, rules) {
   }
   for (const [name, children] of branches) {
     try {
-      const eligible = chainLeafDescriptor(slot.value, name);
+      const readAbort = children.some(rule => rule.family === "propertyAbort");
+      const eligible = chainLeafDescriptor(slot.value, name, readAbort ? page : null);
       if (!eligible) {
         continue;
       }
       const current = eligible.descriptor && eligible.descriptor.value;
-      if (current !== null && typeof current === "object" && !Cu.isProxy(current) &&
+      if (!readAbort && current !== null && typeof current === "object" && !Cu.isProxy(current) &&
           Cu.getClassName(current, true) === "Object") {
         const view = { view: true, value: current, budget: slot.budget, leaves: [] };
         attachChainLeaves(view, page, children);
@@ -726,6 +1013,7 @@ function attachChainLeaves(slot, page, rules) {
       }
       const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
       if (child) {
+        if (readAbort) child.parent = slot;
         slot.leaves.push(child);
       }
     } catch (error) {
@@ -765,10 +1053,14 @@ function installConstantChain(page, name, rules, target = page, budget = { assig
     clearChainLeaves(slot);
     slot.value = assigned;
     slot.assigned = true;
-    if (slot.surrendered) {
+    if (slot.surrendered || budget.active === false) {
       return;
     }
     if (++budget.assignments >= MAX_CHAIN_ASSIGNMENTS) {
+      if (budget.retire) {
+        budget.retire();
+        return;
+      }
       // Keep the latest page value when the bounded root watcher retires.
       restoreChainProperty(slot);
       slot.value = undefined;
@@ -1069,6 +1361,251 @@ function pruneJSON(page, rules) {
   }, target);
 }
 
+function stackInner(window) {
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  return typeof inner === "number" && Number.isSafeInteger(inner) && inner > 0 ? inner : null;
+}
+
+function stackReferent(reference) {
+  const value = reference && reference.get();
+  return value ? Cu.waiveXrays(value) : null;
+}
+
+function stackDescriptor(owner, name) {
+  if (!owner || Cu.isProxy(owner)) {
+    return null;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor) {
+    return null;
+  }
+  for (const key of ["value", "get", "set"]) {
+    const value = descriptor[key];
+    if (value !== null && (typeof value === "object" || typeof value === "function")) {
+      if (Cu.isProxy(value)) {
+        return null;
+      }
+      descriptor[key] = Cu.waiveXrays(value);
+    }
+  }
+  return descriptor;
+}
+
+function sameStackDescriptor(owner, name, captured) {
+  const descriptor = stackDescriptor(owner, name);
+  return Boolean(descriptor && ["value", "get", "set", "enumerable", "configurable", "writable"]
+    .every(key => descriptor[key] === captured[key]));
+}
+
+function stackConstructor(page, name) {
+  const slot = stackDescriptor(page, name);
+  if (!slot || typeof slot.value !== "function") {
+    return null;
+  }
+  const prototype = stackDescriptor(slot.value, "prototype");
+  if (!prototype || !prototype.value || typeof prototype.value !== "object") {
+    return null;
+  }
+  return { slot, prototype, value: slot.value, owner: prototype.value };
+}
+
+const stackCreationObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) {
+        return;
+      }
+      const document = window.document;
+      const key = document && Cu.waiveXrays(document);
+      const inner = stackInner(window);
+      if (!key || inner === null || stackSnapshots.has(key)) {
+        return;
+      }
+      for (const reference of stackDocuments) {
+        if (!stackReferent(reference)) {
+          stackDocuments.delete(reference);
+        }
+      }
+      for (const [id, reference] of stackInners) {
+        if (!stackReferent(reference)) {
+          stackInners.delete(id);
+        }
+      }
+      if (stackDocuments.size >= MAX_DOCUMENTS || stackInners.has(inner)) {
+        return;
+      }
+      const page = Cu.waiveXrays(window);
+      const error = stackConstructor(page, "Error");
+      const referenceError = stackConstructor(page, "ReferenceError");
+      const getter = error && stackDescriptor(error.owner, "stack");
+      if (!error || !referenceError || !getter || typeof getter.get !== "function" ||
+          Cu.waiveXrays(Object.getPrototypeOf(referenceError.owner)) !== error.owner ||
+          stackPrototypes.has(error.owner)) {
+        return;
+      }
+      const reference = Cu.getWeakReference(key);
+      const targets = new Map();
+      for (const name of STACK_TARGETS) {
+        const descriptor = stackDescriptor(page, name);
+        if (descriptor && typeof descriptor.value === "function" && descriptor.configurable && descriptor.writable) {
+          targets.set(name, descriptor);
+        }
+      }
+      const snapshot = { error, referenceError, getter, targets, inner, document: reference };
+      // Only this pre-content observer seeds provenance. Later observers can merely verify it.
+      stackSnapshots.set(key, snapshot);
+      stackPrototypes.set(error.owner, snapshot);
+      stackInners.set(inner, reference);
+      stackDocuments.add(reference);
+    } catch (_) {
+      // Missing early capabilities disable this family for the document, without a late capture.
+    }
+  },
+};
+
+function verifiedStackSnapshot(page, document, window) {
+  const key = Cu.waiveXrays(document);
+  const snapshot = stackSnapshots.get(key);
+  if (!snapshot || stackReferent(snapshot.document) !== key || snapshot.inner !== stackInner(window) ||
+      stackPrototypes.get(snapshot.error.owner) !== snapshot ||
+      stackReferent(stackInners.get(snapshot.inner)) !== key) {
+    return null;
+  }
+  for (const [name, captured] of [["Error", snapshot.error], ["ReferenceError", snapshot.referenceError]]) {
+    if (!sameStackDescriptor(page, name, captured.slot) ||
+        !sameStackDescriptor(captured.value, "prototype", captured.prototype)) {
+      return null;
+    }
+  }
+  if (!sameStackDescriptor(snapshot.error.owner, "stack", snapshot.getter) ||
+      Cu.waiveXrays(Object.getPrototypeOf(snapshot.referenceError.owner)) !== snapshot.error.owner) {
+    return null;
+  }
+  return snapshot;
+}
+
+function installStackAborts(page, document, window, rules, records) {
+  let snapshot;
+  try {
+    snapshot = verifiedStackSnapshot(page, document, window);
+  } catch (_) { }
+  if (!snapshot) {
+    return;
+  }
+  const generation = stackGeneration;
+  const work = { checks: MAX_STACK_CHECKS, patterns: MAX_STACK_PATTERN_WORK };
+  const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+  const token = generator.generateUUID().toString();
+  const grouped = new Map();
+  for (const rule of rules) {
+    if (!grouped.has(rule.name)) {
+      grouped.set(rule.name, []);
+    }
+    grouped.get(rule.name).push(rule);
+  }
+  let hasActiveTrap = false;
+  for (const [name, group] of grouped) {
+    try {
+      const captured = snapshot.targets.get(name);
+      if (!captured || !sameStackDescriptor(page, name, captured)) {
+        continue;
+      }
+      const current = currentScriptProperty(page, name, false);
+      if (!current || !current.descriptor || current.inherited ||
+          typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
+        continue;
+      }
+      const previous = current.descriptor;
+      let value = previous.value;
+      let live = true;
+      let installed = null;
+      let get, set;
+      const owns = () => installed !== null && sameStackDescriptor(page, name, installed);
+      function validate() {
+        let failure = null;
+        try {
+          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() ||
+              verifiedStackSnapshot(page, document, window) !== snapshot) {
+            return;
+          }
+          work.checks--;
+          // The captured page-native getter renders content-principal frames only. Never throw this probe.
+          const probe = new snapshot.error.value();
+          const text = Reflect.apply(snapshot.getter.get, probe, []);
+          if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) {
+            return;
+          }
+          const cost = Math.max(1, text.length) * group.length;
+          if (cost > work.patterns) {
+            return;
+          }
+          work.patterns -= cost;
+          // Preserve the first content frame: privileged helper frames are absent from this rendering.
+          if (!group.some(rule => text.includes(rule.needle))) {
+            return;
+          }
+          // A separate page-native error never carries the probe object or a rendered privileged trace.
+          failure = new snapshot.referenceError.value(token, "", 0);
+          for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
+              ["stack", "ReferenceError: " + token], ["fileName", ""],
+              ["lineNumber", 0], ["columnNumber", 0]]) {
+            Object.defineProperty(failure, field, { configurable: false, enumerable: false,
+              writable: false, value: safe });
+          }
+        } catch (_) {
+          // Capability/sanitization failure must never export a privileged exception to the page.
+          return;
+        }
+        throw failure;
+      }
+      get = Cu.exportFunction(() => { validate(); return value; }, page);
+      set = Cu.exportFunction(next => { validate(); value = next; }, page);
+      Object.defineProperty(page, name, { configurable: true, enumerable: previous.enumerable, get, set });
+      records.push({ name, stop() {
+        live = false;
+        if (owns()) {
+          Object.defineProperty(page, name, Object.assign({}, previous, { value }));
+        }
+      } });
+      try {
+        // Native Window definition and read-back invoke no page callbacks. Authenticate subsequent access
+        // with these actual page accessors, not the differently wrapped exportFunction return values.
+        const descriptor = stackDescriptor(page, name);
+        if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
+            !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
+            Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+          live = false;
+          continue;
+        }
+        installed = descriptor;
+        if (!owns()) {
+          installed = null;
+          live = false;
+          continue;
+        }
+        hasActiveTrap = true;
+      } catch (_) {
+        installed = null;
+        live = false;
+        // Uncertain identity permits neither aborting nor restoration of a possibly page-owned slot.
+      }
+    } catch (_) {
+      // An unavailable global does not prevent independent property traps.
+    }
+  }
+  if (hasActiveTrap) {
+    const suppress = event => {
+      if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", suppress, true);
+    records.push({ stop: () => window.removeEventListener("error", suppress, true) });
+  }
+}
+
 function scriptAbortSignal(page, window) {
   const PageReferenceError = page.ReferenceError;
   if (typeof PageReferenceError !== "function") {
@@ -1109,6 +1646,35 @@ function installPropertyAborts(page, signal, rules, records) {
       records.push({ name, previous, installed });
     } catch (error) {
       // An unavailable property does not prevent other supported traps.
+    }
+  }
+}
+
+function installNestedReadAborts(page, signal, rules, records, conflictingRoots) {
+  const groups = new Map();
+  for (const rule of rules) {
+    if (!rule.root || conflictingRoots.has(rule.root)) continue;
+    if (!groups.has(rule.root)) groups.set(rule.root, []);
+    groups.get(rule.root).push({ ...rule, signal });
+  }
+  for (const [name, group] of groups) {
+    try {
+      const previous = Object.getOwnPropertyDescriptor(page, name);
+      if (previous && Object.prototype.hasOwnProperty.call(previous, "value") &&
+          previous.value !== null && typeof previous.value === "object" &&
+          !samePageChainObject(previous.value, page)) continue;
+      const budget = { assignments: 0, leaves: new Set(), active: true };
+      const slot = installConstantChain(page, name, group, page, budget);
+      if (slot) {
+        slot.stop = budget.retire = () => {
+          budget.active = false;
+          clearChainLeaves(slot);
+          restoreChainProperty(slot);
+        };
+        records.push(slot);
+      }
+    } catch (_) {
+      // Rejected realm, accessor and exotic slots do not prevent independent read traps.
     }
   }
 }
@@ -1237,9 +1803,11 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
 }
 
 function clear() {
+  XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
   currentScriptGeneration++;
+  stackGeneration++;
   AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
@@ -1370,6 +1938,17 @@ const observer = {
       const records = [];
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
+      const nativeHandlerRules = applicable.filter(rule => rule.family === "nativeHandler");
+      if (nativeHandlerRules.length) installNativeHandlers(page, document, window, nativeHandlerRules, records);
+      const xhrRules = applicable.filter(rule => rule.family === "xhr");
+      const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
+      if (xhrCapture) {
+        try {
+          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCapture));
+        } catch (_) {
+          // An unavailable native XHR contract does not prevent independent scriptlets from installing.
+        }
+      }
       const popupRules = applicable.filter(rule => rule.family === "popup");
       if (popupRules.length) {
         const popup = preventWindowOpen(page, popupRules);
@@ -1422,20 +2001,29 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
+      const nestedAbortRules = abortRules.filter(rule => rule.root);
+      let nestedAbortSignal = null;
+      let hasAbortListener = false;
+      const stackRules = applicable.filter(rule => rule.family === "stackAbort");
+      if (stackRules.length) {
+        installStackAborts(page, document, window, stackRules, records);
+      }
       const currentScriptRules = applicable.filter(rule => rule.family === "currentScriptAbort");
       if (abortRules.length || currentScriptRules.length) {
         const signal = scriptAbortSignal(page, window);
         if (signal) {
           const before = records.length;
           if (abortRules.length) {
-            installPropertyAborts(page, signal, abortRules, records);
+            installPropertyAborts(page, signal, abortRules.filter(rule => !rule.root), records);
           }
           if (currentScriptRules.length) {
             installCurrentScriptAborts(page, document, signal, currentScriptRules, records);
           }
           if (records.length !== before) {
             records.push(signal.listen());
+            hasAbortListener = true;
           }
+          if (nestedAbortRules.length) nestedAbortSignal = signal;
         }
       }
       const chains = new Map();
@@ -1486,16 +2074,38 @@ const observer = {
         ownedSetter = descriptor.set;
         records.push({ name: rule.name, get: descriptor.get, set: descriptor.set });
       }
+      if (nestedAbortSignal) {
+        // Existing simple aborts, current-script traps and constants retain their earlier ownership.
+        const conflictingRoots = new Set(applicable.filter(rule => rule.family === "constant" ||
+          (rule.family === "propertyAbort" && !rule.root) ||
+          (rule.family === "currentScriptAbort" && !rule.documentProperty)).map(rule => rule.root || rule.name));
+        const before = records.length;
+        installNestedReadAborts(page, nestedAbortSignal, nestedAbortRules, records, conflictingRoots);
+        if (!hasAbortListener && records.length !== before) records.push(nestedAbortSignal.listen());
+      }
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.
     }
   }
 };
 
+const globalCreationObserver = {
+  observe(subject) {
+    stackCreationObserver.observe(subject);
+    xhrGlobalObserver.observe(subject);
+    handlerGlobalObserver.observe(subject);
+  }
+};
 function start() {
   if (!registered) {
-    Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
-    registered = true;
+    Services.obs.addObserver(globalCreationObserver, GLOBAL_TOPIC, false);
+    try {
+      Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
+      registered = true;
+    } catch (error) {
+      Services.obs.removeObserver(globalCreationObserver, GLOBAL_TOPIC);
+      throw error;
+    }
   }
 }
 
@@ -1518,12 +2128,25 @@ function stop() {
   hasEntityScopes = false;
   try {
     if (registered) {
-      Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      try {
+        Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      } finally {
+        Services.obs.removeObserver(globalCreationObserver, GLOBAL_TOPIC);
+      }
     }
   } finally {
     registered = false;
     clear();
     seen = new WeakSet();
+    stackSnapshots = new WeakMap();
+    stackPrototypes = new WeakMap();
+    stackInners.clear();
+    stackDocuments.clear();
+    xhrCaptured = new WeakMap();
+    xhrCapturedPrototypes = new WeakMap();
+    handlerSnapshots = new WeakMap();
+    handlerBaseSnapshots = new WeakMap();
+    handlerDocuments.clear();
   }
 }
 

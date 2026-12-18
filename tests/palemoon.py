@@ -1242,6 +1242,51 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/aopr-chain/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  function read(fn) { try { return {value: fn(), native: false}; }
+    catch (e) { return {value: e.name, native: e instanceof ReferenceError}; } }
+  window.dryqAd294 = {ready: 'initial', sibling: 'sibling'};
+  window.dryqPlayer294 = {utils: {Timer: 'initial', other: 'other'}};
+  window.dryqCleanup294 = {leaf: 'initial'};
+  window.dryqCleanup294.leaf = 'latest';
+  let getterCalls = 0;
+  const guarded = {};
+  Object.defineProperty(guarded, 'branch', {configurable: true, get() { getterCalls++; return {value: 'ordinary'}; }});
+  window.dryqAccessor294 = guarded;
+  const getterBefore = getterCalls;
+  const getterValue = window.dryqAccessor294.branch.value;
+  window.dryqAd294.ready = 'updated'; window.dryqPlayer294.utils.Timer = 'updated';
+  const result = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+    sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other,
+    getterBefore, getterAfter: getterCalls, getterValue};
+  window.dryqAd294 = {ready: 'replacement', sibling: 'new-sibling'};
+  window.dryqPlayer294.utils = {Timer: 'replacement', other: 'new-other'};
+  result.replacedTwo = read(() => window.dryqAd294.ready);
+  result.replacedThree = read(() => window.dryqPlayer294.utils.Timer);
+  result.replacedSibling = window.dryqAd294.sibling;
+  result.replacedOther = window.dryqPlayer294.utils.other;
+  const oldRoot = window.dryqAd294, oldMiddle = window.dryqPlayer294.utils;
+  Object.defineProperty(window, 'dryqAd294', {value: {ready: 'takeover', sibling: 'taken-sibling'},
+    configurable: true, enumerable: true, writable: true});
+  Object.defineProperty(window.dryqPlayer294, 'utils', {value: {Timer: 'takeover', other: 'taken-other'},
+    configurable: true, enumerable: true, writable: true});
+  result.oldRoot = read(() => oldRoot.ready); result.oldMiddle = read(() => oldMiddle.Timer);
+  result.takenRoot = read(() => window.dryqAd294.ready);
+  result.takenMiddle = read(() => window.dryqPlayer294.utils.Timer);
+  result.liveBeforeReload = read(() => window.dryqCleanup294.leaf);
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+  let seen = false;
+  setInterval(function() { fetch('/cosmetic-command' + location.search).then(r => r.status === 200 ? r.json() : null)
+    .then(job => { if (!job || seen) return; seen = true;
+      const restored = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+        liveAfterReload: read(() => window.dryqCleanup294.leaf),
+        sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other};
+      fetch('/cosmetic-observation' + location.search, {method:'POST', body:JSON.stringify({index:job.index,page:restored})});
+    }); }, 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -1276,6 +1321,133 @@ setTimeout(() => {
 }, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-xhr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = path => "/scriptlet-xhr/" + path + "?run=" + run;
+  const snapshot = xhr => ({status: xhr.status, statusText: xhr.statusText,
+    readyState: xhr.readyState, contents: xhr.responseText, response: xhr.response,
+    responseURL: xhr.responseURL});
+  function request(xhr, method, path, guardNative) {
+    return new Promise((resolve, reject) => {
+      xhr.open(method, url(path), true);
+      const events = [];
+      const record = event => events.push([event.type, xhr.readyState, event instanceof Event, event.isTrusted]);
+      xhr.addEventListener("readystatechange", record);
+      xhr.addEventListener("load", record);
+      xhr.addEventListener("loadend", function finished(event) {
+        record(event);
+        xhr.removeEventListener("readystatechange", record);
+        xhr.removeEventListener("load", record);
+        resolve({snapshot: snapshot(xhr), events, initial: firstState, duplicateSendErrors, invalidOpens});
+      }, {once: true});
+      xhr.addEventListener("error", function failed() {
+        reject(new Error("XHR error for " + path));
+      }, {once: true});
+      if (guardNative) xhr.timeout = 10000;
+      let firstState;
+      const duplicateSendErrors = [];
+      const invalidOpens = [];
+      function tryInvalidOpen() {
+        try { xhr.open("INVALID METHOD", url("ad"), true); }
+        catch (error) { invalidOpens.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+      xhr.send();
+      firstState = xhr.readyState;
+      for (const body of [undefined, "duplicate-body"]) {
+        try { xhr.send(body); }
+        catch (error) { duplicateSendErrors.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+    });
+  }
+  try {
+    const xhr = new XMLHttpRequest();
+    const matching = await request(xhr, "GET", "ad");
+    const control = await request(xhr, "GET", "control");
+    const differentMethod = await request(new XMLHttpRequest(), "POST", "ad");
+    const timeoutControl = await request(new XMLHttpRequest(), "GET", "ad", true);
+    let abortAndReopen = null;
+    if (matching.snapshot.contents === "") {
+      const canceled = new XMLHttpRequest();
+      let staleLoads = 0;
+      const stale = () => staleLoads++;
+      canceled.addEventListener("load", stale);
+      canceled.open("GET", url("ad"), true);
+      canceled.send();
+      canceled.abort();
+      const abortedState = canceled.readyState;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      canceled.removeEventListener("load", stale);
+      const reused = await request(canceled, "GET", "control");
+      abortAndReopen = {abortedState, staleLoads, reused: reused.snapshot.contents};
+    }
+    const invalid = new XMLHttpRequest();
+    let syntaxError = false;
+    try { invalid.open("INVALID METHOD", url("ad"), true); }
+    catch (error) { syntaxError = error instanceof DOMException && error.name === "SyntaxError"; }
+    await fetch("/result?run=" + run, {method: "POST",
+      body: JSON.stringify({matching, control, differentMethod, timeoutControl, syntaxError, abortAndReopen,
+        nativeBrand: xhr instanceof XMLHttpRequest})});
+  } catch (error) {
+    await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({error: String(error)})});
+  }
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-abort/warm":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+setInterval(function() { fetch('/next' + location.search).then(function(r) {
+  if (r.status === 200) r.text().then(function(url) { location.replace(url); });
+}); }, 100);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-abort/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const active = new URLSearchParams(location.search).get('active') === '1';
+  const url = path => '/xhr-abort/' + path + '?run=' + run;
+  const xhr = new XMLHttpRequest(), events = [];
+  let phase = 'matching', retry = 'not-attempted';
+  ['load', 'error', 'abort', 'loadend'].forEach(type => xhr.addEventListener(type, () => events.push(phase + ':' + type)));
+  try {
+    xhr.open('GET', url('matching'), true);
+    if (active) {
+      xhr.send(); xhr.abort();
+      var abortedState = xhr.readyState;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      var beforeRetry = events.slice();
+      phase = 'retry';
+      try { xhr.send(); retry = 'returned'; } catch (e) { retry = e.name; }
+      await new Promise(resolve => setTimeout(resolve, 300));
+    } else {
+      await new Promise((resolve, reject) => {
+        xhr.onload = resolve; xhr.onerror = reject; xhr.send();
+        setTimeout(() => reject(new Error('matching timeout')), 5000);
+      });
+      var abortedState = null, beforeRetry = null;
+    }
+    phase = 'control';
+    const response = await new Promise((resolve, reject) => {
+      xhr.open('GET', url('control'), true);
+      xhr.onload = () => resolve({status: xhr.status, text: xhr.responseText});
+      xhr.onerror = reject; xhr.send();
+      setTimeout(() => reject(new Error('control timeout')), 5000);
+    });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({abortedState, beforeRetry, retry, events, response})});
+  } catch (error) {
+    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({error: String(error), events, retry})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/xhr-abort/matching", "/xhr-abort/control"):
+            body, mime = b"xhr abort control response", "text/plain; charset=utf-8"
+        elif path in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control"):
+            body, mime = b"xhr server response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -1494,6 +1666,47 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/constant-handlers/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  const results = {};
+  function observe(tag) {
+    const node = document.createElement(tag); let called = false, listener = false;
+    node.onerror = () => { called = true; };
+    node.addEventListener('error', () => { listener = true; });
+    const shadow = node.onerror === undefined;
+    node.dispatchEvent(new Event('error'));
+    return {shadow, called, listener};
+  }
+  results.script = observe('script'); results.image = observe('img');
+  const div = document.createElement('div'), load = document.createElement('script');
+  let divCalled = false, loadCalled = false, inlineCalled = false, nativeCalled = false;
+  div.onerror = () => { divCalled = true; }; load.onload = () => { loadCalled = true; };
+  div.dispatchEvent(new Event('error')); load.dispatchEvent(new Event('load'));
+  window.dryqHandlerInline = () => { inlineCalled = true; };
+  const inline = document.createElement('img'); inline.setAttribute('onerror', 'dryqHandlerInline()');
+  inline.dispatchEvent(new Event('error'));
+  const nativeNode = document.createElement('script');
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onerror');
+  if (nativeSetter && nativeSetter.set) nativeSetter.set.call(nativeNode, () => { nativeCalled = true; });
+  nativeNode.dispatchEvent(new Event('error'));
+  results.controls = {divCalled, loadCalled, inlineCalled, nativeCalled,
+    objectClean: !Object.prototype.hasOwnProperty('onerror')};
+  if (query.get('child') === '1') {
+    parent.postMessage({kind: 'constant-handler-child', result: results}, '*');
+    return;
+  }
+  window.addEventListener('message', function(event) {
+    if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'constant-handler-child') return;
+    results.child = event.data.result;
+    fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify(results)});
+  });
+  const frame = document.createElement('iframe');
+  frame.src = 'http://other.test:' + location.port + '/constant-handlers/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -1846,6 +2059,74 @@ Promise.all(requests.map(({name, method}) =>
         elif path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
             return
+        elif path == "/scriptlet-stack/warm":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+let remaining = 400;
+const advance = async () => {
+  const response = await fetch("/next?run=" + run);
+  if (response.status === 200) { location.replace(await response.text()); }
+  else if (--remaining > 0) setTimeout(advance, 100);
+};
+advance();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-stack/page":
+            overwrite = json.dumps(case["overwrite"])
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>\n'
+                    f'const overwrite = {overwrite};\n' + """
+const run = new URLSearchParams(location.search).get("run");
+const promise = window.Promise;
+const resize = window.ResizeObserver;
+const errorDescriptor = Object.getOwnPropertyDescriptor(window, "Error");
+const stackOwner = errorDescriptor.value.prototype;
+const stackDescriptor = Object.getOwnPropertyDescriptor(stackOwner, "stack");
+const borrowedStack = stackDescriptor && stackDescriptor.get;
+let tamperCalls = 0;
+const safeLocation = value => typeof value === "string" && !/(?:chrome:|resource:|file:|scriptlets\\.jsm)/i.test(value);
+function probe(action) {
+  try {
+    action();
+    return {outcome: "passed", sanitized: true};
+  } catch (error) {
+    try {
+      return {outcome: error.name, sanitized: typeof borrowedStack === "function" &&
+        safeLocation(error.stack) && safeLocation(error.fileName) &&
+        safeLocation(Reflect.apply(borrowedStack, error, []))};
+    } catch (ignored) {
+      return {outcome: "unreadable error", sanitized: false};
+    }
+  }
+}
+function dryqStackReadNeedle() { return probe(() => window.Promise); }
+function dryqStackWriteNeedle() { return probe(() => { window.ResizeObserver = resize; }); }
+const original = [typeof promise === "function", typeof resize === "function"];
+const ordinary = function dryqOrdinaryPropertyAccess() {
+  const replacement = function TestPromise() {};
+  window.Promise = replacement;
+  const preserved = window.Promise === replacement;
+  window.Promise = promise;
+  return preserved && window.Promise === promise;
+};
+if (overwrite) {
+  Object.defineProperty(stackOwner, "stack", {configurable: true, get() { ++tamperCalls; return ""; }});
+  Object.defineProperty(window, "Error", Object.assign({}, errorDescriptor, {
+    value: function Error() { ++tamperCalls; },
+  }));
+}
+const reading = dryqStackReadNeedle();
+const writing = dryqStackWriteNeedle();
+if (overwrite) {
+  Object.defineProperty(window, "Error", errorDescriptor);
+  if (stackDescriptor) Object.defineProperty(stackOwner, "stack", stackDescriptor);
+  else delete stackOwner.stack;
+}
+const restored = window.ResizeObserver === resize;
+const control = ordinary();
+fetch("/result?run=" + run, {method: "POST",
+  body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
+</script>""").encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -2308,6 +2589,12 @@ setTimeout(function() {
         length = int(self.headers.get("Content-Length", "0"))
         if length == 0 and path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
+            return
+        if case is not None and path == "/scriptlet-xhr/ad" and length == 0:
+            body = b"xhr server response"
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body)
             return
         if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
             report = json.loads(self.rfile.read(length))
@@ -4575,6 +4862,137 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_stack_abort(args, stand, profile_root, report):
+    row = report["stack_abort"] = {"scenarios": [], "errors": []}
+    filter_text = ("127.0.0.1##+js(aost, Promise, dryqStackReadNeedle)\n"
+                   "127.0.0.1##+js(abort-on-stack-trace, ResizeObserver, dryqStackWriteNeedle)\n")
+    for label in ("active", "excepted", "tampered", "outside-scope"):
+        profile = create_profile(profile_root, "stack-abort-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+            preferences.write('\nuser_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+        stage(profile, args.xpi)
+        rules = filter_text
+        if label == "excepted":
+            rules += "127.0.0.1#@#+js(abort-on-stack-trace, Promise, dryqStackReadNeedle)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm = stand.new_run("stack-abort-warm-" + label)
+        run = stand.new_run("stack-abort-" + label)
+        host = "site.dromyuq.test" if label == "outside-scope" else "127.0.0.1"
+        origin = f"http://{host}:{stand.server_port}"
+        case = stand.runs[run]
+        case["overwrite"] = label == "tampered"
+        browser = Browser(args.browser, profile, f"{origin}/scriptlet-stack/warm?run={warm}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/scriptlet-stack/page?run={run}"
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No stack abort result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            read_outcome = "ReferenceError" if label == "active" else "passed"
+            write_outcome = "ReferenceError" if label in ("active", "excepted") else "passed"
+            expected = {"original": [True, True], "reading": {"outcome": read_outcome, "sanitized": True},
+                        "writing": {"outcome": write_outcome, "sanitized": True}, "restored": True,
+                        "control": True, "tamperCalls": 0}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_aopr_chain(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(aopr, dryqAd294.ready)\n"
+             "site.dromyuq.test##+js(abort-on-property-read, dryqPlayer294.utils.Timer)\n"
+             "site.dromyuq.test##+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAccessor294.branch.value)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, dryqAd294.ready)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqPlayer294.utils.Timer)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAd294.__proto__.bad)\n")
+    row = report["aopr_chain"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "aopr-chain-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("aopr-chain-warm"), stand.new_run("aopr-chain")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/aopr-chain/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No aopr chain result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            def value(text):
+                return {"value": "ReferenceError" if active else text, "native": active}
+            expected = {"two": value("updated"), "three": value("updated"), "sibling": "sibling", "other": "other",
+                        "getterBefore": 0, "getterAfter": 1, "getterValue": "ordinary",
+                        "replacedTwo": value("replacement"), "replacedThree": value("replacement"),
+                        "replacedSibling": "new-sibling", "replacedOther": "new-other",
+                        "oldRoot": {"value": "replacement", "native": False},
+                        "oldMiddle": {"value": "replacement", "native": False},
+                        "takenRoot": {"value": "takeover", "native": False},
+                        "takenMiddle": {"value": "takeover", "native": False}, "liveBeforeReload": value("latest")}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected aopr chains for {host}: {item['page']!r}")
+            if active:
+                stored.write_text("||unused-aopr-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"aopr reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No aopr cleanup observation")
+                item["after"] = observation
+                expected_after = {"two": {"value": "takeover", "native": False},
+                                  "three": {"value": "takeover", "native": False},
+                                  "liveAfterReload": {"value": "latest", "native": False},
+                                  "sibling": "taken-sibling", "other": "taken-other"}
+                if observation != expected_after:
+                    raise RuntimeError(f"Unexpected aopr cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
@@ -4612,6 +5030,127 @@ def check_current_script_abort(args, stand, profile_root, report):
         finally:
             browser.close()
             item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_xhr_abort_traffic(args, stand, profile_root, report):
+    row = report["xhr_abort_traffic"] = {"scenarios": [], "errors": []}
+    for label, active in (("active", True), ("control", False)):
+        profile = create_profile(profile_root, "xhr-abort-" + label)
+        stage(profile, args.xpi)
+        rules = "127.0.0.1##+js(no-xhr-if, url:/xhr-abort/matching method:/^GET$/)\n" if active else ""
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("xhr-abort-warm-" + label), stand.new_run("xhr-abort-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/xhr-abort/page?run={run}&active={int(active)}"
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XHR abort result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                item["traffic"] = [event for event in case["requests"]
+                                   if event["path"] in ("/xhr-abort/matching", "/xhr-abort/control")]
+            traffic = Counter((event["method"], event["path"]) for event in item["traffic"])
+            expected = Counter({("GET", "/xhr-abort/control"): 1})
+            if not active:
+                expected[("GET", "/xhr-abort/matching")] = 1
+            if traffic != expected or page.get("error"):
+                raise RuntimeError(f"{label}: unexpected traffic or page: {traffic!r}, {page!r}")
+            if page.get("response") != {"status": 200, "text": "xhr abort control response"}:
+                raise RuntimeError(f"{label}: control response failed: {page!r}")
+            if active and (page.get("retry") not in ("returned", "InvalidStateError") or
+                           "matching:load" in page.get("beforeRetry", []) or
+                           page.get("events", []).count("control:load") != 1):
+                raise RuntimeError(f"{label}: unexpected retry or stale events: {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
+    row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
+    filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
+    expected_events = [["readystatechange", state, True, False] for state in (1, 2, 3, 4)]
+    expected_events.extend((["load", 4, True, False], ["loadend", 4, True, False]))
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "xhr-scriptlet-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text
+        if excepted:
+            rules += filter_text.replace("##+js(no-xhr-if", "#@#+js(prevent-xhr", 1)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("xhr-scriptlet-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        warm = stand.new_run("xhr-scriptlet-warm-" + label) if warmed else None
+        initial = (f"{origin}/xhr-abort/warm?run={warm}" if warmed else
+                   f"{origin}/scriptlet-xhr/page?run={run}")
+        browser = Browser(args.browser, profile, initial)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            if warmed:
+                wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"/scriptlet-xhr/page?run={run}"
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XHR scriptlet result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                traffic = item["traffic"] = [event for event in case["requests"]
+                                              if event["path"] in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control")]
+            if page.get("error") or not page.get("syntaxError") or not page.get("nativeBrand"):
+                raise RuntimeError(f"{label}: XHR lifecycle failed: {page!r}")
+            for name in ("matching", "control", "differentMethod", "timeoutControl"):
+                observation = page[name]
+                is_prevented = name == "matching" and not excepted
+                contents = "" if is_prevented else "xhr server response"
+                path = "control" if name == "control" else "ad"
+                url = f"/scriptlet-xhr/{path}?run={run}"
+                expected = {"status": 200, "statusText": "OK", "readyState": 4, "contents": contents,
+                            "response": contents, "responseURL": url if is_prevented else origin + url}
+                if (observation["snapshot"] != expected or observation["initial"] != 1 or
+                        observation["duplicateSendErrors"] != ["InvalidStateError", "InvalidStateError"] or
+                        observation["invalidOpens"] != ["SyntaxError", "SyntaxError"]):
+                    raise RuntimeError(f"{label} {name}: unexpected XHR response {observation!r}")
+                if is_prevented and observation["events"] != expected_events:
+                    raise RuntimeError(f"{label} {name}: unexpected emulated event sequence {observation['events']!r}")
+                if not is_prevented and observation["events"][-2:] != [
+                        ["load", 4, True, True], ["loadend", 4, True, True]]:
+                    raise RuntimeError(f"{label} {name}: native completion events were lost")
+            expected_reuse = None if excepted else {"abortedState": 1, "staleLoads": 0, "reused": "xhr server response"}
+            if page["abortAndReopen"] != expected_reuse:
+                raise RuntimeError(f"{label}: stale state after abort or reopen: {page['abortAndReopen']!r}")
+            actual = Counter((event["method"], event["path"]) for event in traffic)
+            expected_traffic = Counter({("GET", "/scriptlet-xhr/control"): 1 if excepted else 2,
+                                        ("POST", "/scriptlet-xhr/ad"): 1,
+                                        ("GET", "/scriptlet-xhr/ad"): 2 if excepted else 1})
+            if actual != expected_traffic:
+                raise RuntimeError(f"{label}: unexpected XHR server traffic {actual}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if warmed:
+                item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
@@ -4888,6 +5427,50 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_constant_handlers(args, stand, profile_root, report):
+    row = report["constant_handlers"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "site.dromyuq.test##+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n")
+    row["oracleRules"] = rules
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "constant-handlers-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("constant-handlers-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/constant-handlers/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No constant handler result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            controls = {"divCalled": True, "loadCalled": True, "inlineCalled": True,
+                        "nativeCalled": True, "objectClean": True}
+            normal = {"shadow": False, "called": True, "listener": True}
+            shadow = {"shadow": True, "called": False, "listener": True}
+            expected = {"script": shadow if active else normal, "image": shadow if active else normal,
+                        "controls": controls, "child": {"script": normal, "image": normal, "controls": controls}}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: unexpected constant handlers: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_constant_scriptlet(args, stand, profile_root, report):
@@ -8421,7 +9004,13 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--xhr-abort-traffic-only", action="store_true",
+                        help="run the warmed XHR abort and retry traffic regression only")
+    parser.add_argument("--xhr-events-only", action="store_true",
+                        help="run the warmed active and excepted XHR event checks only")
     args = parser.parse_args()
+    if args.xhr_abort_traffic_only and args.xhr_events_only:
+        parser.error("select only one focused XHR check")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):
@@ -8453,70 +9042,79 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        exercise(args, stand, profiles, report)
-        probe = check_status_dialogs(args, profiles, report)
-        check_reload(args, stand, profiles, probe, report)
-        check_popup_attribution(args, stand, profiles, probe, report)
-        check_navigation_owner(args, stand, profiles, report)
-        check_document_filter(args, stand, profiles, report)
-        check_strict_site_switch(args, stand, profiles, report)
-        check_dynamic_rules(args, stand, profiles, probe, report)
-        check_popup_filter(args, stand, profiles, probe, report)
-        check_popup_site_switch(args, stand, profiles, probe, report)
-        check_dynamic_url_rules(args, stand, profiles, probe, report)
-        check_import(args, stand, profiles, probe, report)
-        check_import_bundle(args, stand, profiles, probe, report)
-        check_badfilter_import(args, stand, profiles, probe, report)
-        check_regex_import(args, stand, profiles, probe, report)
-        if args.upgrade_from is not None:
-            check_upgrade(args, stand, profiles, probe, report)
-        check_party_filter(args, stand, profiles, probe, report)
-        check_party_aliases(args, stand, profiles, probe, report)
-        check_subdocument_filter(args, stand, profiles, probe, report)
-        check_stylesheet_exclusion(args, stand, profiles, probe, report)
-        check_cosmetic_entities(args, stand, profiles, probe, report)
-        check_cosmetic_filter(args, stand, profiles, probe, report)
-        check_procedural_text(args, stand, profiles, probe, report)
-        check_procedural_regex(args, stand, profiles, probe, report)
-        check_procedural_relations(args, stand, profiles, probe, report)
-        check_xpath_inequality(args, stand, profiles, report)
-        check_terminal_has(args, stand, profiles, report)
-        check_literal_patterns(args, stand, profiles, report)
-        check_text_removal(args, stand, profiles, report)
-        check_escaped_text_subject(args, stand, profiles, report)
-        check_large_cosmetic_scope(args, stand, profiles, probe, report)
-        check_cosmetic_site_switch(args, stand, profiles, probe, report)
-        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-        check_resource_types(args, stand, profiles, probe, report)
-        check_media_resource(args, stand, profiles, probe, report)
-        check_font_resource(args, stand, profiles, probe, report)
-        check_inline_font(args, stand, profiles, report)
-        check_object_resource(args, stand, profiles, report)
-        check_ping_resource(args, stand, profiles, report)
-        check_no_scripting(args, stand, profiles, report)
-        check_large_media_switch(args, stand, profiles, report)
-        check_imported_csp(args, stand, profiles, probe, report)
-        check_local_replacements(args, stand, profiles, probe, report)
-        check_opaque_popup_filter(args, stand, profiles, report)
-        check_csp_report_switch(args, stand, profiles, report)
-        check_query_prune(args, stand, profiles, report)
-        check_header_filter(args, stand, profiles, report)
-        check_http_methods(args, stand, profiles, report)
-        check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, probe, report)
-        check_attribute_scriptlet(args, stand, profiles, report)
-        check_json_scriptlet(args, stand, profiles, report)
-        check_current_script_abort(args, stand, profiles, report)
-        check_constant_scriptlet(args, stand, profiles, report)
-        check_rmnt_scriptlet(args, stand, profiles, report)
-        check_scoped_request_types(args, stand, profiles, report)
-        check_other_resource(args, stand, profiles, report)
-        check_websocket_resource(args, stand, profiles, report)
-        check_remote_font_switch(args, stand, profiles, probe, report)
-        check_source_domains(args, stand, profiles, probe, report)
-        check_network_patterns(args, stand, profiles, probe, report)
-        if args.filter_list is not None:
-            check_real_list(args, profiles, probe, report)
+        if args.xhr_events_only:
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+        elif args.xhr_abort_traffic_only:
+            check_xhr_abort_traffic(args, stand, profiles, report)
+        else:
+            exercise(args, stand, profiles, report)
+            probe = check_status_dialogs(args, profiles, report)
+            check_reload(args, stand, profiles, probe, report)
+            check_popup_attribution(args, stand, profiles, probe, report)
+            check_navigation_owner(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report)
+            check_strict_site_switch(args, stand, profiles, report)
+            check_dynamic_rules(args, stand, profiles, probe, report)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
+            check_dynamic_url_rules(args, stand, profiles, probe, report)
+            check_import(args, stand, profiles, probe, report)
+            check_import_bundle(args, stand, profiles, probe, report)
+            check_badfilter_import(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
+            if args.upgrade_from is not None:
+                check_upgrade(args, stand, profiles, probe, report)
+            check_party_filter(args, stand, profiles, probe, report)
+            check_party_aliases(args, stand, profiles, probe, report)
+            check_subdocument_filter(args, stand, profiles, probe, report)
+            check_stylesheet_exclusion(args, stand, profiles, probe, report)
+            check_cosmetic_entities(args, stand, profiles, probe, report)
+            check_cosmetic_filter(args, stand, profiles, probe, report)
+            check_procedural_text(args, stand, profiles, probe, report)
+            check_procedural_regex(args, stand, profiles, probe, report)
+            check_procedural_relations(args, stand, profiles, probe, report)
+            check_xpath_inequality(args, stand, profiles, report)
+            check_terminal_has(args, stand, profiles, report)
+            check_literal_patterns(args, stand, profiles, report)
+            check_text_removal(args, stand, profiles, report)
+            check_escaped_text_subject(args, stand, profiles, report)
+            check_large_cosmetic_scope(args, stand, profiles, probe, report)
+            check_cosmetic_site_switch(args, stand, profiles, probe, report)
+            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+            check_resource_types(args, stand, profiles, probe, report)
+            check_media_resource(args, stand, profiles, probe, report)
+            check_font_resource(args, stand, profiles, probe, report)
+            check_inline_font(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report)
+            check_large_media_switch(args, stand, profiles, report)
+            check_imported_csp(args, stand, profiles, probe, report)
+            check_local_replacements(args, stand, profiles, probe, report)
+            check_opaque_popup_filter(args, stand, profiles, report)
+            check_csp_report_switch(args, stand, profiles, report)
+            check_query_prune(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_attribute_scriptlet(args, stand, profiles, report)
+            check_xhr_scriptlet(args, stand, profiles, report)
+            check_json_scriptlet(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_aopr_chain(args, stand, profiles, probe, report)
+            check_stack_abort(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+            check_constant_handlers(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+            check_http_methods(args, stand, profiles, report)
+            check_scoped_request_types(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
+            check_websocket_resource(args, stand, profiles, report)
+            check_remote_font_switch(args, stand, profiles, probe, report)
+            check_source_domains(args, stand, profiles, probe, report)
+            check_network_patterns(args, stand, profiles, probe, report)
+            if args.filter_list is not None:
+                check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -8535,6 +9133,14 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "aopr_chain" in report:
+        checks.append(report["aopr_chain"])
+    if "stack_abort" in report:
+        checks.append(report["stack_abort"])
+    if "xhr_scriptlet" in report:
+        checks.append(report["xhr_scriptlet"])
+    if "xhr_abort_traffic" in report:
+        checks.append(report["xhr_abort_traffic"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:
@@ -8591,6 +9197,8 @@ def main():
         checks.append(report["import_bundle"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
+    if "constant_handlers" in report:
+        checks.append(report["constant_handlers"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "http_methods" in report:
