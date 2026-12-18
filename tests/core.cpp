@@ -3617,7 +3617,7 @@ void mediaUnionsAndDefaults() {
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool active = resource == Resource::SCRIPT || resource == Resource::IMAGE || resource == Resource::MEDIA ||
                         resource == Resource::FONT || resource == Resource::OBJECT || resource == Resource::PING ||
-                        resource == Resource::WEBSOCKET;
+                        resource == Resource::WEBSOCKET || resource == Resource::OTHER;
     const auto decision = active ? Decision::BLOCK : Decision::NO_MATCH;
 
     expectContext(defaults, decision, active ? 1 : 0, {}, Party::UNKNOWN,
@@ -4700,9 +4700,10 @@ void badfilterAtoms() {
     const bool script = resource == Resource::SCRIPT;
     const bool typed = script || resource == Resource::MEDIA;
     const bool unqualified = typed || image || resource == Resource::FONT || resource == Resource::OBJECT ||
-                             resource == Resource::PING || resource == Resource::WEBSOCKET;
-    expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH,
-                  image ? 1 : 0, {}, Party::UNKNOWN, "ad.test", resource);
+                             resource == Resource::PING || resource == Resource::WEBSOCKET ||
+                             resource == Resource::OTHER;
+    expectContext(rules, image ? Decision::BLOCK : Decision::NO_MATCH, image ? 1 : 0, {}, Party::UNKNOWN, "ad.test",
+                  resource);
     expectContext(rules, script ? Decision::BLOCK : Decision::NO_MATCH,
                   script ? 6 : 0, {}, Party::UNKNOWN, "allow.test", resource);
     expectContext(rules, unqualified ? Decision::BLOCK : Decision::NO_MATCH,
