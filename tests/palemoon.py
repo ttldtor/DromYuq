@@ -1157,11 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
                 "image": (pixel(), "image/png"),
             }[kind]
         elif path == "/replacement-test":
-            source = (Path(__file__).parent.parent / "extension" / "bootstrap.js").read_text(encoding="utf-8")
-            payload = re.search(r'const MEDIA_REPLACEMENT = "data:video/mp4;base64," \+(.*?);', source, re.S)
-            if not payload:
-                raise RuntimeError("Missing code-owned media replacement payload")
-            encoded = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', payload.group(1)))
+            encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
                     f'<video id="replacement" preload="metadata" src="/replacement/replace.mp4?run={run}"></video>'
                     f'<video id="control" preload="metadata" src="/replacement/control.mp4?run={run}"></video>'
@@ -1197,11 +1193,7 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
 </script>''').encode("ascii")
             mime = "text/html; charset=utf-8"
         elif path == "/replacement/control.mp4":
-            source = (Path(__file__).parent.parent / "extension" / "bootstrap.js").read_text(encoding="utf-8")
-            payload = re.search(r'const MEDIA_REPLACEMENT = "data:video/mp4;base64," \+(.*?);', source, re.S)
-            if not payload:
-                raise RuntimeError("Missing code-owned media replacement payload")
-            body = base64.b64decode("".join(re.findall(r'"([A-Za-z0-9+/=]+)"', payload.group(1))), validate=True)
+            body = case["replacement_media_bytes"]
             mime = "video/mp4"
         elif path.startswith("/replacement/") and path.endswith(".js"):
             name = json.dumps(path.rsplit("/", 1)[-1])
@@ -3453,6 +3445,21 @@ def check_local_replacements(args, stand, profile_root, probe, report):
     (profile / "dromyuq-dynamic-rules.txt").write_text(
         f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
     run = stand.new_run("local-replacements")
+    try:
+        with zipfile.ZipFile(args.xpi) as package:
+            source = package.read("bootstrap.js").decode("utf-8")
+        payload = re.search(r'const MEDIA_REPLACEMENT = "data:video/mp4;base64," \+(.*?);', source, re.S)
+        if not payload:
+            raise RuntimeError("Missing code-owned media replacement payload")
+        encoded = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', payload.group(1)))
+        decoded = base64.b64decode(encoded, validate=True)
+        if not decoded:
+            raise RuntimeError("Empty code-owned media replacement payload")
+        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded})
+        row["media_fixture"] = {"bytes": len(decoded), "sha256": hashlib.sha256(decoded).hexdigest()}
+    except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        row["errors"].append(str(error))
+        return
     browser = Browser(args.browser, profile, f"http://{host}:{port}/replacement-test?run={run}")
     try:
         dialog = read_status_probe(browser, args.timeout)
