@@ -3027,8 +3027,8 @@ void indexedGenericOverflow() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   auto expected = std::vector<std::uint8_t>(LEGACY, 1);
-  expected.insert(expected.end(), {1, 1, 1, 5, 5, 7, 8});
-  check(dispositions == expected, "Only eligible unscoped overflow rules get an additional wildcard budget");
+  expected.insert(expected.end(), {1, 1, 1, 1, 1, 7, 8});
+  check(dispositions == expected, "Late generic admits the short and scoped patterns after indexed admission");
   expectContext(rules, Decision::BLOCK, LEGACY + 1, "https://site.test/overflow/ad", Party::THIRD);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/overflow/ad", Party::FIRST);
   expectSite(rules, Decision::EXCEPTION, LEGACY + 2, "https://site.test/overflow/ad", Party::THIRD, "owner.test");
