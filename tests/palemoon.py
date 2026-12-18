@@ -47,22 +47,30 @@ PAGE = """<!doctype html>
 var run = new URLSearchParams(location.search).get("run");
 var marks = {};
 var results = {};
+var posted = false;
+function pollNextPage() {
+  var next = new XMLHttpRequest();
+  next.open("GET", "/next?run=" + run);
+  next.onload = function () {
+    if (next.status === 200) {
+      location.replace(next.responseText);
+    } else {
+      setTimeout(pollNextPage, 300);
+    }
+  };
+  next.onerror = function () { setTimeout(pollNextPage, 300); };
+  next.send();
+}
 function send(name, loaded, width, height) {
   results[name] = {loaded: loaded, executed: marks[name] === run,
                    width: width, height: height};
-  if (Object.keys(results).length !== 4) return;
+  if (posted || Object.keys(results).length !== 4) return;
+  posted = true;
   var request = new XMLHttpRequest();
   request.open("POST", "/result?run=" + run);
   request.onload = function () {
     document.getElementById("status").textContent = "Results recorded";
-    setInterval(function () {
-      var next = new XMLHttpRequest();
-      next.open("GET", "/next?run=" + run);
-      next.onload = function () {
-        if (next.status === 200) location.replace(next.responseText);
-      };
-      next.send();
-    }, 300);
+    setTimeout(pollNextPage, 300);
   };
   request.send(JSON.stringify(results));
 }
@@ -1173,7 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
                     'window.addEventListener("load", () => {'
                     'let opened = false; let failed = false;'
                     f'try {{ const socket = new WebSocket("ws://{asset}socket");'
-                    'socket.onopen = () => { opened = true; }; socket.onerror = () => { failed = true; };'
+                    'socket.onopen = () => { opened = true; }; socket.onerror = () => { if (!opened) failed = true; };'
                     '} catch (_) { failed = true; }'
                     f'fetch("http://{asset}fetch").then(() => setTimeout(() => '
                     f'fetch("/result?run={run}", {{method: "POST", body: JSON.stringify({{opened, failed}})}}), 1000));'
