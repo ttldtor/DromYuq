@@ -290,7 +290,8 @@ first wildcard can also be the start of the first label, as in
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. A late index can add up to
-32 rules and 1,024 states when the leading hostname label is complete.
+32 rules and 1,024 states. Complete hostname labels use the reserve first.
+Any remaining capacity is available to rules with a mandatory label prefix.
 Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
