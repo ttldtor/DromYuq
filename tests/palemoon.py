@@ -3635,7 +3635,8 @@ def check_literal_patterns(args, stand, profile_root, report):
     origin = f"http://127.0.0.1:{stand.server_port}"
     url = f"{origin}/literal-patterns-test?run={run}"
     rules = (".js?i=*&referrer_url=\n.js?rh=*&bh=\n"
-             "/addyn|*;adtech;\n/addyn|*|adtech;\n/adiframe|*|adtech;\n/ads/!rotator/*\n")
+             "/addyn|*;adtech;\n/addyn|*|adtech;\n/adiframe|*|adtech;\n/ads/!rotator/*\n"
+             "%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n")
     cases = (
         ("filename-query", "/bundle.js?i=7&referrer_url=somewhere", False),
         ("filename-alias", "/bundle.js?rh=7&bh=somewhere", False),
@@ -3646,6 +3647,18 @@ def check_literal_patterns(args, stand, profile_root, report):
         ("escaped-pipe", "/addyn%7Cmid|adtech;asset", True),
         ("escaped-exclamation", "/ads/%21rotator/banner.js", True),
         ("absent-field", "/bundle.js?i=7&referrer_uri=somewhere", True),
+        ("event-encoded", "/asset.js?q=%2fevent.gif%3fvalue", False),
+        ("event-decoded", "/asset.js?q=/event.gif?value", True),
+        ("event-double", "/asset.js?q=%252Fevent.gif%253Fvalue", True),
+        ("o-encoded", "/asset.js?q=%2fo.gif&value=1", False),
+        ("o-decoded", "/asset.js?q=/o.gif&value=1", True),
+        ("o-double", "/asset.js?q=%252Fo.gif&value=1", True),
+        ("open-encoded", "/asset.js?q=%2fopen.aspx%3fvalue", False),
+        ("open-decoded", "/asset.js?q=/open.aspx?value", True),
+        ("open-double", "/asset.js?q=%252Fopen.aspx%253Fvalue", True),
+        ("beacon-encoded", "/asset.js?q=%2frw%2Fbeacon_value", False),
+        ("beacon-decoded", "/asset.js?q=/rw/beacon_value", True),
+        ("beacon-double", "/asset.js?q=%252Frw%252Fbeacon_value", True),
     )
     requests = [{"name": name, "url": origin + path + ("&" if "?" in path else "?") + f"run={run}"}
                 for name, path, _ in cases]

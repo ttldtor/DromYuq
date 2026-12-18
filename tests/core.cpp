@@ -1006,6 +1006,31 @@ void punctuationLedUrlFragments() {
                 "adsrv.example.test");
 }
 
+void percentEncodedUrlFragments() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n"
+                                   "@@%2Fevent.gif%3Fallowed$domain=owner.test\n"
+                                   "%2Fcancel-target$script,image\n%2fcancel-target$image,badfilter\n"
+                                   "%ZAunsupported\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 1, 8, 2}),
+        "Leading percent escapes are admitted and invalid leading escapes are skipped");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/t?url=%2fevent.gif%3f", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/t?url=%2Fo.gif&x=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/t?url=%2fopen.aspx%3F", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/t?url=%2frw%2Fbeacon_1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/event.gif?x=1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/t?url=%252Fevent.gif%253F", Party::THIRD);
+  expectSite(rules, Decision::EXCEPTION, 5, "https://site.test/t?url=%2fevent.gif%3fallowed", Party::THIRD,
+             "owner.test", "site.test");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/t?url=%2fevent.gif%3fallowed", Party::THIRD, "other.test",
+             "site.test");
+  expectContext(rules, Decision::BLOCK, 6, "https://site.test/%2Fcancel-target", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/%2Fcancel-target", Party::THIRD, "site.test",
+                Resource::IMAGE);
+}
+
 void stylesheetAndXhrFilters() {
   using dromyuq::Party;
 
@@ -6178,6 +6203,7 @@ int main() {
   contextualFilters();
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
+  percentEncodedUrlFragments();
   conditionalImports();
   regexImportFilters();
   popupRegexFilters();
