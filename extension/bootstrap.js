@@ -833,19 +833,44 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  let winner = null;
+  let legacyLine = 0;
+  let broadException = false;
+  let failed = false;
+  const exceptions = new Set();
+  const candidates = new Map();
   for (const group of groups) {
     const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
                                       source, source ? source.length - 1 : 0, decision.address(), line.address());
-    if (result === 0 && decision.value === BLOCK) {
-      const sourceLine = group.lines[line.value - 1];
-      if (!winner || sourceLine < winner.line) {
-        winner = { uri: type === "script" ? SCRIPT_REPLACEMENT :
-          type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token), line: sourceLine };
-      }
+    if (result !== 0) { failed = true; continue; }
+    if (decision.value !== BLOCK) continue;
+    const sourceLine = group.lines[line.value - 1];
+    if (!sourceLine) { failed = true; continue; }
+    if (group.exception) {
+      if (group.broad) broadException = true;
+      else exceptions.add(group.raw);
+      continue;
+    }
+    if (group.legacy && (!legacyLine || sourceLine < legacyLine)) legacyLine = sourceLine;
+    const uri = type === "script" ? SCRIPT_REPLACEMENT :
+      type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
+    const previous = candidates.get(group.raw);
+    if (!previous || sourceLine < previous.line) {
+      candidates.set(group.raw, { uri, priority: group.priority, line: sourceLine });
     }
   }
-  return winner;
+  const selected = { legacyLine, uri: null, line: legacyLine };
+  if (failed || broadException || !candidates.size) return selected;
+  const priority = Math.max(...Array.from(candidates.values(), candidate => candidate.priority));
+  let winner = null;
+  for (const [raw, candidate] of candidates) {
+    if (candidate.priority !== priority) continue;
+    // Keep an exact exception in its numeric tier: do not fall back to a lower-priority payload.
+    if (exceptions.has(raw)) return selected;
+    // Pinned equal-priority container order is outside this slice. Different payload ties keep the block.
+    if (!candidate.uri || (winner && candidate.uri !== winner.uri)) return selected;
+    if (!winner || candidate.line < winner.line) winner = candidate;
+  }
+  return winner ? { legacyLine, uri: winner.uri, line: winner.line } : selected;
 }
 
 function requestPath(uri) {
@@ -1364,11 +1389,15 @@ const observer = {
         const sourceHost = loadingHost(info);
         const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
         if (replacement) {
-          decision.value = BLOCK;
-          line.value = replacement.line;
-          if (replacement.uri && channel.status === Cr.NS_OK) {
+          if (replacement.legacyLine && decision.value !== BLOCK) {
+            decision.value = BLOCK;
+            line.value = replacement.legacyLine;
+          }
+          const blocked = dynamicBlocked || decision.value === BLOCK;
+          if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
             try {
               channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
+              line.value = replacement.line;
               ++state.blockedRequests;
               redirected = true;
             } catch (error) {

@@ -638,55 +638,77 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=32x32.png", "image"]
 ]);
 
+const MAX_REDIRECT_PRIORITY = 32767;
+
 function parseRedirect(source) {
-  if (source.startsWith("@@") || source.length > MAX_REDIRECT_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
-    return null;
-  }
+  if (source.length > MAX_REDIRECT_RULE_BYTES || /[^\x20-\x7E]/.test(source)) return null;
+  const exception = source.startsWith("@@");
   const at = source.lastIndexOf("$");
-  if (at < 1) {
-    return null;
-  }
+  if (at < 1) return null;
   const options = source.slice(at + 1).split(",");
-  const modifiers = options.filter(option => REDIRECT_RESOURCES.has(option));
-  if (modifiers.length !== 1) {
-    return null;
+  const modifiers = options.filter(option => /^(?:redirect(?:-rule)?(?:=|$)|rewrite=)/.test(option));
+  if (modifiers.length !== 1) return null;
+  const modifier = modifiers[0];
+  const broad = exception && modifier === "redirect-rule";
+  const legacy = modifier.startsWith("redirect=") || modifier.startsWith("rewrite=");
+  if (exception && !modifier.startsWith("redirect-rule")) return null;
+  let raw = "", priority = 0, token = "", resource = "";
+  if (!broad) {
+    if (modifier.startsWith("rewrite=")) {
+      resource = REDIRECT_RESOURCES.get(modifier);
+      raw = modifier;
+    } else {
+      const split = modifier.indexOf("=");
+      if (split < 0) return null;
+      raw = modifier.slice(split + 1);
+      const match = /^([^:]+)(?::(-?[0-9]+))?$/.exec(raw);
+      if (!match) return null;
+      resource = REDIRECT_RESOURCES.get("redirect=" + match[1]);
+      priority = match[2] === undefined ? 0 : Number(match[2]);
+      if (!Number.isSafeInteger(priority) || Math.abs(priority) > MAX_REDIRECT_PRIORITY) return null;
+      token = resource === "image" ? match[1] : "";
+    }
+    if (!resource) return null;
   }
-  const resource = REDIRECT_RESOURCES.get(modifiers[0]);
-  const conditions = options.filter(option => option !== modifiers[0]);
-  if (conditions.some(option => option !== resource &&
+  const conditions = options.filter(option => option !== modifier);
+  const types = conditions.filter(option => ["script", "media", "image"].includes(option));
+  if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
       !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
-      !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) {
-    return null;
-  }
-  if (!conditions.includes(resource)) {
-    conditions.push(resource);
-  }
-  return { resource, token: resource === "image" ? modifiers[0].slice("redirect=".length) : "",
-    rule: source.slice(0, at) + "$" + conditions.join(",") };
+      !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) return null;
+  if (resource && types.some(type => type !== resource)) return null;
+  const resources = resource ? [resource] : types.length ? types : ["script", "media", "image"];
+  const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
+  return { resources, raw, priority, token, legacy, exception, broad,
+    rules: resources.map(type => pattern + "$" +
+      conditions.filter(option => !types.includes(option)).concat(type).join(",")) };
 }
 
 function compileRedirects(engine, bytes, dispositions, lines) {
   const candidates = [];
   for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
     const parsed = parseRedirect(source.text);
-    if (parsed) {
-      candidates.push({ ...parsed, line: source.line });
-    }
+    if (parsed) candidates.push({ ...parsed, line: source.line });
   }
   if (candidates.length > MAX_REDIRECT_RULES) {
-    for (const row of candidates) {
-      dispositions[row.line - 1] = NETWORK_LIMIT;
-    }
+    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
+    return [];
+  }
+  const selectedGroups = new Map();
+  // Match every role independently. A modifier exception must not become an ordinary network allowance.
+  for (const row of candidates) {
+    row.resources.forEach((resource, index) => {
+      const key = JSON.stringify([resource, row.raw, row.legacy, row.exception, row.broad]);
+      if (!selectedGroups.has(key)) selectedGroups.set(key, []);
+      selectedGroups.get(key).push({ ...row, resource, rule: row.rules[index] });
+    });
+  }
+  if (selectedGroups.size > MAX_REDIRECT_RULES) {
+    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
     return [];
   }
   const groups = [];
   try {
-    for (const [resource, token] of [["script", ""], ["media", ""], ["image", "1x1.gif"],
-                                     ["image", "2x2.png"], ["image", "3x2.png"], ["image", "32x32.png"]]) {
-      const selected = candidates.filter(row => row.resource === resource && row.token === token);
-      if (!selected.length) {
-        continue;
-      }
+    for (const selected of selectedGroups.values()) {
       const text = selected.map(row => row.rule).join("\n") + "\n";
       const buffer = asciiBuffer(engine, text);
       const outcomes = engine.ctypes.uint8_t.array(selected.length)();
@@ -695,25 +717,26 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
                                          handle.address(), actual.address());
       if (!handle.isNull()) {
-        groups.push({ resource, token, handle, lines: selected.map(row => row.line) });
+        const first = selected[0];
+        groups.push({ resource: first.resource, token: first.token, raw: first.raw, priority: first.priority,
+          legacy: first.legacy, exception: first.exception, broad: first.broad,
+          handle, lines: selected.map(row => row.line) });
       }
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
         throw new ImportError("Could not compile replacement filters.");
       }
-      let hasImported = false;
       for (let index = 0; index < selected.length; ++index) {
-        const outcome = outcomes[index];
-        const line = selected[index].line - 1;
-        if (outcome === IMPORTED || outcome === NETWORK_LIMIT) {
-          dispositions[line] = outcome;
+        if (outcomes[index] !== IMPORTED) {
+          // Never retain modifiers or implicit blocks after losing a scoped exception or another group.
+          releaseCsp(engine, groups);
+          for (const row of candidates) {
+            dispositions[row.line - 1] = outcomes[index] === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED;
+          }
+          return [];
         }
-        hasImported = hasImported || outcome === IMPORTED;
-      }
-      if (!hasImported) {
-        groups.pop();
-        engine.release(handle);
       }
     }
+    for (const row of candidates) dispositions[row.line - 1] = IMPORTED;
     return groups;
   } catch (error) {
     releaseCsp(engine, groups);
