@@ -39,6 +39,20 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
+// Transparent bitmaps generated for the requested dimensions.
+const IMAGE_REPLACEMENTS = new Map([
+  ["1x1.gif", "data:image/gif;base64," +
+    "R0lGODlhAQABAIAAAPDw8A2qHCH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="],
+  ["2x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg=="],
+  ["3x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2DABQAAGgABbLeDLwAAAABJRU5ErkJggg=="],
+  ["32x32.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAAaSURBVFhH7cEBAQAAAIIg/69uSEABAAAA7wYQIAABwWAsnwAAAABJRU5ErkJggg=="]
+]);
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
@@ -46,21 +60,28 @@ const RELOAD_RULES = "dromyuq-reload-rules";
 const IMPORT_LIST = "dromyuq-import-filter-list";
 const REMOVE_IMPORT = "dromyuq-remove-imported-list";
 const SAVE_REPORT = "dromyuq-save-import-report";
-const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
+const DYNAMIC_COMMAND = "dromyuq-dynamic-rules-command";
+const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT, DYNAMIC_COMMAND];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
 const NODE_TEXT_SCRIPTLET_MODULE = "chrome://dromyuq/content/node-text-scriptlets.jsm";
 const ATTRIBUTE_SCRIPTLET_MODULE = "chrome://dromyuq/content/attribute-scriptlets.jsm";
+const XHR_SCRIPTLET_MODULE = "chrome://dromyuq/content/xhr-scriptlets.jsm";
 const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
 const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const POPUP_POLICY_MODULE = "chrome://dromyuq/content/popup-policy.jsm";
+const HTML_FILTERS_MODULE = "chrome://dromyuq/content/html-filters.jsm";
+const HTML_RESPONSE_MODULE = "chrome://dromyuq/content/html-response.jsm";
+const MAX_ACTIVE_HTML_RESPONSES = 8;
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_PATH_BYTES = 16 * 1024;
 const MAX_FILTER_URL_BYTES = 17000;
+const HTTP_METHODS = ["CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"];
+const NO_HTTP_METHOD = Object.freeze([null, 0]);
 const ABI_VERSION = 1;
 const BLOCK = 1;
 const EXCEPTION = 2;
@@ -103,6 +124,9 @@ let scriptletTools = null;
 let dynamicTools = null;
 let documentTools = null;
 let popupPolicy = null;
+let htmlFilters = null;
+let htmlResponse = null;
+const activeHTMLResponses = new Set();
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -125,6 +149,9 @@ const statusProvider = {
         break;
       case SAVE_REPORT:
         saveImportReport(subject.QueryInterface(Ci.nsIFile));
+        break;
+      case DYNAMIC_COMMAND:
+        dynamicCommand(subject.QueryInterface(Ci.nsISupportsString));
         break;
       case STATUS_REQUEST:
         subject.QueryInterface(Ci.nsISupportsString).data = serializeStatus();
@@ -277,6 +304,15 @@ function openNative(data) {
     const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
+    const matchWithSiteAndMethod = library.declare("dromyuqMatchWithSiteAndMethod", abi, i32, pointer, chars, u32,
+                                                   chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
+                                                   chars, u32, i32.ptr, u32.ptr);
+    const httpMethodBuffers = new Map();
+    for (const method of HTTP_METHODS) {
+      const buffer = [ctypes.char.array()(method), method.length];
+      httpMethodBuffers.set(method, buffer);
+      httpMethodBuffers.set(method.toLowerCase(), buffer);
+    }
     const matchPopupURL = library.declare("dromyuqMatchPopupURL", abi, i32, pointer, chars, u32,
                                           chars, u32, i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
@@ -286,11 +322,13 @@ function openNative(data) {
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             matchPopupURL, getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
+             matchWithSiteAndMethod, httpMethodBuffers, matchPopupURL,
+             getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
-             hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
+             hasImportedNetworkRules: false, html: null, dynamic: null, dynamicEditor: null,
+             dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
@@ -318,22 +356,67 @@ function createRules(state) {
   return { handle, rules: source.rules, prepareMs };
 }
 
-function replaceDynamicRules(state) {
+function adoptDynamicRules(state, candidate) {
   const previous = state.dynamic;
+  state.dynamic = candidate.index;
+  state.dynamicEditor = candidate.editor;
+  state.dynamicRules = candidate.status;
+  state.dynamicDetail = "";
+  if (previous !== state.dynamic && ((previous && previous.cosmeticSwitches.size) ||
+      (state.dynamic && state.dynamic.cosmeticSwitches.size))) {
+    try {
+      cosmeticTools.refresh();
+    } catch (error) {
+      state.dynamicDetail = "Rules applied. Could not refresh element hiding in open tabs.";
+    }
+  }
+}
+
+function dynamicCommand(exchange) {
+  const state = engine;
+  const tools = dynamicTools;
+  let reply;
+  let changed = false;
   try {
+    if (!state || !tools) throw new RuleLoadError("Dynamic rules are unavailable.");
+    if (!state.dynamicEditor) state.dynamicEditor = tools.createEditor();
+    if (exchange.data.length > tools.maxCommandLength) {
+      throw new tools.DynamicRuleError("Dynamic rules command exceeds its size limit.");
+    }
+    let request;
+    try { request = JSON.parse(exchange.data); }
+    catch (_) { throw new tools.DynamicRuleError("Invalid dynamic rules command JSON."); }
+    const candidate = tools.edit(state.dynamicEditor, state.dynamic, request);
+    if (request.action !== "get") {
+      adoptDynamicRules(state, candidate);
+      changed = true;
+    }
+    reply = { ok: true, ...tools.snapshot(state.dynamicEditor), error: "" };
+  } catch (error) {
+    const snapshot = tools && state && state.dynamicEditor ? tools.snapshot(state.dynamicEditor) : {};
+    const known = error instanceof RuleLoadError || (tools && error instanceof tools.DynamicRuleError);
+    reply = { ok: false, ...snapshot,
+      error: known ? error.message : "Could not update dynamic rules." };
+  }
+  exchange.data = JSON.stringify(reply);
+  // Broadcast status only, never editor text or a draft that could replace another dialog's input.
+  if (changed) publishStatus(status.rules, status.detail);
+}
+
+function replaceDynamicRules(state) {
+  try {
+    if (!state.dynamicEditor) state.dynamicEditor = dynamicTools.createEditor();
+    if (dynamicTools.isDirty(state.dynamicEditor)) {
+      state.dynamicDetail = "Temporary dynamic rules kept.";
+      return;
+    }
     const candidate = dynamicTools.load();
-    state.dynamic = candidate.index;
-    state.dynamicRules = candidate.status;
-    state.dynamicDetail = "";
+    adoptDynamicRules(state, candidate);
   } catch (error) {
     state.dynamicRules = state.dynamic ? "Previous rules kept" : "Load failed";
     state.dynamicDetail = error instanceof dynamicTools.DynamicRuleError
       ? error.message : "Could not read the dynamic rules file.";
     return;
-  }
-  if ((previous && previous.cosmeticSwitches.size) ||
-      (state.dynamic && state.dynamic.cosmeticSwitches.size)) {
-    cosmeticTools.refresh();
   }
 }
 
@@ -482,6 +565,7 @@ function loadImport(state, file, mode) {
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
     state.headerRules = candidate.headerRules;
+    replaceHTMLIndex(state, candidate.html);
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
@@ -571,6 +655,7 @@ function removeImport() {
     state.redirects = [];
     state.queryRules = [];
     state.headerRules = [];
+    replaceHTMLIndex(state, null);
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
@@ -797,6 +882,14 @@ function dynamicMatch(state, channel, host, resource, url) {
   return dynamicTools.match(state.dynamic, top, host, DYNAMIC_RESOURCE_TYPES[resource], thirdParty, url);
 }
 
+function requestMethodContext(state, channel) {
+  try {
+    return state.httpMethodBuffers.get(channel.requestMethod) || NO_HTTP_METHOD;
+  } catch (error) {
+    return NO_HTTP_METHOD;
+  }
+}
+
 function blockRequest(state, channel) {
   if (channel.status === Cr.NS_OK) {
     channel.cancel(Cr.NS_ERROR_ABORT);
@@ -808,9 +901,10 @@ function blockRequest(state, channel) {
 
 function replacementMatch(state, request, spec, sourceHost, party) {
   const resource = request[request.length - 1];
-  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" : "";
-  const group = state.redirects.find(candidate => candidate.resource === type);
-  if (!group || !spec) {
+  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" :
+    resource === RESOURCE_IMAGE ? "image" : "";
+  const groups = state.redirects.filter(candidate => candidate.resource === type);
+  if (!groups.length || !spec) {
     return null;
   }
   const { ctypes } = state;
@@ -818,12 +912,55 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
-                                    source, source ? source.length - 1 : 0, decision.address(), line.address());
-  if (result !== 0 || decision.value !== BLOCK) {
-    return null;
+  let legacyLine = 0;
+  let importantLegacyLine = 0;
+  let broadException = false;
+  let failed = false;
+  const exceptions = new Set();
+  const candidates = new Map();
+  for (const group of groups) {
+    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
+                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    if (result !== 0) { failed = true; continue; }
+    if (decision.value !== BLOCK) continue;
+    const sourceLine = group.lines[line.value - 1];
+    if (!sourceLine) { failed = true; continue; }
+    if (group.exception) {
+      if (group.broad) broadException = true;
+      else exceptions.add(group.raw);
+      continue;
+    }
+    if (group.legacy && (!legacyLine || sourceLine < legacyLine)) legacyLine = sourceLine;
+    if (group.legacy && group.important && (!importantLegacyLine || sourceLine < importantLegacyLine))
+      importantLegacyLine = sourceLine;
+    if (group.blockOnly) continue;
+    const uri = type === "script" ? SCRIPT_REPLACEMENT :
+      type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
+    const previous = candidates.get(group.raw);
+    if (!previous || (group.important && !previous.important) ||
+        (group.important === previous.important && sourceLine < previous.line)) {
+      candidates.set(group.raw, { uri, priority: group.priority, line: sourceLine, important: group.important });
+    }
   }
-  return { uri: type === "script" ? SCRIPT_REPLACEMENT : MEDIA_REPLACEMENT, line: group.lines[line.value - 1] };
+  const selected = { legacyLine, importantLegacyLine, uri: null, line: legacyLine };
+  if (failed || !candidates.size) return selected;
+  if (broadException) {
+    for (const [raw, candidate] of candidates) {
+      if (!candidate.important) candidates.delete(raw);
+    }
+  }
+  if (!candidates.size) return selected;
+  const priority = Math.max(...Array.from(candidates.values(), candidate => candidate.priority));
+  let winner = null;
+  for (const [raw, candidate] of candidates) {
+    if (candidate.priority !== priority) continue;
+    // Keep an exact exception in its numeric tier: do not fall back to a lower-priority payload.
+    if (!candidate.important && exceptions.has(raw)) return selected;
+    // Pinned equal-priority container order is outside this slice. Different payload ties keep the block.
+    if (!candidate.uri || (winner && candidate.uri !== winner.uri)) return selected;
+    if (!winner || candidate.line < winner.line) winner = candidate;
+  }
+  return winner ? { legacyLine, importantLegacyLine, uri: winner.uri, line: winner.line } : selected;
 }
 
 function requestPath(uri) {
@@ -994,16 +1131,17 @@ function filterResponseHeaders(state, channel, uri, info) {
   const party = requestParty(host, sourceHost);
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const context = [url, url.length - 1, party, source, source ? source.length - 1 : 0,
-                   decision.address(), line.address()];
-  const ordinary = state.matchWithSite(state.imported, ...request, ...context);
+  const context = [url, url.length - 1, party, source, source ? source.length - 1 : 0];
+  const outputs = [decision.address(), line.address()];
+  const ordinary = state.matchWithSiteAndMethod(state.imported, ...request, ...context,
+                                                ...requestMethodContext(state, channel), ...outputs);
   if (ordinary !== 0 || decision.value === EXCEPTION) {
     return;
   }
   const values = new Map();
   let blocked = false;
   for (const group of state.headerRules) {
-    const result = state.matchWithSite(group.handle, ...request, ...context);
+    const result = state.matchWithSite(group.handle, ...request, ...context, ...outputs);
     if (result !== 0) {
       return;
     }
@@ -1060,16 +1198,43 @@ function blockLargeMediaResponse(state, channel) {
   }
 }
 
+function replaceHTMLIndex(state, index) {
+  state.html = index;
+  for (const response of activeHTMLResponses) response.invalidate();
+}
+
+function installHTMLResponse(state, channel, host, topHost) {
+  if (!host || host.length > MAX_HOST_BYTES || !topHost || !htmlFilters || !htmlResponse ||
+      activeHTMLResponses.size >= MAX_ACTIVE_HTML_RESPONSES ||
+      (state.dynamic && dynamicTools.disablesCosmetics(state.dynamic, topHost))) return;
+
+  const index = state.html;
+  const ids = htmlFilters.select(index, host);
+  if (!ids.length) return;
+
+  let response = null;
+  let released = false;
+  response = htmlResponse.install(channel, ids,
+    () => engine === state && state.html === index &&
+      (!state.dynamic || !dynamicTools.disablesCosmetics(state.dynamic, topHost)),
+    () => {
+      released = true;
+      if (response) activeHTMLResponses.delete(response);
+    });
+  if (response && !released) activeHTMLResponses.add(response);
+}
+
 const responseObserver = {
   observe(subject, topic) {
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
+    const htmlRules = state && state.html && topic === "http-on-examine-response";
     const inlinePolicies = state && state.imported && state.inlinePolicyTypes;
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
     const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
     if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
-                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch)) {
+                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules)) {
       return;
     }
     try {
@@ -1094,6 +1259,7 @@ const responseObserver = {
       }
       const host = uri.asciiHost;
       const topHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : topDocumentHost(channel, true);
+      if (htmlRules) installHTMLResponse(state, channel, host, topHost);
       const scriptingDisabled = scriptingSwitch && dynamicTools.disablesScripting(state.dynamic, topHost);
       const fontsDisabled = remoteFontSwitch && dynamicTools.blocksRemoteFonts(state.dynamic, topHost);
       const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
@@ -1281,7 +1447,8 @@ const observer = {
         }
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
-          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA)) {
+          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA &&
+                                          resource !== RESOURCE_IMAGE)) {
             blockRequest(state, channel);
             return;
           }
@@ -1317,6 +1484,7 @@ const observer = {
       if (dynamicAllowed) {
         decision.value = EXCEPTION;
       }
+      const manualAllowed = decision.value === EXCEPTION;
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
@@ -1326,8 +1494,9 @@ const observer = {
         const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
           ? ctypes.char.array()(sourceHost) : null;
         const party = navigation ? PARTY_FIRST : requestParty(host, sourceHost);
-        result = state.matchWithSite(imported, ...request, url, url ? url.length - 1 : 0, party,
-                                     source, source ? source.length - 1 : 0, ...outputs);
+        result = state.matchWithSiteAndMethod(imported, ...request, url, url ? url.length - 1 : 0, party,
+                                              source, source ? source.length - 1 : 0,
+                                              ...requestMethodContext(state, channel), ...outputs);
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
@@ -1336,21 +1505,31 @@ const observer = {
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
         (path === "/document34-target" || path.startsWith("/document34-target?"));
       let redirected = false;
-      if (result === 0 && (dynamicBlocked || decision.value !== EXCEPTION)) {
+      if (result === 0 && (dynamicBlocked || (!manualAllowed && !dynamicAllowed))) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = loadingHost(info);
         const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
         if (replacement) {
-          decision.value = BLOCK;
-          line.value = replacement.line;
-          if (replacement.uri && channel.status === Cr.NS_OK) {
-            try {
-              channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
-              ++state.blockedRequests;
-              redirected = true;
-            } catch (error) {
-              // A failed replacement retains the blocking decision.
-              writeTestLog("replacement redirect failed");
+          if (decision.value === EXCEPTION && replacement.importantLegacyLine) {
+            decision.value = BLOCK;
+            line.value = replacement.importantLegacyLine;
+          }
+          if (dynamicBlocked || decision.value !== EXCEPTION) {
+            if (replacement.legacyLine && decision.value !== BLOCK) {
+              decision.value = BLOCK;
+              line.value = replacement.legacyLine;
+            }
+            const blocked = dynamicBlocked || decision.value === BLOCK;
+            if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
+              try {
+                channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
+                line.value = replacement.line;
+                ++state.blockedRequests;
+                redirected = true;
+              } catch (error) {
+                // A failed replacement retains the blocking decision.
+                writeTestLog("replacement redirect failed");
+              }
             }
           }
         }
@@ -1413,6 +1592,8 @@ function startup(data) {
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
     popupPolicy = Cu.import(POPUP_POLICY_MODULE, {}).PopupPolicy;
+    htmlFilters = Cu.import(HTML_FILTERS_MODULE, {}).HTMLFilters;
+    htmlResponse = Cu.import(HTML_RESPONSE_MODULE, {}).HTMLResponse;
     state = openNative(data);
     documentTools.start();
     popupPolicy.start(shouldRejectNonHttpPopup);
@@ -1469,6 +1650,7 @@ function closeNative(state) {
     state.redirects = [];
     state.queryRules = [];
     state.headerRules = [];
+    replaceHTMLIndex(state, null);
     try {
       if (imported && cosmeticTools) {
         replaceCosmetics(null);
@@ -1486,10 +1668,13 @@ function closeNative(state) {
     state.addTextRegex = null;
     state.matchTextRegex = null;
     state.dynamic = null;
+    state.dynamicEditor = null;
     state.create = null;
     state.importFilters = null;
     state.preparseFilters = null;
     state.matchWithSite = null;
+    state.matchWithSiteAndMethod = null;
+    state.httpMethodBuffers.clear();
     state.matchPopupURL = null;
     state.getCosmeticExceptions = null;
     state.getInlinePolicyTypes = null;
@@ -1529,6 +1714,9 @@ function shutdown() {
     }
   } finally {
     effectiveTLD = null;
+    // In-flight listeners still need their stream module to finish delivery after disable.
+    htmlResponse = null;
+    htmlFilters = null;
     if (documentTools) {
       documentTools.stop();
       documentTools = null;
@@ -1558,6 +1746,7 @@ function shutdown() {
         Cu.unload(SCRIPTLET_MODULE);
         Cu.unload(NODE_TEXT_SCRIPTLET_MODULE);
         Cu.unload(ATTRIBUTE_SCRIPTLET_MODULE);
+        Cu.unload(XHR_SCRIPTLET_MODULE);
       }
     }
     try {

@@ -254,6 +254,21 @@ A form submission is blocked without a replay option.
 
 [Document rules in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#document)
 
+### HTTP methods
+
+Add <code>method=</code> to a static network filter to match the request's
+actual HTTP method. For example, <code>/collect$xhr,method=post</code> filters
+POST requests to URLs containing <code>/collect</code>. Separate alternatives
+with <code>|</code> and prefix exclusions with <code>~</code>. The recognized
+names are <code>connect</code>, <code>delete</code>, <code>get</code>,
+<code>head</code>, <code>options</code>, <code>patch</code>, <code>post</code>,
+and <code>put</code>. Rules and requests can use their lowercase or uppercase
+spellings. The importer skips a line if its method list contains an
+unrecognized name. A filter with this option needs a recognized request
+method. It can also use resource and hostname conditions.
+
+[uBlock Origin HTTP method syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#method)
+
 ### URL anchors and wildcards
 
 A single vertical bar pins the start or end of the escaped URL.
@@ -407,6 +422,15 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
+Two native paths are supported separately: `HTMLScriptElement.prototype.onerror`
+and `HTMLImageElement.prototype.onerror`, with the value `undefined` only. These
+scoped rules require unchanged native descriptors captured before page scripts.
+They shadow fresh property assignments on the eligible derived prototype; existing
+handlers, inline attribute handlers and `addEventListener` listeners remain intact.
+The inherited `HTMLElement.prototype` handlers, other elements and frame realms are
+unchanged. Cleanup removes only the owned shadow. `noopFunc`, `onload` and general
+prototype paths are not supported by this native-handler subset.
+
 ### Aborting reads or writes to page properties
 
 `abort-on-property-read` (`aopr`) can stop a page script when it reads a
@@ -416,10 +440,34 @@ rules accept an explicit hostname or entity scope, and scriptlet exceptions
 apply before installing a property trap.
 
 DromYuq installs a trap on a new property or an existing writable configurable
-data property. Nested names, inherited properties and accessors are outside
+data property. Inherited properties and accessors are outside
 this scope. If multiple traps target the same available property, the first
 applicable trap claims it. Replacing or removing the imported list restores the
 previous definition while the installed descriptor is still in place.
+
+A scoped read filter can address two or three segments, such as aopr with
+pageState.adReady. Each ancestor must be an ordinary object from the same
+page. The trap keeps writes to the final property and releases it after a
+page-owned ancestor replacement or a rules reload. Functions, native console
+properties, and nested write filters fall outside this scope.
+
+### WebRTC rules on Pale Moon
+
+The scoped, zero-argument scriptlet nowebrtc or nowebrtc.js is understood
+on Pale Moon 35.1.0. The official build already omits both WebRTC peer
+connection constructors. DromYuq accepts the policy without installing
+a page wrapper. Builds that add WebRTC require their own qualification.
+
+[Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+
+### Filtering animation frame callbacks
+
+A scoped rule such as `example.test##+js(norafif, ()=>e())` suppresses a
+matching callback passed to `requestAnimationFrame`. The form also accepts
+the supported finite regex syntax and a leading `!` to invert the match.
+The browser still schedules a no-op and returns a native handle for
+`cancelAnimationFrame`. Existing registrations keep their scheduled
+behavior when rules are reloaded. Argument-free logging is unsupported.
 
 ### Preventing scripted window opens
 
@@ -482,11 +530,16 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Supported element names are `script` and `style`. The text predicate must
-be nonempty. Extra options are reported as skipped. Observation ends
-when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
-code units per node and 4 Mi code units per document, with a bound on inspected
-nodes and children.
+Supported element names are `script` and `style`. A predicate can be a
+nonempty literal or a supported finite regex. The named `includes`
+predicate replaces the positional predicate. A matching `excludes`
+predicate keeps the element's text. Repeated names use their last
+value. The exact all-text predicate `/^/gms` requires a supported
+nonempty exclusion. Other named options are skipped.
+
+Observation ends when the document leaves its loading state. Matching
+scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
+document, with a bound on inspected nodes and children.
 
 ### Preventing matching fetch calls
 
@@ -587,6 +640,40 @@ The filter observes the current script in the top-level document. It excludes
 external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
 code units per inline script and shares a bounded inspection budget per document.
 
+### Aborting property access by call stack
+
+<code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
+writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals.
+The second argument is a nonempty literal of up to 128 characters. For example,
+<code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
+content stack that includes <code>checkBait</code>.
+
+The filter uses Pale Moon's content stack. It covers top-level HTTP and HTTPS
+documents where the original browser descriptors were captured before page
+scripts. If the page changes the captured error constructor or stack getter,
+the filter leaves the access alone. The importer skips regular expressions,
+negated needles, additional arguments, other targets, and competing traps on the
+same property. uBlock Origin's special inline, injected and stack-depth
+markers and line normalization are outside this subset.
+
+[uBlock Origin abort-on-stack-trace](https://github.com/gorhill/uBlock/wiki/Resources-Library#abort-on-stack-tracejs-)
+
+### Preventing selected XMLHttpRequests
+
+`prevent-xhr` (also `no-xhr-if`) can prevent an asynchronous text XHR on
+an eligible top-level page. Use a URL condition, a `method:` condition, or
+both in one argument. Conditions match the strings passed to `open()`.
+They accept literal text and the finite regular-expression subset described
+above. Hostname and entity scopes and matching scriptlet exceptions apply.
+
+A matching standard request completes with status 200 and empty text without
+contacting the server. Synthetic DOM events are untrusted and run in timer tasks. Their ordering
+relative to page microtasks can differ from uBlock Origin. The response preserves the
+original URL string. This subset covers requests without a body, explicit
+credentials, or timeout. Synchronous requests, other response types,
+custom response content, synthetic headers and abort events are outside
+the supported subset.
+
 ### Pruning parsed JSON fields
 
 `json-prune` removes named fields from the result of `JSON.parse()` on
@@ -601,6 +688,40 @@ Wildcard path segments, special array selectors, prototype names, stack
 conditions and additional options are outside this subset. Calls that
 supply a reviver keep their ordinary browser path. Scope and scriptlet
 exceptions apply.
+
+### Local replacements
+
+Use an imported rule such as <code>/banner.png$image,redirect=2x2.png</code>
+to serve a local transparent image in place of the matching request. The
+available image tokens are <code>1x1.gif</code>, <code>2x2.png</code>,
+<code>3x2.png</code>, and <code>32x32.png</code>. Party and hostname conditions
+apply. An ordinary static exception preserves the original request unless
+an important redirect blocks it. Manual and dynamic allowances keep their
+existing precedence.
+
+Use <code>redirect-rule=2x2.png</code> to attach a replacement to a request
+that another rule blocks. A redirect or redirect-rule token accepts an
+integer priority from −32767 to 32767 after a colon. An omitted priority
+defaults to zero. The highest matching priority selects the replacement.
+Different payloads at the same highest priority preserve the block without a
+replacement. This differs from uBlock Origin's selection for some ties.
+
+A bare <code>redirect-rule</code> exception suppresses ordinary replacements
+in its scope and preserves the block decision. Exact <code>redirect=token</code>
+and <code>redirect-rule=token</code> exceptions match the complete written value,
+including an optional priority. An excepted highest-priority token leaves
+the request blocked. An important directive takes precedence over an ordinary
+exception on the same value. Different values still compete by numeric priority.
+An important <code>redirect-rule</code> requires an independent block.
+
+The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
+script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
+local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
+<code>rewrite=abp-resource:blank-mp4</code> forms are accepted. The importer
+reports important rewrite directives and important modifier exceptions
+as unsupported.
+
+[uBlock Origin redirect syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#redirect)
 
 ### Query parameter removal
 
@@ -783,10 +904,14 @@ at most 17,000 bytes.
 
 For Unicode text, use a literal argument or a case-sensitive expression
 such as `example.test#?#.card:has-text(/Sponsorisé|Anzeige|広告/)`.
-A Unicode expression supports non-empty literal alternatives within the
-512 UTF-16 code unit argument limit. The `|` separator is the only regex
-operator supported in this form. Matches can span adjacent text nodes.
-Each alternative counts separately against the document's text work budget.
+An unanchored Unicode expression supports non-empty literal alternatives
+separated by `|` within the 512 UTF-16 code unit argument limit. Matches can
+span adjacent text nodes. Each alternative counts separately against the
+document's text work budget.
+
+An anchored choice such as `/^\s*(Advertisement|Werbung|广告)\s*$/` matches
+the complete label with optional JavaScript whitespace around it. Each
+literal option in this form is nonempty and contains no whitespace.
 
 `example.test#?#.card:min-text-length(40)` hides matching cards with 40 or
 more UTF-16 code units of text. Text from descendant elements counts towards
@@ -816,6 +941,97 @@ or removing the list, disabling the add-on, and leaving the page clear the
 document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
+
+### Matching attributes in a cosmetic rule
+
+Use `example.test##button:matches-attr("data-token"="approved")` to hide
+a matching element only when the same attribute has the specified name and
+value. Use only a name to match any value, including an empty one.
+`example.test##div[id]:matches-attr("/trackid$/")` matches an attribute name
+ending in `trackid`.
+
+A terminal `:matches-attr()` requires a hostname scope and an explicit CSS
+target. The name and value accept literals or finite regular expressions
+with optional case-insensitive matching. The filter examines at most 64
+page attributes per element and shares the existing procedural budgets.
+An omitted or empty value accepts any value. Use `/^$/` to require an
+empty value.
+
+[uBlock Origin attribute syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-attrarg)
+
+### Responsive cosmetic filters
+
+A scoped rule such as `example.test##.promo:matches-media((min-width: 700px))`
+hides the matching selector while the media query is true. Supported
+queries are `all`, `screen`, `print` and a single `min-width` or
+`max-width` check with an integer from 0 to 10,000 CSS pixels.
+CSS updates the rule when the viewport changes.
+
+This terminal form supports ordinary CSS subjects and exact cosmetic
+exceptions. Procedural chains and style actions fall outside this subset.
+
+[uBlock Origin media-query syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-mediaarg)
+
+### Computed element styles
+
+A scoped rule such as `example.test##.promo:matches-css(position: absolute)`
+tests the computed CSS value of the selected element. This terminal form
+accepts literals and supported finite ASCII regexes for `position`,
+`visibility`, `opacity`, and `z-index`. For `background-image`,
+use a supported finite regex. Literals compare the complete CSSOM value.
+
+Exact cosmetic exceptions apply. The shared style budget and DOM-triggered
+rescans follow the pseudo-element rules below.
+
+[uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
+
+### Computed pseudo-element content
+
+Use `example.test##.promo:matches-css-before(content: "Sponsored")` or
+`example.test##.promo:matches-css-after(content: /^"Advertisement"$/)` to
+hide the selected element when its pseudo-element has the specified
+computed content. Literal matching includes the quotation marks in the
+CSSOM value. The supported finite ASCII regex syntax also accepts the
+optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
+
+These terminal operators require a hostname scope and an explicit CSS
+selector. Other CSS properties and procedural chaining are skipped. The
+procedural pass is limited to 256 computed-style reads. DOM mutations
+can schedule a new pass. Changes confined to a stylesheet, a media
+query, or rendering may take until the next DOM-triggered pass.
+
+[uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
+
+### Scoping cosmetic rules by document path
+
+Use `example.test##:matches-path(/shop) .promo` to hide the selector on a
+matching path or query. Use `example.test##:not(:matches-path(/fanza/)) .promo`
+to apply the selector outside the matching path. This subset also accepts
+a terminal guard such as `example.test##.promo:matches-path(/shop)`.
+
+The guard matches the escaped path and query without the fragment. It
+supports literal text and the finite regular-expression subset described
+above. Each rule needs a hostname scope and an explicit CSS target. The
+filter reevaluates when the document loads, when a relevant DOM mutation
+is observed, and after `popstate`. History changes that emit none of
+these signals are reflected on the next reevaluation.
+
+[uBlock Origin path syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-patharg)
+
+### Selecting an ancestor with upward
+
+A scoped rule such as `example.test##.label:has-text(Sponsored):upward(li)`
+hides the nearest matching ancestor, starting at the label's parent.
+Use a distance from 1 to 255 for an exact number of parent elements, for
+example `example.test##.label:upward(2)`. A missing ancestor leaves the
+document unchanged.
+
+This subset supports a terminal `:upward()` after a CSS selector,
+`:has-text()`, or `:min-text-length()`. Lookup shares the existing
+procedural node and selector budgets. The same scoped exception syntax
+applies.
+
+[Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectupwardarg)
 
 ### XPath attribute comparison
 
@@ -957,6 +1173,22 @@ hiding and `$elemhide` suppresses both. Their aliases are `ghide`,
 
 [Static cosmetic filtering exceptions in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#generichide)
 
+## HTML filtering before parsing
+
+A scoped rule such as `example.test##^#ad` removes an eligible element
+with the literal ID `ad` before the browser parses the response.
+Use `except.example.test#@#^#ad` to keep the element on that host.
+The destination hostname determines scope for pages and frames.
+
+This subset applies to successful UTF-8 HTML responses of up to 16 KiB
+with a known length and identity encoding. The document must use an
+explicit standards-mode HTML, head, and body. The body can contain text
+and balanced div and span elements with optional unique ASCII IDs.
+Other markup, cached responses and compressed responses retain their
+original bytes. Reloading the rules cancels any pending rewrite.
+
+[uBlock Origin HTML filter syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#html-filters)
+
 ## Dynamic rules and site switches
 
 Save `dromyuq-dynamic-rules.txt` as UTF-8 alongside the manual rules file in
@@ -964,6 +1196,19 @@ the Pale Moon profile. Choose **Reload rules** to apply edits without restarting
 The **Dynamic rules** row reports the latest attempt. When an edit is invalid,
 the previous working dynamic rules remain active. A missing or empty file
 turns dynamic filtering off. The file limit is 64 KiB.
+
+In the status window, choose **Edit dynamic rules** to edit the active
+rules. **Apply for this session** validates the entire editor and applies
+it without writing the profile. **Save applied rules** writes that active
+ruleset to the profile. **Revert to saved** reads and activates the saved
+file. Invalid rules and failed saves leave the active rules working.
+Reload rules preserves a temporary ruleset for the rest of the session.
+
+If the editor's snapshot is stale, **Load current rules** replaces its
+draft with the latest active rules. An external file change blocks a save
+based on an older snapshot. To use external edits, restore the saved
+file through **Revert to saved** or reload while the editor is clean.
+Edits made in the window use LF line endings when saved.
 
 Each network rule has four fields, `source destination type action`. The source is
 the top-level page's hostname. Hostnames also match their subdomains. A

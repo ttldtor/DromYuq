@@ -39,6 +39,36 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int methodContract(void) {
+  const char source[] = "/asset.js$script\n@@/asset.js$script,method=post\n";
+  const char url[] = "http://127.0.0.1/asset.js";
+  const char post[] = {'P', 'O', 'S', 'T'};
+  uint8_t dispositions[2];
+  uint32_t lines = 0, line = 0;
+  int32_t decision = -1;
+  DromYuqRules *rules = NULL;
+
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 2, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules != NULL && lines == 2 && dispositions[0] == DROMYUQ_IMPORT_IMPORTED &&
+        dispositions[1] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, NULL, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(dromyuqMatchWithSiteAndMethod(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT, url,
+                                      sizeof(url) - 1, DROMYUQ_PARTY_THIRD, NULL, 0, post, sizeof(post), &decision,
+                                      &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
+  CHECK(dromyuqMatchWithSiteAndMethod(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT, url,
+                                      sizeof(url) - 1, DROMYUQ_PARTY_THIRD, NULL, 0, "x", UINT32_MAX, &decision,
+                                      &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(dromyuqMatchWithSiteAndMethod(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT, url,
+                                      sizeof(url) - 1, DROMYUQ_PARTY_THIRD, NULL, 0, NULL, 1, &decision,
+                                      &line) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int opaquePopupContract(void) {
   const char source[] = "|about:blank$popup,domain=owner.test\n|blob:$popup,domain=owner.test\n";
   uint8_t dispositions[2];
@@ -1530,6 +1560,7 @@ int main(void) {
   CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
+  CHECK(methodContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);
   CHECK(subdocumentContract() == EXIT_SUCCESS);

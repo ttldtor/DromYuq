@@ -340,13 +340,18 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * Excess supported patterns receive DROMYUQ_IMPORT_LIMIT, preserving their
  * physical source positions. These budgets do not consume the literal budget.
  * A bare star pattern requires a hostname scope and uses the network budget.
+ * A separate late reserve accepts up to 16 unscoped ping-only star patterns.
  * Up to 256 eligible overflow rules with a source scope and explicit types
  * match without automaton states when their source scope is selected.
- * At most 160 combined raw source, destination and denyallow entries per rule
- * and 448 normalized hostname scope groups are accepted. Groups exceeding 64
- * normalized entries share an additional budget of 4096 memberships. Other
- * supported rows exceeding these bounds receive
- * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
+ * The primary hostname-scope index accepts up to 160 combined raw source,
+ * destination and denyallow entries per rule and 448 groups. Groups exceeding
+ * 64 normalized entries share an additional budget of 4096 memberships.
+ * A separate late reserve accepts up to four eligible fixed-host exceptions
+ * with source-only scopes, with a combined budget of 512 memberships and
+ * 16 KiB of hostname bytes. It requires a complete cancellation prepass
+ * within 16 controls and 128 KiB of identity bytes.
+ * Supported rows exceeding applicable bounds receive DROMYUQ_IMPORT_LIMIT.
+ * Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
  * across unscoped and scoped rules. Supported conditional expressions select
  * active branches before import. Include directives remain skipped. Borrowed buffers are consumed
@@ -480,6 +485,39 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
   uint32_t resource, const char *url, uint32_t urlSize, uint32_t party,
   const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,
   uint32_t *line) DROMYUQ_NOEXCEPT;
+
+/** Evaluate a request with an initiating hostname and a borrowed HTTP method.
+ * The ownership, bounds, concurrency and no-alias contracts of
+ * dromyuqMatchWithSite apply to both the request and its method.
+ * @param rules Live borrowed ruleset handle.
+ * @param scheme Canonical HTTP, HTTPS, WS or WSS scheme in lowercase.
+ * @param schemeSize Scheme byte count.
+ * @param host Canonical ASCII request hostname without port.
+ * @param hostSize Request hostname byte count.
+ * @param path UTF-8 path and query without fragment.
+ * @param pathSize Path and query byte count.
+ * @param resource A DromYuqResource value.
+ * @param url Full escaped URL consistent with the scheme and hostname.
+ * @param urlSize URL byte count, zero when url is null.
+ * @param party A DromYuqParty value.
+ * @param sourceHost Authoritative initiating hostname, or null if unknown.
+ * @param sourceHostSize Source hostname byte count.
+ * @param method Borrowed method bytes, or null if methodSize is zero.
+ * @param methodSize Method byte count. Values over 16 are treated as unknown
+ * without reading method. Recognized methods are GET, HEAD, POST, PUT,
+ * DELETE, CONNECT, OPTIONS and PATCH in all-uppercase or all-lowercase
+ * spelling. Unknown methods do not match a method-scoped rule.
+ * @param decision Required writable effective decision, cleared on error.
+ * @param line Required writable one-based effective physical line, cleared on error.
+ * @return DROMYUQ_OK for a valid request or DROMYUQ_INVALID for invalid inputs,
+ * including a null method with nonzero size.
+ */
+DROMYUQ_API int32_t dromyuqMatchWithSiteAndMethod(const DromYuqRules *rules, const char *scheme, uint32_t schemeSize,
+                                                  const char *host, uint32_t hostSize, const char *path,
+                                                  uint32_t pathSize, uint32_t resource, const char *url,
+                                                  uint32_t urlSize, uint32_t party, const char *sourceHost,
+                                                  uint32_t sourceHostSize, const char *method, uint32_t methodSize,
+                                                  int32_t *decision, uint32_t *line) DROMYUQ_NOEXCEPT;
 
 /** Match an opaque popup URL with an authoritative source hostname.
  * @param rules Live borrowed ruleset.

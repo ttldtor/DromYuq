@@ -8,6 +8,7 @@ import base64
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+import gzip
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -925,11 +926,23 @@ PROCEDURAL_RELATIONS_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="exception" class="except"><span class="label">Sponsored item</span></div>
 <div id="changed" class="outer"><span id="changed-label" class="label">Ordinary item</span></div>
 <div id="control" class="control"><span class="label">Sponsored item</span></div>
+<div id="up-nearest" class="up-parent"><div id="up-nearest-inner"
+class="up-parent"><span class="up-css">Ad</span></div></div>
+<div id="up-self" class="up-self"><span class="up-self">Ad</span></div>
+<div id="up-number"><div><span class="up-numeric">Ad</span></div></div>
+<div id="up-missing"><span class="up-no-ancestor">Ad</span></div>
+<div id="up-text"><span class="up-text">Ordinary</span></div>
+<div id="up-text-positive"><span class="up-text">Sponsored</span></div>
+<div id="up-both-outer"><div id="up-both-inner"><span class="up-both">Ad</span></div></div>
+<div id="up-except" class="up-except-parent"><span class="up-except">Ad</span></div>
+<div id="up-min"><span class="up-min">Sponsored</span></div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
 function snapshot() {
   var result = {};
-  ["outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control"].forEach(function(id) {
+  ["outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control",
+   "up-nearest", "up-nearest-inner", "up-self", "up-number", "up-missing", "up-text", "up-text-positive",
+   "up-except", "up-min", "up-both-inner", "up-both-outer"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -1070,7 +1083,8 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         url = urlsplit(self.path)
         run = parse_qs(url.query).get("run", [""])[0]
-        if not run and url.path.startswith("/source-domain/"):
+        if not run and (url.path.startswith("/source-domain/") or
+                        url.path in ("/fdn/bootstrap/", "/fdn/bootstrap")):
             run = parse_qs(urlsplit(self.headers.get("Referer", "")).query).get("run", [""])[0]
         if not run:
             match = re.match(r"^/(?:pattern|query-prune)/([0-9a-f]{32})/", url.path)
@@ -1140,7 +1154,42 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(command).encode("ascii")) if command else self.send(204)
             return
 
-        if path == "/test":
+        if path == "/html-rule/parent":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search), run = query.get('run');
+window.addEventListener('load', function() {
+  const frame = document.getElementById('sample');
+  frame.addEventListener('load', function() {
+    try { const doc = frame.contentDocument;
+      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({
+        standards: doc.compatMode === 'CSS1Compat', ad: !!doc.getElementById('ad'),
+        text: doc.getElementById('content').textContent,
+        tail: doc.getElementById('tail').textContent})});
+    } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
+  }, {once:true});
+  frame.src = '/html-rule/sample?run=' + run + '&form=' + query.get('form');
+}, {once:true});</script><iframe id="sample"></iframe>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/html-rule/sample":
+            form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            extra = '<p>unsupported</p>' if form == 'malformed' else ''
+            body = ('<!doctype html><html><head></head><body>'
+                    '<div id="ad"><span>Advertisement</span></div>'
+                    '<div id="content">Привет 광고 Werbung</div>' + extra +
+                    '<div id="tail">original-tail</div></body></html>').encode('utf-8')
+            mime = "text/html; charset=utf-8"
+            if form == 'gzip':
+                encoded = gzip.compress(body, mtime=0)
+                with self.server.lock:
+                    self.record("GET", path, run, case, 200, len(encoded))
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
+        elif path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/rmnt203/page":
             body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
@@ -1168,14 +1217,35 @@ document.head.appendChild(style203);
 const control203 = document.createElement("script");
 control203.textContent = 'window.control203 = true;';
 document.head.appendChild(control203);
+function inert302(text) { const n = document.createElement('script'); n.type = 'application/json';
+  n.textContent = text; document.head.appendChild(n); return n; }
+const override302 = inert302('OVER' + 'RIDE302');
+const positional302 = inert302('POS' + '302');
+const excluded302 = inert302('OVER' + 'RIDE302 SAFE' + '302');
+const style302 = document.createElement('style'); style302.textContent = '/* OVER' + 'RIDE302 */';
+document.head.appendChild(style302);
+const protected302 = document.createElement('style'); protected302.textContent = '/* SAFE' + '302 */';
+document.head.appendChild(protected302);
 window.addEventListener("load", () => setTimeout(() => {
   fetch("/result?run=" + new URLSearchParams(location.search).get("run"), {method:"POST",
     body: JSON.stringify({parser:window.parser203 || null, dynamic:window.dynamic203 || null,
       explicit:window.explicit203 || null, delayed:window.delayed203 || null,
       delayedState:window.delayedState203, control:!!window.control203,
-      inertText:inert203.textContent, styleText:style203.textContent})});
+      inertText:inert203.textContent, styleText:style203.textContent,
+      override302:override302.textContent, positional302:positional302.textContent,
+      excluded302:excluded302.textContent, style302:style302.textContent, protected302:protected302.textContent})});
 }, 500));
 </script><script src="/rmnt203/slow.js?run=RUNID"></script></head><body></body></html>''').replace("RUNID", run).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/rmnt203/sentinel":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+/* KEEP302 */
+const clear = document.createElement('script'), keep = document.createElement('script');
+clear.type = keep.type = 'application/json'; clear.textContent = 'CLEAR302'; keep.textContent = 'KEEP302';
+document.head.appendChild(clear); document.head.appendChild(keep);
+window.addEventListener('load', () => setTimeout(() => fetch('/result' + location.search,
+ {method:'POST', body:JSON.stringify({clear:clear.textContent, keep:keep.textContent})}), 500));
+</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
@@ -1241,6 +1311,106 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/aopr-chain/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  function read(fn) { try { return {value: fn(), native: false}; }
+    catch (e) { return {value: e.name, native: e instanceof ReferenceError}; } }
+  window.dryqAd294 = {ready: 'initial', sibling: 'sibling'};
+  window.dryqPlayer294 = {utils: {Timer: 'initial', other: 'other'}};
+  window.dryqCleanup294 = {leaf: 'initial'};
+  window.dryqCleanup294.leaf = 'latest';
+  let getterCalls = 0;
+  const guarded = {};
+  Object.defineProperty(guarded, 'branch', {configurable: true, get() { getterCalls++; return {value: 'ordinary'}; }});
+  window.dryqAccessor294 = guarded;
+  const getterBefore = getterCalls;
+  const getterValue = window.dryqAccessor294.branch.value;
+  window.dryqAd294.ready = 'updated'; window.dryqPlayer294.utils.Timer = 'updated';
+  const result = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+    sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other,
+    getterBefore, getterAfter: getterCalls, getterValue};
+  window.dryqAd294 = {ready: 'replacement', sibling: 'new-sibling'};
+  window.dryqPlayer294.utils = {Timer: 'replacement', other: 'new-other'};
+  result.replacedTwo = read(() => window.dryqAd294.ready);
+  result.replacedThree = read(() => window.dryqPlayer294.utils.Timer);
+  result.replacedSibling = window.dryqAd294.sibling;
+  result.replacedOther = window.dryqPlayer294.utils.other;
+  const oldRoot = window.dryqAd294, oldMiddle = window.dryqPlayer294.utils;
+  Object.defineProperty(window, 'dryqAd294', {value: {ready: 'takeover', sibling: 'taken-sibling'},
+    configurable: true, enumerable: true, writable: true});
+  Object.defineProperty(window.dryqPlayer294, 'utils', {value: {Timer: 'takeover', other: 'taken-other'},
+    configurable: true, enumerable: true, writable: true});
+  result.oldRoot = read(() => oldRoot.ready); result.oldMiddle = read(() => oldMiddle.Timer);
+  result.takenRoot = read(() => window.dryqAd294.ready);
+  result.takenMiddle = read(() => window.dryqPlayer294.utils.Timer);
+  result.liveBeforeReload = read(() => window.dryqCleanup294.leaf);
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+  let seen = false;
+  setInterval(function() { fetch('/cosmetic-command' + location.search).then(r => r.status === 200 ? r.json() : null)
+    .then(job => { if (!job || seen) return; seen = true;
+      const restored = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+        liveAfterReload: read(() => window.dryqCleanup294.leaf),
+        sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other};
+      fetch('/cosmetic-observation' + location.search, {
+        method:'POST', body:JSON.stringify({index:job.index,page:restored})
+      });
+    }); }, 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/raf-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  let matched = 0, passed = 0, cancelled = 0, typeError = false;
+  const savedRAF = window.requestAnimationFrame;
+  const e = () => { matched++; };
+  const matchId = requestAnimationFrame(()=>e());
+  const passId = requestAnimationFrame(() => { passed++; });
+  const cancelId = requestAnimationFrame(() => { cancelled++; });
+  cancelAnimationFrame(cancelId);
+  try { requestAnimationFrame(null); } catch (error) { typeError = error instanceof TypeError; }
+  function result() { return {matched, passed, cancelled, typeError,
+    nativeIds: [matchId, passId, cancelId].every(Number.isInteger)}; }
+  if (query.get('child') === '1') {
+    setTimeout(() => parent.postMessage({kind:'raf-proof-child', result:result()}, '*'), 400);
+    return;
+  }
+  const frame = document.createElement('iframe'); let child = null;
+  window.addEventListener('message', function(event) {
+    if (event.source === frame.contentWindow && event.data && event.data.kind === 'raf-proof-child') {
+      child = event.data.result;
+    }
+  });
+  frame.src = 'http://other.test:' + location.port + '/raf-proof/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+  const replacement = function() { return 73; };
+  setTimeout(() => { window.requestAnimationFrame = replacement;
+    fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({page:result(), child})}); }, 800);
+  let seen = false;
+  setInterval(() => fetch('/cosmetic-command?run=' + run).then(r => r.status === 200 ? r.json() : null).then(job => {
+    if (!job || seen) return; seen = true;
+    matched = 0; const id = savedRAF.call(window, ()=>e());
+    setTimeout(() => {
+      const page = {
+        matched, numericId:Number.isInteger(id), replacementKept:window.requestAnimationFrame === replacement
+      };
+      fetch('/cosmetic-observation?run=' + run, {method:'POST', body:JSON.stringify({index:job.index, page})});
+    }, 400);
+  }), 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/nowebrtc/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {rtc: typeof window.RTCPeerConnection, webkit: typeof window.webkitRTCPeerConnection,
+                timeout: typeof window.setTimeout, fetch: typeof window.fetch,
+                createElement: typeof document.createElement};
+const replacement = function() {};
+window.RTCPeerConnection = replacement;
+result.replacementKept = window.RTCPeerConnection === replacement;
+fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -1275,6 +1445,136 @@ setTimeout(() => {
 }, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-xhr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = path => "/scriptlet-xhr/" + path + "?run=" + run;
+  const snapshot = xhr => ({status: xhr.status, statusText: xhr.statusText,
+    readyState: xhr.readyState, contents: xhr.responseText, response: xhr.response,
+    responseURL: xhr.responseURL});
+  function request(xhr, method, path, guardNative) {
+    return new Promise((resolve, reject) => {
+      xhr.open(method, url(path), true);
+      const events = [];
+      const record = event => events.push([event.type, xhr.readyState, event instanceof Event, event.isTrusted]);
+      xhr.addEventListener("readystatechange", record);
+      xhr.addEventListener("load", record);
+      xhr.addEventListener("loadend", function finished(event) {
+        record(event);
+        xhr.removeEventListener("readystatechange", record);
+        xhr.removeEventListener("load", record);
+        resolve({snapshot: snapshot(xhr), events, initial: firstState, duplicateSendErrors, invalidOpens});
+      }, {once: true});
+      xhr.addEventListener("error", function failed() {
+        reject(new Error("XHR error for " + path));
+      }, {once: true});
+      if (guardNative) xhr.timeout = 10000;
+      let firstState;
+      const duplicateSendErrors = [];
+      const invalidOpens = [];
+      function tryInvalidOpen() {
+        try { xhr.open("INVALID METHOD", url("ad"), true); }
+        catch (error) { invalidOpens.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+      xhr.send();
+      firstState = xhr.readyState;
+      for (const body of [undefined, "duplicate-body"]) {
+        try { xhr.send(body); }
+        catch (error) { duplicateSendErrors.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+    });
+  }
+  try {
+    const xhr = new XMLHttpRequest();
+    const matching = await request(xhr, "GET", "ad");
+    const control = await request(xhr, "GET", "control");
+    const differentMethod = await request(new XMLHttpRequest(), "POST", "ad");
+    const timeoutControl = await request(new XMLHttpRequest(), "GET", "ad", true);
+    let abortAndReopen = null;
+    if (matching.snapshot.contents === "") {
+      const canceled = new XMLHttpRequest();
+      let staleLoads = 0;
+      const stale = () => staleLoads++;
+      canceled.addEventListener("load", stale);
+      canceled.open("GET", url("ad"), true);
+      canceled.send();
+      canceled.abort();
+      const abortedState = canceled.readyState;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      canceled.removeEventListener("load", stale);
+      const reused = await request(canceled, "GET", "control");
+      abortAndReopen = {abortedState, staleLoads, reused: reused.snapshot.contents};
+    }
+    const invalid = new XMLHttpRequest();
+    let syntaxError = false;
+    try { invalid.open("INVALID METHOD", url("ad"), true); }
+    catch (error) { syntaxError = error instanceof DOMException && error.name === "SyntaxError"; }
+    await fetch("/result?run=" + run, {method: "POST",
+      body: JSON.stringify({matching, control, differentMethod, timeoutControl, syntaxError, abortAndReopen,
+        nativeBrand: xhr instanceof XMLHttpRequest})});
+  } catch (error) {
+    await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({error: String(error)})});
+  }
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-abort/warm":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+setInterval(function() { fetch('/next' + location.search).then(function(r) {
+  if (r.status === 200) r.text().then(function(url) { location.replace(url); });
+}); }, 100);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-abort/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const active = new URLSearchParams(location.search).get('active') === '1';
+  const url = path => '/xhr-abort/' + path + '?run=' + run;
+  const xhr = new XMLHttpRequest(), events = [];
+  let phase = 'matching', retry = 'not-attempted';
+  ['load', 'error', 'abort', 'loadend'].forEach(type =>
+    xhr.addEventListener(type, () => events.push(phase + ':' + type)));
+  try {
+    xhr.open('GET', url('matching'), true);
+    if (active) {
+      xhr.send(); xhr.abort();
+      var abortedState = xhr.readyState;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      var beforeRetry = events.slice();
+      phase = 'retry';
+      try { xhr.send(); retry = 'returned'; } catch (e) { retry = e.name; }
+      await new Promise(resolve => setTimeout(resolve, 300));
+    } else {
+      await new Promise((resolve, reject) => {
+        xhr.onload = resolve; xhr.onerror = reject; xhr.send();
+        setTimeout(() => reject(new Error('matching timeout')), 5000);
+      });
+      var abortedState = null, beforeRetry = null;
+    }
+    phase = 'control';
+    const response = await new Promise((resolve, reject) => {
+      xhr.open('GET', url('control'), true);
+      xhr.onload = () => resolve({status: xhr.status, text: xhr.responseText});
+      xhr.onerror = reject; xhr.send();
+      setTimeout(() => reject(new Error('control timeout')), 5000);
+    });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await fetch('/result?run=' + run, {
+      method: 'POST', body: JSON.stringify({abortedState, beforeRetry, retry, events, response})
+    });
+  } catch (error) {
+    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({error: String(error), events, retry})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/xhr-abort/matching", "/xhr-abort/control"):
+            body, mime = b"xhr abort control response", "text/plain; charset=utf-8"
+        elif path in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control"):
+            body, mime = b"xhr server response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -1493,6 +1793,47 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/constant-handlers/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  const results = {};
+  function observe(tag) {
+    const node = document.createElement(tag); let called = false, listener = false;
+    node.onerror = () => { called = true; };
+    node.addEventListener('error', () => { listener = true; });
+    const shadow = node.onerror === undefined;
+    node.dispatchEvent(new Event('error'));
+    return {shadow, called, listener};
+  }
+  results.script = observe('script'); results.image = observe('img');
+  const div = document.createElement('div'), load = document.createElement('script');
+  let divCalled = false, loadCalled = false, inlineCalled = false, nativeCalled = false;
+  div.onerror = () => { divCalled = true; }; load.onload = () => { loadCalled = true; };
+  div.dispatchEvent(new Event('error')); load.dispatchEvent(new Event('load'));
+  window.dryqHandlerInline = () => { inlineCalled = true; };
+  const inline = document.createElement('img'); inline.setAttribute('onerror', 'dryqHandlerInline()');
+  inline.dispatchEvent(new Event('error'));
+  const nativeNode = document.createElement('script');
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onerror');
+  if (nativeSetter && nativeSetter.set) nativeSetter.set.call(nativeNode, () => { nativeCalled = true; });
+  nativeNode.dispatchEvent(new Event('error'));
+  results.controls = {divCalled, loadCalled, inlineCalled, nativeCalled,
+    objectClean: !Object.prototype.hasOwnProperty('onerror')};
+  if (query.get('child') === '1') {
+    parent.postMessage({kind: 'constant-handler-child', result: results}, '*');
+    return;
+  }
+  window.addEventListener('message', function(event) {
+    if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'constant-handler-child') return;
+    results.child = event.data.result;
+    fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify(results)});
+  });
+  const frame = document.createElement('iframe');
+  frame.src = 'http://other.test:' + location.port + '/constant-handlers/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -1830,6 +2171,89 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
             mime = "text/html; charset=utf-8"
         elif path.startswith("/query-prune/"):
             body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
+        elif path == "/method-filter-test":
+            requests = json.dumps(case["method_requests"], ensure_ascii=True)
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>\n'
+                    f'const requests = {requests};\n' + """
+const run = new URLSearchParams(location.search).get("run");
+Promise.all(requests.map(({name, method}) =>
+  fetch("/method-filter/" + name + "?run=" + run, {method}).then(response => response.status === 204, () => false)
+)).then(allowed => fetch("/result?run=" + run, {
+  method: "POST", body: JSON.stringify(allowed),
+}));
+</script>""").encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
+        elif path == "/scriptlet-stack/warm":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+let remaining = 400;
+const advance = async () => {
+  const response = await fetch("/next?run=" + run);
+  if (response.status === 200) { location.replace(await response.text()); }
+  else if (--remaining > 0) setTimeout(advance, 100);
+};
+advance();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-stack/page":
+            overwrite = json.dumps(case["overwrite"])
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>\n'
+                    f'const overwrite = {overwrite};\n' + """
+const run = new URLSearchParams(location.search).get("run");
+const promise = window.Promise;
+const resize = window.ResizeObserver;
+const errorDescriptor = Object.getOwnPropertyDescriptor(window, "Error");
+const stackOwner = errorDescriptor.value.prototype;
+const stackDescriptor = Object.getOwnPropertyDescriptor(stackOwner, "stack");
+const borrowedStack = stackDescriptor && stackDescriptor.get;
+let tamperCalls = 0;
+const safeLocation = value => typeof value === "string" && !/(?:chrome:|resource:|file:|scriptlets\\.jsm)/i.test(value);
+function probe(action) {
+  try {
+    action();
+    return {outcome: "passed", sanitized: true};
+  } catch (error) {
+    try {
+      return {outcome: error.name, sanitized: typeof borrowedStack === "function" &&
+        safeLocation(error.stack) && safeLocation(error.fileName) &&
+        safeLocation(Reflect.apply(borrowedStack, error, []))};
+    } catch (ignored) {
+      return {outcome: "unreadable error", sanitized: false};
+    }
+  }
+}
+function dryqStackReadNeedle() { return probe(() => window.Promise); }
+function dryqStackWriteNeedle() { return probe(() => { window.ResizeObserver = resize; }); }
+const original = [typeof promise === "function", typeof resize === "function"];
+const ordinary = function dryqOrdinaryPropertyAccess() {
+  const replacement = function TestPromise() {};
+  window.Promise = replacement;
+  const preserved = window.Promise === replacement;
+  window.Promise = promise;
+  return preserved && window.Promise === promise;
+};
+if (overwrite) {
+  Object.defineProperty(stackOwner, "stack", {configurable: true, get() { ++tamperCalls; return ""; }});
+  Object.defineProperty(window, "Error", Object.assign({}, errorDescriptor, {
+    value: function Error() { ++tamperCalls; },
+  }));
+}
+const reading = dryqStackReadNeedle();
+const writing = dryqStackWriteNeedle();
+if (overwrite) {
+  Object.defineProperty(window, "Error", errorDescriptor);
+  if (stackDescriptor) Object.defineProperty(stackOwner, "stack", stackDescriptor);
+  else delete stackOwner.stack;
+}
+const restored = window.ResizeObserver === resize;
+const control = ordinary();
+fetch("/result?run=" + run, {method: "POST",
+  body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
+</script>""").encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -1859,13 +2283,54 @@ const media = id => new Promise(resolve => {
     node.onerror = () => { clearTimeout(timer); resolve({error: node.error && node.error.code, currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc}); };
   }
 });
+const image = source => new Promise(resolve => {
+  const node = new Image();
+  const timer = setTimeout(() => resolve({timeout: true}), 5000);
+  node.onload = () => {
+    clearTimeout(timer);
+    const size = {width: node.naturalWidth, height: node.naturalHeight};
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = size.width;
+      canvas.height = size.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(node, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const transparent = pixels.every((value, index) => index % 4 !== 3 || value === 0);
+      resolve(Object.assign(size, {transparent}));
+    } catch (error) {
+      resolve(error.name === "SecurityError" ? Object.assign(size, {tainted: true}) : {error: String(error)});
+    }
+  };
+  node.onerror = () => { clearTimeout(timer); resolve({loadError: true}); };
+  node.src = source;
+});
+const images = ["replace.gif", "replace-2x2.png", "replace-3x2.png", "replace-32x32.png",
+                "allow.png", "dynamic-allow.png", "dynamic-block.png", "wrong-party.png",
+                "wrong-scope.png", "equal-first.png", "equal-reverse.png", "control.png",
+                "rule-alone.png", "rule-blocked.png", "rule-allowed.png", "rule-except.png", "rule-tie.png",
+                "priority-upper-except.png", "priority-exact.png", "priority-allow.png", "priority-lower.png",
+                "priority-important-exact.png", "priority-broad.png", "priority-important-broad.png",
+                "priority-manual.png", "priority-dynamic.png", "priority-dynamic-block.png",
+                "priority-alone.png", "priority-blocked.png"];
+const rawImages = ["1x1.gif", "2x2.png", "3x2.png", "32x32.png"];
 Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"),
-             media("replacement"), media("control"), media("direct")])
-  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect]) => fetch("/result?run=" + run, {
-    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks}),
-  }));
+             media("replacement"), media("control"), media("direct"),
+             Promise.all(images.map(name => image(path(name)))),
+             Promise.all(rawImages.map(name => image("/replacement-payload/" + name + "?run=" + run)))])
+  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect, imageResults, payloads]) =>
+    fetch("/result?run=" + run, {
+      method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect,
+        marks, images: Object.fromEntries(images.map((name, index) => [name, imageResults[index]])),
+        imagePayloads: Object.fromEntries(rawImages.map((name, index) => [name, payloads[index]])),
+      }),
+    }));
 </script>''').encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path.startswith("/replacement-payload/"):
+            body, mime = case["replacement_images"][path.rsplit("/", 1)[-1]]
+        elif path.startswith("/replacement/") and path.endswith((".gif", ".png")):
+            body, mime = pixel(), "image/png"
         elif path == "/replacement/control.mp4":
             body = case["replacement_media_bytes"]
             mime = "video/mp4"
@@ -2208,6 +2673,130 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path == "/anchored-alternatives/page":
+            body = '''<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
+<div id="english" class="probe"> Advertisement </div>
+<div id="german" class="probe">&#160;Werbung&#160;</div>
+<div id="split" class="probe">&#160;<span>广</span><span>告</span> </div>
+<div id="early" class="probe">prefix Advertisement</div>
+<div id="late" class="probe">Werbung suffix</div>
+<div id="internal" class="probe">Adver tisement</div>
+<div id="without-class">广告</div>
+<script>setTimeout(function() {
+  const result = {};
+  ['english', 'german', 'split', 'early', 'late', 'internal', 'without-class'].forEach(function(id) {
+    const style = getComputedStyle(document.getElementById(id));
+    result[id] = style.display === 'none' || style.visibility === 'hidden';
+  });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+}, 1000);</script>'''.encode('utf-8')
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-css-base/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+.absolute {position:absolute} .relative {position:relative}
+</style><div id="positive" class="position-probe absolute">a</div>
+<div id="negative" class="position-probe relative">b</div>
+<div id="exception" class="position-except absolute">c</div>
+<div id="late" class="position-probe relative">d</div><div id="control">e</div>
+<div id="visibility" style="visibility:visible">f</div>
+<div id="opacity" style="opacity:0;position:relative;z-index:0">g</div>
+<div id="z-index" style="position:relative;z-index:17">h</div>
+<div id="background" style="background-image:linear-gradient(red, blue)">i</div>
+<script>
+const nativeStyle = window.getComputedStyle; let poisoned = 0;
+window.getComputedStyle = function() { poisoned++; throw Error('page style'); };
+CSSStyleDeclaration.prototype.getPropertyValue = function() { poisoned++; throw Error('page property'); };
+function snapshot() { const result = {};
+['positive','negative','exception','late','control','visibility','opacity','z-index','background'].forEach(id => {
+  const style = nativeStyle.call(window, document.getElementById(id));
+  result[id] = style.display === 'none' || style.visibility === 'hidden'; }); return result; }
+setTimeout(() => { const first = snapshot(); document.getElementById('late').className = 'position-probe absolute';
+  setTimeout(() => { const second = snapshot(); document.getElementById('control').setAttribute('data-rescan', '1');
+    setTimeout(() => fetch('/result' + location.search, {
+      method:'POST', body:JSON.stringify({first, second, third:snapshot(), poisoned})
+    }), 700);
+  }, 700);
+}, 700);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-pseudo/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+.before::before { content: "Sponsored"; } .after::after { content: "Advertisement"; }
+.wrong::after { content: "Sponsored"; } .near::before { content: "Ordinary"; }
+.other { color: red; }
+</style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
+<div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control"
+class="other">x</div>
+<script>setTimeout(function() { const result = {};
+['before','after','wrong','near','control'].forEach(function(id) {
+const s = getComputedStyle(document.getElementById(id));
+result[id] = s.display === 'none' || s.visibility === 'hidden'; });
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-media/parent":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><iframe id="frame"
+style="width:900px;height:120px"></iframe><script>
+const run = new URLSearchParams(location.search).get('run'), frame = document.getElementById('frame');
+frame.onload = function() {
+  const states = [];
+  function snapshot() { const doc = frame.contentDocument, result = {};
+    ['slot', 'exception', 'control', 'malformed'].forEach(id => {
+      const style = frame.contentWindow.getComputedStyle(doc.getElementById(id));
+      result[id] = style.display === 'none' || style.visibility === 'hidden';
+    }); return result; }
+  setTimeout(function() { states.push(snapshot()); frame.style.width = '500px';
+    setTimeout(function() { states.push(snapshot()); frame.style.width = '900px';
+      setTimeout(function() { states.push(snapshot());
+        fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({states})});
+      }, 500);
+    }, 500);
+  }, 500);
+};
+frame.src = '/matches-media/child?run=' + run;
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-media/child":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="slot" class="slot">slot</div><div id="exception" class="except-slot">exception</div>
+<div id="control" class="control">control</div><div id="malformed" class="malformed">malformed</div>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-attr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="any-match" data-trackid="">Match any value</div>
+<div id="any-other" data-trackidx="value">Near name</div>
+<button id="literal-match" data-token="approved">Match</button>
+<button id="literal-near" data-token="unapproved">Near value</button>
+<button id="split" data-token="other" data-other="approved">Split attributes</button>
+<button id="regex-match" data-proof-id="ok7">Regex</button>
+<button id="regex-near" data-proof-id="ok77">Regex near</button>
+<p id="control" data-trackid="yes">Ordinary selector control</p>
+<script>
+setTimeout(function() {
+  const result = {};
+  ['any-match', 'any-other', 'literal-match', 'literal-near', 'split', 'regex-match', 'regex-near', 'control']
+    .forEach(function(id) { const style = getComputedStyle(document.getElementById(id));
+      result[id] = style.display === 'none' || style.visibility === 'hidden'; });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/matches-path/"):
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="shop" class="path-shop">Shop</div>
+<div id="not-fanza" class="path-not-fanza">Other</div>
+<div id="escaped" class="path-escaped">Escaped</div>
+<div id="control" class="path-control">Control</div>
+<script>
+setTimeout(function() {
+  const page = {};
+  ['shop', 'not-fanza', 'escaped', 'control'].forEach(function(id) {
+    const style = getComputedStyle(document.getElementById(id));
+    page[id] = style.display === 'none' || style.visibility === 'hidden';
+  });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(page)});
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/procedural-relations-test":
             body, mime = PROCEDURAL_RELATIONS_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/procedural-text-test":
@@ -2262,8 +2851,22 @@ setTimeout(function() {
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
 
+    def send_method_control(self, path, run, case):
+        if case is None or not path.startswith("/method-filter/"):
+            self.send(404)
+            return
+        with self.server.lock:
+            self.record(self.command, path, run, case, 204, 0)
+        self.send(204)
+
+    def do_BREW(self):
+        self.send_method_control(*self.route())
+
     def do_HEAD(self):
         path, run, case = self.route()
+        if path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
         if case is None or path != "/scriptlet-fetch/head":
             self.send(404)
             return
@@ -2276,6 +2879,15 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if length == 0 and path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
+        if case is not None and path == "/scriptlet-xhr/ad" and length == 0:
+            body = b"xhr server response"
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body)
+            return
         if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
             report = json.loads(self.rfile.read(length))
             if not isinstance(report.get("csp-report"), dict):
@@ -2950,6 +3562,51 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_html_rule(args, stand, profile_root, report):
+    rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
+    row = report["html_rule"] = {"rules": rules, "scenarios": [], "errors": []}
+    scenarios = (("active", "site.dromyuq.test", "valid", False),
+                 ("exception", "except.site.dromyuq.test", "valid", True),
+                 ("out-of-scope", "other.test", "valid", True),
+                 ("gzip", "site.dromyuq.test", "gzip", True),
+                 ("malformed", "site.dromyuq.test", "malformed", True))
+    for label, host, form, ad_present in scenarios:
+        profile = create_profile(profile_root, "html-rule-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "host": host, "form": form}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/html-rule/parent?run={run}&form={form}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No HTML rule result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
+            samples = [event for event in item["http"]
+                       if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
+            if item["page"] != expected or len(samples) != 1:
+                raise RuntimeError(f"{label}: unexpected HTML result {item['page']!r}, sample GETs={len(samples)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_cosmetic_filter(args, stand, profile_root, probe, report):
     # These test-only aliases map to loopback in this disposable profile.
     profile = create_profile(profile_root, "cosmetics")
@@ -3205,6 +3862,52 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
             close_browser(browser)
     if row["errors"]:
         print("Cosmetic filter: " + "; ".join(row["errors"]), flush=True)
+
+
+def check_anchored_alternatives(args, stand, profile_root, report):
+    selector = r"[class]:has-text(/^\s*(Advertisement|Werbung|广告)\s*$/)"
+    rules = (f"site.dromyuq.test#?#{selector}\n"
+             f"except.site.dromyuq.test#@?#{selector}\n")
+    elements = [{"id": "english", "text": " Advertisement ", "classed": True},
+                {"id": "german", "text": "\u00a0Werbung\u00a0", "classed": True},
+                {"id": "split", "text": "\u00a0广告 ", "classed": True},
+                {"id": "early", "text": "prefix Advertisement", "classed": True},
+                {"id": "late", "text": "Werbung suffix", "classed": True},
+                {"id": "internal", "text": "Adver tisement", "classed": True},
+                {"id": "without-class", "text": "广告", "classed": False}]
+    row = report["anchored_alternatives"] = {"rules": rules, "elements": elements, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "anchored-alternatives-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("anchored-alternatives-" + host)
+        url = f"http://{host}:{stand.server_port}/anchored-alternatives/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No anchored alternatives result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {element["id"]: host == "site.dromyuq.test" and
+                        element["id"] in ("english", "german", "split") for element in elements}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_procedural_text(args, stand, profile_root, probe, report):
@@ -3636,7 +4339,8 @@ def check_literal_patterns(args, stand, profile_root, report):
     url = f"{origin}/literal-patterns-test?run={run}"
     rules = (".js?i=*&referrer_url=\n.js?rh=*&bh=\n"
              "/addyn|*;adtech;\n/addyn|*|adtech;\n/adiframe|*|adtech;\n/ads/!rotator/*\n"
-             "%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n")
+             "%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n"
+             "/fdn/bootstrap/|$script\n")
     cases = (
         ("filename-query", "/bundle.js?i=7&referrer_url=somewhere", False),
         ("filename-alias", "/bundle.js?rh=7&bh=somewhere", False),
@@ -3659,8 +4363,12 @@ def check_literal_patterns(args, stand, profile_root, report):
         ("beacon-encoded", "/asset.js?q=%2frw%2Fbeacon_value", False),
         ("beacon-decoded", "/asset.js?q=/rw/beacon_value", True),
         ("beacon-double", "/asset.js?q=%252Frw%252Fbeacon_value", True),
+        ("terminal-slash", "/fdn/bootstrap/", False),
+        ("terminal-query", "/fdn/bootstrap/?extra=1", True),
+        ("terminal-no-slash", "/fdn/bootstrap", True),
     )
-    requests = [{"name": name, "url": origin + path + ("&" if "?" in path else "?") + f"run={run}"}
+    requests = [{"name": name, "url": origin + path + ("" if name in ("terminal-slash", "terminal-no-slash") else
+                  ("&" if "?" in path else "?") + f"run={run}")}
                 for name, path, _ in cases]
     stand.runs[run]["literal_pattern_requests"] = requests
     row["oracle"] = {"rules": rules, "origin": url, "requests": requests}
@@ -3822,6 +4530,222 @@ def check_xpath_inequality(args, stand, profile_root, report):
                 row["errors"].append(browser.close_message)
 
 
+def check_matches_css_base(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test#?#.position-probe:matches-css(position: absolute)\n"
+             "site.dromyuq.test#?#.position-except:matches-css(position: absolute)\n"
+             "site.dromyuq.test#@?#.position-except:matches-css(position: absolute)\n"
+             "site.dromyuq.test#?##visibility:matches-css(visibility: visible)\n"
+             "site.dromyuq.test#?##opacity:matches-css(opacity: 0)\n"
+             "site.dromyuq.test#@?##opacity:matches-css(z-index: 0)\n"
+             "site.dromyuq.test#?##z-index:matches-css(z-index: 17)\n"
+             "site.dromyuq.test#?##background:matches-css(background-image: /^linear-gradient/)\n")
+    row = report["matches_css_base"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-css-base-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-css-base-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-css-base/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No base CSS result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            first = {"positive": active, "negative": False, "exception": False, "late": False, "control": False,
+                     "visibility": active, "opacity": active, "z-index": active, "background": active}
+            later = dict(first, late=active)
+            if item["page"] != {"first": first, "second": later, "third": later, "poisoned": 0}:
+                raise RuntimeError(f"Unexpected base CSS behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_matches_pseudo(args, stand, profile_root, report):
+    rules = ('site.dromyuq.test#?#.probe:matches-css-before(content: "Sponsored")\n'
+             'site.dromyuq.test#?#.probe:matches-css-after(content: /^"Advertisement"$/)\n'
+             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n')
+    row = report["matches_pseudo"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-pseudo-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-pseudo-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-pseudo/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No pseudo CSS result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"before": host == "site.dromyuq.test", "after": host != "other.test",
+                        "wrong": False, "near": False, "control": False}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_matches_media(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##.slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test##.except-slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test#@#.except-slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test##.malformed:matches-media((min-width: nonsense))\n")
+    row = report["matches_media"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-media-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("matches-media-warm"), stand.new_run("matches-media")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/matches-media/parent?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No matches-media result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def state(wide):
+                return {"slot": wide and host == "site.dromyuq.test", "exception": False,
+                        "control": False, "malformed": False}
+            if item["page"] != {"states": [state(True), state(False), state(True)]}:
+                raise RuntimeError(f"Unexpected matches-media behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_matches_attr(args, stand, profile_root, report):
+    rules = ('site.dromyuq.test##div[id]:matches-attr("/trackid$/")\n'
+             'site.dromyuq.test##button:matches-attr("data-token"="approved")\n'
+             'site.dromyuq.test##button:matches-attr("/^data-proof-/"="/^ok[0-9]$/")\n'
+             'except.site.dromyuq.test#@#button:matches-attr("data-token"="approved")\n')
+    elements = [
+        {"id": "any-match", "tag": "div", "attrs": {"id": "any-match", "data-trackid": ""}},
+        {"id": "any-other", "tag": "div", "attrs": {"id": "any-other", "data-trackidx": "value"}},
+        {"id": "literal-match", "tag": "button", "attrs": {"id": "literal-match", "data-token": "approved"}},
+        {"id": "literal-near", "tag": "button", "attrs": {"id": "literal-near", "data-token": "unapproved"}},
+        {"id": "split", "tag": "button", "attrs": {"id": "split", "data-token": "other", "data-other": "approved"}},
+        {"id": "regex-match", "tag": "button", "attrs": {"id": "regex-match", "data-proof-id": "ok7"}},
+        {"id": "regex-near", "tag": "button", "attrs": {"id": "regex-near", "data-proof-id": "ok77"}},
+        {"id": "control", "tag": "p", "attrs": {"id": "control", "data-trackid": "yes"}},
+    ]
+    row = report["matches_attr"] = {"rules": rules, "elements": elements, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-attr-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-attr-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-attr/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No matches-attr result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = dict.fromkeys((element["id"] for element in elements), False)
+            if host != "other.test":
+                expected["any-match"] = expected["regex-match"] = True
+                expected["literal-match"] = host == "site.dromyuq.test"
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_matches_path(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##:matches-path(/shop) .path-shop\n"
+             "site.dromyuq.test##:not(:matches-path(/fanza/)) .path-not-fanza\n"
+             "site.dromyuq.test##:matches-path(%2Fshop) .path-escaped\n"
+             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n")
+    row = report["matches_path"] = {"rules": rules, "scenarios": [], "errors": []}
+    cases = (("path", "site.dromyuq.test", "shop", "", (True, True, False)),
+             ("escaped-query", "site.dromyuq.test", "other", "&q=%2Fshop", (False, True, True)),
+             ("hash-only", "site.dromyuq.test", "other", "#shop-fanza", (False, True, False)),
+             ("fanza-path", "site.dromyuq.test", "fanza", "", (False, False, False)),
+             ("exception", "except.site.dromyuq.test", "shop", "", (False, True, False)),
+             ("out-of-scope", "other.test", "shop", "", (False, False, False)))
+    for label, host, path, suffix, values in cases:
+        profile = create_profile(profile_root, "matches-path-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-path-" + label)
+        url = f"http://{host}:{stand.server_port}/matches-path/{path}?run={run}{suffix}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "url": url}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No matches-path result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_procedural_relations(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "procedural-relations")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3835,7 +4759,17 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
     rules = ("site.dromyuq.test#?#.outer:has(.label:has-text(Sponsored))\n"
              "site.dromyuq.test#?#.direct:has(> .label:has-text(/^Sponsored/i))\n"
              "site.dromyuq.test#?#.except:has(.label:has-text(Sponsored))\n"
-             "site.dromyuq.test#@?#.except:has(.label:has-text(Sponsored))\n")
+             "site.dromyuq.test#@?#.except:has(.label:has-text(Sponsored))\n"
+             "site.dromyuq.test#?#.up-css:upward(.up-parent)\n"
+             "site.dromyuq.test#?#span.up-self:upward(.up-self)\n"
+             "site.dromyuq.test#?#.up-numeric:upward(2)\n"
+             "site.dromyuq.test#?#.up-no-ancestor:upward(.absent-parent)\n"
+             "site.dromyuq.test#?#.up-text:has-text(Sponsored):upward(1)\n"
+             "site.dromyuq.test#?#.up-except:upward(.up-except-parent)\n"
+             "site.dromyuq.test#@?#.up-except:upward(.up-except-parent)\n"
+             "site.dromyuq.test#?#.up-min:min-text-length(5):upward(1)\n"
+             "site.dromyuq.test#?#.up-both:upward(1)\n"
+             "site.dromyuq.test#?#.up-both:upward(2)\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     imported_count = f"{len(rules.splitlines())} active rules"
     row = {"scenario": "procedural-relations", "snapshots": [], "sessions": [],
@@ -3855,12 +4789,17 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
                {"id": "control", "classes": ["control"], "children": [
                    {"classes": ["label"], "text": "Sponsored item"}]}]}, "errors": []}
     report["procedural_relations"] = row
-    keys = ("outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control")
+    keys = ("outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control",
+            "up-nearest", "up-nearest-inner", "up-self", "up-number", "up-missing", "up-text",
+            "up-text-positive", "up-except", "up-min", "up-both-inner", "up-both-outer")
 
     def wanted(active, changed=False):
         result = dict.fromkeys(keys, False)
         result["outer"] = result["direct"] = active
         result["changed"] = active and changed
+        for key in ("up-nearest-inner", "up-self", "up-number", "up-text-positive", "up-min",
+                    "up-both-inner", "up-both-outer"):
+            result[key] = active
         return result
 
     def wait_page(browser, run, label, expected):
@@ -4537,6 +5476,247 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_stack_abort(args, stand, profile_root, report):
+    row = report["stack_abort"] = {"scenarios": [], "errors": []}
+    filter_text = ("127.0.0.1##+js(aost, Promise, dryqStackReadNeedle)\n"
+                   "127.0.0.1##+js(abort-on-stack-trace, ResizeObserver, dryqStackWriteNeedle)\n")
+    for label in ("active", "excepted", "tampered", "outside-scope"):
+        profile = create_profile(profile_root, "stack-abort-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+            preferences.write('\nuser_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+        stage(profile, args.xpi)
+        rules = filter_text
+        if label == "excepted":
+            rules += "127.0.0.1#@#+js(abort-on-stack-trace, Promise, dryqStackReadNeedle)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm = stand.new_run("stack-abort-warm-" + label)
+        run = stand.new_run("stack-abort-" + label)
+        host = "site.dromyuq.test" if label == "outside-scope" else "127.0.0.1"
+        origin = f"http://{host}:{stand.server_port}"
+        case = stand.runs[run]
+        case["overwrite"] = label == "tampered"
+        browser = Browser(args.browser, profile, f"{origin}/scriptlet-stack/warm?run={warm}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/scriptlet-stack/page?run={run}"
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No stack abort result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            read_outcome = "ReferenceError" if label == "active" else "passed"
+            write_outcome = "ReferenceError" if label in ("active", "excepted") else "passed"
+            expected = {"original": [True, True], "reading": {"outcome": read_outcome, "sanitized": True},
+                        "writing": {"outcome": write_outcome, "sanitized": True}, "restored": True,
+                        "control": True, "tamperCalls": 0}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_aopr_chain(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(aopr, dryqAd294.ready)\n"
+             "site.dromyuq.test##+js(abort-on-property-read, dryqPlayer294.utils.Timer)\n"
+             "site.dromyuq.test##+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAccessor294.branch.value)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, dryqAd294.ready)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqPlayer294.utils.Timer)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAd294.__proto__.bad)\n")
+    row = report["aopr_chain"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "aopr-chain-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("aopr-chain-warm"), stand.new_run("aopr-chain")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/aopr-chain/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No aopr chain result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            def value(text):
+                return {"value": "ReferenceError" if active else text, "native": active}
+            expected = {"two": value("updated"), "three": value("updated"), "sibling": "sibling", "other": "other",
+                        "getterBefore": 0, "getterAfter": 1, "getterValue": "ordinary",
+                        "replacedTwo": value("replacement"), "replacedThree": value("replacement"),
+                        "replacedSibling": "new-sibling", "replacedOther": "new-other",
+                        "oldRoot": {"value": "replacement", "native": False},
+                        "oldMiddle": {"value": "replacement", "native": False},
+                        "takenRoot": {"value": "takeover", "native": False},
+                        "takenMiddle": {"value": "takeover", "native": False}, "liveBeforeReload": value("latest")}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected aopr chains for {host}: {item['page']!r}")
+            if active:
+                stored.write_text("||unused-aopr-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"aopr reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No aopr cleanup observation")
+                item["after"] = observation
+                expected_after = {"two": {"value": "takeover", "native": False},
+                                  "three": {"value": "takeover", "native": False},
+                                  "liveAfterReload": {"value": "latest", "native": False},
+                                  "sibling": "taken-sibling", "other": "taken-other"}
+                if observation != expected_after:
+                    raise RuntimeError(f"Unexpected aopr cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_raf_scriptlet(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(norafif, ()=>e())\n"
+             "except.site.dromyuq.test#@#+js(norafif, ()=>e())\n")
+    row = report["raf_scriptlet"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "raf-scriptlet-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("raf-warm"), stand.new_run("raf-page")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/raf-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No RAF result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            base = {"matched": 1, "passed": 1, "cancelled": 0, "typeError": True, "nativeIds": True}
+            page = dict(base, matched=0 if host == "site.dromyuq.test" else 1)
+            if item["page"] != {"page": page, "child": base}:
+                raise RuntimeError(f"Unexpected RAF behavior for {host}: {item['page']!r}")
+            if host == "site.dromyuq.test":
+                stored.write_text("||unused-raf-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"RAF reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No RAF cleanup observation")
+                item["after"] = observation
+                if observation != {"matched": 1, "numericId": True, "replacementKept": True}:
+                    raise RuntimeError(f"Unexpected RAF cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_nowebrtc(args, stand, profile_root, probe, report):
+    row = report["nowebrtc"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(nowebrtc)\n"
+             "except.site.dromyuq.test#@#+js(nowebrtc.js)\n"
+             "site.dromyuq.test##+js(nowebrtc, extra)\n")
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "nowebrtc-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("nowebrtc-warm"), stand.new_run("nowebrtc")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected nowebrtc import: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/nowebrtc/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No nowebrtc result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"rtc": "undefined", "webkit": "undefined", "timeout": "function",
+                        "fetch": "function", "createElement": "function", "replacementKept": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected nowebrtc globals: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
@@ -4574,6 +5754,127 @@ def check_current_script_abort(args, stand, profile_root, report):
         finally:
             browser.close()
             item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_xhr_abort_traffic(args, stand, profile_root, report):
+    row = report["xhr_abort_traffic"] = {"scenarios": [], "errors": []}
+    for label, active in (("active", True), ("control", False)):
+        profile = create_profile(profile_root, "xhr-abort-" + label)
+        stage(profile, args.xpi)
+        rules = "127.0.0.1##+js(no-xhr-if, url:/xhr-abort/matching method:/^GET$/)\n" if active else ""
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("xhr-abort-warm-" + label), stand.new_run("xhr-abort-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/xhr-abort/page?run={run}&active={int(active)}"
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XHR abort result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                item["traffic"] = [event for event in case["requests"]
+                                   if event["path"] in ("/xhr-abort/matching", "/xhr-abort/control")]
+            traffic = Counter((event["method"], event["path"]) for event in item["traffic"])
+            expected = Counter({("GET", "/xhr-abort/control"): 1})
+            if not active:
+                expected[("GET", "/xhr-abort/matching")] = 1
+            if traffic != expected or page.get("error"):
+                raise RuntimeError(f"{label}: unexpected traffic or page: {traffic!r}, {page!r}")
+            if page.get("response") != {"status": 200, "text": "xhr abort control response"}:
+                raise RuntimeError(f"{label}: control response failed: {page!r}")
+            if active and (page.get("retry") not in ("returned", "InvalidStateError") or
+                           "matching:load" in page.get("beforeRetry", []) or
+                           page.get("events", []).count("control:load") != 1):
+                raise RuntimeError(f"{label}: unexpected retry or stale events: {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
+    row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
+    filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
+    expected_events = [["readystatechange", state, True, False] for state in (1, 2, 3, 4)]
+    expected_events.extend((["load", 4, True, False], ["loadend", 4, True, False]))
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "xhr-scriptlet-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text
+        if excepted:
+            rules += filter_text.replace("##+js(no-xhr-if", "#@#+js(prevent-xhr", 1)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("xhr-scriptlet-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        warm = stand.new_run("xhr-scriptlet-warm-" + label) if warmed else None
+        initial = (f"{origin}/xhr-abort/warm?run={warm}" if warmed else
+                   f"{origin}/scriptlet-xhr/page?run={run}")
+        browser = Browser(args.browser, profile, initial)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            if warmed:
+                wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"/scriptlet-xhr/page?run={run}"
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XHR scriptlet result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                traffic = item["traffic"] = [event for event in case["requests"]
+                                              if event["path"] in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control")]
+            if page.get("error") or not page.get("syntaxError") or not page.get("nativeBrand"):
+                raise RuntimeError(f"{label}: XHR lifecycle failed: {page!r}")
+            for name in ("matching", "control", "differentMethod", "timeoutControl"):
+                observation = page[name]
+                is_prevented = name == "matching" and not excepted
+                contents = "" if is_prevented else "xhr server response"
+                path = "control" if name == "control" else "ad"
+                url = f"/scriptlet-xhr/{path}?run={run}"
+                expected = {"status": 200, "statusText": "OK", "readyState": 4, "contents": contents,
+                            "response": contents, "responseURL": url if is_prevented else origin + url}
+                if (observation["snapshot"] != expected or observation["initial"] != 1 or
+                        observation["duplicateSendErrors"] != ["InvalidStateError", "InvalidStateError"] or
+                        observation["invalidOpens"] != ["SyntaxError", "SyntaxError"]):
+                    raise RuntimeError(f"{label} {name}: unexpected XHR response {observation!r}")
+                if is_prevented and observation["events"] != expected_events:
+                    raise RuntimeError(f"{label} {name}: unexpected emulated event sequence {observation['events']!r}")
+                if not is_prevented and observation["events"][-2:] != [
+                        ["load", 4, True, True], ["loadend", 4, True, True]]:
+                    raise RuntimeError(f"{label} {name}: native completion events were lost")
+            expected_reuse = None if excepted else {"abortedState": 1, "staleLoads": 0, "reused": "xhr server response"}
+            if page["abortAndReopen"] != expected_reuse:
+                raise RuntimeError(f"{label}: stale state after abort or reopen: {page['abortAndReopen']!r}")
+            actual = Counter((event["method"], event["path"]) for event in traffic)
+            expected_traffic = Counter({("GET", "/scriptlet-xhr/control"): 1 if excepted else 2,
+                                        ("POST", "/scriptlet-xhr/ad"): 1,
+                                        ("GET", "/scriptlet-xhr/ad"): 2 if excepted else 1})
+            if actual != expected_traffic:
+                raise RuntimeError(f"{label}: unexpected XHR server traffic {actual}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if warmed:
+                item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
@@ -4803,6 +6104,8 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
     script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
     style_rule = "127.0.0.1##+js(remove-node-text, style, REMOVE203)\n"
     regex_rule = "127.0.0.1##+js(rmnt, script, /remove203|SECOND203/i)\n"
+    named_script = "127.0.0.1##+js(rmnt, script, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
+    named_style = "127.0.0.1##+js(rmnt, style, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
     cases = (
         ("active", script_rule + style_rule, False, False),
         ("script-exception-alias", script_rule + style_rule +
@@ -4812,6 +6115,12 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
         ("finite-regex", regex_rule + style_rule, False, False),
         ("finite-regex-exception", regex_rule + style_rule +
          "127.0.0.1#@#+js(remove-node-text, script, /remove203|SECOND203/i)\n", True, False),
+        ("named", script_rule + style_rule + named_script + named_style, False, False),
+        ("named-exception", script_rule + style_rule + named_script + named_style +
+         named_script.replace("##+js(rmnt", "#@#+js(remove-node-text", 1) +
+         named_style.replace("##+js(rmnt", "#@#+js(remove-node-text", 1), False, False),
+        ("sentinel", script_rule + style_rule +
+         "127.0.0.1##+js(rmnt, style, /^/gms, excludes, SAFE302)\n", False, False),
     )
     for label, rules, script_excepted, style_excepted in cases:
         profile = create_profile(profile_root, "rmnt203-" + label)
@@ -4843,6 +6152,12 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
                 raise RuntimeError(f"{label}: unexpected inert script text: {page!r}")
             if ("REMOVE203" in page["styleText"]) != style_excepted:
                 raise RuntimeError(f"{label}: unexpected style text: {page!r}")
+            named = label == "named"
+            if (page["override302"] != ("" if named else "OVERRIDE302") or
+                    page["style302"] != ("" if named or label == "sentinel" else "/* OVERRIDE302 */") or
+                    page["protected302"] != "/* SAFE302 */" or
+                    page["positional302"] != "POS302" or page["excluded302"] != "OVERRIDE302 SAFE302"):
+                raise RuntimeError(f"{label}: unexpected named rmnt behavior: {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -4850,6 +6165,75 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+    profile = create_profile(profile_root, "rmnt203-sentinel-script")
+    stage(profile, args.xpi)
+    rules = "127.0.0.1##+js(rmnt, script, /^/gms, excludes, KEEP302)\n"
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    run = stand.new_run("rmnt203-sentinel-script")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/rmnt203/sentinel?run={run}")
+    item = {"scenario": "sentinel-script", "rules": rules}
+    row["scenarios"].append(item)
+    try:
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No sentinel script result")
+        with stand.lock:
+            item["page"] = case["result"]
+        if item["page"] != {"clear": "", "keep": "KEEP302"}:
+            raise RuntimeError(f"Unexpected sentinel script result: {item['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        item["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("sentinel script browser did not quit gracefully")
+
+
+def check_constant_handlers(args, stand, profile_root, report):
+    row = report["constant_handlers"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "site.dromyuq.test##+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n")
+    row["oracleRules"] = rules
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "constant-handlers-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("constant-handlers-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/constant-handlers/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No constant handler result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            controls = {"divCalled": True, "loadCalled": True, "inlineCalled": True,
+                        "nativeCalled": True, "objectClean": True}
+            normal = {"shadow": False, "called": True, "listener": True}
+            shadow = {"shadow": True, "called": False, "listener": True}
+            expected = {"script": shadow if active else normal, "image": shadow if active else normal,
+                        "controls": controls, "child": {"script": normal, "image": normal, "controls": controls}}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: unexpected constant handlers: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_constant_scriptlet(args, stand, profile_root, report):
@@ -5302,6 +6686,66 @@ def check_query_prune(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_http_methods(args, stand, profile_root, report):
+    row = report["http_methods"] = {"errors": []}
+    profile = create_profile(profile_root, "http-methods")
+    with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+        preferences.write('\nuser_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    rules = (
+        "/method-filter/positive$xmlhttprequest,method=get|head\n"
+        "/method-filter/negative$xmlhttprequest,method=~get|~head\n"
+        "/method-filter/mixed$xmlhttprequest,method=get|~post\n"
+        "/method-filter/exception$xmlhttprequest\n"
+        "@@/method-filter/exception$xmlhttprequest,method=get\n"
+        "@@/method-filter/important$xmlhttprequest\n"
+        "/method-filter/important$xmlhttprequest,method=get,important\n"
+        "/method-filter/scoped$xmlhttprequest,method=post,domain=site.dromyuq.test\n"
+        "/method-filter/wrong-scope$xmlhttprequest,method=post,domain=other.test\n"
+        "/method-filter/canceled$xmlhttprequest,method=get|post\n"
+        "/method-filter/canceled$xmlhttprequest,method=post|get,badfilter\n"
+    )
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    requests = [
+        ("positive", "GET", False), ("positive", "HEAD", False), ("positive", "POST", True),
+        ("negative", "GET", True), ("negative", "HEAD", True), ("negative", "POST", False),
+        ("negative", "BREW", True),
+        ("mixed", "GET", False), ("mixed", "HEAD", False), ("mixed", "POST", True),
+        ("exception", "GET", True), ("exception", "POST", False),
+        ("important", "GET", False), ("important", "POST", True),
+        ("scoped", "GET", True), ("scoped", "POST", False), ("wrong-scope", "POST", True),
+        ("canceled", "GET", True), ("canceled", "POST", True),
+    ]
+    run = stand.new_run("http-methods")
+    case = stand.runs[run]
+    case["method_requests"] = [{"name": name, "method": method} for name, method, _ in requests]
+    origin = f"http://site.dromyuq.test:{stand.server_port}"
+    row["oracle"] = {"rules": rules, "origin": origin,
+                     "requests": [{"url": f"{origin}/method-filter/{name}", "method": method}
+                                  for name, method, _ in requests]}
+    browser = Browser(args.browser, profile, f"{origin}/method-filter-test?run={run}")
+    try:
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No HTTP method filtering browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["traffic"] = [event for event in case["requests"] if event["path"].startswith("/method-filter/")]
+        expected = [allowed for _, _, allowed in requests]
+        received = Counter((event["path"].rsplit("/", 1)[-1], event["method"]) for event in row["traffic"])
+        expected_traffic = Counter((name, method) for name, method, allowed in requests if allowed)
+        if row["page"] != expected or received != expected_traffic:
+            raise RuntimeError(f"Unexpected method decisions {row['page']!r} and traffic {received!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_local_replacements(args, stand, profile_root, probe, report):
     row = report["local_replacements"] = {"errors": []}
     profile = create_profile(profile_root, "local-replacements")
@@ -5317,10 +6761,65 @@ def check_local_replacements(args, stand, profile_root, probe, report):
              base + "allow.js^$redirect=noopjs" + scoped +
              "@@" + base + "allow.js^$script\n" +
              base + "dynamic-allow.js^$redirect=noop.js" + scoped +
-             "/redirect(?=unsupported)/$redirect=noop.js\n")
+             "/redirect(?=unsupported)/$redirect=noop.js\n" +
+             base + "replace.gif^$redirect=1x1.gif" + scoped +
+             base + "replace-2x2.png^$image,redirect=2x2.png,1p" + scoped +
+             base + "replace-3x2.png^$redirect=3x2.png" + scoped +
+             base + "replace-32x32.png^$image,redirect=32x32.png" + scoped +
+             base + "allow.png^$redirect=2x2.png" + scoped +
+             "@@" + base + "allow.png^$image\n" +
+             base + "dynamic-allow.png^$redirect=2x2.png" + scoped +
+             base + "dynamic-block.png^$redirect=2x2.png" + scoped +
+             base + "wrong-party.png^$redirect=2x2.png,3p" + scoped +
+             base + "wrong-scope.png^$redirect=2x2.png,domain=example.test\n" +
+             base + "equal-first.png^$redirect=3x2.png" + scoped +
+             base + "equal-first.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=3x2.png" + scoped +
+             base + "rule-alone.png^$image,redirect-rule=1x1.gif" + scoped +
+             base + "rule-blocked.png^$image\n" +
+             base + "rule-blocked.png^$image,redirect-rule=2x2.png" + scoped +
+             base + "rule-allowed.png^$image\n" +
+             base + "rule-allowed.png^$image,redirect-rule=2x2.png" + scoped +
+             "@@" + base + "rule-allowed.png^$image\n" +
+             base + "rule-except.png^$image\n" +
+             base + "rule-except.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-except.png^$image,redirect-rule=2x2.png:1" + scoped +
+             "@@" + base + "rule-except.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-tie.png^$image\n" +
+             base + "rule-tie.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-tie.png^$image,redirect-rule=2x2.png:5" + scoped +
+             base + "priority-upper-except.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-upper-except.png^$image,redirect=2x2.png:1" + scoped +
+             "@@" + base + "priority-upper-except.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-exact.png^$image,redirect=1x1.gif:2" + scoped +
+             "@@" + base + "priority-exact.png^$image,redirect-rule=1x1.gif:2" + scoped +
+             base + "priority-allow.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-allow.png^$image\n" +
+             base + "priority-lower.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-lower.png^$image,redirect=2x2.png:-5,important" + scoped +
+             base + "priority-important-exact.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-important-exact.png^$image,redirect=1x1.gif:2" + scoped +
+             base + "priority-broad.png^$image,redirect=1x1.gif:2" + scoped +
+             "@@" + base + "priority-broad.png^$image,redirect-rule" + scoped +
+             base + "priority-important-broad.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-important-broad.png^$image,redirect-rule" + scoped +
+             base + "priority-alone.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "priority-blocked.png^$image\n" +
+             base + "priority-blocked.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "priority-manual.png^$image,redirect=1x1.gif:2,important" + scoped +
+             base + "priority-dynamic.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-dynamic-block.png^$image\n" +
+             base + "priority-dynamic-block.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "unsupported-rewrite.js^$rewrite=abp-resource:blank-js,important" + scoped)
+    (profile / "dromyuq-rules.txt").write_text("@@/replacement/priority-manual.png$image\n", encoding="utf-8")
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     (profile / "dromyuq-dynamic-rules.txt").write_text(
-        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.png image allow\n"
+        f"{host} http://{host}:{port}/replacement/priority-dynamic.png image allow\n"
+        f"{host} http://{host}:{port}/replacement/priority-dynamic-block.png image block\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-block.png image block\n", encoding="utf-8")
     run = stand.new_run("local-replacements")
     try:
         with zipfile.ZipFile(args.xpi) as package:
@@ -5332,7 +6831,22 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         decoded = base64.b64decode(encoded, validate=True)
         if not decoded:
             raise RuntimeError("Empty code-owned media replacement payload")
-        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded})
+        images = re.search(r"const IMAGE_REPLACEMENTS = new Map\(\[(.*?)\n\]\);", source, re.S)
+        if images is None:
+            raise RuntimeError("Missing code-owned image replacements")
+        image_replacements = {}
+        image_assets = r'\["([^"]+)", "data:(image/(?:gif|png));base64," \+(.*?)\]'
+        for token, mime, fragments in re.findall(image_assets, images.group(1), re.S):
+            payload = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', fragments))
+            contents = base64.b64decode(payload, validate=True)
+            magic = b"GIF89a" if mime == "image/gif" else b"\x89PNG\r\n\x1a\n"
+            if not contents.startswith(magic):
+                raise RuntimeError(f"Incorrect packaged MIME for {token}")
+            image_replacements[token] = (contents, mime)
+        if set(image_replacements) != {"1x1.gif", "2x2.png", "3x2.png", "32x32.png"}:
+            raise RuntimeError("Incomplete set of packaged image replacements")
+        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded,
+                               "replacement_images": image_replacements})
         row["media_fixture"] = {"bytes": len(decoded), "sha256": hashlib.sha256(decoded).hexdigest()}
     except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         row["errors"].append(str(error))
@@ -5341,7 +6855,7 @@ def check_local_replacements(args, stand, profile_root, probe, report):
     try:
         dialog = read_status_probe(browser, args.timeout)
         row["status"] = dialog.get("import", {})
-        if row["status"].get("imported") != "5 active rules" or row["status"].get("skipped") != "1":
+        if row["status"].get("imported") != "54 active rules" or row["status"].get("skipped") != "2":
             raise RuntimeError(f"Unexpected local replacement import status {dialog!r}")
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout
@@ -5351,12 +6865,32 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         allowed = {"allow.js", "dynamic-allow.js", "control.js"}
-        allowed_requests = allowed | {"control.mp4"}
+        allowed_images = {"allow.png", "dynamic-allow.png", "wrong-party.png", "wrong-scope.png", "control.png",
+                          "rule-alone.png", "rule-allowed.png", "priority-alone.png", "priority-manual.png",
+                          "priority-dynamic.png"}
+        allowed_requests = allowed | allowed_images | {"control.mp4"}
+        image_sizes = {"1x1.gif": (1, 1), "2x2.png": (2, 2), "3x2.png": (3, 2), "32x32.png": (32, 32)}
+        expected_payloads = {token: {"width": width, "height": height, "transparent": True}
+                             for token, (width, height) in image_sizes.items()}
+        expected_images = {name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images}
+        replacements = {"replace.gif": "1x1.gif", "replace-2x2.png": "2x2.png", "replace-3x2.png": "3x2.png",
+                        "replace-32x32.png": "32x32.png", "dynamic-block.png": "2x2.png",
+                        "rule-blocked.png": "2x2.png", "priority-allow.png": "1x1.gif",
+                        "priority-lower.png": "1x1.gif", "priority-important-exact.png": "1x1.gif",
+                        "priority-important-broad.png": "1x1.gif", "priority-blocked.png": "1x1.gif",
+                        "priority-dynamic-block.png": "1x1.gif"}
+        for name, token in replacements.items():
+            width, height = image_sizes[token]
+            expected_images[name] = {"width": width, "height": height, "tainted": True}
+        for name in ("equal-first.png", "equal-reverse.png", "rule-except.png", "rule-tie.png",
+                     "priority-upper-except.png", "priority-exact.png", "priority-broad.png"):
+            expected_images[name] = {"loadError": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
                     "video": {"width": 32, "height": 32, "duration": 1},
                     "videoControl": {"width": 32, "height": 32, "duration": 1},
                     "videoDirect": {"width": 32, "height": 32, "duration": 1},
-                    "marks": {name: True for name in allowed}}
+                    "marks": {name: True for name in allowed}, "images": expected_images,
+                    "imagePayloads": expected_payloads}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
                        if event["method"] == "GET" and event["path"].startswith("/replacement/"))
         if row["page"] != expected or set(seen) != allowed_requests or any(count < 1 for count in seen.values()):
@@ -7903,6 +9437,151 @@ def check_popup_filter(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+DYNAMIC_COMMAND_PROBE = r'''"use strict";
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
+let timer, index = 1;
+function file(name) { const f = Services.dirsvc.get("ProfD", Ci.nsIFile); f.append(name); return f; }
+function read(f) {
+  const raw = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+  raw.init(f, 1, 0, 0);
+  const input = Cc["@mozilla.org/intl/converter-input-stream;1"].createInstance(Ci.nsIConverterInputStream);
+  input.init(raw, "UTF-8", 0, 0); let text = '', chunk = {};
+  while (input.readString(4096, chunk)) text += chunk.value;
+  input.close(); return text;
+}
+function write(f, text) {
+  const raw = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+  raw.init(f, 0x02 | 0x08 | 0x20, 0o600, 0);
+  const output = Cc["@mozilla.org/intl/converter-output-stream;1"].createInstance(Ci.nsIConverterOutputStream);
+  output.init(raw, "UTF-8", 0, 0); output.writeString(text); output.close();
+}
+function startup() {
+  timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+  timer.initWithCallback(() => {
+    const request = file('dynamic-command-' + index + '.json');
+    if (!request.exists()) return;
+    try {
+      const payload = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+      payload.data = read(request);
+      Services.obs.notifyObservers(payload, 'dromyuq-dynamic-rules-command', null);
+      write(file('dynamic-response-' + index + '.json'), payload.data);
+    } catch (e) { write(file('dynamic-response-' + index + '.json'), JSON.stringify({bridgeError: String(e)})); }
+    index++;
+  }, 50, Ci.nsITimer.TYPE_REPEATING_SLACK);
+}
+function shutdown() { if (timer) timer.cancel(); }
+function install() {} function uninstall() {}
+'''
+
+
+def check_dynamic_editor(args, stand, profile_root, report):
+    row = report["dynamic_editor"] = {"steps": [], "errors": []}
+    profile = create_profile(profile_root, "dynamic-editor")
+    stage(profile, args.xpi)
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "dynamic-command-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        package.write(fixture / "install.rdf", "install.rdf")
+        package.writestr("bootstrap.js", DYNAMIC_COMMAND_PROBE)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "dromyuq-rules.txt").write_text("/dynamic-editor-target$script\n", encoding="utf-8")
+    disk = profile / "dromyuq-dynamic-rules.txt"
+    disk.write_text("", encoding="utf-8")
+    allow = "127.0.0.1 127.0.0.1 * allow\n"
+    browser = None
+    index = 0
+    current = None
+    port = stand.server_port
+    def command(payload):
+        nonlocal index
+        index += 1
+        (profile / f"dynamic-command-{index}.json").write_text(json.dumps(payload), encoding="utf-8")
+        response = read_status_probe(browser, args.timeout, f"dynamic-response-{index}.json")
+        row["steps"].append({"request": payload, "response": response})
+        return response
+    def network(label, allowed):
+        nonlocal current
+        run = stand.new_run("dynamic-editor-" + label)
+        url = f"http://127.0.0.1:{port}/pattern-test?run={run}"
+        target = f"http://127.0.0.1:{port}/dynamic-editor-target?run={run}&pattern=target"
+        stand.runs[run]["pattern_cases"] = [{"name": "target", "url": target, "image": False}]
+        if current is None:
+            raise RuntimeError("Network fixture has no warm page")
+        with stand.lock:
+            stand.runs[current]["next"] = url
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError(f"No dynamic editor network result: {label}")
+        with stand.lock:
+            page = case["result"]
+            hits = [e for e in case["requests"] if e["method"] == "GET" and e["path"] == "/dynamic-editor-target"]
+        row["steps"].append({"network": label, "page": page, "hits": len(hits)})
+        if bool(hits) is not allowed or page.get("target", {}).get("executed") is not allowed:
+            raise RuntimeError(f"Unexpected network decision for {label}: {page!r}, {len(hits)} GETs")
+        current = run
+    try:
+        warm = stand.new_run("dynamic-editor-warm")
+        stand.runs[warm]["pattern_cases"] = []
+        # A normal loopback page polls /next after posting its result.
+        current = warm
+        browser = Browser(args.browser, profile, stand.url(warm))
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        initial = command({"action": "get"})
+        if not initial.get("ok") or initial.get("workingText") != "" or initial.get("dirty"):
+            raise RuntimeError(f"Unexpected initial dynamic state: {initial!r}")
+        network("static", False)
+        changed = command({"action": "apply", "revision": initial["revision"], "text": allow})
+        if not changed.get("ok") or not changed.get("dirty") or disk.read_bytes() != b"":
+            raise RuntimeError(f"Apply did not remain temporary: {changed!r}")
+        network("applied", True)
+        stale = command({"action": "save", "revision": initial["revision"]})
+        if stale.get("ok") or disk.read_bytes() != b"":
+            raise RuntimeError(f"Stale save changed disk: {stale!r}")
+        invalid = command({"action": "apply", "revision": changed["revision"], "text": "not a dynamic rule\n"})
+        if invalid.get("ok") or disk.read_bytes() != b"":
+            raise RuntimeError(f"Invalid apply accepted: {invalid!r}")
+        reverted = command({"action": "revert", "revision": changed["revision"]})
+        if not reverted.get("ok") or reverted.get("dirty"):
+            raise RuntimeError(f"Revert failed: {reverted!r}")
+        network("reverted", False)
+        changed = command({"action": "apply", "revision": reverted["revision"], "text": allow})
+        saved = command({"action": "save", "revision": changed["revision"]})
+        if not saved.get("ok") or saved.get("dirty") or disk.read_text(encoding="utf-8") != allow:
+            raise RuntimeError(f"Save failed: {saved!r}")
+        network("saved", True)
+        browser.close()
+        if not browser.graceful:
+            raise RuntimeError("Browser did not exit before persistence check")
+        index = 0
+        for item_index in range(1, 8):
+            (profile / f"dynamic-command-{item_index}.json").unlink(missing_ok=True)
+            (profile / f"dynamic-response-{item_index}.json").unlink(missing_ok=True)
+        warm = stand.new_run("dynamic-editor-restart-warm")
+        current = warm
+        browser = Browser(args.browser, profile, stand.url(warm))
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        network("after-restart", True)
+        saved = command({"action": "get"})
+        if not saved.get("ok") or saved.get("savedText") != allow or saved.get("dirty"):
+            raise RuntimeError(f"Saved state did not survive restart: {saved!r}")
+        changed = command({"action": "apply", "revision": saved["revision"], "text": ""})
+        external = "127.0.0.1 * * noop\n"
+        disk.write_text(external, encoding="utf-8")
+        conflict = command({"action": "save", "revision": changed["revision"]})
+        if conflict.get("ok") or disk.read_text(encoding="utf-8") != external:
+            raise RuntimeError(f"External change was overwritten: {conflict!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser:
+            browser.close()
+            row["graceful_exit"] = browser.graceful
+            row["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append("Dynamic editor browser did not quit gracefully")
+
+
 def check_dynamic_rules(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "dynamic-rules")
     hosts = ("sub.page.one.test", "page.two.test", "block.dromyuq.test", "allow.dromyuq.test",
@@ -8194,6 +9873,44 @@ def check_upgrade(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_dynamic_ui(args, stand, profile_root, report, probe=None):
+    row = report["dynamic_ui"] = {"errors": []}
+    if probe is None:
+        fixture = Path(__file__).with_name("status-probe")
+        probe = args.evidence / "status-probe.xpi"
+        with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+            for name in ("install.rdf", "bootstrap.js"):
+                package.write(fixture / name, name)
+    profile = create_profile(profile_root, "dynamic-ui")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "dynamic-ui-probe").touch()
+    run = stand.new_run("dynamic-ui")
+    browser = Browser(args.browser, profile, stand.url(run))
+    try:
+        row["probe"] = read_status_probe(browser, args.timeout)
+        if "error" in row["probe"]:
+            raise RuntimeError(row["probe"]["error"])
+        editor = row["probe"]["editor"]
+        text = "127.0.0.1 127.0.0.1 * allow\n"
+        if (not editor["opened"]["visible"] or not editor["edited"]["apply"] or
+                editor["applied"]["apply"] or not editor["applied"]["save"] or
+                editor["applied"]["text"] != text or editor["saved"]["save"] or
+                editor["saved"]["text"] != text or not editor["invalid"]["message"] or
+                editor["invalid"]["message"] == editor["saved"]["message"] or
+                editor["invalid"]["text"] != "not a dynamic rule\n" or
+                editor["reverted"]["text"] != text or editor["reverted"]["apply"] or
+                (profile / "dromyuq-dynamic-rules.txt").read_text(encoding="utf-8") != text):
+            raise RuntimeError(f"Unexpected dynamic editor state: {editor!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Dynamic editor browser did not quit gracefully")
+
+
 def exercise(args, stand, profile_root, report):
     exe, xpi = args.browser, args.xpi
     both = ({"ad"}, True)
@@ -8323,6 +10040,17 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--dynamic-ui-only", action="store_true",
+                         help="run the installed XUL dynamic rules editor check only")
+    focused.add_argument("--html-rule-only", action="store_true",
+                        help="run the isolated imported HTML rule and pass-through checks only")
+    focused.add_argument("--dynamic-editor-only", action="store_true",
+                        help="run the isolated dynamic rules command and network lifecycle check only")
+    focused.add_argument("--xhr-abort-traffic-only", action="store_true",
+                        help="run the warmed XHR abort and retry traffic regression only")
+    focused.add_argument("--xhr-events-only", action="store_true",
+                        help="run the warmed active and excepted XHR event checks only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -8355,69 +10083,96 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        exercise(args, stand, profiles, report)
-        probe = check_status_dialogs(args, profiles, report)
-        check_reload(args, stand, profiles, probe, report)
-        check_popup_attribution(args, stand, profiles, probe, report)
-        check_navigation_owner(args, stand, profiles, report)
-        check_document_filter(args, stand, profiles, report)
-        check_strict_site_switch(args, stand, profiles, report)
-        check_dynamic_rules(args, stand, profiles, probe, report)
-        check_popup_filter(args, stand, profiles, probe, report)
-        check_popup_site_switch(args, stand, profiles, probe, report)
-        check_dynamic_url_rules(args, stand, profiles, probe, report)
-        check_import(args, stand, profiles, probe, report)
-        check_import_bundle(args, stand, profiles, probe, report)
-        check_badfilter_import(args, stand, profiles, probe, report)
-        check_regex_import(args, stand, profiles, probe, report)
-        if args.upgrade_from is not None:
-            check_upgrade(args, stand, profiles, probe, report)
-        check_party_filter(args, stand, profiles, probe, report)
-        check_party_aliases(args, stand, profiles, probe, report)
-        check_subdocument_filter(args, stand, profiles, probe, report)
-        check_stylesheet_exclusion(args, stand, profiles, probe, report)
-        check_cosmetic_entities(args, stand, profiles, probe, report)
-        check_cosmetic_filter(args, stand, profiles, probe, report)
-        check_procedural_text(args, stand, profiles, probe, report)
-        check_procedural_regex(args, stand, profiles, probe, report)
-        check_procedural_relations(args, stand, profiles, probe, report)
-        check_xpath_inequality(args, stand, profiles, report)
-        check_terminal_has(args, stand, profiles, report)
-        check_literal_patterns(args, stand, profiles, report)
-        check_text_removal(args, stand, profiles, report)
-        check_escaped_text_subject(args, stand, profiles, report)
-        check_large_cosmetic_scope(args, stand, profiles, probe, report)
-        check_cosmetic_site_switch(args, stand, profiles, probe, report)
-        check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-        check_resource_types(args, stand, profiles, probe, report)
-        check_media_resource(args, stand, profiles, probe, report)
-        check_font_resource(args, stand, profiles, probe, report)
-        check_inline_font(args, stand, profiles, report)
-        check_object_resource(args, stand, profiles, report)
-        check_ping_resource(args, stand, profiles, report)
-        check_no_scripting(args, stand, profiles, report)
-        check_large_media_switch(args, stand, profiles, report)
-        check_imported_csp(args, stand, profiles, probe, report)
-        check_local_replacements(args, stand, profiles, probe, report)
-        check_opaque_popup_filter(args, stand, profiles, report)
-        check_csp_report_switch(args, stand, profiles, report)
-        check_query_prune(args, stand, profiles, report)
-        check_header_filter(args, stand, profiles, report)
-        check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, probe, report)
-        check_attribute_scriptlet(args, stand, profiles, report)
-        check_json_scriptlet(args, stand, profiles, report)
-        check_current_script_abort(args, stand, profiles, report)
-        check_constant_scriptlet(args, stand, profiles, report)
-        check_rmnt_scriptlet(args, stand, profiles, report)
-        check_scoped_request_types(args, stand, profiles, report)
-        check_other_resource(args, stand, profiles, report)
-        check_websocket_resource(args, stand, profiles, report)
-        check_remote_font_switch(args, stand, profiles, probe, report)
-        check_source_domains(args, stand, profiles, probe, report)
-        check_network_patterns(args, stand, profiles, probe, report)
-        if args.filter_list is not None:
-            check_real_list(args, profiles, probe, report)
+        if args.xhr_events_only:
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+        elif args.xhr_abort_traffic_only:
+            check_xhr_abort_traffic(args, stand, profiles, report)
+        elif args.html_rule_only:
+            check_html_rule(args, stand, profiles, report)
+        elif args.dynamic_editor_only:
+            check_dynamic_editor(args, stand, profiles, report)
+        elif args.dynamic_ui_only:
+            check_dynamic_ui(args, stand, profiles, report)
+        else:
+            exercise(args, stand, profiles, report)
+            probe = check_status_dialogs(args, profiles, report)
+            check_reload(args, stand, profiles, probe, report)
+            check_popup_attribution(args, stand, profiles, probe, report)
+            check_navigation_owner(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report)
+            check_strict_site_switch(args, stand, profiles, report)
+            check_dynamic_rules(args, stand, profiles, probe, report)
+            check_dynamic_editor(args, stand, profiles, report)
+            check_dynamic_ui(args, stand, profiles, report, probe)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
+            check_dynamic_url_rules(args, stand, profiles, probe, report)
+            check_import(args, stand, profiles, probe, report)
+            check_import_bundle(args, stand, profiles, probe, report)
+            check_badfilter_import(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
+            if args.upgrade_from is not None:
+                check_upgrade(args, stand, profiles, probe, report)
+            check_party_filter(args, stand, profiles, probe, report)
+            check_party_aliases(args, stand, profiles, probe, report)
+            check_subdocument_filter(args, stand, profiles, probe, report)
+            check_stylesheet_exclusion(args, stand, profiles, probe, report)
+            check_cosmetic_entities(args, stand, profiles, probe, report)
+            check_cosmetic_filter(args, stand, profiles, probe, report)
+            check_html_rule(args, stand, profiles, report)
+            check_procedural_text(args, stand, profiles, probe, report)
+            check_anchored_alternatives(args, stand, profiles, report)
+            check_procedural_regex(args, stand, profiles, probe, report)
+            check_procedural_relations(args, stand, profiles, probe, report)
+            check_matches_path(args, stand, profiles, report)
+            check_matches_attr(args, stand, profiles, report)
+            check_matches_media(args, stand, profiles, report)
+            check_matches_pseudo(args, stand, profiles, report)
+            check_matches_css_base(args, stand, profiles, report)
+            check_xpath_inequality(args, stand, profiles, report)
+            check_terminal_has(args, stand, profiles, report)
+            check_literal_patterns(args, stand, profiles, report)
+            check_text_removal(args, stand, profiles, report)
+            check_escaped_text_subject(args, stand, profiles, report)
+            check_large_cosmetic_scope(args, stand, profiles, probe, report)
+            check_cosmetic_site_switch(args, stand, profiles, probe, report)
+            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+            check_resource_types(args, stand, profiles, probe, report)
+            check_media_resource(args, stand, profiles, probe, report)
+            check_font_resource(args, stand, profiles, probe, report)
+            check_inline_font(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report)
+            check_large_media_switch(args, stand, profiles, report)
+            check_imported_csp(args, stand, profiles, probe, report)
+            check_local_replacements(args, stand, profiles, probe, report)
+            check_opaque_popup_filter(args, stand, profiles, report)
+            check_csp_report_switch(args, stand, profiles, report)
+            check_query_prune(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_attribute_scriptlet(args, stand, profiles, report)
+            check_xhr_scriptlet(args, stand, profiles, report)
+            check_json_scriptlet(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_nowebrtc(args, stand, profiles, probe, report)
+            check_raf_scriptlet(args, stand, profiles, probe, report)
+            check_aopr_chain(args, stand, profiles, probe, report)
+            check_stack_abort(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+            check_constant_handlers(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+            check_http_methods(args, stand, profiles, report)
+            check_scoped_request_types(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
+            check_websocket_resource(args, stand, profiles, report)
+            check_remote_font_switch(args, stand, profiles, probe, report)
+            check_source_domains(args, stand, profiles, probe, report)
+            check_network_patterns(args, stand, profiles, probe, report)
+            if args.filter_list is not None:
+                check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -8428,6 +10183,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "dynamic_ui" in report:
+        checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
     if "fetch_scriptlet" in report:
@@ -8436,6 +10193,18 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "nowebrtc" in report:
+        checks.append(report["nowebrtc"])
+    if "raf_scriptlet" in report:
+        checks.append(report["raf_scriptlet"])
+    if "aopr_chain" in report:
+        checks.append(report["aopr_chain"])
+    if "stack_abort" in report:
+        checks.append(report["stack_abort"])
+    if "xhr_scriptlet" in report:
+        checks.append(report["xhr_scriptlet"])
+    if "xhr_abort_traffic" in report:
+        checks.append(report["xhr_abort_traffic"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:
@@ -8470,14 +10239,28 @@ def main():
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:
         checks.append(report["procedural_relations"])
+    if "matches_path" in report:
+        checks.append(report["matches_path"])
+    if "matches_attr" in report:
+        checks.append(report["matches_attr"])
+    if "matches_media" in report:
+        checks.append(report["matches_media"])
+    if "matches_pseudo" in report:
+        checks.append(report["matches_pseudo"])
+    if "matches_css_base" in report:
+        checks.append(report["matches_css_base"])
     if "procedural_regex" in report:
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:
         checks.append(report["procedural_text"])
+    if "anchored_alternatives" in report:
+        checks.append(report["anchored_alternatives"])
     if "cosmetic_entities" in report:
         checks.append(report["cosmetic_entities"])
     if "cosmetic_filter" in report:
         checks.append(report["cosmetic_filter"])
+    if "html_rule" in report:
+        checks.append(report["html_rule"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:
@@ -8492,8 +10275,12 @@ def main():
         checks.append(report["import_bundle"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
+    if "constant_handlers" in report:
+        checks.append(report["constant_handlers"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "http_methods" in report:
+        checks.append(report["http_methods"])
     if "opaque_popup_filter" in report:
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:
@@ -8532,6 +10319,8 @@ def main():
         checks.append(report["strict_site_switch"])
     if "dynamic_rules" in report:
         checks.append(report["dynamic_rules"])
+    if "dynamic_editor" in report:
+        checks.append(report["dynamic_editor"])
     if "popup_filter" in report:
         checks.append(report["popup_filter"])
     if "popup_site_switch" in report:

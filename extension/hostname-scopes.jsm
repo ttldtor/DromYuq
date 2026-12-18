@@ -42,4 +42,27 @@ function scopeKeys(host, hasEntityScopes) {
   return keys;
 }
 
-var HostnameScopes = Object.freeze({ keys: scopeKeys, entitySuffix: ENTITY_SUFFIX });
+function parseDomains(text, maxDomains) {
+  if (!text) {
+    return { positive: [], negative: [] };
+  }
+  const entries = text.split(",");
+  if (entries.length > maxDomains) {
+    return { limit: true };
+  }
+  const positive = [];
+  const negative = [];
+  for (const entry of entries) {
+    const excluded = entry.charAt(0) === "~";
+    const domain = (excluded ? entry.slice(1) : entry).toLowerCase();
+    const name = domain.endsWith(ENTITY_SUFFIX) ? domain.slice(0, -ENTITY_SUFFIX.length) : domain;
+    if (!name || name.length > 253 || name.split(".").some(label =>
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+      return null;
+    }
+    (excluded ? negative : positive).push(domain);
+  }
+  return { positive, negative };
+}
+
+var HostnameScopes = Object.freeze({ keys: scopeKeys, parseDomains, entitySuffix: ENTITY_SUFFIX });

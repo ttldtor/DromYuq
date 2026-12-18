@@ -2331,6 +2331,47 @@ void partyAliasPaths() {
   }
 }
 
+void methodFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/method-test$xmlhttprequest,method=get|~post\n"
+                                   "/method-scope$xmlhttprequest,method=post,domain=owner.test\n"
+                                   "/method-cancel$xmlhttprequest,method=get\n"
+                                   "/method-cancel$badfilter,xmlhttprequest,method=get\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8}),
+        "HTTP method scopes import and preserve cancellation identity");
+  const auto match = [&](std::string_view path, std::string_view method, std::string_view source) {
+    return rules.matchRequestWithSite({"https", "site.test", path, Resource::XMLHTTPREQUEST, method},
+                                      "https://site.test" + std::string(path), Party::THIRD, source);
+  };
+  check(match("/method-test", "GET", {}).decision == Decision::BLOCK &&
+          match("/method-test", "get", {}).decision == Decision::BLOCK &&
+          match("/method-test", "PUT", {}).decision == Decision::BLOCK &&
+          match("/method-test", "POST", {}).decision == Decision::NO_MATCH &&
+          match("/method-test", "Get", {}).decision == Decision::NO_MATCH &&
+          match("/method-test", "", {}).decision == Decision::NO_MATCH,
+        "Method filters use reference positive-or-negative semantics and exact spelling");
+  check(match("/method-scope", "POST", "owner.test").decision == Decision::BLOCK &&
+          match("/method-scope", "POST", {}).decision == Decision::NO_MATCH &&
+          match("/method-scope", "GET", "owner.test").decision == Decision::NO_MATCH &&
+          match("/method-cancel", "GET", {}).decision == Decision::NO_MATCH,
+        "Method and hostname scopes intersect without affecting canceled rules");
+  importFilters("/bad-method$method=brew\n"
+                "/bad-negative$method=~brew\n"
+                "/bad-mixed$method=get|brew\n"
+                "/bad-case$method=Get\n",
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2}),
+        "Unknown method names are reported as unsupported even when mixed with known names");
+  importFilters("/same-method$script,method=GET\n"
+                "/same-method$badfilter,script,method=get\n"
+                "/negative-method$script,method=~POST\n",
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8, 1}),
+        "Uppercase and lowercase methods share cancellation identity");
+}
+
 void strictPartyFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -3164,6 +3205,76 @@ void lateScopedLabelExceptions() {
              "sub.blocked.test", "gtm.idealo.example");
   expectContext(scopeOnly, Decision::NO_MATCH, 0, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
                 "gtm.idealo.example");
+}
+
+void largeScopedFixedExceptions() {
+  using dromyuq::Party;
+  std::vector<std::string> hosts;
+  for (std::size_t index = 0; index < 447; ++index)
+    hosts.push_back("owner" + std::to_string(index) + ".test");
+  hosts.push_back("1.2.3.4");
+  hosts.push_back("last.test");
+  const auto join = [](const auto &entries) {
+    std::string result;
+    for (const auto &entry : entries) {
+      if (!result.empty())
+        result += '|';
+      result += entry;
+    }
+    return result;
+  };
+  const auto scope = join(hosts);
+  std::ranges::reverse(hosts);
+  const auto reversed = join(hosts);
+  const std::string prefix = "@@||googletagmanager.com/gtm.js$domain=";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(prefix + scope + "\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>{1}, "A 449-member scope enters the separate fixed-host reserve");
+  expectSite(rules, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "child.last.test.",
+             "googletagmanager.com");
+  expectSite(rules, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "1.2.3.4.",
+             "googletagmanager.com");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "5.1.2.3.4",
+             "googletagmanager.com");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD,
+                "googletagmanager.com");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://near-googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "near-googletagmanager.com");
+
+  const auto cancelled = importFilters(prefix + scope + "\n" + prefix + reversed + ",badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Reordered complete large-scope badfilter cancels");
+  expectSite(cancelled, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  std::ranges::reverse(hosts);
+  hosts.back() = "different.test";
+  const auto different = importFilters(prefix + scope + "\n" + prefix + join(hosts) + ",badfilter\n", dispositions);
+  expectSite(different, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  const auto partial =
+    importFilters(prefix + scope + ",script,image\n" + prefix + reversed + ",script,badfilter\n", dispositions);
+  expectSite(partial, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com", Resource::SCRIPT);
+  expectSite(partial, Decision::EXCEPTION, 1, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com", Resource::IMAGE);
+  const auto negativeTail = importFilters(prefix + scope + "|~excluded.last.test\n", dispositions);
+  expectSite(negativeTail, Decision::EXCEPTION, 1, "https://sub.googletagmanager.com/gtm.js.additional", Party::THIRD,
+             "other.last.test", "sub.googletagmanager.com");
+  expectSite(negativeTail, Decision::NO_MATCH, 0, "https://sub.googletagmanager.com/gtm.js.additional", Party::THIRD,
+             "child.excluded.last.test", "sub.googletagmanager.com");
+  const auto allCancelled = importFilters(prefix + scope + "\n" + prefix + reversed + ",all,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "A complete all-type control cancels the typeless atom");
+  expectSite(allCancelled, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  const auto important = importFilters(prefix + scope + "\n||googletagmanager.com/gtm.js$important\n", dispositions);
+  expectSite(important, Decision::BLOCK, 2, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
+  std::string crowded = prefix + scope + "\n";
+  for (std::size_t index = 0; index <= dromyuq::MAX_LARGE_EXCEPTION_CONTROLS; ++index)
+    crowded += prefix + scope + ",badfilter\n";
+  const auto rejected = importFilters(crowded, dispositions);
+  check(dispositions.front() == 5, "Overflowing the independent control budget disables the late reserve");
+  expectSite(rejected, Decision::NO_MATCH, 0, "https://googletagmanager.com/gtm.js", Party::THIRD, "last.test",
+             "googletagmanager.com");
 }
 
 void shortSchemeWildcards() {
@@ -5025,6 +5136,96 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void slashSuffixFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/fdn/bootstrap/|$script\n@@/allow/bootstrap/|$script\n"
+                                   "/cancel/bootstrap/|$script\n/cancel/bootstrap/|$script,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8}), "Slash suffix preserves exceptions and cancellation");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/fdn/BOOTSTRAP/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/?x=1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/x", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/fdn/bootstrap/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::EXCEPTION, 2, "https://site.test/allow/bootstrap/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel/bootstrap/", Party::THIRD);
+
+  std::string source;
+  for (std::size_t index = 0; index + 2 < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "/earlier-" + std::to_string(index) + "$script,badfilter\n";
+  source += "/late/suffix/|$script,badfilter\n/old-rule$script,badfilter\n"
+            "/method-old$script,method=get,badfilter\n/old-rule$script\n/late/suffix/|$script\n";
+  const auto saturated = importFilters(source, dispositions);
+  const auto first = dromyuq::MAX_BADFILTER_IDENTITIES - 2;
+  check(dispositions[first] == 5 && dispositions[first + 1] == 8 && dispositions[first + 2] == 8 &&
+          dispositions[first + 3] == 7 && dispositions[first + 4] == 5,
+        "Slash suffix controls cannot displace ordinary or method cancellations");
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/old-rule", Party::THIRD);
+  expectContext(saturated, Decision::NO_MATCH, 0, "https://site.test/late/suffix/", Party::THIRD);
+}
+
+void pingWildcardFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("*$ping,third-party\n@@*$beacon,third-party\n*$ping,third-party,important\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1}), "Ping wildcards retain exception and important priority");
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::FIRST, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::UNKNOWN, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::POPUP);
+  const auto cancelled = importFilters("*$ping,third-party\n*$beacon,third-party,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Ping and beacon wildcard identities cancel");
+  expectContext(cancelled, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+
+  std::string source;
+  for (std::size_t index = 0; index <= dromyuq::MAX_PING_WILDCARDS; ++index)
+    source += "*$ping,third-party\n";
+  source += "*\n||site.test^$ping\n";
+  const auto full = importFilters(source, dispositions);
+  check(dispositions.front() == 1 && dispositions[dromyuq::MAX_PING_WILDCARDS - 1] == 1 &&
+          dispositions[dromyuq::MAX_PING_WILDCARDS] == 5 && dispositions[dromyuq::MAX_PING_WILDCARDS + 1] == 2 &&
+          dispositions.back() == 1,
+        "Unscoped ping wildcards keep a separate admission limit");
+  expectContext(full, Decision::BLOCK, 1, "https://other.test/a", Party::THIRD, "other.test", Resource::PING);
+  expectContext(full, Decision::NO_MATCH, 0, "https://other.test/a", Party::THIRD, "other.test", Resource::SCRIPT);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index)
+    source += "*$ping,strict1p\n";
+  source += "/a*$ping\n";
+  const auto ordinary = importFilters(source, dispositions);
+  check(dispositions.front() == 2 && dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 2 && dispositions.back() == 1,
+        "An unsupported strict-only star cannot consume the existing ping automaton budget");
+  expectContext(ordinary, Decision::BLOCK, dispositions.size(), "https://site.test/a", Party::FIRST, "site.test",
+                Resource::PING);
+
+  source.clear();
+  for (std::size_t index = 1; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += "*$ping,badfilter\n/a*$ping,badfilter\n/a*$ping\n*$ping\n";
+  const auto controls = importFilters(source, dispositions);
+  constexpr auto LIMIT = dromyuq::MAX_BADFILTER_IDENTITIES;
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions.back() == 5,
+        "An unscoped ping control uses only spare cancellation capacity and disables its reserve if rejected");
+  expectContext(controls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+
+  source.clear();
+  for (std::size_t index = 2; index < LIMIT; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += "*$ping,badfilter\n/method-late$script,method=get,badfilter\n"
+            "/slash/late/|$script,badfilter\n/slash/late/|$script\n*$ping\n";
+  const auto lateControls = importFilters(source, dispositions);
+  check(dispositions[LIMIT - 2] == 5 && dispositions[LIMIT - 1] == 8 && dispositions[LIMIT] == 8 &&
+          dispositions[LIMIT + 1] == 7 && dispositions.back() == 5,
+        "An unscoped ping control cannot displace method or slash suffix cancellations");
+  expectContext(lateControls, Decision::NO_MATCH, 0, "https://site.test/slash/late/", Party::THIRD);
+}
+
 void pingFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5722,6 +5923,24 @@ void badfilterBudgets() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
   std::string source;
+  for (std::size_t index = 0; index + 1 < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "/earlier-" + std::to_string(index) + "$script,badfilter\n";
+  source += "/method-late$method=get,script,badfilter\n"
+            "/ordinary-last$script,badfilter\n"
+            "/ordinary-last$script\n"
+            "/method-late$method=get,script\n";
+  const auto protectedOrdinary = importFilters(source, dispositions);
+  const auto start = dromyuq::MAX_BADFILTER_IDENTITIES - 1;
+  check(dispositions[start] == 5 && dispositions[start + 1] == 8 && dispositions[start + 2] == 7 &&
+          dispositions[start + 3] == 5,
+        "Method controls cannot displace ordinary cancellations");
+  expectContext(protectedOrdinary, Decision::NO_MATCH, 0, "https://site.test/ordinary-last", Party::THIRD);
+  check(protectedOrdinary
+            .matchRequestWithSite({"https", "site.test", "/method-late", Resource::SCRIPT, "GET"},
+                                  "https://site.test/method-late", Party::THIRD, "owner.test")
+            .decision == Decision::NO_MATCH,
+        "A missing method control withholds method rules");
+  source.clear();
   for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES;
        ++index) {
     source += "/cancel-" + std::to_string(index) + "$script,badfilter\n";
@@ -6229,6 +6448,7 @@ int main() {
   sharedSourceBudgets();
   sourceLiteralPaths();
   partyAliasPaths();
+  methodFilters();
   strictPartyFilters();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();
@@ -6238,6 +6458,7 @@ int main() {
   firstLabelWildcards();
   extraHostLabelWildcards();
   lateScopedLabelExceptions();
+  largeScopedFixedExceptions();
   schemeWildcardIndex();
   shortSchemeWildcards();
   indexedGenericOverflow();
@@ -6266,6 +6487,8 @@ int main() {
   opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
+  slashSuffixFilters();
+  pingWildcardFilters();
   otherFilters();
   allResourceFilters();
   inlineScriptScopePriority();
