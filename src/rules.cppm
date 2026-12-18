@@ -2107,7 +2107,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
   const bool popupOnly = included == resourceBit(Resource::POPUP) && excluded == 0;
   const bool scopedPopup = popupOnly && scopes.source && !scopes.source->positive.empty();
-  const bool pingWildcard = pattern == "*" && included == resourceBit(Resource::PING) && excluded == 0 && !allTypes;
+  const bool pingWildcard =
+    pattern == "*" && !scopes.active() && included == resourceBit(Resource::PING) && excluded == 0 && !allTypes;
   const auto syntax = pattern == "*" && (scopes.hasHostnameScope() || pingWildcard)
                         ? std::optional{NetworkSyntax{pattern}}
                       : literal ? std::nullopt

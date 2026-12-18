@@ -5052,6 +5052,16 @@ void pingWildcardFilters() {
         "Unscoped ping wildcards keep a separate admission limit");
   expectContext(full, Decision::BLOCK, 1, "https://other.test/a", Party::THIRD, "other.test", Resource::PING);
   expectContext(full, Decision::NO_MATCH, 0, "https://other.test/a", Party::THIRD, "other.test", Resource::SCRIPT);
+
+  source.clear();
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index)
+    source += "*$ping,strict1p\n";
+  source += "/a*$ping\n";
+  const auto ordinary = importFilters(source, dispositions);
+  check(dispositions.front() == 2 && dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 2 && dispositions.back() == 1,
+        "An unsupported strict-only star cannot consume the existing ping automaton budget");
+  expectContext(ordinary, Decision::BLOCK, dispositions.size(), "https://site.test/a", Party::FIRST, "site.test",
+                Resource::PING);
 }
 
 void pingFilters() {
