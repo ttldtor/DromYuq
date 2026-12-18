@@ -21,6 +21,7 @@ const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const XPATH_OPERATOR = ":xpath(";
 const UPWARD_OPERATOR = ":upward(";
+const PATH_OPERATOR = ":matches-path(";
 const MAX_UPWARD_DISTANCE = 255;
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
@@ -599,6 +600,55 @@ function parseUpward(selector, position, fragment) {
   return predicate && !predicate.sibling ? { ...predicate, upward } : null;
 }
 
+function parsePathSelector(selector, fragment) {
+  const negated = selector.startsWith(":not(" + PATH_OPERATOR);
+  const leading = negated || selector.startsWith(PATH_OPERATOR);
+  const position = negated ? ":not(".length : selectorTokenAt(selector, PATH_OPERATOR, true);
+  if (position < 0) return null;
+  const start = position + PATH_OPERATOR.length;
+  let depth = 1, escaped = false, inClass = false;
+  const first = selector.slice(start).trimStart().charAt(0);
+  let quote = first === '"' || first === "'" ? first : "";
+  let quoteStarted = false, end = -1;
+  for (let index = start; index < selector.length; ++index) {
+    const character = selector[index];
+    if (escaped) { escaped = false; continue; }
+    if (character === "\\") { escaped = true; continue; }
+    if (quote) {
+      if (character === quote) {
+        if (quoteStarted) quote = "";
+        else quoteStarted = true;
+      }
+      continue;
+    }
+    if (first === "/") {
+      if (character === "[") inClass = true;
+      if (character === "]") inClass = false;
+    }
+    if (inClass) continue;
+    if (character === "(") depth++;
+    if (character === ")" && --depth === 0) { end = index; break; }
+  }
+  if (end < 0 || (negated && selector[end + 1] !== ")")) return null;
+  const subject = (leading ? selector.slice(end + (negated ? 2 : 1)) : selector.slice(0, position)).trim();
+  if ((!leading && end !== selector.length - 1) || !isTextSubject(fragment, subject)) return null;
+  const argument = selector.slice(start, end).trim();
+  if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) return null;
+  const decoded = argument === "" ? "" : parseTextArgument(argument);
+  if (decoded === null) return null;
+  let needle = "";
+  try {
+    for (const character of decoded) {
+      needle += character.charCodeAt(0) > 127 ? encodeURIComponent(character) : character;
+    }
+  } catch (_) { return null; }
+  if (needle.length > MAX_TEXT_ARGUMENT_LENGTH) return null;
+  const regexForm = /^\/(.+)\/([imu]*)$/.exec(needle);
+  const regex = regexForm ? parseTextRegex(needle) : null;
+  if (regexForm && !regex) return null;
+  return { subject, path: regex ? { regex, negated } : { needle, negated } };
+}
+
 function parseCosmetic(text, fragment, declaration) {
   const separator = /^([^#]*)(#@?[?$]?#)/.exec(text);
   if (!separator) {
@@ -612,6 +662,13 @@ function parseCosmetic(text, fragment, declaration) {
   const original = text.slice(separator[0].length).trim();
   const flattened = flattenNestedTextHas(original, fragment);
   const selector = flattened || original;
+  if (selectorTokenAt(selector, PATH_OPERATOR, true) >= 0 || selector.startsWith(":not(" + PATH_OPERATOR)) {
+    if (marker.includes("$") || (!domains.limit && !domains.positive.length)) return null;
+    const bytes = selectorBytes(original);
+    if (domains.limit || bytes > MAX_SELECTOR_BYTES) return { limit: true };
+    const rule = parsePathSelector(selector, fragment);
+    return rule ? { domains, selector: rule, bytes, exception: marker.includes("@") } : null;
+  }
   for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR, REMOVE_ATTR_OPERATOR, REMOVE_CLASS_OPERATOR]) {
     if (selector.includes(operator)) {
       const position = selectorTokenAt(selector, operator, true);
@@ -740,6 +797,11 @@ function compile(lines, compileRegex) {
         }
         compiled = { ...compiled, match };
       }
+      if (compiled.path && compiled.path.regex) {
+        const match = compileRegex(compiled.path.regex.pattern, compiled.path.regex.ignoreCase);
+        if (!match) continue;
+        compiled = { ...compiled, path: { ...compiled.path, match } };
+      }
       selector = selectors.length;
       selectorIds.set(key, selector);
       selectors.push(compiled);
@@ -857,6 +919,7 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (rule.path) sum += (rule.path.needle || "").length + (rule.path.regex ? rule.path.regex.pattern.length : 0);
       if (typeof rule.upward === "string") {
         sum += rule.upward.length;
       }

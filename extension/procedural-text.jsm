@@ -185,6 +185,22 @@ function collect(document, session) {
   const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
+  let rules = session.rules;
+  if (session.hasPath) {
+    // The document and Location stay protected; page-defined properties and hash text are not consulted.
+    const location = Cu.unwaiveXrays(document).location;
+    const path = location.pathname + location.search;
+    if (path.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(path)) return null;
+    rules = [];
+    for (const rule of session.rules) {
+      if (!rule.path) { rules.push(rule); continue; }
+      budget.text -= Math.max(1, path.length);
+      if (budget.text < 0) return null;
+      const matched = rule.path.match ? rule.path.match(path, budget) : path.includes(rule.path.needle);
+      if (matched === null) return null;
+      if (matched !== rule.path.negated) rules.push(rule);
+    }
+  }
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -193,7 +209,7 @@ function collect(document, session) {
     if (node.nodeType !== ELEMENT_NODE) {
       continue;
     }
-    for (const rule of session.rules) {
+    for (const rule of rules) {
       if (--budget.selectors < 0) {
         return null;
       }
@@ -281,8 +297,15 @@ function stop(document) {
   }
   sessions.delete(document);
   session.observer.disconnect();
-  session.timer.cancel();
-  setHidden(session, new Set());
+  try {
+    if (session.onPopstate) {
+      const window = document.defaultView;
+      if (window) window.removeEventListener("popstate", session.onPopstate, true);
+    }
+  } finally {
+    session.timer.cancel();
+    setHidden(session, new Set());
+  }
 }
 
 function schedule(reference, session) {
@@ -350,6 +373,7 @@ function start(document, rules) {
       hasRemoval: rules.some(rule => rule.remove),
       hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),
+      hasPath: rules.some(rule => rule.path),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {
@@ -362,6 +386,13 @@ function start(document, rules) {
     session.observer.observe(document, {
       subtree: true, childList: true, attributes: true, characterData: true,
     });
+    if (session.hasPath) {
+      session.onPopstate = () => {
+        const current = reference.deref();
+        if (current && sessions.get(current) === session) schedule(reference, session);
+      };
+      document.defaultView.addEventListener("popstate", session.onPopstate, true);
+    }
     schedule(reference, session);
     return "[" + attribute + "]";
   } catch (error) {

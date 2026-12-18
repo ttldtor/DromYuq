@@ -193,6 +193,36 @@ fixture.reference = {
   compiled_rules: rules, upward_compiled_rules: upwardRules,
   upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
+const pathFixture = matrix.matches_path;
+assert.ok(pathFixture && !pathFixture.errors.length, "Missing successful matches-path fixture");
+const pathParser = new AstFilterParser();
+const pathCompiled = pathFixture.rules.trim().split("\n").map(rule => {
+  pathParser.parse(rule);
+  assert.ok(pathParser.isCosmeticFilter() && !pathParser.hasError(), `Pinned uBO rejected ${rule}`);
+  return {rule, compiled: JSON.parse(pathParser.result.compiled), exception: pathParser.result.exception};
+});
+pathParser.finish();
+const locationContext = { location: { pathname: "", search: "", hash: "" } };
+const MatchesPath = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesPathTask extends", "class PSelectorMatchesPropTask") +
+  "\nPSelectorMatchesPathTask;", { self: locationContext }, { timeout: 1000 });
+const pathDecisions = pathFixture.scenarios.map(item => {
+  const url = new URL(item.url);
+  locationContext.location = url;
+  function matches(pattern) {
+    const node = {}, output = [];
+    new MatchesPath(["matches-path", pattern]).transpose(node, output);
+    return output.length === 1;
+  }
+  const applies = url.hostname === "site.dromyuq.test" || url.hostname === "except.site.dromyuq.test";
+  const expected = {shop: applies && url.hostname !== "except.site.dromyuq.test" && matches("/shop"),
+    "not-fanza": applies && !matches("/fanza/"), escaped: applies && matches("%2Fshop"), control: false};
+  assert.deepEqual(item.page, expected, item.scenario);
+  return {scenario: item.scenario, expected};
+});
+pathFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: pathCompiled, decisions: pathDecisions};
 const terminal = matrix.terminal_has;
 assert.ok(terminal && !terminal.errors.length, "Missing successful terminal has fixture");
 const terminalParser = new AstFilterParser();

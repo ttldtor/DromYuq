@@ -817,6 +817,22 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### Scoping cosmetic rules by document path
+
+Use `example.test##:matches-path(/shop) .promo` to hide the selector on a
+matching path or query. Use `example.test##:not(:matches-path(/fanza/)) .promo`
+to apply the selector outside the matching path. This subset also accepts
+a terminal guard such as `example.test##.promo:matches-path(/shop)`.
+
+The guard matches the escaped path and query without the fragment. It
+supports literal text and the finite regular-expression subset described
+above. Each rule needs a hostname scope and an explicit CSS target. The
+filter reevaluates when the document loads, when a relevant DOM mutation
+is observed, and after `popstate`. History changes that emit none of
+these signals are reflected on the next reevaluation.
+
+[uBlock Origin path syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-patharg)
+
 ### Selecting an ancestor with upward
 
 A scoped rule such as `example.test##.label:has-text(Sponsored):upward(li)`

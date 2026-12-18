@@ -2219,6 +2219,23 @@ setTimeout(function() {
 }, 1500);
 </script>''').encode("utf-8")
             mime = "text/html; charset=utf-8"
+        elif path.startswith("/matches-path/"):
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="shop" class="path-shop">Shop</div>
+<div id="not-fanza" class="path-not-fanza">Other</div>
+<div id="escaped" class="path-escaped">Escaped</div>
+<div id="control" class="path-control">Control</div>
+<script>
+setTimeout(function() {
+  const page = {};
+  ['shop', 'not-fanza', 'escaped', 'control'].forEach(function(id) {
+    const style = getComputedStyle(document.getElementById(id));
+    page[id] = style.display === 'none' || style.visibility === 'hidden';
+  });
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(page)});
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/procedural-relations-test":
             body, mime = PROCEDURAL_RELATIONS_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/procedural-text-test":
@@ -3831,6 +3848,51 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_matches_path(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##:matches-path(/shop) .path-shop\n"
+             "site.dromyuq.test##:not(:matches-path(/fanza/)) .path-not-fanza\n"
+             "site.dromyuq.test##:matches-path(%2Fshop) .path-escaped\n"
+             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n")
+    row = report["matches_path"] = {"rules": rules, "scenarios": [], "errors": []}
+    cases = (("path", "site.dromyuq.test", "shop", "", (True, True, False)),
+             ("escaped-query", "site.dromyuq.test", "other", "&q=%2Fshop", (False, True, True)),
+             ("hash-only", "site.dromyuq.test", "other", "#shop-fanza", (False, True, False)),
+             ("fanza-path", "site.dromyuq.test", "fanza", "", (False, False, False)),
+             ("exception", "except.site.dromyuq.test", "shop", "", (False, True, False)),
+             ("out-of-scope", "other.test", "shop", "", (False, False, False)))
+    for label, host, path, suffix, values in cases:
+        profile = create_profile(profile_root, "matches-path-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-path-" + label)
+        url = f"http://{host}:{stand.server_port}/matches-path/{path}?run={run}{suffix}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "url": url}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No matches-path result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_procedural_relations(args, stand, profile_root, probe, report):
@@ -8407,6 +8469,7 @@ def main():
         check_procedural_text(args, stand, profiles, probe, report)
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
+        check_matches_path(args, stand, profiles, report)
         check_xpath_inequality(args, stand, profiles, report)
         check_terminal_has(args, stand, profiles, report)
         check_literal_patterns(args, stand, profiles, report)
@@ -8496,6 +8559,8 @@ def main():
         checks.append(report["terminal_has"])
     if "procedural_relations" in report:
         checks.append(report["procedural_relations"])
+    if "matches_path" in report:
+        checks.append(report["matches_path"])
     if "procedural_regex" in report:
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:
