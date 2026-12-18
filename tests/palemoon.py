@@ -1214,7 +1214,12 @@ window.addEventListener("load", ready, {once: true});
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
 window.__dryqAcs237 = 7;
-window.dryqScriptResult = {};
+window.dryqScriptResult = {fixtureErrors: []};
+window.addEventListener("error", event => dryqScriptResult.fixtureErrors.push(event.message), true);
+window.addEventListener("load", () => setTimeout(() => {
+  const run = new URLSearchParams(location.search).get("run");
+  fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(dryqScriptResult)});
+}, 50), {once: true});
 window.dryqCheck = action => {
   try { return action(); } catch (error) { return error.name; }
 };
@@ -1226,13 +1231,15 @@ dryqScriptResult.active = [
   dryqCheck(() => document.createElement("span").tagName),
 ];
 </script><script>
-dryqScriptResult.control = [window.__dryqAcs237, document.createElement("b").tagName];
+dryqScriptResult.control = [
+  dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
+];
 window.__dryqAcs237 = 9;
 setTimeout(() => {
   /* dryq-active237 */
-  dryqScriptResult.callback = [window.__dryqAcs237, document.createElement("i").tagName];
-  const run = new URLSearchParams(location.search).get("run");
-  fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(dryqScriptResult)});
+  dryqScriptResult.callback = [
+    dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("i").tagName),
+  ];
 }, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -4464,7 +4471,7 @@ def check_current_script_abort(args, stand, profile_root, report):
                 item["page"] = case["result"]
             active = [7, "written"] if excepted else ["ReferenceError", "ReferenceError"]
             expected = {"active": [*active, "ReferenceError"],
-                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"]}
+                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": []}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:

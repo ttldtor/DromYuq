@@ -888,7 +888,7 @@ currentScriptFixture.reference = { version: fixture.reference.version, decisions
     "__dryqAcs237 = 9;",
     "document.currentScript = null;",
     "const callback = [__dryqAcs237, document.createElement('i').tagName];",
-    "JSON.stringify({active, control, callback});",
+    "JSON.stringify({active, control, callback, fixtureErrors: []});",
   ].join("\n");
   const expected = JSON.parse(runInNewContext(oracle,
     { safeSelf: () => safe, getExceptionTokenFn: () => "dryq-reference237" }, { timeout: 1000 }));
