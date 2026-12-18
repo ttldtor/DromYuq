@@ -357,6 +357,31 @@ assert.notEqual(compiledActions[1].compiled.raw, compiledActions[4].compiled.raw
 assert.deepEqual(compiledActions[5].compiled.tasks, [["has-text", "Sponsored"]]);
 matrix.cosmetic_filter.actionReference = { version: fixture.reference.version, rules: compiledActions };
 
+const constants = matrix.constant_scriptlet;
+assert.ok(constants && !constants.errors.length, "Missing successful constant scriptlet fixture");
+const constantSource = await readFile(join(root, "js/resources/set-constant.js"), "utf8");
+const literalFunction = declaration(constantSource, "export function validateConstantFn(", "registerScriptlet(validateConstantFn,")
+  .replace(/^export /, "");
+const validateConstant = runInNewContext(literalFunction + "\nvalidateConstantFn;",
+  { safeSelf: () => ({}) }, { timeout: 1000 });
+const constantTypes = [
+  ["noop", "noopFunc", undefined], ["true", "trueFunc", true],
+  ["false", "falseFunc", false], ["throw", "throwFunc", ""],
+];
+const callableDecisions = constants.scenarios.flatMap(({ host, page }) => constantTypes.map(([key, token, value]) => {
+  const callable = validateConstant(false, token);
+  assert.equal(typeof callable, "function", token);
+  if (key === "throw") {
+    assert.throws(() => callable(), error => error === value);
+  } else {
+    assert.equal(callable(), value);
+  }
+  const enabled = host === "site.dromyuq.test" || (host === "except.site.dromyuq.test" && key !== "noop");
+  assert.equal(page.callableResult[key], enabled, host + " " + token);
+  return { host, token, observed: page.callableResult[key], enabled };
+}));
+constants.reference = { version: fixture.reference.version, callableDecisions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

@@ -322,7 +322,9 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
 The `set` alias is also accepted. Use an explicit hostname and a simple property name. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
 and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
-Each page receives its own empty container. A scoped `#@#+js()` exempts the site from all
+Each page receives its own empty container. Fixed callables use `noopFunc`,
+`trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
+`true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
 supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
 per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
