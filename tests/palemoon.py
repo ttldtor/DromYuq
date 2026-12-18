@@ -1452,6 +1452,19 @@ try { ACTION } catch (error) { report({error: String(error)}); }
     }
   }
   const listenerReceiver = {fake: rejectsReceiver(fakeReceiver), proxy: rejectsReceiver(proxyReceiver), protoTraps};
+  function propertyResult(action) {
+    try {
+      return {value: action(), native: false};
+    } catch (error) {
+      return {value: error.name, native: error instanceof ReferenceError};
+    }
+  }
+  window.__dryqAbortRead = "readable";
+  const propertyAborts = {
+    read: propertyResult(() => window.__dryqAbortRead),
+    write: propertyResult(() => { window.__dryqAbortWrite = "written"; return window.__dryqAbortWrite; }),
+    control: propertyResult(() => { window.__dryqAbortControl = "kept"; return window.__dryqAbortControl; }),
+  };
   const scriptletLimits = {
     widePositive: "__dryqLimitPositive" in window,
     wideException: "__dryqLimitExempt" in window,
@@ -1475,7 +1488,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver, constantChain, scriptletLimits})});
+                          listenerReceiver, constantChain, scriptletLimits, propertyAborts})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4377,7 +4390,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set-constant, __dryqChainRoot.level, 9)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqChainAccessor.flag, true)\n"
-             "site.dromyuq.test##+js(set, __dryqChainProxy.flag, true)\n")
+             "site.dromyuq.test##+js(set, __dryqChainProxy.flag, true)\n"
+             "site.dromyuq.test##+js(aopr, __dryqAbortRead)\n"
+             "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-write, __dryqAbortWrite)\n")
     wide_scope = ",".join(f"wide-{index}.test" for index in range(16))
     rules += (f"{wide_scope},site.dromyuq.test##+js(set, __dryqLimitPositive, true)\n"
               "site.dromyuq.test##+js(set, __dryqLimitExempt, true)\n"
@@ -4438,6 +4455,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                                       for name in ("window", "document", "element")},
                         "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0},
                         "scriptletLimits": {"widePositive": False, "wideException": False, "wideNegative": False},
+                        "propertyAborts": {
+                            "read": {"value": "ReferenceError" if constant else "readable", "native": constant},
+                            "write": {"value": "ReferenceError" if constant else "written", "native": constant},
+                            "control": {"value": "kept", "native": False}},
                         "constantChain": {
                             "first": {"flag": constant, "level": additional, "other": "first",
                                       "accessor": additional},

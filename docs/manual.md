@@ -391,6 +391,20 @@ Proxy objects, inherited and accessor properties, and longer paths are outside
 this scope. Root tracking ends at the 64th assignment. New rules apply on the next
 navigation.
 
+### Aborting reads or writes to page properties
+
+`abort-on-property-read` (`aopr`) can stop a page script when it reads a
+simple property on `window`. `abort-on-property-write` (`aopw`) applies
+on assignment. Each trapped operation throws a page `ReferenceError`. These
+rules accept an explicit hostname or entity scope, and scriptlet exceptions
+apply before installing a property trap.
+
+DromYuq installs a trap on a new property or an existing writable configurable
+data property. Nested names, inherited properties and accessors are outside
+this scope. If multiple traps target the same available property, the first
+applicable trap claims it. Reload restores the previous definition while the
+installed descriptor is still in place.
+
 ### Preventing scripted window opens
 
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
