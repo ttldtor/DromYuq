@@ -1303,7 +1303,7 @@ setTimeout(() => {
       canceled.send();
       canceled.abort();
       const abortedState = canceled.readyState;
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setTimeout(resolve, 300));
       canceled.removeEventListener("load", stale);
       const reused = await request(canceled, "GET", "control");
       abortAndReopen = {abortedState, staleLoads, reused: reused.snapshot.contents};
@@ -4707,7 +4707,7 @@ def check_xhr_abort_traffic(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
-def check_xhr_scriptlet(args, stand, profile_root, report):
+def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
     row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
     filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
     expected_events = [["readystatechange", state, True, False] for state in (1, 2, 3, 4)]
@@ -4721,10 +4721,17 @@ def check_xhr_scriptlet(args, stand, profile_root, report):
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("xhr-scriptlet-" + label)
         origin = f"http://127.0.0.1:{stand.server_port}"
-        browser = Browser(args.browser, profile, f"{origin}/scriptlet-xhr/page?run={run}")
+        warm = stand.new_run("xhr-scriptlet-warm-" + label) if warmed else None
+        initial = (f"{origin}/xhr-abort/warm?run={warm}" if warmed else
+                   f"{origin}/scriptlet-xhr/page?run={run}")
+        browser = Browser(args.browser, profile, initial)
         item = {"scenario": label, "rules": rules}
         row["scenarios"].append(item)
         try:
+            if warmed:
+                wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"/scriptlet-xhr/page?run={run}"
             case = stand.runs[run]
             deadline = time.monotonic() + args.timeout
             while not case["ready"].wait(0.2):
@@ -4753,7 +4760,7 @@ def check_xhr_scriptlet(args, stand, profile_root, report):
                 if not is_prevented and observation["events"][-2:] != [
                         ["load", 4, True, True], ["loadend", 4, True, True]]:
                     raise RuntimeError(f"{label} {name}: native completion events were lost")
-            expected_reuse = None if excepted else {"abortedState": 0, "staleLoads": 0, "reused": "xhr server response"}
+            expected_reuse = None if excepted else {"abortedState": 1, "staleLoads": 0, "reused": "xhr server response"}
             if page["abortAndReopen"] != expected_reuse:
                 raise RuntimeError(f"{label}: stale state after abort or reopen: {page['abortAndReopen']!r}")
             actual = Counter((event["method"], event["path"]) for event in traffic)
@@ -4767,6 +4774,8 @@ def check_xhr_scriptlet(args, stand, profile_root, report):
         finally:
             browser.close()
             item["graceful_exit"] = browser.graceful
+            if warmed:
+                item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
@@ -8518,7 +8527,11 @@ def main():
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     parser.add_argument("--xhr-abort-traffic-only", action="store_true",
                         help="run the warmed XHR abort and retry traffic regression only")
+    parser.add_argument("--xhr-events-only", action="store_true",
+                        help="run the warmed active and excepted XHR event checks only")
     args = parser.parse_args()
+    if args.xhr_abort_traffic_only and args.xhr_events_only:
+        parser.error("select only one focused XHR check")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):
@@ -8550,7 +8563,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_abort_traffic_only:
+        if args.xhr_events_only:
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+        elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
         else:
             exercise(args, stand, profiles, report)

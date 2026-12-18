@@ -124,7 +124,9 @@ function xhrRealmView(window) {
     methods.push(Object.freeze({ value: Cu.waiveXrays(descriptor.value), configurable: descriptor.configurable,
       writable: descriptor.writable, enumerable: descriptor.enumerable }));
   }
-  return { document: Cu.waiveXrays(document), prototype, inner, methods,
+  const events = XHRScriptlets.captureEventNatives(window);
+  if (!events) return null;
+  return { document: Cu.waiveXrays(document), prototype, inner, methods, events,
     constructor: Object.freeze({ value: Cu.waiveXrays(constructor.value), configurable: constructor.configurable,
       writable: constructor.writable, enumerable: constructor.enumerable }) };
 }
@@ -138,7 +140,7 @@ const xhrGlobalObserver = {
       if (view && !xhrCaptured.has(view.document)) {
         if (!xhrCapturedPrototypes.has(view.prototype)) {
           xhrCapturedPrototypes.set(view.prototype, Object.freeze({ methods: Object.freeze(view.methods),
-            constructor: view.constructor }));
+            constructor: view.constructor, events: view.events }));
         }
         xhrCaptured.set(view.document, { prototype: view.prototype, inner: view.inner });
       }
@@ -158,10 +160,12 @@ function xhrCaptureMatches(window, document) {
       left.configurable === right.configurable && left.writable === right.writable && left.enumerable === right.enumerable;
     if (!view || !captured || view.document !== key || captured.prototype !== view.prototype ||
         captured.inner !== view.inner || !original || !same(original.constructor, view.constructor) ||
-        !original.methods.every((value, index) => same(value, view.methods[index]))) {
+        !original.methods.every((value, index) => same(value, view.methods[index])) ||
+        !XHRScriptlets.sameEventNatives(original.events, view.events)) {
       return null;
     }
-    return Object.freeze({ prototype: view.prototype, methods: original.methods, constructor: original.constructor });
+    return Object.freeze({ prototype: view.prototype, methods: original.methods, constructor: original.constructor,
+      events: original.events, document: Cu.getWeakReference(view.document), inner: view.inner });
   } catch (_) {
     return null;
   }

@@ -4,18 +4,76 @@
 
 var EXPORTED_SYMBOLS = ["XHRScriptlets"];
 
-const { utils: Cu } = Components;
+const { interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const MAX_INSTANCES = 64;
 const MAX_URL_LENGTH = 4096;
 const MAX_METHOD_LENGTH = 32;
 const RESPONSE_NAMES = ["readyState", "status", "statusText", "responseURL", "response", "responseText", "responseXML"];
+const EVENT_STAGES = [
+  { type: "readystatechange", phase: 1 }, { type: "readystatechange", phase: 2 },
+  { type: "readystatechange", phase: 3 }, { type: "readystatechange", phase: 4 },
+  { type: "load", phase: null }, { type: "loadend", phase: null },
+];
 let generation = 0;
 
 function sameDescriptor(actual, expected) {
   return actual && actual.configurable === expected.configurable && actual.enumerable === expected.enumerable &&
     actual.writable === expected.writable && actual.value === expected.value &&
     actual.get === expected.get && actual.set === expected.set;
+}
+
+function nativeData(owner, name, callable = true) {
+  if (!owner || Cu.isProxy(owner)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) return null;
+  const value = descriptor.value;
+  if (callable ? typeof value !== "function" : !value || !["object", "function"].includes(typeof value)) return null;
+  if (Cu.isProxy(value)) return null;
+  return Object.freeze({ value: Cu.waiveXrays(value), configurable: descriptor.configurable,
+    enumerable: descriptor.enumerable, writable: descriptor.writable });
+}
+
+function bindMetadata(target) {
+  const length = Object.getOwnPropertyDescriptor(target, "length");
+  const name = Object.getOwnPropertyDescriptor(target, "name");
+  return length && name && typeof length.value === "number" && Number.isFinite(length.value) &&
+    typeof name.value === "string" ? Object.freeze({ length: Object.freeze(length), name: Object.freeze(name) }) : null;
+}
+
+function captureEventNatives(window) {
+  try {
+    const page = Cu.waiveXrays(window);
+    const constructors = {}, prototypes = {};
+    for (const name of ["Function", "Array", "EventTarget"]) {
+      const constructor = nativeData(page, name);
+      const prototype = constructor && nativeData(constructor.value, "prototype", false);
+      if (!prototype) return null;
+      constructors[name] = constructor;
+      prototypes[name] = prototype;
+    }
+    const methods = {
+      bind: nativeData(prototypes.Function.value, "bind"),
+      forEach: nativeData(prototypes.Array.value, "forEach"),
+      dispatch: nativeData(prototypes.EventTarget.value, "dispatchEvent"),
+      setTimeout: nativeData(page, "setTimeout"),
+      clearTimeout: nativeData(page, "clearTimeout"),
+    };
+    if (Object.keys(methods).some(name => !methods[name])) return null;
+    const metadata = { dispatch: bindMetadata(methods.dispatch.value), forEach: bindMetadata(methods.forEach.value) };
+    if (!metadata.dispatch || !metadata.forEach) return null;
+    return Object.freeze({ constructors: Object.freeze(constructors), prototypes: Object.freeze(prototypes),
+      methods: Object.freeze(methods), metadata: Object.freeze(metadata) });
+  } catch (_) {
+    return null;
+  }
+}
+
+function sameEventNatives(expected, actual) {
+  return Boolean(expected && actual && ["constructors", "prototypes", "methods"].every(group =>
+    Object.keys(expected[group]).every(name => sameDescriptor(actual[group][name], expected[group][name]))) &&
+    ["dispatch", "forEach"].every(name => ["name", "length"].every(key =>
+      sameDescriptor(actual.metadata[name][key], expected.metadata[name][key]))));
 }
 
 function responseDescriptors(url, phase) {
@@ -48,7 +106,8 @@ function install(window, page, rules, wrap, matches, capture) {
       constructor.enumerable !== expectedConstructor.enumerable) {
     return [];
   }
-  const dispatch = window.EventTarget.prototype.dispatchEvent;
+  const events = capture.events;
+  if (!sameEventNatives(events, captureEventNatives(window))) return [];
   const native = {};
   for (const [index, name] of ["open", "send", "abort"].entries()) {
     const current = Object.getOwnPropertyDescriptor(prototype, name);
@@ -73,6 +132,21 @@ function install(window, page, rules, wrap, matches, capture) {
   const tracked = new Set();
   const methods = [];
   let stopped = false;
+
+  function sameContext() {
+    try {
+      const document = capture.document.get();
+      const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+      return document && Cu.waiveXrays(document) === Cu.waiveXrays(window.document) &&
+        utils.currentInnerWindowID === capture.inner;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function eventNativesValid() {
+    return sameContext() && sameEventNatives(events, captureEventNatives(window));
+  }
 
   function enabled() {
     return !stopped && installedGeneration === generation;
@@ -122,6 +196,7 @@ function install(window, page, rules, wrap, matches, capture) {
       return;
     }
     state.retired = true;
+    cancelPending(state);
     const xhr = instance(state);
     state.strong = null;
     tracked.delete(state);
@@ -188,36 +263,112 @@ function install(window, page, rules, wrap, matches, capture) {
     return true;
   }
 
-  function advance(state, phase) {
-    const xhr = live(state);
-    if (!xhr) {
-      return;
+  function cancelPending(state) {
+    const entry = state.pending;
+    state.pending = null;
+    if (!entry) return;
+    entry.cancelled = true;
+    // A WindowProxy may already name another inner: never clear a numeric timer in that replacement realm.
+    if (sameContext()) {
+      for (const handle of [entry.timer, entry.continuation]) {
+        if (handle === null) continue;
+        try { Reflect.apply(events.methods.clearTimeout.value, page, [handle]); } catch (_) { }
+      }
     }
-    if (!ownsResponse(xhr, state.descriptors)) {
-      retire(state);
-      return;
-    }
-    const previous = state.descriptors;
-    state.descriptors = responseDescriptors(state.url, phase);
+    entry.timer = entry.continuation = entry.callback = null;
+  }
+
+  function retireQuietly(state) {
+    try { retire(state); } catch (_) { }
+  }
+
+  function eventGate(state, entry) {
+    entry.timer = null;
     try {
-      Object.defineProperties(xhr, state.descriptors);
+      if (state.pending !== entry || entry.cancelled) return 0;
+      const xhr = live(state);
+      if (!xhr || !eventNativesValid() || !ownsResponse(xhr, state.descriptors)) {
+        retireQuietly(state);
+        return 0;
+      }
+      const phase = EVENT_STAGES[entry.index].phase;
+      if (phase !== null) {
+        const previous = state.descriptors;
+        state.descriptors = responseDescriptors(state.url, phase);
+        try {
+          Object.defineProperties(xhr, state.descriptors);
+        } catch (_) {
+          restoreResponse(xhr, state, previous);
+          retireQuietly(state);
+          return 0;
+        }
+      }
+      // forEach performs only an own readonly data lookup before calling the native bound dispatcher.
+      entry.allowed = true;
+      return 1;
     } catch (_) {
-      restoreResponse(xhr, state, previous);
-      retire(state);
+      retireQuietly(state);
+      return 0;
+    }
+  }
+
+  function eventEntry(state, index) {
+    if (!eventNativesValid()) return null;
+    const xhr = instance(state);
+    if (!xhr) return null;
+    const entry = { index, timer: null, continuation: null, callback: null, allowed: false, cancelled: false };
+    const event = new NativeEvent(EVENT_STAGES[index].type);
+    const arrayLike = Cu.waiveXrays(Cu.createObjectIn(page));
+    Object.setPrototypeOf(arrayLike, null);
+    const gate = Cu.exportFunction(() => eventGate(state, entry), page);
+    Object.defineProperties(arrayLike, {
+      length: { configurable: false, enumerable: false, get: gate },
+      "0": { configurable: false, enumerable: false, writable: false, value: null },
+    });
+    const dispatch = Reflect.apply(events.methods.bind.value, events.methods.dispatch.value,
+      [xhr, Cu.waiveXrays(event)]);
+    const callback = Reflect.apply(events.methods.bind.value, events.methods.forEach.value,
+      [arrayLike, Cu.waiveXrays(dispatch)]);
+    if (typeof callback !== "function" || Cu.isProxy(callback)) return null;
+    entry.callback = Cu.waiveXrays(callback);
+    return entry;
+  }
+
+  function continueEvents(state, entry) {
+    if (state.pending !== entry || entry.cancelled) return;
+    entry.continuation = null;
+    try {
+      if (!entry.allowed || !afterDispatch(state)) {
+        retireQuietly(state);
+        return;
+      }
+      state.pending = null;
+      entry.callback = null;
+      if (entry.index === EVENT_STAGES.length - 1) {
+        state.strong = null;
+        return;
+      }
+      const next = eventEntry(state, entry.index + 1);
+      if (!next) {
+        retireQuietly(state);
+        return;
+      }
+      state.pending = next;
+      scheduleEvent(state, next);
+    } catch (_) {
+      retireQuietly(state);
+    }
+  }
+
+  function scheduleEvent(state, entry) {
+    if (!enabled() || state.pending !== entry || entry.cancelled || !eventNativesValid()) {
+      retireQuietly(state);
       return;
     }
-    Reflect.apply(dispatch, xhr, [new NativeEvent("readystatechange")]);
-    if (!afterDispatch(state) || phase !== 4) {
-      return;
-    }
-    Reflect.apply(dispatch, xhr, [new NativeEvent("load")]);
-    if (!afterDispatch(state)) {
-      return;
-    }
-    Reflect.apply(dispatch, xhr, [new NativeEvent("loadend")]);
-    if (afterDispatch(state)) {
-      state.strong = null;
-    }
+    // Separate timer tasks deliberately differ from uBO's Promise jobs. At most two handles belong to this state.
+    entry.timer = Reflect.apply(events.methods.setTimeout.value, page, [entry.callback, 0]);
+    entry.continuation = Reflect.apply(events.methods.setTimeout.value, page,
+      [() => continueEvents(state, entry), 0]);
   }
 
   function supportsOpen(args) {
@@ -280,7 +431,8 @@ function install(window, page, rules, wrap, matches, capture) {
         if (tracked.size < MAX_INSTANCES) {
           try {
             state = { weak: Cu.getWeakReference(xhr), strong: null, url: args[1], sent: false,
-              synthetic: false, quarantined: false, backingFailed: false, retired: false, descriptors: null };
+              synthetic: false, quarantined: false, backingFailed: false, retired: false,
+              descriptors: null, pending: null };
             // Register before native OPENED events, whose handlers may immediately call send or reopen.
             instances.set(xhr, state);
             tracked.add(state);
@@ -318,17 +470,23 @@ function install(window, page, rules, wrap, matches, capture) {
           // Unsupported native state keeps the ordinary method and its own errors.
         }
       }
-      if (!supported || !prepareResponse(xhr, state)) {
+      let first = null;
+      if (supported) {
+        try { first = eventEntry(state, 0); } catch (_) { }
+      }
+      if (!first || !prepareResponse(xhr, state)) {
         retire(state);
         return Reflect.apply(original, value, args);
       }
       state.sent = true;
+      state.pending = first;
       // Disarm the original URL before committing the synthetic response. The backing request never sends here.
       try {
         Reflect.apply(native.open, xhr, ["GET", "data:text/plain,", true]);
       } catch (error) {
         if (instances.get(xhr) === state) {
           state.backingFailed = true;
+          cancelPending(state);
           restoreResponse(xhr, state);
         }
         throw error;
@@ -343,18 +501,7 @@ function install(window, page, rules, wrap, matches, capture) {
         retire(state);
         return undefined;
       }
-      // Privileged Promise jobs share the microtask queue without consulting page Promise or then properties.
-      let completion = Promise.resolve().then(() => undefined);
-      for (let phase = 1; phase <= 4; phase++) {
-        completion = completion.then(() => advance(state, phase));
-      }
-      completion.catch(() => {
-        try {
-          retire(state);
-        } catch (_) {
-          // A detached page adds no unhandled rejection to the browser's microtask queue.
-        }
-      });
+      try { scheduleEvent(state, first); } catch (_) { retireQuietly(state); }
       return undefined;
     },
     abort(original, value, args) {
@@ -391,4 +538,4 @@ function clear() {
   generation++;
 }
 
-var XHRScriptlets = { install, clear };
+var XHRScriptlets = { captureEventNatives, sameEventNatives, install, clear };
