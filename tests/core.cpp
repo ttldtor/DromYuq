@@ -5222,6 +5222,25 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void dotSeparatorFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(".1.1.1.l80.js^$third-party\n.n.2.1.js^$third-party\n"
+                                   ".n.2.1.l50.js^$third-party\n.n.2.1.l60.js^$third-party\n"
+                                   ".cancel.js^$script\n.cancel.js^$script,badfilter\n"
+                                   ".bad*name^\n.bad^name^\n|.badname^\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 2, 2, 2}),
+        "Only bounded unanchored dot separator literals are admitted");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.1.1.1.L80.JS?x=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a.n.2.1.js", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.jsx", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js-extra", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.cancel.js?x=1", Party::THIRD);
+}
+
 void slashSuffixFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5310,6 +5329,16 @@ void pingWildcardFilters() {
           dispositions[LIMIT + 1] == 7 && dispositions.back() == 5,
         "An unscoped ping control cannot displace method or slash suffix cancellations");
   expectContext(lateControls, Decision::NO_MATCH, 0, "https://site.test/slash/late/", Party::THIRD);
+
+  source.clear();
+  for (std::size_t index = 1; index < LIMIT; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += ".late.js^$script,badfilter\n*$ping,badfilter\n*$ping\n.late.js^$script\n";
+  const auto dotControls = importFilters(source, dispositions);
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions[LIMIT + 2] == 5,
+        "A dot separator control cannot displace an existing ping wildcard cancellation");
+  expectContext(dotControls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
 }
 
 void pingFilters() {
@@ -6577,6 +6606,7 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   slashSuffixFilters();
+  dotSeparatorFilters();
   pingWildcardFilters();
   otherFilters();
   allResourceFilters();

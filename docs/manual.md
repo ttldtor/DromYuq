@@ -130,6 +130,10 @@ host rule or a domain condition matches only that address. Use hexadecimal
 groups or the double-colon abbreviation. Zone identifiers, embedded IPv4 and
 IPvFuture syntax are reported as skipped.
 
+A dot-led literal of at least six bytes can end in a separator marker.
+For example, .n.2.1.js^ matches before a URL separator or at the end of the
+URL. This syntax supports party and resource conditions.
+
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
