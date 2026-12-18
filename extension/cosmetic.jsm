@@ -758,6 +758,26 @@ function parseCosmetic(text, fragment, declaration) {
   if (marker.includes("$")) {
     return null;
   }
+  const mediaOperator = ":matches-media(";
+  const mediaAt = selectorTokenAt(selector, mediaOperator, true);
+  if (mediaAt >= 0) {
+    if ((!domains.limit && !domains.positive.length) || !selector.endsWith(")")) return null;
+    const bytes = selectorBytes(original);
+    if (domains.limit || bytes > MAX_SELECTOR_BYTES) return { limit: true };
+    const subject = selector.slice(0, mediaAt);
+    const argument = selector.slice(mediaAt + mediaOperator.length, -1);
+    if (!isTextSubject(fragment, subject)) return null;
+    let media = null;
+    if (/^(?:all|screen|print)$/.test(argument)) {
+      media = argument;
+    } else {
+      const feature = /^\((min-width|max-width):[ \t]*(\d{1,5})px\)$/.exec(argument);
+      if (feature && Number(feature[2]) <= 10000)
+        media = "(" + feature[1] + ": " + Number(feature[2]) + "px)";
+    }
+    return media ? { domains, selector: { subject, media, mediaIdentity: argument }, bytes,
+      exception: marker.includes("@") } : null;
+  }
   const upwardAt = selector.includes(UPWARD_OPERATOR) ? selectorTokenAt(selector, UPWARD_OPERATOR, true) : -1;
   if (upwardAt >= 0) {
     if (!domains.limit && !domains.positive.length) {
@@ -951,6 +971,7 @@ function sheetChunks(selectors) {
   let chunk = SHEET_PREFIX;
   for (const selector of selectors) {
     const rule = encodeURIComponent(typeof selector === "string" ? selector + HIDE_DECLARATION :
+      selector.media ? "@media " + selector.media + "{" + selector.subject + HIDE_DECLARATION + "}\n" :
       selector.subject + "{" + selector.style + "}\n");
     if (chunk.length + rule.length > MAX_SHEET_URI_BYTES) {
       sheets.push(chunk);
@@ -1009,8 +1030,8 @@ function effectsForHost(host, modes) {
   const selectors = Array.from(hidden, id => active.selectors[id]);
   const styles = Array.from(styled).sort((left, right) => left[1] - right[1])
     .map(([id]) => active.selectors[id]);
-  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string").concat(styles));
-  const procedural = selectors.filter(selector => typeof selector !== "string");
+  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string" || selector.media).concat(styles));
+  const procedural = selectors.filter(selector => typeof selector !== "string" && !selector.media);
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;

@@ -838,6 +838,19 @@ empty value.
 
 [uBlock Origin attribute syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-attrarg)
 
+### Responsive cosmetic filters
+
+A scoped rule such as `example.test##.promo:matches-media((min-width: 700px))`
+hides the matching selector while the media query is true. Supported
+queries are `all`, `screen`, `print` and a single `min-width` or
+`max-width` check with an integer from 0 to 10,000 CSS pixels.
+CSS updates the rule when the viewport changes.
+
+This terminal form supports ordinary CSS subjects and exact cosmetic
+exceptions. Procedural chains and style actions fall outside this subset.
+
+[uBlock Origin media-query syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-mediaarg)
+
 ### Computed pseudo-element content
 
 Use `example.test##.promo:matches-css-before(content: "Sponsored")` or

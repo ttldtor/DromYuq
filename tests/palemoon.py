@@ -2285,6 +2285,32 @@ setTimeout(function() {
 result[id] = s.display === 'none' || s.visibility === 'hidden'; });
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/matches-media/parent":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><iframe id="frame" style="width:900px;height:120px"></iframe><script>
+const run = new URLSearchParams(location.search).get('run'), frame = document.getElementById('frame');
+frame.onload = function() {
+  const states = [];
+  function snapshot() { const doc = frame.contentDocument, result = {};
+    ['slot', 'exception', 'control', 'malformed'].forEach(id => {
+      const style = frame.contentWindow.getComputedStyle(doc.getElementById(id));
+      result[id] = style.display === 'none' || style.visibility === 'hidden';
+    }); return result; }
+  setTimeout(function() { states.push(snapshot()); frame.style.width = '500px';
+    setTimeout(function() { states.push(snapshot()); frame.style.width = '900px';
+      setTimeout(function() { states.push(snapshot());
+        fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({states})});
+      }, 500);
+    }, 500);
+  }, 500);
+};
+frame.src = '/matches-media/child?run=' + run;
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/matches-media/child":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="slot" class="slot">slot</div><div id="exception" class="except-slot">exception</div>
+<div id="control" class="control">control</div><div id="malformed" class="malformed">malformed</div>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/matches-attr/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="any-match" data-trackid="">Match any value</div>
@@ -4052,6 +4078,47 @@ def check_matches_pseudo(args, stand, profile_root, report):
                         "wrong": False, "near": False, "control": False}
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_matches_media(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##.slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test##.except-slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test#@#.except-slot:matches-media((min-width: 700px))\n"
+             "site.dromyuq.test##.malformed:matches-media((min-width: nonsense))\n")
+    row = report["matches_media"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-media-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("matches-media-warm"), stand.new_run("matches-media")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/matches-media/parent?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No matches-media result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def state(wide):
+                return {"slot": wide and host == "site.dromyuq.test", "exception": False,
+                        "control": False, "malformed": False}
+            if item["page"] != {"states": [state(True), state(False), state(True)]}:
+                raise RuntimeError(f"Unexpected matches-media behavior for {host}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -8740,6 +8807,7 @@ def main():
             check_procedural_relations(args, stand, profiles, probe, report)
             check_matches_path(args, stand, profiles, report)
             check_matches_attr(args, stand, profiles, report)
+            check_matches_media(args, stand, profiles, report)
             check_matches_pseudo(args, stand, profiles, report)
             check_xpath_inequality(args, stand, profiles, report)
             check_terminal_has(args, stand, profiles, report)
@@ -8834,6 +8902,8 @@ def main():
         checks.append(report["matches_path"])
     if "matches_attr" in report:
         checks.append(report["matches_attr"])
+    if "matches_media" in report:
+        checks.append(report["matches_media"])
     if "matches_pseudo" in report:
         checks.append(report["matches_pseudo"])
     if "procedural_regex" in report:
