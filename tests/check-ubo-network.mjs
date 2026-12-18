@@ -130,6 +130,74 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
+  const dynamicPopups = matrix.popup_site_switch;
+  const popupDynamicCases = dynamicPopups.scenarios.filter(row =>
+    ["popup-url-block", "generic-url-block", "generic-url-allow", "host-allow", "popup-noop"].includes(row.scenario));
+  assert.equal(popupDynamicCases.length, 5);
+  dynamicPopups.reference = { version: fixture.reference.version, decisions: [] };
+  for (const row of popupDynamicCases) {
+    await engine.useLists([{ name: row.scenario, raw: row.imported ? dynamicPopups.oracleRules : "" }]);
+    const url = new URLRules();
+    const hosts = new HostRules();
+    url.fromString(row.dynamic);
+    hosts.fromString(row.dynamic);
+    const source = new URL(row.origin).hostname;
+    const target = new URL(row.target).hostname;
+    const urlDecision = url.evaluateZ(source, row.target, "popup");
+    const hostDecision = hosts.evaluateCellZY(source, target, "popup");
+    const allowed = urlDecision === 2 || hostDecision === 2;
+    const blocked = urlDecision === 1 && url.type === "popup" || !allowed &&
+      engine.matchRequest({ originURL: row.origin, url: row.target, type: "popup" }) === 1;
+    assert.equal(blocked, row.expectedDirectBlocked, row.scenario);
+    dynamicPopups.reference.decisions.push({ name: row.scenario, blocked, urlDecision, hostDecision });
+  }
+
+  const inlineScripts = matrix.no_scripting;
+  await engine.useLists([{ name: "DromYuq inline script", raw: inlineScripts.inlineScriptRules }]);
+  const inlineCases = inlineScripts.scenarios.filter(row => row.scenario.startsWith("inline-"));
+  assert.equal(inlineCases.length, 2);
+  const inlineDecisions = inlineCases.flatMap(row => Object.entries(row.documents).map(([role, url]) => {
+    const decision = engine.matchRequest({ originURL: url, url, type: "inline-script" });
+    const executed = row.assets.some(([actualRole, kind]) => actualRole === role && kind === "inline");
+    assert.equal(decision !== 1, executed, row.scenario + " " + role);
+    return { scenario: row.scenario, role, decision, executed };
+  }));
+  inlineScripts.inlineReference = { version: fixture.reference.version, decisions: inlineDecisions };
+
+  const inlineFonts = matrix.inline_font;
+  const inlineFontCases = inlineFonts.scenarios.filter(row => row.rules);
+  assert.equal(inlineFontCases.length, 2);
+  inlineFonts.reference = { version: fixture.reference.version, decisions: [] };
+  for (const row of inlineFontCases) {
+    await engine.useLists([{ name: row.scenario, raw: row.rules }]);
+    const decision = engine.matchRequest({ originURL: row.url, url: row.url, type: "inline-font" });
+    assert.equal(decision !== 1, row.page.inline, row.scenario);
+    inlineFonts.reference.decisions.push({ scenario: row.scenario, decision, loaded: row.page.inline });
+  }
+
+  const allRules = [
+    "||target.test/all^$all",
+    "|http://target.test/excluded?$all,~script,~inline-font",
+    "||target.test/typed^$all",
+    "||target.test/typed^$script,badfilter",
+    "||target.test/typed^$popup,badfilter",
+    "||target.test/common^$all",
+    "||target.test/common^$badfilter",
+  ];
+  await engine.useLists([{ name: "DromYuq explicit all-resource atoms", raw: allRules.join("\n") + "\n" }]);
+  const allRequests = [
+    ["all", "script", 1], ["all", "popup", 1], ["all", "main_frame", 1], ["all", "inline-script", 1],
+    ["all", "inline-font", 1], ["all", "generichide", 0],
+    ["excluded", "script", 0], ["excluded", "inline-font", 0], ["excluded", "main_frame", 1],
+    ["typed", "script", 1], ["typed", "popup", 0], ["common", "script", 0], ["common", "popup", 1],
+  ];
+  matrix.allResourceReference = { version: fixture.reference.version, decisions: allRequests.map(([path, type, expected]) => {
+    const url = "http://target.test/" + path + "?q";
+    const decision = engine.matchRequest({ originURL: "http://target.test/", url, type });
+    assert.equal(decision, expected, path + " " + type);
+    return { path, type, expected, decision };
+  }) };
+
   const regexFixture = matrix.regex_import;
   await engine.useLists([{ name: "DromYuq regular expression fixtures", raw: regexFixture.oracle.rules }]);
   const regexDecisions = regexFixture.oracle.requests.filter(request => request.name !== "unsupported")

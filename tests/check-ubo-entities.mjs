@@ -91,6 +91,38 @@ fixture.reference = {
   parser_sha256: sha(parserBytes), uri_source_sha256: sha(uriBytes),
   compiled_rules: rules, decisions: rows,
 };
+const constants = matrix.constant_scriptlet;
+assert.ok(constants && !constants.errors.length, "Missing successful constant scriptlet fixture");
+const entityDBPath = join(root, "js/static-ext-filtering-db.js");
+const { StaticExtFilteringHostnameDB } = await import(pathToFileURL(entityDBPath).href);
+const entityDecisions = [];
+const previousVapi = globalThis.vAPI;
+try {
+  globalThis.vAPI = { defer: { create: () => ({ ongoing: () => true }) } };
+  const db = new StaticExtFilteringHostnameDB();
+  db.store("dromyuq.*", "+entity");
+  db.store("except.site.dromyuq.*", "-entity");
+  db.store("except.site.dromyuq.*", "+entity");
+  db.store("dromyuq.*", "+entityException");
+  db.store("except.site.dromyuq.*", "-entityException");
+  db.store("broad.site.dromyuq.test", "-");
+  for (const { host, page } of constants.scenarios) {
+    const matches = db.retrieveOne(host, uri.domainFromHostname(host));
+    for (const field of ["entity", "entityException"]) {
+      const match = matches.get(field);
+      const enabled = !!match?.matches?.length && !match?.excludeMatches?.length && !matches.get("")?.excludeMatches?.length;
+      assert.equal(page[field], enabled, host + " " + field);
+      entityDecisions.push({ host, field, enabled });
+    }
+  }
+} finally {
+  if (previousVapi === undefined) {
+    delete globalThis.vAPI;
+  } else {
+    globalThis.vAPI = previousVapi;
+  }
+}
+constants.entityReference = { version: "uBlock Origin 1.77.4 source tag", decisions: entityDecisions };
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Entity scopes differ from pinned upstream URI decomposition");
 console.log(`Matched ${rows.length} cosmetic entity snapshots with pinned upstream parser and URI decomposition.`);
