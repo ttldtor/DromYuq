@@ -1,0 +1,39 @@
+name: DRYQ-174 EasyList unusual URL anchors
+on:
+  push:
+    branches:
+      - task/DRYQ-174-CORE-qualify-remaining-easylist-url-schemes
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare network patterns with uBlock Origin 1.77.4
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            # The tag's Node packer omits some transitive modules, such as publicsuffix.js.
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+          node tests/check-easylist-url-anchors.mjs "$reference/index.js" "$RUNNER_TEMP/anchors.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: easylist-url-anchors
+          path: ${{ runner.temp }}/anchors.json
+          if-no-files-found: error
