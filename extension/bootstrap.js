@@ -50,6 +50,7 @@ const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
 const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
+const POPUP_POLICY_MODULE = "chrome://dromyuq/content/popup-policy.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_PATH_BYTES = 16 * 1024;
@@ -93,6 +94,7 @@ let cosmeticTools = null;
 let scriptletTools = null;
 let dynamicTools = null;
 let documentTools = null;
+let popupPolicy = null;
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -264,13 +266,15 @@ function openNative(data) {
     const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
+    const matchPopupURL = library.declare("dromyuqMatchPopupURL", abi, i32, pointer, chars, u32,
+                                          chars, u32, i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
     const addTextRegex = library.declare("dromyuqAddTextRegex", abi, i32, pointer,
                                         ctypes.uint8_t.ptr, u32, u32, u32.ptr);
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
+             matchPopupURL, getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
@@ -650,40 +654,46 @@ function topDocumentHost(channel, requireConsistent = false) {
   return selected;
 }
 
-function initialPopup(channel, info) {
-  const trigger = info.triggeringPrincipal;
-  if (!trigger) {
+function initialPopupWindow(top, trigger) {
+  try {
+    const opener = top.opener;
+    if (!opener || opener === top || top.closed || opener.closed || top.location.href !== "about:blank") {
+      return null;
+    }
+    const docShell = top.QueryInterface(Ci.nsIInterfaceRequestor)
+      .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocShell);
+    if (docShell.hasLoadedNonBlankURI !== false) {
+      return null;
+    }
+    const document = top.document;
+    const principal = opener.document.nodePrincipal;
+    const sourceHost = pageHost(principal.URI);
+    return sourceHost && trigger.equals(principal) ? { top, opener, document, sourceHost } : null;
+  } catch (error) {
+    // A detached window cannot establish the opening context.
     return null;
   }
-  for (const top of topWindows(channel)) {
-    try {
-      const opener = top.opener;
-      if (!opener || opener === top || top.closed || opener.closed || top.location.href !== "about:blank") {
-        continue;
+}
+
+function initialPopup(channel, info) {
+  const trigger = info.triggeringPrincipal;
+  if (trigger) {
+    for (const top of topWindows(channel)) {
+      const popup = initialPopupWindow(top, trigger);
+      if (popup) {
+        return popup;
       }
-      const docShell = top.QueryInterface(Ci.nsIInterfaceRequestor)
-        .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocShell);
-      if (docShell.hasLoadedNonBlankURI !== false) {
-        continue;
-      }
-      const document = top.document;
-      const principal = opener.document.nodePrincipal;
-      const sourceHost = pageHost(principal.URI);
-      if (sourceHost && trigger.equals(principal)) {
-        return { top, opener, document, sourceHost };
-      }
-    } catch (error) {
-      // A detached window cannot establish the opening context.
     }
   }
   return null;
 }
 
-function closeBlockedPopup(popup) {
+function closeBlockedPopup(popup, expectedEngine = null) {
   Services.tm.mainThread.dispatch({
     run() {
       try {
-        if (!popup.top.closed && popup.top.opener === popup.opener &&
+        if ((!expectedEngine || engine === expectedEngine) &&
+            !popup.top.closed && popup.top.opener === popup.opener &&
             popup.top.document === popup.document && popup.top.location.href === "about:blank") {
           popup.top.close();
         }
@@ -692,6 +702,31 @@ function closeBlockedPopup(popup) {
       }
     }
   }, Ci.nsIThread.DISPATCH_NORMAL);
+}
+
+function shouldRejectNonHttpPopup(top, principal, rawURL) {
+  const state = engine;
+  if (!state || !state.imported || rawURL.length > MAX_FILTER_URL_BYTES) {
+    return false;
+  }
+  const popup = initialPopupWindow(top, principal);
+  if (!popup || popup.sourceHost.length > MAX_HOST_BYTES) {
+    return false;
+  }
+
+  const { ctypes } = state;
+  const url = ctypes.char.array()(rawURL);
+  const source = ctypes.char.array()(popup.sourceHost);
+  const decision = ctypes.int32_t();
+  const line = ctypes.uint32_t();
+  const result = state.matchPopupURL(state.imported, url, url.length - 1, source, source.length - 1,
+                                    decision.address(), line.address());
+  if (result !== 0 || decision.value !== BLOCK) {
+    return false;
+  }
+  ++state.blockedRequests;
+  closeBlockedPopup(popup, state);
+  return true;
 }
 
 function dynamicMatch(state, channel, host, resource, url) {
@@ -1240,8 +1275,10 @@ function startup(data) {
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
+    popupPolicy = Cu.import(POPUP_POLICY_MODULE, {}).PopupPolicy;
     state = openNative(data);
     documentTools.start();
+    popupPolicy.start(shouldRejectNonHttpPopup);
     scriptletTools.start();
     Services.obs.addObserver(observer, REQUEST, false);
     requestRegistered = true;
@@ -1258,6 +1295,9 @@ function startup(data) {
     }
     if (documentTools) {
       documentTools.stop();
+    }
+    if (popupPolicy) {
+      popupPolicy.stop();
     }
     if (scriptletTools) {
       scriptletTools.stop();
@@ -1320,6 +1360,7 @@ function closeNative(state) {
     state.importFilters = null;
     state.preparseFilters = null;
     state.matchWithSite = null;
+    state.matchPopupURL = null;
     state.getCosmeticExceptions = null;
     state.cosmeticExceptionTypes = 0;
     state.match = null;
@@ -1361,6 +1402,11 @@ function shutdown() {
       documentTools = null;
       Cu.unload(DOCUMENT_MODULE);
     }
+    if (popupPolicy) {
+      popupPolicy.stop();
+      popupPolicy = null;
+      Cu.unload(POPUP_POLICY_MODULE);
+    }
     if (dynamicTools) {
       dynamicTools = null;
       Cu.unload(DYNAMIC_MODULE);
@@ -1368,6 +1414,9 @@ function shutdown() {
     if (listTools) {
       listTools = null;
       Cu.unload(IMPORT_MODULE);
+    }
+    if (popupPolicy) {
+      popupPolicy.stop();
     }
     if (scriptletTools) {
       scriptletTools.stop();
