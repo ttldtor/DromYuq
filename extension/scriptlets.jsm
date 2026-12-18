@@ -32,6 +32,15 @@ const TIMER_METHODS = new Map([
   ["prevent-setInterval", "setInterval"], ["no-setInterval-if", "setInterval"],
   ["setInterval-defuser", "setInterval"], ["nosiif", "setInterval"],
 ]);
+const TIMER_ADJUSTMENTS = new Map([
+  ["adjust-setTimeout", "setTimeout"], ["nano-setTimeout-booster", "setTimeout"], ["nano-stb", "setTimeout"],
+  ["adjust-setInterval", "setInterval"], ["nano-setInterval-booster", "setInterval"], ["nano-sib", "setInterval"],
+]);
+const ANY_TIMER_DELAY = -1;
+const DEFAULT_ADJUSTED_TIMER_DELAY = 1000;
+const DEFAULT_TIMER_MULTIPLIER = 0.05;
+const MIN_TIMER_MULTIPLIER = 0.001;
+const MAX_TIMER_MULTIPLIER = 50;
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
@@ -227,6 +236,25 @@ function validPropertyName(name) {
   return typeof name === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name);
 }
 
+function parseTimerAdjustment(args, method) {
+  const predicate = parseFinitePattern(args[1] || "");
+  const delayText = args[2] || "";
+  const boostText = args[3] || "";
+  if (args.length > 4 || !predicate ||
+      (delayText && delayText !== "*" && !/^(?:-1|\d+)$/.test(delayText)) ||
+      (boostText && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(boostText))) {
+    return null;
+  }
+  const delay = delayText === "*" ? ANY_TIMER_DELAY : delayText ? Number(delayText) : DEFAULT_ADJUSTED_TIMER_DELAY;
+  const multiplier = boostText ? Number(boostText) : DEFAULT_TIMER_MULTIPLIER;
+  if (!Number.isSafeInteger(delay) || !Number.isFinite(multiplier)) {
+    return null;
+  }
+  return Object.assign(predicate, { family: "timerAdjustment", method, delay,
+    multiplier: Math.min(Math.max(multiplier, MIN_TIMER_MULTIPLIER), MAX_TIMER_MULTIPLIER),
+    key: "adjust:" + method + ":" + JSON.stringify(args.slice(1)) });
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -242,6 +270,9 @@ function parseAction(body, exception) {
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
+  }
+  if (TIMER_ADJUSTMENTS.has(token)) {
+    return parseTimerAdjustment(args, TIMER_ADJUSTMENTS.get(token));
   }
   if (token === "rmnt" || token === "remove-node-text") {
     const nodeName = args[1] || "";
@@ -618,16 +649,16 @@ function preventWindowOpen(page, rules) {
   });
 }
 
-function preventTimer(page, method, rules) {
-  const active = rules.filter(rule => hasPattern(rule) || rule.min !== undefined);
-  if (!active.length) {
+function filterTimer(page, method, prevention, adjustments) {
+  const active = prevention.filter(rule => hasPattern(rule) || rule.min !== undefined);
+  if (!active.length && !adjustments.length) {
     return null;
   }
-  const needsSource = active.some(hasPattern);
-  const noop = Cu.exportFunction(() => undefined, page);
+  const needsSource = active.some(hasPattern) || adjustments.some(hasPattern);
+  const noop = active.length ? Cu.exportFunction(() => undefined, page) : null;
   return wrapPageMethod(page, method, (original, receiver, args) => {
     const callback = args[0];
-    const rawDelay = args[1];
+    let rawDelay = args[1];
     // Objects keep the browser's own coercion and may have observable conversion.
     if ((typeof callback === "function" || typeof callback === "string") &&
         (rawDelay === null || rawDelay === undefined || typeof rawDelay === "string" ||
@@ -639,6 +670,17 @@ function preventTimer(page, method, rules) {
         } catch (error) {
           return Reflect.apply(original, receiver, args);
         }
+      }
+      if (adjustments.length && typeof rawDelay === "number" && Number.isFinite(rawDelay)) {
+        // Apply later rules first, as with nested page wrappers, while retaining one owned descriptor.
+        for (let index = adjustments.length - 1; index >= 0; index--) {
+          const rule = adjustments[index];
+          if ((rule.delay === ANY_TIMER_DELAY || rawDelay === rule.delay) &&
+              (!hasPattern(rule) || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && patternMatches(rule, source)))) {
+            rawDelay *= rule.multiplier;
+          }
+        }
+        args[1] = rawDelay;
       }
       const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
       if (active.some(rule =>
@@ -953,12 +995,11 @@ const observer = {
         }
       }
       for (const method of ["setTimeout", "setInterval"]) {
-        const timerRules = applicable.filter(rule => rule.family === "timer" && rule.method === method);
-        if (timerRules.length) {
-          const timer = preventTimer(page, method, timerRules);
-          if (timer) {
-            records.push(timer);
-          }
+        const prevention = applicable.filter(rule => rule.family === "timer" && rule.method === method);
+        const adjustments = applicable.filter(rule => rule.family === "timerAdjustment" && rule.method === method);
+        const timer = filterTimer(page, method, prevention, adjustments);
+        if (timer) {
+          records.push(timer);
         }
       }
       const textRules = applicable.filter(rule => rule.family === "text");

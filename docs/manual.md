@@ -402,8 +402,8 @@ apply before installing a property trap.
 DromYuq installs a trap on a new property or an existing writable configurable
 data property. Nested names, inherited properties and accessors are outside
 this scope. If multiple traps target the same available property, the first
-applicable trap claims it. Reload restores the previous definition while the
-installed descriptor is still in place.
+applicable trap claims it. Replacing or removing the imported list restores the
+previous definition while the installed descriptor is still in place.
 
 ### Preventing scripted window opens
 
@@ -431,6 +431,21 @@ execution unchanged. The browser still assigns the timer ID and manages
 cancellation. Callback or delay objects requiring custom conversion use the
 original browser path. Additional arguments are reported as skipped.
 Timer rules have a separate 128-line capacity.
+
+### Adjusting scripted timer delays
+
+`adjust-setTimeout` (`nano-stb`) and `adjust-setInterval` (`nano-sib`)
+multiply a matching numeric timer delay. The callback condition accepts a
+literal substring or a finite regular expression. Omit it to match supported
+callbacks of any source. The delay uses milliseconds, defaults to 1,000,
+and can be `*` to match any numeric delay. The multiplier defaults to
+0.05 and is clamped to 0.001–50. The timer's callback, additional arguments,
+ID, and cancellation stay on the native path.
+
+When several matching adjustments target the same timer method, DromYuq
+applies them from the last imported matching rule to the first. Timer
+prevention evaluates the resulting delay. Host and entity scopes and
+matching scriptlet exceptions apply.
 
 ### Preventing event listener registration
 
