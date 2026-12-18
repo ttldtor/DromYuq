@@ -498,8 +498,8 @@ scriptlet exceptions apply.
 Keys support up to 256 UTF-16 code units, and values support up to 128.
 The action runs when an eligible document opens. Local storage changes persist
 under the browser's usual origin rules and exception rules prevent future
-writes. Regex deletion, arbitrary trusted values and automatic reload are
-reported as skipped.
+writes. Regex deletion and automatic reload are reported as skipped.
+The trusted-list rules below accept a wider range of literal values.
 
 ### Trusted filter lists
 
