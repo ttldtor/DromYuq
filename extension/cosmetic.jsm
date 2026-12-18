@@ -351,6 +351,33 @@ function parseNestedHas(selector, fragment) {
   return relation ? { subject, relation } : null;
 }
 
+function parseHasConjunction(selector, fragment) {
+  const first = selectorTokenAt(selector, HAS_OPERATOR, true);
+  if (first <= 0) {
+    return null;
+  }
+  const second = selectorTokenAt(selector, HAS_OPERATOR, true, first + HAS_OPERATOR.length);
+  if (second < 0 || selector.charAt(second - 1) !== ")") {
+    return null;
+  }
+  const left = selector.slice(0, second);
+  const right = selector.slice(0, first) + selector.slice(second);
+  const leftText = selectorTokenAt(left, TEXT_OPERATOR);
+  const rightText = selectorTokenAt(right, TEXT_OPERATOR);
+  if ((leftText < 0) === (rightText < 0)) {
+    return null;
+  }
+  const structuralFirst = leftText < 0;
+  const structural = parseNestedHas(structuralFirst ? left : right, fragment);
+  const text = parseTextSelector(structuralFirst ? right : left, fragment, TEXT_OPERATOR,
+                                 structuralFirst ? rightText : leftText);
+  if (!structural || !text || text.sibling) {
+    return null;
+  }
+  // Selector identity retains the original clause order for exact exceptions.
+  return { ...text, requiredRelation: structural.relation, structuralFirst };
+}
+
 function styleDeclarations(source, declaration) {
   // Keep imported styles declarative. CSS functions with resource lookups,
   // deferred substitution, or legacy bindings must never reach a user sheet.
@@ -509,8 +536,9 @@ function parseCosmetic(text, fragment, declaration) {
   if (!domains.positive.length) {
     return null;
   }
-  const procedural = hasCandidate ? parseNestedHas(selector, fragment) :
-    parseTextSelector(selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position);
+  const procedural = (!useLength && position >= 0 && parseHasConjunction(selector, fragment)) ||
+    (hasCandidate ? parseNestedHas(selector, fragment) :
+      parseTextSelector(selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position));
   if (procedural && flattened) {
     // Keep exception identity distinct from a single has() with a flat relative selector.
     procedural.nestedHas = true;
@@ -731,8 +759,10 @@ function effectsForHost(host, modes) {
       if (rule.alternatives) {
         sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }
-      for (let relation = rule.relation; relation; relation = relation.relation) {
-        sum += relation.subject.length;
+      for (const root of [rule.relation, rule.requiredRelation]) {
+        for (let relation = root; relation; relation = relation.relation) {
+          sum += relation.subject.length;
+        }
       }
       return sum;
     }, 0);

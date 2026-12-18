@@ -76,6 +76,12 @@ function matchesText(document, element, rule, budget) {
 }
 
 function matchesRule(document, element, rule, budget) {
+  if (rule.requiredRelation) {
+    const required = matchesRelation(document, element, rule.requiredRelation, null, budget);
+    if (required !== true) {
+      return required;
+    }
+  }
   return rule.relation ? matchesRelation(document, element, rule.relation, rule, budget) :
     matchesText(document, element, rule, budget);
 }
@@ -97,7 +103,7 @@ function matchesRelation(document, element, relation, rule, budget) {
     if (child.matches(subject)) {
       const match = relation.relation ?
         matchesRelation(document, child, relation.relation, rule, budget) :
-        matchesText(document, child, rule, budget);
+        (!rule || matchesText(document, child, rule, budget));
       if (match !== false) {
         return match;
       }
