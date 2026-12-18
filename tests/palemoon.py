@@ -3838,13 +3838,13 @@ def check_other_resource(args, stand, profile_root, report):
         ("other-exception", block + "@@" + pattern + "*kind=prefetch$other\n", {"fetch", "prefetch"}),
     )
     for label, rules, expected in cases:
-        profile = create_profile(profile_root, label)
+        profile = create_profile(profile_root, "other-resource-" + label)
         stage(profile, args.xpi)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.prefetch-next", true);\n')
         if rules:
             (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
-        run = stand.new_run(label)
+        run = stand.new_run("other-resource-" + label)
         origin = f"http://127.0.0.1:{stand.server_port}/other-resource-test?run={run}"
         browser = Browser(args.browser, profile, origin)
         item = {"scenario": label, "pid": browser.process.pid}
