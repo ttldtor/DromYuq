@@ -1279,10 +1279,17 @@ class Handler(BaseHTTPRequestHandler):
   } catch (error) {
     strictError = true;
   }
+  const windowOpen = Object.fromEntries(["_blank", "dryq-keep", "dryq-control"].map(name => {
+    const popup = window.open("about:blank", name);
+    if (popup) {
+      popup.close();
+    }
+    return [name, popup === null];
+  }));
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException})});
+                          entityException, windowOpen})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3912,7 +3919,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "dromyuq.*,~except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
              "except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
              "dromyuq.*##+js(set, __dryqEntityException, true)\n"
-             "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n")
+             "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n"
+             "site.dromyuq.test##+js(nowoif, _blank)\n"
+             "except.site.dromyuq.test#@#+js(prevent-window-open, _blank)\n"
+             "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
+             "notdromyuq.co.uk##+js(no-window-open-if)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -3926,6 +3937,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("dom.disable_open_during_load", false);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
@@ -3941,12 +3953,18 @@ def check_constant_scriptlet(args, stand, profile_root, report):
             while not case["ready"].wait(0.2):
                 if browser.process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"No constant scriptlet result for {host}")
+            blocked_names = {
+                "site.dromyuq.test": {"_blank"},
+                "site.dromyuq.co.uk": {"_blank", "dryq-control"},
+                "site.notdromyuq.co.uk": {"_blank", "dryq-keep", "dryq-control"},
+            }.get(host, set())
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
                         "rejectedInteger": True, "containers": additional, "referenceStays": additional,
                         "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
-                        "entity": entity, "entityException": entity}
+                        "entity": entity, "entityException": entity,
+                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")

@@ -332,6 +332,19 @@ The importer supports up to 128 rules with up to 16 included or excluded scopes 
 properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
 
+### Preventing scripted window opens
+
+`prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
+can return `null` before a new top-level HTTP(S) page's script calls `window.open()`.
+Use no argument to match all calls, a case-sensitive substring such as `_blank` to match
+the joined call arguments, or prefix the substring with `!` to invert the match.
+Ordinary hostname and entity scopes and scriptlet exceptions apply.
+
+Literal matching accepts up to 16 arguments and 4,096 characters per string. For literal
+rules, calls with object arguments use the browser's original conversion and behavior. Regular expressions,
+timed decoys and debug forms are reported as skipped. This family has a separate 128-line
+limit from constant scriptlets.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

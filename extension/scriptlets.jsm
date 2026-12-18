@@ -8,8 +8,12 @@ const { interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
-const MAX_RULES = 128;
+const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
+const MAX_OPEN_PATTERN_LENGTH = 128;
+const MAX_OPEN_ARGUMENTS = 16;
+const MAX_OPEN_ARGUMENT_LENGTH = 4096;
+const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const RESERVED = new Set(("await break case catch class const continue debugger default delete do else enum export " +
@@ -32,17 +36,63 @@ let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 
+function parseAction(body, exception) {
+  if (exception && !body.trim()) {
+    return { family: "all", broad: true };
+  }
+  const args = body.split(",").map(value => value.trim());
+  const token = args[0].replace(/\.js$/, "");
+  if (WINDOW_OPEN_ALIASES.has(token)) {
+    const pattern = args[1] || "";
+    const negated = pattern.startsWith("!");
+    const literal = negated ? pattern.slice(1) : pattern;
+    if (args.length > 2 || literal.length > MAX_OPEN_PATTERN_LENGTH ||
+        (negated && !literal) || literal.startsWith("/") || literal === "debug") {
+      return null;
+    }
+    return { family: "popup", literal, negated, key: "open:" + pattern };
+  }
+  if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
+      !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) || RESERVED.has(args[1])) {
+    return null;
+  }
+
+  const valueToken = args[2];
+  let value;
+  let container, callable;
+  if (VALUES.has(valueToken)) {
+    value = VALUES.get(valueToken);
+  } else if (CALLABLES.has(valueToken)) {
+    callable = valueToken;
+  } else if (valueToken === "[]" || valueToken === "emptyArr") {
+    container = "array";
+  } else if (valueToken === "{}" || valueToken === "emptyObj") {
+    container = "object";
+  } else if (/^-?\d+$/.test(valueToken) && Math.abs(Number(valueToken)) <= MAX_INTEGER_MAGNITUDE) {
+    value = Number(valueToken);
+  } else {
+    return null;
+  }
+  return { family: "constant", name: args[1], value, container, callable, key: "set:" + args[1] + ":" + valueToken };
+}
+
 function parse(source) {
   const match = /^([^#]+)(#@?#)\+js\(([^()]*)\)$/.exec(source);
   if (!match) {
     return null;
   }
-  const positive = [];
-  const negative = [];
+  const exception = match[2] === "#@#";
+  const action = parseAction(match[3], exception);
+  if (!action) {
+    return null;
+  }
+
   const scopes = match[1].split(",");
   if (scopes.length > MAX_DOMAINS) {
-    return { limit: true };
+    return { family: action.family, limit: true };
   }
+  const positive = [];
+  const negative = [];
   for (const raw of scopes) {
     const text = raw.trim();
     const excluded = text.startsWith("~");
@@ -55,59 +105,43 @@ function parse(source) {
     }
     (excluded ? negative : positive).push(host);
   }
-  const exception = match[2] === "#@#";
   if (exception && !positive.length) {
     return null;
   }
-  if (exception && !match[3].trim()) {
-    return { positive, negative, exception, broad: true };
-  }
-  const args = match[3].split(",").map(value => value.trim());
-  if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
-      !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) ||
-      RESERVED.has(args[1])) {
-    return null;
-  }
-  const token = args[2];
-  let value;
-  let container, callable;
-  if (VALUES.has(token)) {
-    value = VALUES.get(token);
-  } else if (CALLABLES.has(token)) {
-    callable = token;
-  } else if (token === "[]" || token === "emptyArr") {
-    container = "array";
-  } else if (token === "{}" || token === "emptyObj") {
-    container = "object";
-  } else if (/^-?\d+$/.test(token) && Math.abs(Number(token)) <= MAX_INTEGER_MAGNITUDE) {
-    value = Number(token);
-  } else {
-    return null;
-  }
-  return { positive, negative, exception, name: args[1], value, container, callable, key: args[1] + ":" + token };
+  return Object.assign(action, { positive, negative, exception });
 }
 
 function compile(sources) {
-  const rules = [];
-  const acceptedLines = [];
-  const limitedLines = [];
+  const candidates = [];
+  const counts = new Map();
+  const limitedFamilies = new Set();
   for (const source of sources) {
     const rule = parse(source.text);
     if (!rule) {
       continue;
     }
-    if (rule.limit || rules.length >= MAX_RULES) {
-      limitedLines.push(source.line);
-    } else {
-      rules.push(rule);
-      acceptedLines.push(source.line);
+    candidates.push({ rule, line: source.line });
+    const count = (counts.get(rule.family) || 0) + 1;
+    counts.set(rule.family, count);
+    if (rule.limit || count > MAX_RULES_PER_FAMILY) {
+      limitedFamilies.add(rule.family);
     }
   }
-  // Withheld exceptions must not leave their corresponding positive rules active.
-  return { rules: limitedLines.length ? [] : rules, acceptedLines: limitedLines.length ? [] : acceptedLines,
-           limitedLines: limitedLines.length ? acceptedLines.concat(limitedLines) : [] };
-}
 
+  const rules = [];
+  const acceptedLines = [];
+  const limitedLines = [];
+  for (const { rule, line } of candidates) {
+    // Withheld exceptions must not leave the matching positive rules active.
+    if (limitedFamilies.has("all") || limitedFamilies.has(rule.family)) {
+      limitedLines.push(line);
+    } else {
+      rules.push(rule);
+      acceptedLines.push(line);
+    }
+  }
+  return { rules, acceptedLines, limitedLines };
+}
 
 function constantForPage(rule, page) {
   if (rule.callable) {
@@ -116,6 +150,40 @@ function constantForPage(rule, page) {
     return Cu.exportFunction(() => invoke(), page);
   }
   return rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
+}
+
+function preventWindowOpen(page, rules) {
+  const name = "open";
+  const previous = Object.getOwnPropertyDescriptor(page, name);
+  if (previous && (!previous.configurable || !Object.prototype.hasOwnProperty.call(previous, "value"))) {
+    return null;
+  }
+  const original = previous ? previous.value : page[name];
+  if (typeof original !== "function") {
+    return null;
+  }
+
+  const blockAll = rules.some(rule => !rule.literal);
+  const wrapped = Cu.exportFunction(function (...args) {
+    if (blockAll) {
+      return null;
+    }
+    // Preserve native coercion of page objects on the original call path.
+    if (args.length <= MAX_OPEN_ARGUMENTS && args.every(arg => arg === null || arg === undefined ||
+        typeof arg === "boolean" || typeof arg === "number" ||
+        (typeof arg === "string" && arg.length <= MAX_OPEN_ARGUMENT_LENGTH))) {
+      const joined = args.join(" ");
+      if (rules.some(rule => joined.includes(rule.literal) !== rule.negated)) {
+        return null;
+      }
+    }
+    return Reflect.apply(original, this, args);
+  }, page);
+  Object.defineProperty(page, name, {
+    configurable: true, enumerable: previous ? previous.enumerable : true,
+    writable: previous ? previous.writable : true, value: wrapped
+  });
+  return { name, previous, value: Object.getOwnPropertyDescriptor(page, name).value };
 }
 
 function clear() {
@@ -128,7 +196,18 @@ function clear() {
       const page = Cu.waiveXrays(document.defaultView);
       for (const record of owned.get(document) || []) {
         const descriptor = Object.getOwnPropertyDescriptor(page, record.name);
-        if (descriptor && descriptor.get === record.get && descriptor.set === record.set && descriptor.configurable) {
+        if (!descriptor || !descriptor.configurable) {
+          continue;
+        }
+        if (record.value) {
+          if (descriptor.value === record.value) {
+            if (record.previous) {
+              Object.defineProperty(page, record.name, record.previous);
+            } else {
+              delete page[record.name];
+            }
+          }
+        } else if (descriptor.get === record.get && descriptor.set === record.set) {
           delete page[record.name];
         }
       }
@@ -194,8 +273,15 @@ const observer = {
       const records = [];
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
+      const popupRules = applicable.filter(rule => rule.family === "popup");
+      if (popupRules.length) {
+        const popup = preventWindowOpen(page, popupRules);
+        if (popup) {
+          records.push(popup);
+        }
+      }
       for (const rule of applicable) {
-        if (rule.name in page) {
+        if (rule.family !== "constant" || rule.name in page) {
           continue;
         }
         // Empty containers belong to this page. The setter never calls or coerces page input.

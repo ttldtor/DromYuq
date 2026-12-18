@@ -380,7 +380,41 @@ const callableDecisions = constants.scenarios.flatMap(({ host, page }) => consta
   assert.equal(page.callableResult[key], enabled, host + " " + token);
   return { host, token, observed: page.callableResult[key], enabled };
 }));
-constants.reference = { version: fixture.reference.version, callableDecisions };
+const [scriptletsSource, safeSource] = await Promise.all([
+  readFile(join(root, "js/resources/scriptlets.js"), "utf8"),
+  readFile(join(root, "js/resources/safe-self.js"), "utf8"),
+]);
+const noWindowOpenIf = declaration(scriptletsSource, "function noWindowOpenIf(", "builtinScriptlets.push({");
+const escapeRegexChars = declaration(safeSource, "        escapeRegexChars(s) {", "        initPattern(");
+const patternToRegex = declaration(safeSource, "        patternToRegex(", "        parseVarargs(");
+const safe = runInNewContext("({" + escapeRegexChars + patternToRegex + "})", {}, { timeout: 1000 });
+safe.makeLogPrefix = safe.uboLog = () => undefined;
+let intercept;
+const installOpenScriptlet = runInNewContext(noWindowOpenIf + "\nnoWindowOpenIf;", {
+  self: { setTimeout }, safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => {
+    assert.equal(method, "open");
+    intercept = implementation;
+  },
+}, { timeout: 1000 });
+const popupPatterns = new Map([
+  ["site.dromyuq.test", "_blank"],
+  ["site.dromyuq.co.uk", "!keep"],
+  ["site.notdromyuq.co.uk", ""],
+]);
+const windowOpenDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  intercept = null;
+  if (popupPatterns.has(host)) {
+    installOpenScriptlet(popupPatterns.get(host));
+  }
+  return ["_blank", "dryq-keep", "dryq-control"].map(name => {
+    const result = intercept ? intercept({ callArgs: ["about:blank", name], reflect: () => true }) : true;
+    const block = result === null;
+    assert.equal(page.windowOpen[name], block, host + " " + name);
+    return { host, name, block };
+  });
+});
+constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
