@@ -122,12 +122,12 @@ function start(document, rules) {
     return null;
   }
   const installedGeneration = generation;
-  const classRules = rules.filter(rule => rule.classes);
   const initialRules = rules.filter(rule => rule.immediate);
   const readyRules = rules.filter(rule => !rule.immediate);
   const persistentRules = readyRules.filter(rule => !rule.attributes);
   const persistentAttributes = persistentRules.filter(rule => !rule.classes);
-  const classActive = new Set(classRules.filter(rule => rule.immediate));
+  const classActive = new Set();
+  const classPending = new Set();
   let observer = null;
   let timer = null;
   let classObserver = null;
@@ -262,7 +262,7 @@ function start(document, rules) {
   }
 
   function classMutated(records) {
-    if (!live() || classTimer) {
+    if (!live()) {
       return;
     }
     if (records.length > MAX_MUTATION_RECORDS) {
@@ -292,13 +292,19 @@ function start(document, rules) {
       if (relevant) break;
     }
     if (!relevant) return;
+    for (const rule of classActive) {
+      classPending.add(rule);
+    }
+    if (!classPending.size || classTimer) return;
     try {
       classTimer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
       classTimer.initWithCallback({ notify() {
         classTimer = null;
-        scan(Array.from(classActive));
+        const pending = Array.from(classPending).filter(rule => classActive.has(rule));
+        classPending.clear();
+        scan(pending);
         if (document.readyState === "complete") {
-          for (const rule of classActive) {
+          for (const rule of pending) {
             if (!rule.stay) classActive.delete(rule);
           }
           if (!classActive.size && classObserver) {
@@ -319,6 +325,20 @@ function start(document, rules) {
     }
   }
 
+  function startRules(activeRules) {
+    for (const rule of activeRules) {
+      if (!live()) return;
+      scan([rule]);
+      if (!live()) return;
+      if (rule.classes) {
+        if (classObserver) classMutated(classObserver.takeRecords());
+        if (!live()) return;
+        classActive.add(rule);
+        observeClasses();
+      }
+    }
+  }
+
   function ready() {
     // The pinned default runAt=idle is document.readyState=complete.
     if (!live() || started || document.readyState !== "complete") {
@@ -331,26 +351,16 @@ function start(document, rules) {
         observer = new window.MutationObserver(mutated);
         observer.observe(document, { childList: true, subtree: true });
       }
-      scan(readyRules);
-      if (!live()) {
-        return;
-      }
-      for (const rule of readyRules) {
-        if (rule.classes) classActive.add(rule);
-      }
-      observeClasses();
+      startRules(readyRules);
     } catch (_) {
       stop();
     }
   }
 
-  scan(initialRules);
-  if (live() && classActive.size) {
-    try {
-      observeClasses();
-    } catch (_) {
-      stop();
-    }
+  try {
+    startRules(initialRules);
+  } catch (_) {
+    stop();
   }
   if (live() && readyRules.length) {
     document.addEventListener("readystatechange", ready, true);

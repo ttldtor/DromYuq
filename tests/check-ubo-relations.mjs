@@ -751,7 +751,13 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   const targets = [initial];
   function classNode(...tokens) {
     const classes = new Set(tokens);
-    return { classes, classList: { remove: (...values) => values.forEach(value => classes.delete(value)) } };
+    return { classes, classList: { remove(...values) {
+      const previousSize = classes.size;
+      values.forEach(value => classes.delete(value));
+      if (classes.size !== previousSize) {
+        classObservers.forEach(callback => pendingClassMutations.add(callback));
+      }
+    } } };
   }
   const classInitial = classNode("fixture-target", "strip-a", "strip-b", "keep");
   const classControl = classNode("strip-a", "strip-b", "keep");
@@ -759,6 +765,9 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   const classTargets = [classInitial, classControl];
   const classObservers = [];
   const classCallbacks = [];
+  const pendingClassMutations = new Set();
+  const classParent = classNode("bar");
+  const classChild = classNode("child", "foo");
   const parent = new Element("parent");
   const child = new Element("child");
   const grandchild = new Element("grandchild");
@@ -775,6 +784,12 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     }
     if (selector === "[aria-description]") {
       return [...targets, control].filter(node => node.hasAttribute("aria-description"));
+    }
+    if (selector === "#class-parent:not(.bar) .child.foo") {
+      return !classParent.classes.has("bar") && classChild.classes.has("foo") ? [classChild] : [];
+    }
+    if (selector === "#class-parent.bar") {
+      return classParent.classes.has("bar") ? [classParent] : [];
     }
     if (selector === ".default-cut") {
       return defaultClass.classes.has("default-cut") ? [defaultClass] : [];
@@ -832,6 +847,13 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
       ({ class: removeClass, remove: removeAttr, set: setAttr }[action])(...args);
     }
   }
+  for (const callback of pendingClassMutations) {
+    if (classObservers.includes(callback)) {
+      callback([{ type: "attributes", addedNodes: [], removedNodes: [] }]);
+    }
+  }
+  pendingClassMutations.clear();
+  classCallbacks.splice(0).forEach(callback => callback());
   const firstClasses = [...classInitial.classes];
   classInitial.classes.add("strip-a");
   classObservers.forEach(callback => callback([{ type: "attributes", addedNodes: [], removedNodes: [] }]));
@@ -858,7 +880,7 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     mouseHandler: "return false",
     passive: [initial, late, control].map(node => node.getAttribute("aria-description")),
     classResults: [firstClasses, afterClassMutation, [...lateClasses.classes], [...classControl.classes],
-      [...defaultClass.classes]] };
+      [...defaultClass.classes], [...classChild.classes]] };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };

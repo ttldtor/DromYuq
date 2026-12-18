@@ -1176,6 +1176,7 @@ window.addEventListener("load", () => setTimeout(() => {
 <div id="class-initial" class="fixture-target strip-a strip-b keep"></div>
 <div id="class-control" class="strip-a strip-b keep"></div>
 <div id="class-default" class="default-cut keep"></div>
+<div id="class-parent" class="bar"><span id="class-child" class="child foo"></span></div>
 <script>
 const run = new URLSearchParams(location.search).get("run");
 const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
@@ -1215,7 +1216,8 @@ function ready() {
                         node => node.getAttribute("aria-description")),
                       classResults: [firstClasses, afterClassMutation, readClasses(lateClasses),
                                      readClasses(document.getElementById("class-control")),
-                                     readClasses(document.getElementById("class-default"))]};
+                                     readClasses(document.getElementById("class-default")),
+                                     readClasses(document.getElementById("class-child"))]};
         fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
       }, 350);
     }, 350);
@@ -4385,7 +4387,9 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
              f"127.0.0.1##+js(remove-attr, onmouseenter, {target}, complete)\n"
              "127.0.0.1##+js(remove-attr, aria-description, , idle)\n"
              "127.0.0.1##+js(rc, strip-a|strip-b, .fixture-target, complete stay)\n"
-             "127.0.0.1##+js(remove-class, default-cut)\n")
+             "127.0.0.1##+js(remove-class, default-cut)\n"
+             "127.0.0.1##+js(rc, foo, #class-parent:not(.bar) .child, complete)\n"
+             "127.0.0.1##+js(rc, bar, #class-parent, complete)\n")
     for label, excepted in (("active", False), ("excepted", True)):
         profile = create_profile(profile_root, "attribute-scriptlet-" + label)
         stage(profile, args.xpi)
@@ -4417,7 +4421,7 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                         "passive": [None, "passive", None],
                         "classResults": [
                             ["fixture-target", "strip-a", "strip-b", "keep"] if excepted else ["fixture-target", "keep"]
-                        ] * 3 + [["strip-a", "strip-b", "keep"], ["keep"]]}
+                        ] * 3 + [["strip-a", "strip-b", "keep"], ["keep"], ["child"]]}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
