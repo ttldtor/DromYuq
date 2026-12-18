@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import statistics
 import struct
 import subprocess
@@ -1068,12 +1069,13 @@ def audio_wave(frames=4000):
 
 
 class Stand(ThreadingHTTPServer):
+    bind_host = "127.0.0.1"
     def __init__(self, evidence):
         self.lock = threading.Lock()
         self.runs = {}
         self.log = (evidence / "http.jsonl").open("x", encoding="utf-8")
         try:
-            super().__init__(("127.0.0.1", 0), Handler)
+            super().__init__((self.bind_host, 0), Handler)
         except BaseException:
             self.log.close()
             raise
@@ -1100,6 +1102,11 @@ class Stand(ThreadingHTTPServer):
 
     def url(self, run):
         return f"http://127.0.0.1:{self.server_port}/test?run={run}"
+
+
+class IPv6Stand(Stand):
+    address_family = socket.AF_INET6
+    bind_host = "::1"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1291,6 +1298,51 @@ window.addEventListener('load', () => setTimeout(() => fetch('/result' + locatio
             body, mime = b"window.slow203 = true;", "application/javascript"
         elif path == "/scriptlet-storage/control.png":
             body, mime = pixel(), "image/png"
+        elif path == "/remove-attr-stay/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="stay" data-stay class="initial" style="color:red" title="kept"></div>
+<div id="once" data-once class="initial" style="color:red" title="kept"></div>
+<div id="neighbor" class="neighbor" style="color:red" title="kept"></div>
+<div id="feedback" class="feedback"></div>
+<script>
+const attrs = node => ({
+  class:node.getAttribute('class'), style:node.getAttribute('style'), title:node.getAttribute('title')
+});
+let feedbackChanges = 0;
+new MutationObserver(records => { feedbackChanges += records.length; }).observe(
+  document.getElementById('feedback'), {attributes:true, attributeFilter:['title']});
+window.addEventListener('load', () => setTimeout(() => {
+  const stay = document.getElementById('stay'), once = document.getElementById('once');
+  const initial = {stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')),
+                   feedbackTitle:document.getElementById('feedback').getAttribute('title')};
+  const baseline = feedbackChanges;
+  setTimeout(() => {
+  const idleChanges = feedbackChanges - baseline;
+  stay.setAttribute('class','again'); stay.setAttribute('style','color:blue');
+  once.setAttribute('class','again'); once.setAttribute('style','color:blue');
+  const late = document.createElement('div'); late.setAttribute('data-stay','');
+  late.setAttribute('class','later'); late.setAttribute('style','color:green'); late.setAttribute('title','kept');
+  document.body.appendChild(late);
+  setTimeout(async () => {
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({initial,
+      final:{stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')), late:attrs(late),
+             feedbackTitle:document.getElementById('feedback').getAttribute('title')}, idleChanges})});
+    if (location.hostname !== 'site.dromyuq.test') return;
+    let done = false;
+    const poll = setInterval(async () => {
+      const response = await fetch('/cosmetic-command' + location.search);
+      if (done || response.status !== 200 || (await response.json()).index !== 1) return;
+      if (done) return;
+      done = true; clearInterval(poll);
+      stay.setAttribute('class', 'after-removal');
+      stay.setAttribute('style', 'color:green');
+      setTimeout(() => fetch('/cosmetic-observation' + location.search, {method:'POST',
+        body:JSON.stringify({index:1, page:attrs(stay)})}), 600);
+    }, 250);
+  }, 700);
+  }, 400);
+}, 700), {once:true});</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-attribute/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="initial" data-dryq-target data-dryq-value="before" data-remove="yes" title="visible" aria-description="passive" onmouseenter="return false"></div>
@@ -1561,6 +1613,29 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/set-cookie-proof/page":
+            form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+const names = document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort();
+setTimeout(async () => { const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})}); }, 1000);
+</script>''').encode('utf-8')
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if form == 'equal': self.send_header("Set-Cookie", "dryq_set331=1; Path=/")
+            if form == 'churn': self.send_header("Set-Cookie", "dryq_set331=; Max-Age=0; Path=/")
+            if form == 'httponly': self.send_header("Set-Cookie", "dryq_set331=secret; Path=/; HttpOnly")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/set-cookie-proof/inspect":
+            cookies = {name: value for name, _, value in
+                       (part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";")) if name}
+            target = cookies.get("dryq_set331")
+            response = {"desired": target == "1", "httpOnlyUnchanged": target == "secret",
+                        "targetPresent": target is not None}
+            body, mime = json.dumps(response).encode("ascii"), "application/json"
         elif path == "/cookie-proof/seed":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 location.replace('/cookie-proof/page' + location.search);</script>'''
@@ -2335,6 +2410,46 @@ fetch("/result?run=" + run, {method: "POST",
   body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
 </script>""").encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/chartbeat-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<style id="unrelated">body { margin: 0; }</style>
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const results = {};
+  const labels = ["canonical", "alias", "noop", "excepted", "control", "frozen", "capped"];
+  for (const label of labels) {
+    const frozen = label === "frozen" ? Object.freeze({kept:true}) : null;
+    window.pSUPERFLY = frozen || undefined;
+    window.chartbeatOriginal = false;
+    const hiders = [];
+    for (let index = 0; index < (label === "capped" ? 65 : 1); ++index) {
+      const hider = document.createElement("style");
+      hider.id = "chartbeat-flicker-control-" + label + "-" + index;
+      document.head.appendChild(hider);
+      hiders.push(hider);
+    }
+    const loaded = await new Promise(resolve => {
+      const tag = document.createElement("script");
+      tag.onload = () => resolve(true);
+      tag.onerror = () => resolve(false);
+      tag.src = "/chartbeat-resource/" + label + ".js?run=" + run;
+      document.head.appendChild(tag);
+    });
+    const api = window.pSUPERFLY;
+    results[label] = {loaded, original:window.chartbeatOriginal,
+      activity:!!api && typeof api.activity === "function" && api.activity() === undefined,
+      virtualPage:!!api && typeof api.virtualPage === "function" && api.virtualPage() === undefined,
+      hidersLeft:hiders.filter(style => document.contains(style)).length, frozenKept:!!frozen && api === frozen,
+      unrelated:!!document.getElementById("unrelated")};
+    hiders.forEach(style => style.remove());
+  }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/chartbeat-resource/") and path.endswith(".js"):
+            body, mime = b"window.chartbeatOriginal = true;", "application/javascript"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -5549,6 +5664,88 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_remove_attr_stay(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(ra, class|style, [data-stay], stay)\n"
+             "site.dromyuq.test##+js(ra, class|style, [data-once], complete)\n"
+             "site.dromyuq.test##+js(set-attr, .feedback, title, true)\n"
+             "site.dromyuq.test##+js(ra, title, .feedback, stay)\n"
+             "except.site.dromyuq.test#@#+js(remove-attr, class|style, [data-stay], stay)\n")
+    row = report["remove_attr_stay"] = {"rules": rules, "scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "remove-attr-stay-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        if host == "site.dromyuq.test":
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("attr-stay-warm"), stand.new_run("attr-stay")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/remove-attr-stay/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No persistent remove-attr result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def attrs(cls, style): return {"class": cls, "style": style, "title": "kept"}
+            active = host == "site.dromyuq.test"
+            scoped = host != "other.test"
+            empty = attrs(None, None)
+            initial = {"stay": empty if active else attrs("initial", "color:red"),
+                       "once": empty if scoped else attrs("initial", "color:red"),
+                       "neighbor": attrs("neighbor", "color:red"), "feedbackTitle": None}
+            final = {"stay": empty if active else attrs("again", "color:blue"),
+                     "once": attrs("again", "color:blue"), "neighbor": attrs("neighbor", "color:red"),
+                     "late": empty if active else attrs("later", "color:green"), "feedbackTitle": None}
+            if item["page"] != {"initial": initial, "final": final, "idleChanges": 0}:
+                raise RuntimeError(f"Unexpected persistent remove-attr for {host}: {item['page']!r}")
+            if active:
+                (profile / "import-1.remove").touch()
+                (profile / "import-1.go").touch()
+                state = read_status_probe(browser, args.timeout, "import-1.json")
+                if state.get("imported") != "None":
+                    raise RuntimeError(f"Could not remove the stay rule: {state!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        item["after_removal"] = case["cosmetic_observations"].get(1)
+                    if item["after_removal"] is not None:
+                        break
+                    time.sleep(0.1)
+                if item.get("after_removal") != attrs("after-removal", "color:green"):
+                    raise RuntimeError(f"Stay update persisted after import removal: {item.get('after_removal')!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if host == "site.dromyuq.test":
+                (profile / "import-stop").touch()
+                try:
+                    state = read_status_probe(browser, 2, "import-done.json")
+                    if state.get("error"):
+                        row["errors"].append(state["error"])
+                except (OSError, RuntimeError) as error:
+                    row["errors"].append(str(error))
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_attribute_scriptlet(args, stand, profile_root, report):
     row = report["attribute_scriptlet"] = {"scenarios": [], "errors": []}
     target = "[data-dryq-target]"
@@ -5800,6 +5997,58 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_set_cookie_reload(args, stand, profile_root, report):
+    row = report["set_cookie_reload"] = {"scenarios": [], "errors": []}
+    cases = (("alias", "site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 2, True),
+             ("named", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1,,reload,1", False, 2, True),
+             ("equal", "site.dromyuq.test", "equal", "set-cookie-reload, dryq_set331, 1", False, 1, True),
+             ("no-reload", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1", False, 1, True),
+             ("exception", "except.site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", True, 1, False),
+             ("out-of-scope", "other.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 1, False),
+             ("churn", "site.dromyuq.test", "churn", "set-cookie-reload, dryq_set331, 1", False, 2, True),
+             ("httponly", "site.dromyuq.test", "httponly", "set-cookie-reload, dryq_set331, 1", False, 1, False))
+    for label, host, form, args_text, excepted, count, visible in cases:
+        profile = create_profile(profile_root, "set-cookie-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        rules = f"site.dromyuq.test##+js({args_text})\n"
+        if excepted:
+            rules += "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("set-cookie-warm"), stand.new_run("set-cookie-" + label)
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "host": host, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                page = f"http://{host}:{stand.server_port}/set-cookie-proof/page"
+                stand.runs[warm]["next"] = f"{page}?run={run}&form={form}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No set-cookie result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            hits = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/set-cookie-proof/page"]
+            if len(hits) != count or ("dryq_set331" in item["page"]["visible"]) is not visible:
+                raise RuntimeError(f"{label}: unexpected cookie/reloads: {item['page']!r}, GETs={len(hits)}")
+            expected_server = {"desired": visible, "httpOnlyUnchanged": label == "httponly",
+                               "targetPresent": visible or label == "httponly"}
+            if item["page"]["server"] != expected_server:
+                raise RuntimeError(f"{label}: unexpected cookie received by server: {item['page']['server']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_cookie_remover(args, stand, profile_root, report):
@@ -6970,6 +7219,53 @@ def check_http_methods(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_chartbeat_resource(args, stand, profile_root, report):
+    row = report["chartbeat_resource"] = {"errors": []}
+    profile = create_profile(profile_root, "chartbeat-resource")
+    stage(profile, args.xpi)
+    template = "/chartbeat-resource/{}.js$script,redirect={}\n"
+    rules = (template.format("canonical", "chartbeat.js") +
+             template.format("alias", "static.chartbeat.com/chartbeat.js") +
+             template.format("noop", "noop.js") +
+             template.format("excepted", "chartbeat.js") +
+             template.format("frozen", "chartbeat.js") + template.format("capped", "chartbeat.js") +
+             "@@/chartbeat-resource/excepted.js$script\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    row["rules"] = rules
+    warm, run = stand.new_run("chartbeat-warm"), stand.new_run("chartbeat-resource")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/chartbeat-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No Chartbeat replacement browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"]
+                       if e["method"] == "GET" and e["path"].startswith("/chartbeat-resource/"))
+        for label in ("canonical", "alias", "noop", "excepted", "control", "frozen", "capped"):
+            stub = label in ("canonical", "alias", "frozen", "capped")
+            methods = stub and label != "frozen"
+            hiders_left = int(not stub or label == "capped")
+            original = label in ("excepted", "control")
+            expected = {"loaded": True, "original": original, "activity": methods, "virtualPage": methods,
+                        "hidersLeft": hiders_left, "frozenKept": label == "frozen", "unrelated": True}
+            count = gets[f"/chartbeat-resource/{label}.js"]
+            if row["page"].get(label) != expected or bool(count) != original:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {row['page'].get(label)!r}; GETs={count}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Chartbeat resource browser did not quit gracefully")
 
 
 def check_local_replacements(args, stand, profile_root, probe, report):
@@ -8160,6 +8456,108 @@ def check_query_brackets(args, stand, profile_root, report):
         row["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("Query bracket browser did not quit gracefully")
+
+
+def check_ipv6_filter(args, stand, profile_root, report):
+    rules = ("||[::1]^\n@@||[::1]^$document\n@@||[::1]^$xmlhttprequest\n"
+             "@@/ipv6-filter-proof/allowed.js$script\n")
+    row = report["ipv6_filter"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "ipv6-filter")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("ipv6-filter-warm"), stand.new_run("ipv6-filter")
+    origin = f"http://[::1]:{stand.server_port}"
+    requests = []
+    for label, host in (("compressed", "[::1]"), ("expanded", "[0:0:0:0:0:0:0:1]")):
+        for kind in ("blocked", "allowed"):
+            name = label + "-" + kind
+            url = f"http://{host}:{stand.server_port}/ipv6-filter-proof/{kind}.js"
+            requests.append({"name": name, "url": f"{url}?run={run}&pattern={name}",
+                             "image": False, "trackScriptExecutions": True})
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No IPv6 filtering result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        row["requests"] = requests
+        for item in requests:
+            name = item["name"]
+            allowed = name.endswith("-allowed")
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [name]]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{name}: expected {expected!r}, got {row['page'].get(name)!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("IPv6 filter browser did not quit gracefully")
+
+
+def check_dot_js_third_party(args, stand, profile_root, report):
+    fragments = (".1.1.1.l80.js", ".n.2.1.js", ".n.2.1.l50.js", ".n.2.1.l60.js")
+    rules = "".join(fragment + "^$third-party\n" for fragment in fragments)
+    row = report["dot_js_third_party"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "dot-js-third-party")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "app.dromyuq.test,third.other.test");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("dot-js-warm"), stand.new_run("dot-js-third-party")
+    port = stand.server_port
+    requests = []
+    for index, fragment in enumerate(fragments):
+        for label, host, suffix, allowed in (("third", "third.other.test", "", False),
+                                             ("first", "app.dromyuq.test", "", True),
+                                             ("near", "third.other.test", "X", True)):
+            name = f"{label}-{index}"
+            url = f"http://{host}:{port}/asset{fragment}{suffix}"
+            requests.append({"name": name, "url": f"{url}?run={run}&pattern={name}",
+                             "image": False, "trackScriptExecutions": True, "allowed": allowed})
+    stand.runs[run]["pattern_cases"] = requests
+    row["oracle"] = {"rules": rules, "origin": f"http://app.dromyuq.test:{port}/pattern-test?run={run}",
+                     "requests": requests}
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = row["oracle"]["origin"]
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No third-party dot JS result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        for item in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [item["name"]]]
+            allowed = item["allowed"]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(item["name"]) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{item['name']}: got {row['page'].get(item['name'])!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Dot JS browser did not quit gracefully")
 
 
 def check_network_patterns(args, stand, profile_root, probe, report):
@@ -10373,18 +10771,28 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--ipv6-filter-only", action="store_true",
+                         help="run the IPv6 loopback hostname filtering checks only")
     focused.add_argument("--hostname-underscore-only", action="store_true",
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
                          help="run the loopback literal bracket query checks only")
+    focused.add_argument("--dot-js-third-party-only", action="store_true",
+                         help="run dot-led third-party script filtering checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--set-cookie-reload-only", action="store_true",
+                         help="run isolated set-cookie and bounded reload checks only")
+    focused.add_argument("--remove-attr-stay-only", action="store_true",
+                         help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
+    focused.add_argument("--chartbeat-resource-only", action="store_true",
+                         help="run the isolated Chartbeat resource and redirect controls only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -10415,7 +10823,7 @@ def main():
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
-    stand = Stand(args.evidence)
+    stand = IPv6Stand(args.evidence) if args.ipv6_filter_only else Stand(args.evidence)
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
@@ -10431,10 +10839,20 @@ def main():
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.dot_js_third_party_only:
+            check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
+        elif args.set_cookie_reload_only:
+            check_set_cookie_reload(args, stand, profiles, report)
+        elif args.chartbeat_resource_only:
+            check_chartbeat_resource(args, stand, profiles, report)
+        elif args.remove_attr_stay_only:
+            check_remove_attr_stay(args, stand, profiles, report)
         elif args.cookie_remover_only:
             check_cookie_remover(args, stand, profiles, report)
+        elif args.ipv6_filter_only:
+            check_ipv6_filter(args, stand, profiles, report)
         elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
@@ -10547,8 +10965,14 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "chartbeat_resource" in report:
+        checks.append(report["chartbeat_resource"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
+    if "set_cookie_reload" in report:
+        checks.append(report["set_cookie_reload"])
+    if "remove_attr_stay" in report:
+        checks.append(report["remove_attr_stay"])
     if "raf_scriptlet" in report:
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
@@ -10661,10 +11085,14 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "ipv6_filter" in report:
+        checks.append(report["ipv6_filter"])
     if "hostname_underscore" in report:
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "dot_js_third_party" in report:
+        checks.append(report["dot_js_third_party"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

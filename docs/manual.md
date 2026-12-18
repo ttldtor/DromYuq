@@ -57,7 +57,8 @@ from an intentional shorter list.
 - `||ads.example.test^` matches this ASCII DNS host and its subdomains.
   Comparison is case-insensitive and ignores a single trailing DNS root dot.
   Name comparison respects label boundaries. IPv4 rules match the exact
-  canonical dotted address. IPv6 is outside this prototype.
+  canonical dotted address. An IPv6 rule such as ||[::1]^ matches the exact
+  numeric address with either shortened or fully expanded groups.
 - `/promo/` matches a literal, case-sensitive substring of the path and
   query in the browser's escaped representation. The literal starts with a
   slash and contains at least one more byte. There is no percent decoding.
@@ -124,6 +125,15 @@ After the HTTP query delimiter, balanced brackets with up to 64 ASCII letters,
 digits, underscores or hyphens inside each pair are literal characters. For
 example, `?r[]=value` can match brackets as written. Spell out `%5B` and `%5D`
 in the pattern to match the encoded form.
+A DNS scope can match subdomains. A bracketed numeric IPv6 address in a
+host rule or a domain condition matches only that address. Use hexadecimal
+groups or the double-colon abbreviation. Zone identifiers, embedded IPv4 and
+IPvFuture syntax are reported as skipped.
+
+A dot-led literal of at least six bytes can end in a separator marker.
+For example, .n.2.1.js^ matches before a URL separator or at the end of the
+URL. This syntax supports party and resource conditions.
+
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
@@ -578,6 +588,21 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion and automatic reload are reported as skipped.
 The trusted-list rules below accept a wider range of literal values.
 
+### Setting site cookies
+
+The set-cookie scriptlet sets a scoped cookie to a signed decimal integer in
+the range −32,767 to 32,767. The name is a literal ASCII cookie name. Omit
+the path or use slash to apply the cookie at the site root.
+
+    example.test##+js(set-cookie, preference, 1)
+    example.test##+js(set-cookie-reload, consent, 1)
+
+The reload alias is equivalent to passing an empty path followed by
+reload, 1 to set-cookie. DromYuq requests a reload after Pale Moon confirms
+the new value. The same browser tab, origin, name and path can trigger
+one reload while the add-on stays loaded. Scope exceptions apply to both
+spellings. The browser's cookie policy controls whether the write succeeds.
+
 ### Removing site cookies
 
 DromYuq supports the two names remove-cookie and cookie-remover for the same
@@ -621,11 +646,12 @@ as skipped.
 
 `remove-attr` (also `ra`) removes supported passive HTML attributes once.
 Separate names with vertical bars, and optionally provide a CSS selector.
-The same attribute allowlist as `set-attr` applies. Without a timing
-argument, it runs when the rule is installed in an eligible document.
-Use `complete` or `idle` to wait for the full document. Scope and
-matching exceptions apply. Persistent removal and delayed stop options
-are reported as skipped.
+Use any passive attribute accepted for setting, or the style attribute.
+The default action runs when the rule is installed in an eligible document.
+Use complete or idle to run once after loading. The stay option removes
+the selected attributes when matching elements are added or when page changes
+make the selector apply again. Hostname or entity scope, matching exceptions
+and the existing per-document work budget apply.
 
 ### Removing selected classes
 
@@ -741,6 +767,12 @@ including an optional priority. An excepted highest-priority token leaves
 the request blocked. An important directive takes precedence over an ordinary
 exception on the same value. Different values still compete by numeric priority.
 An important <code>redirect-rule</code> requires an independent block.
+
+The script resource <code>chartbeat.js</code> also accepts
+<code>static.chartbeat.com/chartbeat.js</code>. It exposes inert
+<code>pSUPERFLY.activity</code> and <code>pSUPERFLY.virtualPage</code> methods
+and removes up to 64 Chartbeat flicker-control styles. The script inspects
+at most 1,024 style elements.
 
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short

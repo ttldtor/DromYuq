@@ -195,11 +195,13 @@ void importedLines() {
                              "!#include https://example.test/other.txt\n"
                              "!\xFF\n"
                              "||127.0.0.1^\n"
-                             "||ads.example.test^$script\n";
+                             "||ads.example.test^$script\n"
+                             "[Adblock Plus 1.1]\n"
+                             "[Adblock Plus 1.1 unexpected]\n"
+                             "||header-control.test^$script\n";
   std::vector<std::uint8_t> dispositions;
   const auto rules = importHosts(source, dispositions);
-  const std::vector<std::uint8_t> expected = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3,
-                                              3, 3, 3, 3, 3, 3, 3, 4, 1, 1};
+  const std::vector<std::uint8_t> expected = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 1, 1, 0, 2, 1};
 
   check(dispositions == expected,
         "Every source line must retain its disposition");
@@ -214,6 +216,7 @@ void importedLines() {
   expect(rules, Decision::NO_MATCH, 0, "bad.test");
   expect(rules, Decision::NO_MATCH, 0, "site.test", "/promo/");
   expect(rules, Decision::BLOCK, 20, "127.0.0.1");
+  expect(rules, Decision::BLOCK, 24, "header-control.test");
   expect(rules, Decision::NO_MATCH, 0, "sub.127.0.0.1");
 
   const auto conditional =
@@ -1734,13 +1737,14 @@ void sourceDomains() {
   }
 
   for (const auto source :
-       {"", "bad_host.test", "example.test:80", "https://example.test/",
-        "[::1]", "::1", "exampl\xC3\xA9.test"}) {
+       {"", "bad_host.test", "example.test:80", "https://example.test/", "[::1]", "exampl\xC3\xA9.test"}) {
     expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js",
                Party::THIRD, source);
     expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
                Party::THIRD, source);
   }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js", Party::THIRD, "::1");
+  expectSite(rules, Decision::BLOCK, 8, "https://site.test/negative.js", Party::THIRD, "::1");
 
   expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
              Party::THIRD, std::string(dromyuq::MAX_HOST_BYTES + 1, 'a'));
@@ -2658,6 +2662,44 @@ void underscoreHostnames() {
              "fb_servpub-a.akamaihd.net");
   expectSite(scoped, Decision::BLOCK, 1, "https://fb_servpub-a.akamaihd.net/asset", Party::THIRD, "owner.test",
              "fb_servpub-a.akamaihd.net");
+}
+
+void numericIPv6() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||[::1]^$script\n||[::]^$image\n"
+                                   "/scoped$script,domain=[::1]|~[::2]\n"
+                                   "||[2001:db8::1]^$script\n||[2001:0db8:0:0:0:0:0:1]^$script,badfilter\n"
+                                   "||[::ffff:127.0.0.1]^\n||[fe80::1%25eth0]^\n"
+                                   "||[1:2:3:4:5:6:7:8::]^\n||[::1].^\n"
+                                   "/negative$script,domain=~[::2]\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8, 2, 2, 2, 2, 1}),
+        "Numeric IPv6 host and source aliases are exact and reject unsupported address forms");
+  expectSite(rules, Decision::BLOCK, 1, "https://[::1]/asset.js", Party::THIRD, "other.test", "0:0:0:0:0:0:0:1");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://[::2]/asset.js", Party::THIRD, "other.test", "::2");
+  expectSite(rules, Decision::BLOCK, 1, "https://user:pass@[::1]:8443/asset.js", Party::THIRD, "other.test", "::1");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://[1:2:3:4:5:6:7:8::]/asset.js", Party::THIRD, "other.test",
+             "1:2:3:4:5:6:7:8::");
+  expectSite(rules, Decision::BLOCK, 2, "https://[::]/asset.js", Party::THIRD, "other.test", "0:0:0:0:0:0:0:0",
+             Resource::IMAGE);
+  const auto source = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                 "http://site.test/scoped", Party::THIRD, "0:0:0:0:0:0:0:1");
+  check(source.decision == Decision::BLOCK && source.line == 3, "IPv6 source aliases select the exact scope");
+  const auto bracketed = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                    "http://site.test/scoped", Party::THIRD, "[::1]");
+  check(bracketed.decision == Decision::NO_MATCH, "Bracketed runtime source is unknown");
+  const auto excluded = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                   "http://site.test/scoped", Party::THIRD, "::2");
+  check(excluded.decision == Decision::NO_MATCH, "IPv6 negative source scope remains exact");
+  for (const auto invalid : {"::1.", "[::1]."}) {
+    const auto unknown = rules.matchRequestWithSite({"http", "site.test", "/negative", Resource::SCRIPT},
+                                                    "http://site.test/negative", Party::THIRD, invalid);
+    check(unknown.decision == Decision::NO_MATCH, "Malformed IPv6 source is unknown, not a DNS root-dot alias");
+    const auto target = rules.matchRequestWithSite({"http", invalid, "/asset", Resource::SCRIPT}, "http://[::1]/asset",
+                                                   Party::THIRD, "owner.test");
+    check(target.decision == Decision::NO_MATCH, "Malformed IPv6 destination is rejected");
+  }
 }
 
 void fixedHostSemantics() {
@@ -5183,6 +5225,25 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void dotSeparatorFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(".1.1.1.l80.js^$third-party\n.n.2.1.js^$third-party\n"
+                                   ".n.2.1.l50.js^$third-party\n.n.2.1.l60.js^$third-party\n"
+                                   ".cancel.js^$script\n.cancel.js^$script,badfilter\n"
+                                   ".bad*name^\n.bad^name^\n|.badname^\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 2, 2, 2}),
+        "Only bounded unanchored dot separator literals are admitted");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.1.1.1.L80.JS?x=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a.n.2.1.js", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.jsx", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js-extra", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.cancel.js?x=1", Party::THIRD);
+}
+
 void slashSuffixFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5271,6 +5332,16 @@ void pingWildcardFilters() {
           dispositions[LIMIT + 1] == 7 && dispositions.back() == 5,
         "An unscoped ping control cannot displace method or slash suffix cancellations");
   expectContext(lateControls, Decision::NO_MATCH, 0, "https://site.test/slash/late/", Party::THIRD);
+
+  source.clear();
+  for (std::size_t index = 1; index < LIMIT; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += ".late.js^$script,badfilter\n*$ping,badfilter\n*$ping\n.late.js^$script\n";
+  const auto dotControls = importFilters(source, dispositions);
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions[LIMIT + 2] == 5,
+        "A dot separator control cannot displace an existing ping wildcard cancellation");
+  expectContext(dotControls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
 }
 
 void pingFilters() {
@@ -6502,6 +6573,7 @@ int main() {
   partyLiteralPriorityAndBudget();
   literalHostPrefixes();
   fixedHostSemantics();
+  numericIPv6();
   underscoreHostnames();
   keyedNetworkPriority();
   firstLabelWildcards();
@@ -6537,6 +6609,7 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   slashSuffixFilters();
+  dotSeparatorFilters();
   pingWildcardFilters();
   otherFilters();
   allResourceFilters();

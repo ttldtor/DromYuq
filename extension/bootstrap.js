@@ -12,6 +12,32 @@ const INLINE_SCRIPT_POLICY = 1;
 const INLINE_FONT_POLICY = 2;
 // Replacements are code-owned. Imported rules select a token, never a URI.
 const SCRIPT_REPLACEMENT = "data:application/javascript,void%200;";
+// Independently implemented bounded compatibility shim; it never initiates requests.
+const CHARTBEAT_REPLACEMENT = "data:application/javascript," + encodeURIComponent(`
+(() => {
+  try {
+    let api = window.pSUPERFLY;
+    if (!api || (typeof api !== "object" && typeof api !== "function")) api = {};
+    api.activity = function () {};
+    api.virtualPage = function () {};
+    window.pSUPERFLY = api;
+  } catch (_) {}
+  try {
+    const MAX_STYLE_VISITS = 1024, MAX_STYLE_REMOVALS = 64;
+    const styles = document.getElementsByTagName("style");
+    let index = 0, visited = 0, removed = 0;
+    while (index < styles.length && visited < MAX_STYLE_VISITS && removed < MAX_STYLE_REMOVALS) {
+      const style = styles[index];
+      ++visited;
+      if (style.id.startsWith("chartbeat-flicker-control") && style.parentNode) {
+        style.parentNode.removeChild(style);
+        ++removed;
+      } else {
+        ++index;
+      }
+    }
+  } catch (_) {}
+})();`);
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
 const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAA" +
@@ -934,7 +960,7 @@ function replacementMatch(state, request, spec, sourceHost, party) {
     if (group.legacy && group.important && (!importantLegacyLine || sourceLine < importantLegacyLine))
       importantLegacyLine = sourceLine;
     if (group.blockOnly) continue;
-    const uri = type === "script" ? SCRIPT_REPLACEMENT :
+    const uri = type === "script" ? (group.token === "chartbeat.js" ? CHARTBEAT_REPLACEMENT : SCRIPT_REPLACEMENT) :
       type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
     if (!previous || (group.important && !previous.important) ||
