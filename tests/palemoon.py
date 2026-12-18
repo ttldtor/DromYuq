@@ -1169,14 +1169,35 @@ document.head.appendChild(style203);
 const control203 = document.createElement("script");
 control203.textContent = 'window.control203 = true;';
 document.head.appendChild(control203);
+function inert302(text) { const n = document.createElement('script'); n.type = 'application/json';
+  n.textContent = text; document.head.appendChild(n); return n; }
+const override302 = inert302('OVER' + 'RIDE302');
+const positional302 = inert302('POS' + '302');
+const excluded302 = inert302('OVER' + 'RIDE302 SAFE' + '302');
+const style302 = document.createElement('style'); style302.textContent = '/* OVER' + 'RIDE302 */';
+document.head.appendChild(style302);
+const protected302 = document.createElement('style'); protected302.textContent = '/* SAFE' + '302 */';
+document.head.appendChild(protected302);
 window.addEventListener("load", () => setTimeout(() => {
   fetch("/result?run=" + new URLSearchParams(location.search).get("run"), {method:"POST",
     body: JSON.stringify({parser:window.parser203 || null, dynamic:window.dynamic203 || null,
       explicit:window.explicit203 || null, delayed:window.delayed203 || null,
       delayedState:window.delayedState203, control:!!window.control203,
-      inertText:inert203.textContent, styleText:style203.textContent})});
+      inertText:inert203.textContent, styleText:style203.textContent,
+      override302:override302.textContent, positional302:positional302.textContent,
+      excluded302:excluded302.textContent, style302:style302.textContent, protected302:protected302.textContent})});
 }, 500));
 </script><script src="/rmnt203/slow.js?run=RUNID"></script></head><body></body></html>''').replace("RUNID", run).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/rmnt203/sentinel":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+/* KEEP302 */
+const clear = document.createElement('script'), keep = document.createElement('script');
+clear.type = keep.type = 'application/json'; clear.textContent = 'CLEAR302'; keep.textContent = 'KEEP302';
+document.head.appendChild(clear); document.head.appendChild(keep);
+window.addEventListener('load', () => setTimeout(() => fetch('/result' + location.search,
+ {method:'POST', body:JSON.stringify({clear:clear.textContent, keep:keep.textContent})}), 500));
+</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
@@ -1288,6 +1309,59 @@ window.addEventListener("load", ready, {once: true});
       });
     }); }, 100);
 })();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/raf-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  let matched = 0, passed = 0, cancelled = 0, typeError = false;
+  const savedRAF = window.requestAnimationFrame;
+  const e = () => { matched++; };
+  const matchId = requestAnimationFrame(()=>e());
+  const passId = requestAnimationFrame(() => { passed++; });
+  const cancelId = requestAnimationFrame(() => { cancelled++; });
+  cancelAnimationFrame(cancelId);
+  try { requestAnimationFrame(null); } catch (error) { typeError = error instanceof TypeError; }
+  function result() { return {matched, passed, cancelled, typeError,
+    nativeIds: [matchId, passId, cancelId].every(Number.isInteger)}; }
+  if (query.get('child') === '1') {
+    setTimeout(() => parent.postMessage({kind:'raf-proof-child', result:result()}, '*'), 400);
+    return;
+  }
+  const frame = document.createElement('iframe'); let child = null;
+  window.addEventListener('message', function(event) {
+    if (event.source === frame.contentWindow && event.data && event.data.kind === 'raf-proof-child') {
+      child = event.data.result;
+    }
+  });
+  frame.src = 'http://other.test:' + location.port + '/raf-proof/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+  const replacement = function() { return 73; };
+  setTimeout(() => { window.requestAnimationFrame = replacement;
+    fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({page:result(), child})}); }, 800);
+  let seen = false;
+  setInterval(() => fetch('/cosmetic-command?run=' + run).then(r => r.status === 200 ? r.json() : null).then(job => {
+    if (!job || seen) return; seen = true;
+    matched = 0; const id = savedRAF.call(window, ()=>e());
+    setTimeout(() => {
+      const page = {
+        matched, numericId:Number.isInteger(id), replacementKept:window.requestAnimationFrame === replacement
+      };
+      fetch('/cosmetic-observation?run=' + run, {method:'POST', body:JSON.stringify({index:job.index, page})});
+    }, 400);
+  }), 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/nowebrtc/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {rtc: typeof window.RTCPeerConnection, webkit: typeof window.webkitRTCPeerConnection,
+                timeout: typeof window.setTimeout, fetch: typeof window.fetch,
+                createElement: typeof document.createElement};
+const replacement = function() {};
+window.RTCPeerConnection = replacement;
+result.replacementKept = window.RTCPeerConnection === replacement;
+fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
@@ -4998,6 +5072,116 @@ def check_aopr_chain(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_raf_scriptlet(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(norafif, ()=>e())\n"
+             "except.site.dromyuq.test#@#+js(norafif, ()=>e())\n")
+    row = report["raf_scriptlet"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "raf-scriptlet-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("raf-warm"), stand.new_run("raf-page")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/raf-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No RAF result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            base = {"matched": 1, "passed": 1, "cancelled": 0, "typeError": True, "nativeIds": True}
+            page = dict(base, matched=0 if host == "site.dromyuq.test" else 1)
+            if item["page"] != {"page": page, "child": base}:
+                raise RuntimeError(f"Unexpected RAF behavior for {host}: {item['page']!r}")
+            if host == "site.dromyuq.test":
+                stored.write_text("||unused-raf-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"RAF reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No RAF cleanup observation")
+                item["after"] = observation
+                if observation != {"matched": 1, "numericId": True, "replacementKept": True}:
+                    raise RuntimeError(f"Unexpected RAF cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_nowebrtc(args, stand, profile_root, probe, report):
+    row = report["nowebrtc"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(nowebrtc)\n"
+             "except.site.dromyuq.test#@#+js(nowebrtc.js)\n"
+             "site.dromyuq.test##+js(nowebrtc, extra)\n")
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "nowebrtc-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("nowebrtc-warm"), stand.new_run("nowebrtc")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected nowebrtc import: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/nowebrtc/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No nowebrtc result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"rtc": "undefined", "webkit": "undefined", "timeout": "function",
+                        "fetch": "function", "createElement": "function", "replacementKept": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected nowebrtc globals: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
@@ -5385,6 +5569,8 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
     script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
     style_rule = "127.0.0.1##+js(remove-node-text, style, REMOVE203)\n"
     regex_rule = "127.0.0.1##+js(rmnt, script, /remove203|SECOND203/i)\n"
+    named_script = "127.0.0.1##+js(rmnt, script, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
+    named_style = "127.0.0.1##+js(rmnt, style, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
     cases = (
         ("active", script_rule + style_rule, False, False),
         ("script-exception-alias", script_rule + style_rule +
@@ -5394,6 +5580,12 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
         ("finite-regex", regex_rule + style_rule, False, False),
         ("finite-regex-exception", regex_rule + style_rule +
          "127.0.0.1#@#+js(remove-node-text, script, /remove203|SECOND203/i)\n", True, False),
+        ("named", script_rule + style_rule + named_script + named_style, False, False),
+        ("named-exception", script_rule + style_rule + named_script + named_style +
+         named_script.replace("##+js(rmnt", "#@#+js(remove-node-text", 1) +
+         named_style.replace("##+js(rmnt", "#@#+js(remove-node-text", 1), False, False),
+        ("sentinel", script_rule + style_rule +
+         "127.0.0.1##+js(rmnt, style, /^/gms, excludes, SAFE302)\n", False, False),
     )
     for label, rules, script_excepted, style_excepted in cases:
         profile = create_profile(profile_root, "rmnt203-" + label)
@@ -5425,6 +5617,12 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
                 raise RuntimeError(f"{label}: unexpected inert script text: {page!r}")
             if ("REMOVE203" in page["styleText"]) != style_excepted:
                 raise RuntimeError(f"{label}: unexpected style text: {page!r}")
+            named = label == "named"
+            if (page["override302"] != ("" if named else "OVERRIDE302") or
+                    page["style302"] != ("" if named or label == "sentinel" else "/* OVERRIDE302 */") or
+                    page["protected302"] != "/* SAFE302 */" or
+                    page["positional302"] != "POS302" or page["excluded302"] != "OVERRIDE302 SAFE302"):
+                raise RuntimeError(f"{label}: unexpected named rmnt behavior: {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -5432,6 +5630,31 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+    profile = create_profile(profile_root, "rmnt203-sentinel-script")
+    stage(profile, args.xpi)
+    rules = "127.0.0.1##+js(rmnt, script, /^/gms, excludes, KEEP302)\n"
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    run = stand.new_run("rmnt203-sentinel-script")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/rmnt203/sentinel?run={run}")
+    item = {"scenario": "sentinel-script", "rules": rules}
+    row["scenarios"].append(item)
+    try:
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No sentinel script result")
+        with stand.lock:
+            item["page"] = case["result"]
+        if item["page"] != {"clear": "", "keep": "KEEP302"}:
+            raise RuntimeError(f"Unexpected sentinel script result: {item['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        item["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("sentinel script browser did not quit gracefully")
 
 
 def check_constant_handlers(args, stand, profile_root, report):
@@ -9106,6 +9329,8 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_nowebrtc(args, stand, profiles, probe, report)
+            check_raf_scriptlet(args, stand, profiles, probe, report)
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -9138,6 +9363,10 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "nowebrtc" in report:
+        checks.append(report["nowebrtc"])
+    if "raf_scriptlet" in report:
+        checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
     if "stack_abort" in report:

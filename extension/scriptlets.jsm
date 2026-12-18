@@ -12,6 +12,8 @@ const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-sc
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
+const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
+const NO_WEBRTC_APP_VERSION = "35.1.0";
 const NATIVE_HANDLER_PATHS = new Map([
   ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
   ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
@@ -27,6 +29,7 @@ const MAX_CURRENT_SCRIPT_CHILDREN = 256;
 const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
+const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
@@ -55,6 +58,9 @@ const TIMER_METHODS = new Map([
   ["setTimeout-defuser", "setTimeout"], ["nostif", "setTimeout"],
   ["prevent-setInterval", "setInterval"], ["no-setInterval-if", "setInterval"],
   ["setInterval-defuser", "setInterval"], ["nosiif", "setInterval"],
+]);
+const ANIMATION_FRAME_ALIASES = new Set([
+  "prevent-requestAnimationFrame", "no-requestAnimationFrame-if", "norafif"
 ]);
 const TIMER_ADJUSTMENTS = new Map([
   ["adjust-setTimeout", "setTimeout"], ["nano-setTimeout-booster", "setTimeout"], ["nano-stb", "setTimeout"],
@@ -183,6 +189,7 @@ let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
+let animationFrameGeneration = 0;
 let stackSnapshots = new WeakMap();
 let stackPrototypes = new WeakMap();
 let stackInners = new Map();
@@ -416,6 +423,28 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function parseNodeText(args) {
+  const nodeName = args[1] || "";
+  const optionCount = args.length - 3;
+  if (optionCount < 0 || optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2 ||
+      !/^(?:script|style)$/i.test(nodeName)) return null;
+  const options = new Map();
+  for (let index = 3; index < args.length; index += 2) {
+    if (args[index] !== "includes" && args[index] !== "excludes") return null;
+    options.set(args[index], args[index + 1]);
+  }
+  // Upstream coerces decimal named values to numbers; this slice keeps only nonempty string predicates.
+  if (Array.from(options.values()).some(value => !value || /^\d+$/.test(value))) return null;
+  const excludes = options.has("excludes") ? parseFinitePattern(options.get("excludes")) : null;
+  if (options.has("excludes") && (!excludes || !hasPattern(excludes))) return null;
+  // Named includes replaces the positional include, including otherwise unsupported positional syntax.
+  const include = options.has("includes") ? options.get("includes") : args[2];
+  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include);
+  if (!text || (!text.all && !hasPattern(text))) return null;
+  return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(), excludes,
+    key: "text:" + JSON.stringify(args.slice(1)) });
+}
+
 function parseFetch(args) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
@@ -544,12 +573,22 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function browserHasNoWebRTC() {
+  try {
+    // The official Pale Moon 35.1.0 main build omits WebRTC. This identity gate does not attest custom rebuilds.
+    return Services.appinfo.ID === NO_WEBRTC_APP_ID && Services.appinfo.version === NO_WEBRTC_APP_VERSION;
+  } catch (_) { return false; }
+}
+
 function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
   const args = scriptletArguments(body);
   const token = (args[0] || "").replace(/\.js$/, "");
+  if (token === "nowebrtc") {
+    return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
+  }
   if (WINDOW_OPEN_ALIASES.has(token)) {
     const predicate = methodPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
@@ -560,17 +599,18 @@ function parseAction(body, exception, trustedSource) {
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
   }
+  if (ANIMATION_FRAME_ALIASES.has(token)) {
+    const predicate = methodPredicate(args[1] || "");
+    // The upstream argument-free form is a logger, outside this prevention-only slice.
+    return args.length === 2 && predicate && hasPattern(predicate) ?
+      Object.assign(predicate, { family: "animationFrame", key: "animation-frame:" + JSON.stringify(args.slice(1)) }) :
+      null;
+  }
   if (TIMER_ADJUSTMENTS.has(token)) {
     return parseTimerAdjustment(args, TIMER_ADJUSTMENTS.get(token));
   }
   if (token === "rmnt" || token === "remove-node-text") {
-    const nodeName = args[1] || "";
-    const text = parseFinitePattern(args[2] || "");
-    if (args.length !== 3 || !text || !hasPattern(text) || !/^(?:script|style)$/i.test(nodeName)) {
-      return null;
-    }
-    return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
-      key: "text:" + JSON.stringify(args.slice(1)) });
+    return parseNodeText(args);
   }
   if (token === "set-attr") {
     const attribute = AttributeScriptlets.parse(args.slice(1));
@@ -1160,6 +1200,35 @@ function filterTimer(page, method, prevention, adjustments) {
     }
     return Reflect.apply(original, receiver, args);
   });
+}
+
+function filterAnimationFrames(page, rules) {
+  const generation = animationFrameGeneration;
+  const noop = Cu.exportFunction(() => undefined, page);
+  let record;
+  record = wrapPageMethod(page, "requestAnimationFrame", (original, receiver, args) => {
+    const callback = args[0];
+    let suppress = false;
+    try {
+      const current = record && Object.getOwnPropertyDescriptor(record.target, record.name);
+      const installed = record && record.installed;
+      if (generation === animationFrameGeneration && current && installed &&
+          current.configurable === installed.configurable && current.enumerable === installed.enumerable &&
+          current.writable === installed.writable && current.value === installed.value &&
+          current.get === installed.get && current.set === installed.set &&
+          typeof callback === "function" && !Cu.isProxy(callback)) {
+        // Never consult a page-defined callback.toString or coerce non-functions.
+        const source = Function.prototype.toString.call(callback);
+        suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH &&
+          rules.some(rule => patternMatches(rule, source) !== rule.negated);
+      }
+    } catch (_) {
+      // Unsupported source inspection keeps the original callback and its native error/scheduling path.
+    }
+    if (suppress) args[0] = noop;
+    return Reflect.apply(original, receiver, args);
+  });
+  return record;
 }
 
 function preventEventListeners(page, rules) {
@@ -1809,6 +1878,7 @@ function clear() {
   jsonPruneGeneration++;
   currentScriptGeneration++;
   stackGeneration++;
+  animationFrameGeneration++;
   AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
@@ -2084,6 +2154,12 @@ const observer = {
         installNestedReadAborts(page, nestedAbortSignal, nestedAbortRules, records, conflictingRoots);
         if (!hasAbortListener && records.length !== before) records.push(nestedAbortSignal.listen());
       }
+      const animationRules = applicable.filter(rule => rule.family === "animationFrame");
+      if (animationRules.length) {
+        // Existing property traps retain ownership; wrapPageMethod declines their accessor descriptors.
+        const animation = filterAnimationFrames(page, animationRules);
+        if (animation) records.push(animation);
+      }
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.
     }
@@ -2111,8 +2187,10 @@ function start() {
 }
 
 function replace(rules, sourceDigest = null) {
-  clear();
-  active = rules || [];
+  // Browser-satisfied policies retain normal import/exception accounting without any page-owned setup.
+  const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
+  if (active.length || next.length) clear();
+  active = next;
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));

@@ -14,6 +14,10 @@ const MAX_ANCESTORS = 64;
 const SCRIPT_EVENT = "beforescriptexecute";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
+function matchesPredicate(predicate, text) {
+  return predicate.all || (predicate.regex ? predicate.regex.test(text) : text.includes(predicate.literal));
+}
+
 function start(document, rules) {
   const window = document.defaultView;
   if (!window || document.readyState !== "loading") {
@@ -62,7 +66,7 @@ function start(document, rules) {
     }
     const text = parts.join("");
     return text.length !== 0 && filters.get(node.nodeName)
-      .some(rule => rule.regex ? rule.regex.test(text) : text.includes(rule.literal));
+      .some(rule => matchesPredicate(rule, text) && (!rule.excludes || !matchesPredicate(rule.excludes, text)));
   }
 
   function readsAllowed() {

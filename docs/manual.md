@@ -451,6 +451,24 @@ page. The trap keeps writes to the final property and releases it after a
 page-owned ancestor replacement or a rules reload. Functions, native console
 properties, and nested write filters fall outside this scope.
 
+### WebRTC rules on Pale Moon
+
+The scoped, zero-argument scriptlet nowebrtc or nowebrtc.js is understood
+on Pale Moon 35.1.0. The official build already omits both WebRTC peer
+connection constructors. DromYuq accepts the policy without installing
+a page wrapper. Builds that add WebRTC require their own qualification.
+
+[Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+
+### Filtering animation frame callbacks
+
+A scoped rule such as `example.test##+js(norafif, ()=>e())` suppresses a
+matching callback passed to `requestAnimationFrame`. The form also accepts
+the supported finite regex syntax and a leading `!` to invert the match.
+The browser still schedules a no-op and returns a native handle for
+`cancelAnimationFrame`. Existing registrations keep their scheduled
+behavior when rules are reloaded. Argument-free logging is unsupported.
+
 ### Preventing scripted window opens
 
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
@@ -512,11 +530,16 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Supported element names are `script` and `style`. The text predicate must
-be nonempty. Extra options are reported as skipped. Observation ends
-when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
-code units per node and 4 Mi code units per document, with a bound on inspected
-nodes and children.
+Supported element names are `script` and `style`. A predicate can be a
+nonempty literal or a supported finite regex. The named `includes`
+predicate replaces the positional predicate. A matching `excludes`
+predicate keeps the element's text. Repeated names use their last
+value. The exact all-text predicate `/^/gms` requires a supported
+nonempty exclusion. Other named options are skipped.
+
+Observation ends when the document leaves its loading state. Matching
+scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
+document, with a bound on inspected nodes and children.
 
 ### Preventing matching fetch calls
 
