@@ -1578,8 +1578,12 @@ setTimeout(async () => { const server = await (await fetch('/set-cookie-proof/in
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
         elif path == "/set-cookie-proof/inspect":
-            cookie_names = sorted(part.strip().split('=', 1)[0] for part in self.headers.get('Cookie', '').split(';') if part.strip())
-            body, mime = json.dumps(cookie_names).encode('ascii'), "application/json"
+            cookies = {name: value for name, _, value in
+                       (part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";")) if name}
+            target = cookies.get("dryq_set331")
+            response = {"desired": target == "1", "httpOnlyUnchanged": target == "secret",
+                        "targetPresent": target is not None}
+            body, mime = json.dumps(response).encode("ascii"), "application/json"
         elif path == "/cookie-proof/seed":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 location.replace('/cookie-proof/page' + location.search);</script>'''
@@ -5859,8 +5863,10 @@ def check_set_cookie_reload(args, stand, profile_root, report):
             hits = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/set-cookie-proof/page"]
             if len(hits) != count or ("dryq_set331" in item["page"]["visible"]) is not visible:
                 raise RuntimeError(f"{label}: unexpected cookie/reloads: {item['page']!r}, GETs={len(hits)}")
-            if label == "httponly" and "dryq_set331" not in item["page"]["server"]:
-                raise RuntimeError("HttpOnly control did not reach server")
+            expected_server = {"desired": visible, "httpOnlyUnchanged": label == "httponly",
+                               "targetPresent": visible or label == "httponly"}
+            if item["page"]["server"] != expected_server:
+                raise RuntimeError(f"{label}: unexpected cookie received by server: {item['page']['server']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
