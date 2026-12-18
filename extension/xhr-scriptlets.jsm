@@ -50,13 +50,34 @@ function install(window, page, rules, wrap, matches, checkpoint = () => {}) {
     checkpoint("install-method-" + name, { intrinsic: Boolean(intrinsic), current: Boolean(current),
       callable: Boolean(intrinsic && typeof intrinsic.value === "function"),
       configurable: Boolean(current && current.configurable) });
-    if (!intrinsic || !current || typeof intrinsic.value !== "function" || !current.configurable) {
+    if (!intrinsic || !current || typeof intrinsic.value !== "function" ||
+        typeof current.value !== "function" || !current.configurable) {
       checkpoint("install-method-" + name + "-guard", { accepted: false });
       return [];
     }
     const nonProxy = !Cu.isProxy(intrinsic.value);
-    const identity = nonProxy && Cu.waiveXrays(intrinsic.value) === current.value;
-    checkpoint("install-method-" + name + "-identity", { nonProxy, identity });
+    const currentNonProxy = !Cu.isProxy(current.value);
+    const intrinsicNormalized = nonProxy ? Cu.waiveXrays(intrinsic.value) : null;
+    const currentNormalized = currentNonProxy ? Cu.waiveXrays(current.value) : null;
+    const identity = nonProxy && currentNonProxy && intrinsicNormalized === currentNormalized;
+    let sameNativeSource = false;
+    let intrinsicXray = false;
+    let currentXray = false;
+    const xrayApi = typeof Cu.isXrayWrapper === "function";
+    try {
+      sameNativeSource = nonProxy && currentNonProxy &&
+        Function.prototype.toString.call(intrinsicNormalized) === Function.prototype.toString.call(currentNormalized);
+      if (xrayApi) {
+        intrinsicXray = Cu.isXrayWrapper(intrinsic.value);
+        currentXray = Cu.isXrayWrapper(current.value);
+      }
+    } catch (_) {
+      // Optional diagnostic classification does not change the original identity decision.
+    }
+    checkpoint("install-method-" + name + "-identity", { nonProxy, currentNonProxy, identity, sameNativeSource,
+      intrinsicWaiverChanges: nonProxy && intrinsicNormalized !== intrinsic.value,
+      currentWaiverChanges: currentNonProxy && currentNormalized !== current.value,
+      xrayApi, intrinsicXray, currentXray });
     if (!identity) {
       checkpoint("install-method-" + name + "-guard", { accepted: false });
       return [];
