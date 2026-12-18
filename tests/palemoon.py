@@ -5219,6 +5219,10 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
             row["cleanup"] = read_status_probe(browser, args.timeout, "nonhttp-popup-done.json")
         except (OSError, RuntimeError) as error:
             row["errors"].append(str(error))
+        try:
+            row["quit_exit_code"] = browser.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            row["quit_exit_code"] = None
         browser.close()
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:

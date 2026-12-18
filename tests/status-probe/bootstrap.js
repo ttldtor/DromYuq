@@ -406,6 +406,8 @@ function startup() {
             }
           }
           writeResult({closedTabs}, "nonhttp-popup-done.json");
+          // Quit only this disposable profile after the cleanup report is flushed.
+          subject.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 100);
         }
         subject.setTimeout(poll, 50);
       }
