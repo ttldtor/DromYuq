@@ -1,0 +1,151 @@
+// Copyright 2026 ttldtor
+// SPDX-License-Identifier: BSL-1.0
+"use strict";
+
+var EXPORTED_SYMBOLS = ["NodeTextScriptlets"];
+
+const MAX_NODE_TEXT = 64 * 1024;
+const MAX_ADDED_NODES = 8192;
+const MAX_DEFERRED_MUTATIONS = 256;
+const MAX_DYNAMIC_CHECK_NODES = 256;
+const SCRIPT_EVENT = "beforescriptexecute";
+const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
+
+function start(document, rules) {
+  const window = document.defaultView;
+  if (!window || document.readyState !== "loading") {
+    return null;
+  }
+  const filters = new Map();
+  for (const { nodeName, literal } of rules) {
+    if (!filters.has(nodeName)) {
+      filters.set(nodeName, []);
+    }
+    filters.get(nodeName).push(literal);
+  }
+
+  let pending = [];
+  let timer = null;
+  let budget = MAX_ADDED_NODES;
+  let observing = true;
+
+  function matches(node) {
+    if (node.namespaceURI !== HTML_NAMESPACE || !filters.has(node.nodeName)) {
+      return false;
+    }
+    const text = node.textContent;
+    return text && text.length <= MAX_NODE_TEXT &&
+      filters.get(node.nodeName).some(literal => text.includes(literal));
+  }
+
+  function applyNode(node) {
+    if (!budget) {
+      stop();
+      return false;
+    }
+    --budget;
+    if (node.ownerDocument === document && matches(node)) {
+      node.textContent = "";
+    }
+    return true;
+  }
+
+  function apply(records) {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!applyNode(node)) {
+          return;
+        }
+      }
+    }
+  }
+
+  function couldBeDynamic(node) {
+    let remaining = MAX_DYNAMIC_CHECK_NODES;
+    for (const record of pending) {
+      if (record.target === node) {
+        return true;
+      }
+      for (const added of record.addedNodes) {
+        if (!remaining-- || added === node || (added.nodeType === 1 && added.contains(node))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function flush() {
+    timer = null;
+    const records = pending;
+    pending = [];
+    if (observing) {
+      apply(records);
+    }
+  }
+
+  function before(event) {
+    const node = event.target;
+    if (!event.isTrusted || !event.cancelable || !node || node.ownerDocument !== document ||
+        node.nodeName !== "SCRIPT" || node.hasAttribute("src") || !matches(node)) {
+      return;
+    }
+
+    // Dynamic inline scripts run before their insertion is delivered to the observer.
+    const queued = observer.takeRecords();
+    if (queued.length > MAX_DEFERRED_MUTATIONS - pending.length) {
+      stop();
+      return;
+    }
+    if (queued.length) {
+      pending.push(...queued);
+      if (timer === null) {
+        timer = window.setTimeout(flush, 0);
+      }
+    }
+    if (document.currentScript || couldBeDynamic(node)) {
+      return;
+    }
+    event.preventDefault();
+    node.textContent = "";
+  }
+
+  function stop() {
+    if (!observing) {
+      return;
+    }
+    observing = false;
+    observer.disconnect();
+    document.removeEventListener(SCRIPT_EVENT, before, true);
+    document.removeEventListener("readystatechange", ready);
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+    pending = [];
+  }
+
+  function ready() {
+    if (document.readyState !== "loading") {
+      const queued = pending.concat(observer.takeRecords());
+      stop();
+      apply(queued);
+    }
+  }
+
+  const observer = new window.MutationObserver(records => apply(records));
+  observer.observe(document, { childList: true, subtree: true });
+  if (filters.has("SCRIPT")) {
+    document.addEventListener(SCRIPT_EVENT, before, true);
+  }
+  document.addEventListener("readystatechange", ready);
+  if (document.documentElement) {
+    const walker = document.createTreeWalker(document.documentElement, window.NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node && applyNode(node); node = walker.nextNode()) {
+      // The tree walker sees nodes that were inserted before the observer started.
+    }
+  }
+  return stop;
+}
+
+var NodeTextScriptlets = Object.freeze({ start });

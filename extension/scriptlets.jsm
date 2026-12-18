@@ -7,6 +7,7 @@ var EXPORTED_SYMBOLS = ["ScriptletFilters"];
 const { interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
+const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -117,6 +118,15 @@ function parseAction(body, exception) {
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
+  }
+  if (token === "rmnt" || token === "remove-node-text") {
+    const nodeName = unquote(args[1] || "");
+    const literal = plainLiteral(args[2] || "");
+    if (args.length !== 3 || !nodeName || !literal || !/^(?:script|style)$/i.test(nodeName)) {
+      return null;
+    }
+    return { family: "text", nodeName: nodeName.toUpperCase(), literal,
+             key: "text:" + JSON.stringify([nodeName, literal]) };
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = plainLiteral(args[1] || "");
@@ -348,6 +358,10 @@ function clear() {
     try {
       const page = Cu.waiveXrays(document.defaultView);
       for (const record of owned.get(document) || []) {
+        if (record.stop) {
+          record.stop();
+          continue;
+        }
         const target = record.target || page;
         const descriptor = Object.getOwnPropertyDescriptor(target, record.name);
         if (!descriptor || !descriptor.configurable) {
@@ -443,6 +457,13 @@ const observer = {
           if (timer) {
             records.push(timer);
           }
+        }
+      }
+      const textRules = applicable.filter(rule => rule.family === "text");
+      if (textRules.length) {
+        const stop = NodeTextScriptlets.start(document, textRules);
+        if (stop) {
+          records.push({ stop });
         }
       }
       const listenerRules = applicable.filter(rule => rule.family === "listener");
