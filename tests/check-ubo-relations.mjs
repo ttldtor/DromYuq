@@ -875,7 +875,7 @@ currentScriptFixture.reference = { version: fixture.reference.version, decisions
     "  return previous;",
     "};",
     refCurrentScriptAbort,
-    row.scenario === "active" ? "abortCurrentScriptFn('__dryqAcs237', 'dryq-active237');" : "",
+    row.scenario !== "excepted" ? "abortCurrentScriptFn('__dryqAcs237', 'dryq-active237');" : "",
     "abortCurrentScriptFn('document.createElement', '/dryq-active237/');",
     "const check = action => { try { return action(); } catch (error) { return error.name; } };",
     "document.currentScript = new HTMLScriptElement('control');",

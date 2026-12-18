@@ -1008,14 +1008,9 @@ function scriptAbortSignal(page, window) {
   };
 }
 
-function installPropertyAborts(page, window, rules, records) {
-  const signal = scriptAbortSignal(page, window);
-  if (!signal) {
-    return;
-  }
+function installPropertyAborts(page, signal, rules, records) {
   const fail = Cu.exportFunction(() => signal.throwError(), page);
   const ignore = Cu.exportFunction(() => undefined, page);
-  const before = records.length;
   for (const { name, operation } of rules) {
     try {
       const previous = Object.getOwnPropertyDescriptor(page, name);
@@ -1033,9 +1028,6 @@ function installPropertyAborts(page, window, rules, records) {
     } catch (error) {
       // An unavailable property does not prevent other supported traps.
     }
-  }
-  if (records.length !== before) {
-    records.push(signal.listen());
   }
 }
 
@@ -1083,11 +1075,7 @@ function currentScriptProperty(target, name, allowInherited) {
   return owner === null && !allowInherited ? { descriptor: null, inherited: false } : null;
 }
 
-function installCurrentScriptAborts(page, window, document, rules, records) {
-  const signal = scriptAbortSignal(page, window);
-  if (!signal) {
-    return;
-  }
+function installCurrentScriptAborts(page, document, signal, rules, records) {
   const grouped = new Map();
   for (const rule of rules) {
     if (grouped.has(rule.target)) {
@@ -1099,7 +1087,6 @@ function installCurrentScriptAborts(page, window, document, rules, records) {
   const installedGeneration = currentScriptGeneration;
   const work = { checks: MAX_CURRENT_SCRIPT_CHECKS, text: MAX_CURRENT_SCRIPT_TOTAL_TEXT,
     patterns: MAX_CURRENT_SCRIPT_PATTERN_WORK };
-  const before = records.length;
   for (const group of grouped.values()) {
     const { name, documentProperty } = group[0];
     const target = documentProperty ? Cu.waiveXrays(document) : page;
@@ -1164,9 +1151,6 @@ function installCurrentScriptAborts(page, window, document, rules, records) {
     } catch (_) {
       // An unavailable property must not affect other configured targets.
     }
-  }
-  if (records.length !== before) {
-    records.push(signal.listen());
   }
 }
 
@@ -1356,12 +1340,21 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
-      if (abortRules.length) {
-        installPropertyAborts(page, window, abortRules, records);
-      }
       const currentScriptRules = applicable.filter(rule => rule.family === "currentScriptAbort");
-      if (currentScriptRules.length) {
-        installCurrentScriptAborts(page, window, document, currentScriptRules, records);
+      if (abortRules.length || currentScriptRules.length) {
+        const signal = scriptAbortSignal(page, window);
+        if (signal) {
+          const before = records.length;
+          if (abortRules.length) {
+            installPropertyAborts(page, signal, abortRules, records);
+          }
+          if (currentScriptRules.length) {
+            installCurrentScriptAborts(page, document, signal, currentScriptRules, records);
+          }
+          if (records.length !== before) {
+            records.push(signal.listen());
+          }
+        }
       }
       const chains = new Map();
       const simpleNames = new Set(applicable.filter(rule => rule.family === "constant" && !rule.root)

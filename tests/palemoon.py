@@ -1216,7 +1216,7 @@ window.addEventListener("load", ready, {once: true});
 window.__dryqAcs237 = 7;
 window.dryqScriptResult = {};
 window.dryqCheck = action => {
-  try { return action(); } catch (error) { return error instanceof ReferenceError ? error.name : "other"; }
+  try { return action(); } catch (error) { return error.name; }
 };
 </script><script>
 /* dryq-active237 */
@@ -4439,12 +4439,15 @@ def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
                    "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n")
-    for label, excepted in (("active", False), ("excepted", True)):
+    for label in ("active", "excepted", "overlapping-traps"):
+        excepted = label == "excepted"
         profile = create_profile(profile_root, "current-script-abort-" + label)
         stage(profile, args.xpi)
         rules = filter_text
         if excepted:
             rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
+        if label == "overlapping-traps":
+            rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("current-script-abort-" + label)
         url = f"http://127.0.0.1:{stand.server_port}/scriptlet-current-script/page?run={run}"
