@@ -1,0 +1,99 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-242 Pale Moon XHR backing transports
+on:
+  push:
+    branches:
+      - task/DRYQ-242-CORE-measure-native-xhr-transports
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch and verify Pale Moon 35.1.0
+        shell: bash
+        run: |
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends \
+            libgtk-3-0t64 libdbus-glib-1-2 libavcodec60 openbox wmctrl xauth xvfb
+          archive="$RUNNER_TEMP/palemoon.tar.xz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 120 \
+            'https://rm-eu.palemoon.org/release/palemoon-35.1.0.linux-x86_64-gtk3.tar.xz' --output "$archive"
+          echo "f535ba10712eeb301f6f81c662ffeca21d21c854c54fe4308a53e3e5708ed290  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/browser"
+          tar -xf "$archive" -C "$RUNNER_TEMP/browser"
+      - name: Observe native XHR with a disposable unmodified profile
+        shell: bash
+        run: |
+          echo '00b2b0b8f032b392a64f52c2fb91aa954914536d5da364a444bf9bdcca249e6a  tests/xhr-native-transport-probe.js' | sha256sum --check
+          xvfb-run -a bash -euo pipefail <<'DISPLAY'
+          openbox --sm-disable >/dev/null 2>&1 &
+          manager=$!
+          trap 'kill "$manager" 2>/dev/null || true' EXIT
+          for _ in {1..20}; do
+            if wmctrl -m >/dev/null 2>&1; then break; fi
+            sleep 0.25
+          done
+          wmctrl -m
+          python3 -B - <<'PY'
+          import json
+          import os
+          import sys
+          import threading
+          from pathlib import Path
+
+          sys.path.insert(0, "tests")
+          from palemoon import Browser, Stand, browser_info, create_profile
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          executable = root / "browser/palemoon/palemoon"
+          target = root / "xhr-transport-evidence"
+          target.mkdir()
+          profile_root = root / "xhr-transport-profiles"
+          profile_root.mkdir()
+          stand = Stand(target)
+          worker = threading.Thread(target=stand.serve_forever)
+          worker.start()
+          result = {"browser": browser_info(executable), "extensionInstalled": False, "cases": {}}
+          try:
+              for context in ("unrestricted", "connect-src-self"):
+                  label = stand.new_run("native-xhr-transport-" + context)
+                  profile = create_profile(profile_root, context)
+                  browser = Browser(executable, profile,
+                                    f"http://127.0.0.1:{stand.server_port}/xhr-transport/{context}?run={label}")
+                  row = result["cases"][context] = {}
+                  try:
+                      case = stand.runs[label]
+                      if not case["ready"].wait(30):
+                          raise RuntimeError(f"No transport evidence for {context}")
+                      with stand.lock:
+                          row["servedCsp"] = case["served_csp"]
+                          row["transport"] = case["result"]
+                          row["requests"] = list(case["requests"])
+                  finally:
+                      browser.close()
+                      row["gracefulExit"] = browser.graceful
+          finally:
+              stand.close()
+              worker.join()
+              (target / "transport-report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+          if len(result["cases"]) != 2 or any(
+              not row.get("gracefulExit") or not row.get("transport") or "error" in row["transport"]
+              for row in result["cases"].values()
+          ):
+              raise SystemExit(1)
+          PY
+          DISPLAY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: palemoon-xhr-transport-evidence
+          path: ${{ runner.temp }}/xhr-transport-evidence
+          if-no-files-found: warn

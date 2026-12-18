@@ -1062,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
-    def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
+    def send(self, code, body=b"", mime="text/plain", referrer_policy=None, csp=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         if mime == "font/ttf":
@@ -1070,6 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if referrer_policy:
             self.send_header("Referrer-Policy", referrer_policy)
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -1187,6 +1189,24 @@ const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.s
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path in ("/xhr-transport/unrestricted", "/xhr-transport/connect-src-self"):
+            context = path.rsplit("/", 1)[-1]
+            policy = "connect-src 'self'" if context == "connect-src-self" else None
+            probe = Path(__file__).with_name("xhr-native-transport-probe.js").read_bytes()
+            body = b"""<!DOCTYPE html><link rel="icon" href="data:,"><script>""" + probe + b"""
+const run = new URLSearchParams(location.search).get("run");
+const endpoint = new URL("/xhr-transport/control?run=" + run, location.href);
+const save = result => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+dryqProbeXHRTransport(endpoint.href, location.pathname.split("/").pop()).then(save,
+  error => save({error: String(error)}));
+</script>"""
+            with self.server.lock:
+                case["served_csp"] = policy
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "text/html; charset=utf-8", csp=policy)
+            return
+        elif path == "/xhr-transport/control":
+            body, mime = b"native XHR transport control", "text/plain; charset=utf-8"
         elif path == "/xhr-binding/page":
             native_probe = Path(__file__).with_name("xhr-binding-probe.js").read_bytes()
             body = b"""<!DOCTYPE html><link rel="icon" href="data:,"><script>""" + native_probe + b"""
