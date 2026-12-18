@@ -4123,6 +4123,50 @@ void objectFilters() {
   expectContext(preserved, Decision::NO_MATCH, 0, "https://site.test/previous-control", Party::THIRD);
 }
 
+void popupIndexedOverflow() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  const auto fullIndex = source;
+  source += "/popup-overflow0*tail$popup\n";
+  for (std::size_t index = 1; index <= dromyuq::MAX_POPUP_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/popup-overflow" + std::to_string(index) + "*tail$popup\n";
+  }
+  source += "@@/popup-overflow0*tail$popup\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  const auto popupLine = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
+  check(dispositions[popupLine - 1] == 1 && dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
+          dispositions[dispositions.size() - 2] == 5 && dispositions.back() == 5,
+        "Popup overflow uses its reserved count after ordinary indexed admissions");
+  expectContext(rules, Decision::BLOCK, popupLine, "https://site.test/popup-overflow0/other/tail", Party::THIRD,
+                "site.test", Resource::POPUP);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/popup-overflow0/other/tail", Party::THIRD, "site.test",
+                Resource::SCRIPT);
+
+  const auto special = importFilters(fullIndex + "/tr?id=*&tk=$popup\n"
+                                                 "/cancelid=*suffix$popup\n"
+                                                 "/cancelid=*suffix$popup,badfilter\n"
+                                                 "@@/important=*suffix$popup\n"
+                                                 "/important=*suffix$popup,important\n",
+                                     dispositions);
+  const auto firstSpecial = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
+  check(dispositions[firstSpecial - 1] == 1 && dispositions[firstSpecial] == 7 && dispositions[firstSpecial + 1] == 8 &&
+          dispositions[firstSpecial + 2] == 1 && dispositions[firstSpecial + 3] == 1,
+        "Six-byte popup literals preserve cancellation and important exception precedence");
+  expectContext(special, Decision::BLOCK, firstSpecial, "https://site.test/tr?id=123&tk=", Party::THIRD, "site.test",
+                Resource::POPUP);
+  expectContext(special, Decision::NO_MATCH, 0, "https://site.test/cancelid=123suffix", Party::THIRD, "site.test",
+                Resource::POPUP);
+  expectContext(special, Decision::BLOCK, firstSpecial + 4, "https://site.test/important=123suffix", Party::THIRD,
+                "site.test", Resource::POPUP);
+}
+
 void pingFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5186,6 +5230,7 @@ int main() {
   fontFilters();
   fontUnionsAndLegacy();
   objectFilters();
+  popupIndexedOverflow();
   pingFilters();
   websocketFilters();
   scopedTypedEmptyFilters();

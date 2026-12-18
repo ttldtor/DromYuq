@@ -68,6 +68,8 @@ inline constexpr std::size_t MAX_SCHEME_WILDCARD_STATES = 2048;
 inline constexpr std::size_t MAX_INDEXED_OVERFLOW_PATTERNS = 64;
 /// Raw state charge for indexed generic overflow.
 inline constexpr std::size_t MAX_INDEXED_OVERFLOW_STATES = 2048;
+/// Popup-only indexed overflow slots within the shared raw-state budget.
+inline constexpr std::size_t MAX_POPUP_INDEXED_OVERFLOW_PATTERNS = 16;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -589,7 +591,8 @@ private:
     std::uint16_t wildcardIndex = 0;
   };
 
-  using WildcardCandidates = std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS>;
+  using WildcardCandidates =
+    std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -661,7 +664,8 @@ private:
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
-  // Indexed generic overflow adds the same independent bounds and shares the request candidate mask.
+  // The generic and popup overflow banks share 2048 states. Up to 80 automata use 110 word blocks,
+  // 80 six-byte keys with IDs, and at most 125408 live payload bytes.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
@@ -770,12 +774,10 @@ private:
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
   void sortNetworkRules();
-  Match matchFixedHostRules(std::string_view url, Request request,
-                            Party party) const noexcept;
-  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner);
-  WildcardCandidates selectIndexedWildcards(std::string_view url) const noexcept;
-  static UrlAuthority urlAuthority(std::string_view url,
-                                   Request request) noexcept;
+  Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
+  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex);
+  WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
+  static UrlAuthority urlAuthority(std::string_view url, Request request) noexcept;
   static bool matchesNetwork(const NetworkPattern &pattern,
                              std::string_view url,
                              UrlAuthority authority) noexcept;
@@ -796,8 +798,14 @@ private:
   std::vector<NetworkPattern> networkPatterns;
   std::vector<NetworkPattern> labelNetworkPatterns;
   std::vector<NetworkPattern> indexedWildcards;
+  /// Popup-only automata selected through their separate literal-key index.
+  std::vector<NetworkPattern> popupIndexedWildcards;
   std::vector<WildcardLiteralKey> wildcardLiteralKeys;
   std::bitset<256> wildcardKeyEndBytes;
+  /// Popup-only keys and their terminal-byte prefilter.
+  std::vector<WildcardLiteralKey> popupWildcardLiteralKeys;
+  /// Terminal bytes occurring in popup-only keys.
+  std::bitset<256> popupWildcardKeyEndBytes;
   std::vector<Rule> fixedHostRules;
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
@@ -2213,6 +2221,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t schemeWildcardStates = 0;
   std::size_t indexedOverflowCount = 0;
   std::size_t indexedOverflowStates = 0;
+  std::size_t popupIndexedOverflowCount = 0;
   std::size_t networkCount = 0;
   std::size_t scopedTypedCount = 0;
   GenericNetworkCapacity observations;
@@ -2224,6 +2233,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   DeferredImports deferredRules;
   std::vector<ImportLine> deferredScopedWebsocketRules;
   std::vector<ImportLine> deferredLargeRules;
+  std::vector<ImportLine> deferredPopupOverflowRules;
+  bool popupOverflowPhase = false;
   std::size_t extraScopeMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
@@ -2341,13 +2352,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           indexedOverflowLimit = ImportLimitReason::INDEXED_OVERFLOW_STATES;
         }
       }
+      const bool popupOverflow =
+        indexedOverflow && !identity.badfilter && rule->resources == resourceBit(Resource::POPUP);
+      if (popupOverflow && indexedOverflowLimit != ImportLimitReason::NONE && !popupOverflowPhase) {
+        deferredPopupOverflowRules.push_back(classified);
+        return;
+      }
+      const bool popupIndex = popupOverflow && popupOverflowPhase;
+      if (popupIndex && popupIndexedOverflowCount < MAX_POPUP_INDEXED_OVERFLOW_PATTERNS &&
+          rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
+        indexedOverflowLimit = ImportLimitReason::NONE;
+      }
       const bool fixedLimited =
-        fixed && (fixedCount >= MAX_FIXED_HOST_RULES ||
-                  rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
+        fixed && (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
         rule && !rule->regex && !rule->host && !rule->isNetwork() &&
-        (rule->pattern.size() > MAX_FRAGMENT_BYTES ||
-         rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
+        (rule->pattern.size() > MAX_FRAGMENT_BYTES || rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
       if (regexSyntax && regexLimit != ImportLimitReason::NONE) {
         disposition = ImportDisposition::LIMIT;
@@ -2491,12 +2511,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             ++schemeWildcardCount;
           } else if (indexedOverflow) {
             indexedOverflowStates += cost;
-            ++indexedOverflowCount;
+            if (popupIndex)
+              ++popupIndexedOverflowCount;
+            else
+              ++indexedOverflowCount;
           } else {
             networkStates += cost;
             ++networkCount;
           }
-          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output);
+          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -2534,9 +2557,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredLargeRules) {
     admit(line, false, false, false);
   }
+  popupOverflowPhase = true;
+  for (const auto &line : deferredPopupOverflowRules) {
+    admit(line, false, false, false);
+  }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
+  std::ranges::sort(output.popupWildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
   output.sortNetworkRules();
   output.buildFragments(fragments);
 
@@ -2550,7 +2578,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         scope.matcher.hostRules.empty() && scope.matcher.fixedHostRules.empty() &&
         scope.matcher.hostPrefixRules.empty() && scope.matcher.scopedTypedWildcards.empty() &&
         scope.matcher.networkPatterns.empty() && scope.matcher.labelNetworkPatterns.empty() &&
-        scope.matcher.indexedWildcards.empty() && scope.matcher.regexRules.empty()) {
+        scope.matcher.indexedWildcards.empty() && scope.matcher.popupIndexedWildcards.empty() &&
+        scope.matcher.regexRules.empty()) {
       scope.matcher.singletonLiteral = std::move(scope.fragments.front());
     } else {
       scope.matcher.buildFragments(scope.fragments);
@@ -2765,10 +2794,11 @@ void Ruleset::sortNetworkRules() {
   };
   std::ranges::sort(labelNetworkPatterns, {}, sourceLine);
   std::ranges::sort(indexedWildcards, {}, sourceLine);
+  std::ranges::sort(popupIndexedWildcards, {}, sourceLine);
   std::ranges::sort(regexRules, {}, sourceLine);
 }
 
-void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner) {
+void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex) {
   std::size_t written = 0;
 
   for (const char character : rule.pattern) {
@@ -2783,9 +2813,7 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
 
   NetworkPattern compiled{std::move(rule), {}};
 
-  compiled.words.resize(
-    (compiled.rule.pattern.size() + 1 + NETWORK_WORD_BITS - 1) /
-    NETWORK_WORD_BITS);
+  compiled.words.resize((compiled.rule.pattern.size() + 1 + NETWORK_WORD_BITS - 1) / NETWORK_WORD_BITS);
 
   const auto literal = requiredNetworkLiteral(compiled.rule.pattern, compiled.rule.domainBytes);
   compiled.literalBegin = static_cast<std::uint16_t>(literal.data() - compiled.rule.pattern.data());
@@ -2810,10 +2838,13 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     for (const auto byte : literal.substr(0, WILDCARD_KEY_BYTES)) {
       prefix = appendWildcardKeyByte(prefix, byte);
     }
-    compiled.wildcardIndex = static_cast<std::uint16_t>(indexOwner.wildcardLiteralKeys.size());
-    indexOwner.wildcardLiteralKeys.push_back({prefix, compiled.wildcardIndex});
-    indexOwner.wildcardKeyEndBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
-    indexedWildcards.push_back(std::move(compiled));
+    auto &keys = popupIndex ? indexOwner.popupWildcardLiteralKeys : indexOwner.wildcardLiteralKeys;
+    auto &endBytes = popupIndex ? indexOwner.popupWildcardKeyEndBytes : indexOwner.wildcardKeyEndBytes;
+    const auto offset = popupIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS : 0;
+    compiled.wildcardIndex = static_cast<std::uint16_t>(offset + keys.size());
+    keys.push_back({prefix, compiled.wildcardIndex});
+    endBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
+    (popupIndex ? popupIndexedWildcards : indexedWildcards).push_back(std::move(compiled));
     return;
   }
 
@@ -3047,45 +3078,53 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
   return (states[acceptWord] & acceptBit) != 0;
 }
 
-Ruleset::WildcardCandidates Ruleset::selectIndexedWildcards(std::string_view url) const noexcept {
+Ruleset::WildcardCandidates Ruleset::selectIndexedWildcards(std::string_view url, Resource resource) const noexcept {
   WildcardCandidates selected;
-  if (wildcardLiteralKeys.empty() || url.size() < WILDCARD_KEY_BYTES) {
+  if (url.size() < WILDCARD_KEY_BYTES) {
     return selected;
   }
 
-  auto prefix = std::uint64_t{0};
-  for (const auto byte : url.substr(0, WILDCARD_KEY_BYTES - 1)) {
-    prefix = appendWildcardKeyByte(prefix, byte);
-  }
-  auto lastLookup = WILDCARD_KEY_MASK + 1;
-  auto remaining = wildcardLiteralKeys.size();
-  const auto end = wildcardLiteralKeys.end();
-  // Share one full URL scan across all scopes and expand each matched key only once.
-  for (const auto byte : url.substr(WILDCARD_KEY_BYTES - 1)) {
-    prefix = appendWildcardKeyByte(prefix, byte);
-    if (!wildcardKeyEndBytes[static_cast<unsigned char>(byte)] || prefix == lastLookup) {
-      continue;
+  const auto scan = [&](const auto &keys, const auto &endBytes) {
+    if (keys.empty())
+      return;
+    auto prefix = std::uint64_t{0};
+    for (const auto byte : url.substr(0, WILDCARD_KEY_BYTES - 1)) {
+      prefix = appendWildcardKeyByte(prefix, byte);
     }
-    lastLookup = prefix;
-    auto key = std::ranges::lower_bound(wildcardLiteralKeys, prefix, {}, &WildcardLiteralKey::prefix);
-    if (key == end || key->prefix != prefix || selected.test(key->index)) {
-      continue;
+    auto lastLookup = WILDCARD_KEY_MASK + 1;
+    auto remaining = keys.size();
+    const auto end = keys.end();
+    // Share one full URL scan across all scopes and expand each matched key only once.
+    for (const auto byte : url.substr(WILDCARD_KEY_BYTES - 1)) {
+      prefix = appendWildcardKeyByte(prefix, byte);
+      if (!endBytes[static_cast<unsigned char>(byte)] || prefix == lastLookup) {
+        continue;
+      }
+      lastLookup = prefix;
+      auto key = std::ranges::lower_bound(keys, prefix, {}, &WildcardLiteralKey::prefix);
+      if (key == end || key->prefix != prefix || selected.test(key->index)) {
+        continue;
+      }
+      do {
+        selected.set(key->index);
+        --remaining;
+        ++key;
+      } while (key != end && key->prefix == prefix);
+      if (remaining == 0) {
+        break;
+      }
     }
-    do {
-      selected.set(key->index);
-      --remaining;
-      ++key;
-    } while (key != end && key->prefix == prefix);
-    if (remaining == 0) {
-      break;
-    }
-  }
+  };
+  scan(wildcardLiteralKeys, wildcardKeyEndBytes);
+  if (resource == Resource::POPUP)
+    scan(popupWildcardLiteralKeys, popupWildcardKeyEndBytes);
   return selected;
 }
 
 Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
                             const WildcardCandidates &wildcardCandidates) const noexcept {
-  if (networkPatterns.empty() && labelNetworkPatterns.empty() && indexedWildcards.empty()) {
+  if (networkPatterns.empty() && labelNetworkPatterns.empty() && indexedWildcards.empty() &&
+      (request.resource != Resource::POPUP || popupIndexedWildcards.empty())) {
     return {};
   }
 
@@ -3127,6 +3166,9 @@ Match Ruleset::matchNetwork(std::string_view url, Request request, Party party,
     return result;
   };
   auto result = combineMatch(matchRange(labelNetworkPatterns), matchRange(indexedWildcards, true));
+  if (request.resource == Resource::POPUP) {
+    result = combineMatch(result, matchRange(popupIndexedWildcards, true));
+  }
   if (networkPatterns.empty()) {
     return result;
   }
@@ -3539,7 +3581,7 @@ Match Ruleset::matchRequestWithSite(
     }
   }
 
-  const auto wildcardCandidates = selectIndexedWildcards(normalized);
+  const auto wildcardCandidates = selectIndexedWildcards(normalized, request.resource);
   auto result = matchContextImpl(request, normalized, party, wildcardCandidates);
   std::uint64_t budget = MAX_REGEX_OPERATIONS;
   bool exhausted = false;
