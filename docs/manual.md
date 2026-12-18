@@ -57,7 +57,8 @@ from an intentional shorter list.
 - `||ads.example.test^` matches this ASCII DNS host and its subdomains.
   Comparison is case-insensitive and ignores a single trailing DNS root dot.
   Name comparison respects label boundaries. IPv4 rules match the exact
-  canonical dotted address. IPv6 is outside this prototype.
+  canonical dotted address. An IPv6 rule such as ||[::1]^ matches the exact
+  numeric address with either shortened or fully expanded groups.
 - `/promo/` matches a literal, case-sensitive substring of the path and
   query in the browser's escaped representation. The literal starts with a
   slash and contains at least one more byte. There is no percent decoding.
@@ -124,6 +125,11 @@ After the HTTP query delimiter, balanced brackets with up to 64 ASCII letters,
 digits, underscores or hyphens inside each pair are literal characters. For
 example, `?r[]=value` can match brackets as written. Spell out `%5B` and `%5D`
 in the pattern to match the encoded form.
+A DNS scope can match subdomains. A bracketed numeric IPv6 address in a
+host rule or a domain condition matches only that address. Use hexadecimal
+groups or the double-colon abbreviation. Zone identifiers, embedded IPv4 and
+IPvFuture syntax are reported as skipped.
+
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,

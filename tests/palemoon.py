@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import statistics
 import struct
 import subprocess
@@ -1068,12 +1069,13 @@ def audio_wave(frames=4000):
 
 
 class Stand(ThreadingHTTPServer):
+    bind_host = "127.0.0.1"
     def __init__(self, evidence):
         self.lock = threading.Lock()
         self.runs = {}
         self.log = (evidence / "http.jsonl").open("x", encoding="utf-8")
         try:
-            super().__init__(("127.0.0.1", 0), Handler)
+            super().__init__((self.bind_host, 0), Handler)
         except BaseException:
             self.log.close()
             raise
@@ -1100,6 +1102,11 @@ class Stand(ThreadingHTTPServer):
 
     def url(self, run):
         return f"http://127.0.0.1:{self.server_port}/test?run={run}"
+
+
+class IPv6Stand(Stand):
+    address_family = socket.AF_INET6
+    bind_host = "::1"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -8162,6 +8169,54 @@ def check_query_brackets(args, stand, profile_root, report):
             row["errors"].append("Query bracket browser did not quit gracefully")
 
 
+def check_ipv6_filter(args, stand, profile_root, report):
+    rules = ("||[::1]^\n@@||[::1]^$document\n@@||[::1]^$xmlhttprequest\n"
+             "@@/ipv6-filter-proof/allowed.js$script\n")
+    row = report["ipv6_filter"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "ipv6-filter")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("ipv6-filter-warm"), stand.new_run("ipv6-filter")
+    origin = f"http://[::1]:{stand.server_port}"
+    requests = []
+    for label, host in (("compressed", "[::1]"), ("expanded", "[0:0:0:0:0:0:0:1]")):
+        for kind in ("blocked", "allowed"):
+            name = label + "-" + kind
+            requests.append({"name": name, "url": f"http://{host}:{stand.server_port}/ipv6-filter-proof/{kind}.js?run={run}&pattern={name}",
+                             "image": False, "trackScriptExecutions": True})
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No IPv6 filtering result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        row["requests"] = requests
+        for item in requests:
+            name = item["name"]
+            allowed = name.endswith("-allowed")
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [name]]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{name}: expected {expected!r}, got {row['page'].get(name)!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("IPv6 filter browser did not quit gracefully")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -10373,6 +10428,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--ipv6-filter-only", action="store_true",
+                         help="run the IPv6 loopback hostname filtering checks only")
     focused.add_argument("--hostname-underscore-only", action="store_true",
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
@@ -10415,7 +10472,7 @@ def main():
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
-    stand = Stand(args.evidence)
+    stand = IPv6Stand(args.evidence) if args.ipv6_filter_only else Stand(args.evidence)
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
@@ -10435,6 +10492,8 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.cookie_remover_only:
             check_cookie_remover(args, stand, profiles, report)
+        elif args.ipv6_filter_only:
+            check_ipv6_filter(args, stand, profiles, report)
         elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
@@ -10661,6 +10720,8 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "ipv6_filter" in report:
+        checks.append(report["ipv6_filter"])
     if "hostname_underscore" in report:
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:

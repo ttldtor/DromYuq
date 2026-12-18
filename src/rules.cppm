@@ -1033,6 +1033,66 @@ std::string_view withoutRootDot(std::string_view host) noexcept {
 
 bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
 
+// Numeric IPv6 only: no zone IDs, embedded IPv4 or IPvFuture. The result is a fixed lowercase spelling.
+bool canonicalIPv6(std::string_view text, std::array<char, 39> &out) noexcept {
+  if (text.starts_with('[') && text.ends_with(']'))
+    text = text.substr(1, text.size() - 2);
+  if (text.empty() || text.size() > 39 || !text.contains(':'))
+    return false;
+  std::array<unsigned, 8> groups{};
+  constexpr std::size_t NO_COMPRESSION = 9;
+  std::size_t count = 0, compression = NO_COMPRESSION, position = 0;
+  if (text.starts_with("::")) {
+    compression = 0;
+    position = 2;
+  }
+  while (position < text.size()) {
+    if (count == groups.size())
+      return false;
+    const auto end = text.find(':', position);
+    const auto part = text.substr(position, end - position);
+    if (part.empty() || part.size() > 4)
+      return false;
+    unsigned value = 0;
+    for (char c : part) {
+      c = asciiLower(c);
+      if (!digit(c) && (c < 'a' || c > 'f'))
+        return false;
+      value = value * 16 + (digit(c) ? c - '0' : c - 'a' + 10);
+    }
+    groups[count++] = value;
+    if (end == text.npos) {
+      position = text.size();
+      break;
+    }
+    position = end + 1;
+    if (position == text.size())
+      return false;
+    if (text[position] == ':') {
+      if (compression != NO_COMPRESSION)
+        return false;
+      compression = count;
+      ++position;
+    }
+  }
+  if (compression == NO_COMPRESSION ? count != 8 : count >= 8)
+    return false;
+  if (compression != NO_COMPRESSION) {
+    const auto zeros = 8 - count;
+    for (std::size_t i = count; i > compression; --i)
+      groups[i + zeros - 1] = groups[i - 1];
+    std::fill(groups.begin() + compression, groups.begin() + compression + zeros, 0);
+  }
+  constexpr std::string_view HEX = "0123456789abcdef";
+  for (std::size_t i = 0; i < 8; ++i) {
+    for (std::size_t j = 0; j < 4; ++j)
+      out[i * 5 + j] = HEX[(groups[i] >> ((3 - j) * 4)) & 15];
+    if (i != 7)
+      out[i * 5 + 4] = ':';
+  }
+  return true;
+}
+
 enum class HostSyntax {
   COMPLETE,
   PREFIX
@@ -1420,10 +1480,11 @@ bool validRequest(Request request) noexcept {
                              ? request.scheme == "ws" || request.scheme == "wss"
                              : request.scheme == "http" || request.scheme == "https";
 
+  std::array<char, 39> address;
   return validScheme && std::ranges::contains(SUPPORTED_RESOURCES, request.resource) &&
-         validTargetHost(withoutRootDot(request.host)) && request.path.size() <= MAX_PATH_BYTES &&
-         request.path.starts_with('/') && !request.path.contains('#') && validUtf8(request.path) &&
-         !std::ranges::any_of(request.path, control);
+         (validTargetHost(withoutRootDot(request.host)) || canonicalIPv6(request.host, address)) &&
+         request.path.size() <= MAX_PATH_BYTES && request.path.starts_with('/') && !request.path.contains('#') &&
+         validUtf8(request.path) && !std::ranges::any_of(request.path, control);
 }
 
 // Set the spare high bit on ordinary blocks so a minimum over a block slot
@@ -1837,19 +1898,25 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
 
   const bool host = pattern.starts_with("||");
   bool exactHost = false;
+  std::array<char, 39> address;
 
   if (host) {
     if (!pattern.ends_with('^') || pattern.size() <= 3) {
       return std::unexpected(line);
     }
 
-    pattern = withoutRootDot(pattern.substr(2, pattern.size() - 3));
-
-    if (!validTargetHost(pattern)) {
-      return std::unexpected(line);
+    pattern = pattern.substr(2, pattern.size() - 3);
+    const bool ipv6 = pattern.starts_with('[') && pattern.ends_with(']') && canonicalIPv6(pattern, address);
+    if (ipv6) {
+      pattern = std::string_view(address.data(), address.size());
+    } else {
+      if (pattern.find_first_of(":[]") != pattern.npos)
+        return std::unexpected(line);
+      pattern = withoutRootDot(pattern);
+      if (!validTargetHost(pattern))
+        return std::unexpected(line);
     }
-
-    exactHost = pattern.find_first_not_of("0123456789.") == pattern.npos;
+    exactHost = ipv6 || pattern.find_first_not_of("0123456789.") == pattern.npos;
   } else if (pattern.size() < 2 || !pattern.starts_with('/') ||
              pattern.find_first_of("*^|#") != pattern.npos ||
              std::ranges::any_of(pattern, control)) {
@@ -2137,7 +2204,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     identity->atoms = allTypes        ? TYPELESS_ATOM | (resources & ~ALL_HTTP_RESOURCE_MASK)
                       : included != 0 ? included
                                       : TYPELESS_ATOM;
-    identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
+    std::array<char, 39> address;
+    if (pattern.starts_with("||[") && pattern.ends_with("]^") &&
+        canonicalIPv6(pattern.substr(2, pattern.size() - 3), address)) {
+      identity->key = std::string("ipv6:") + std::string(address.data(), address.size());
+    } else {
+      identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
+    }
     if (identity->key) {
       auto &key = *identity->key;
       key.push_back('\0');
@@ -2292,14 +2365,16 @@ std::optional<Ruleset::HostScope> Ruleset::parseHostScope(std::string_view value
       domain.remove_prefix(1);
     }
 
-    if (!validHost(domain)) {
+    std::array<char, 39> address;
+    const bool ipv6 = domain.starts_with('[') && domain.ends_with(']') && canonicalIPv6(domain, address);
+    if (!ipv6 && !validHost(domain)) {
       return std::nullopt;
     }
 
     if (++entries > scopeLimit) {
       limited = true;
     } else {
-      auto normalized = std::string(domain);
+      auto normalized = ipv6 ? std::string(address.data(), address.size()) : std::string(domain);
 
       std::ranges::transform(normalized, normalized.begin(), asciiLower);
       (negative ? scope.negative : scope.positive)
@@ -3677,11 +3752,20 @@ Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
   if (domains.empty() || host.empty() || host.size() > MAX_HOST_BYTES) {
     return unrestricted;
   }
-
-  host = withoutRootDot(host);
-
-  if (!validHost(host)) {
+  // Runtime hosts use the browser's bare IPv6 spelling; brackets belong only to filter syntax and URLs.
+  if (host.starts_with('[') || host.ends_with(']'))
     return unrestricted;
+
+  std::array<char, 39> address;
+  const bool ipv6 = canonicalIPv6(host, address);
+  if (ipv6) {
+    host = std::string_view(address.data(), address.size());
+  } else {
+    if (host.find_first_of(":[]") != host.npos)
+      return unrestricted;
+    host = withoutRootDot(host);
+    if (!validHost(host))
+      return unrestricted;
   }
 
   std::array<char, MAX_HOST_BYTES> canonical;
@@ -3886,6 +3970,20 @@ Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url, Request reques
   const auto userinfo = authority.rfind('@');
   const auto hostBegin =
     begin + (userinfo == authority.npos ? 0 : userinfo + 1);
+  if (hostBegin < end && url[hostBegin] == '[') {
+    const auto close = url.find(']', hostBegin + 1);
+    if (close == url.npos || close >= end)
+      return {};
+    const auto hostEnd = close + 1;
+    std::array<char, 39> urlAddress, requestAddress;
+    if (!canonicalIPv6(url.substr(hostBegin, hostEnd - hostBegin), urlAddress) ||
+        !canonicalIPv6(request.host, requestAddress) || urlAddress != requestAddress)
+      return {};
+    if (hostEnd != end && (url[hostEnd] != ':' || hostEnd + 1 == end ||
+                           !std::ranges::all_of(url.substr(hostEnd + 1, end - hostEnd - 1), digit)))
+      return {};
+    return {hostBegin, hostEnd};
+  }
   const auto colon = url.find(':', hostBegin);
   const auto hostEnd = colon == url.npos || colon >= end ? end : colon;
   const auto host = url.substr(hostBegin, hostEnd - hostBegin);
@@ -4925,7 +5023,12 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
 }
 
 Match Ruleset::matchRequestImpl(Request request, Party party) const noexcept {
-  const auto host = withoutRootDot(request.host);
+  auto host = request.host;
+  std::array<char, 39> address;
+  if (canonicalIPv6(host, address))
+    host = std::string_view(address.data(), address.size());
+  else
+    host = withoutRootDot(host);
   const auto path = request.path;
 
   auto blocked = matchImported(host, request.resource, party);
