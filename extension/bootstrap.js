@@ -702,13 +702,29 @@ function closeBlockedPopup(popup, expectedEngine = null) {
   }, Ci.nsIThread.DISPATCH_NORMAL);
 }
 
+function traceOpaquePopup(principal, message) {
+  if (!diagnostics) {
+    return;
+  }
+  try {
+    const uri = principal.URI;
+    if (uri && uri.host === "127.0.0.1" && uri.path.startsWith("/opaque-popup-test?")) {
+      writeTestLog("opaque-popup " + message);
+    }
+  } catch (error) {
+    // Diagnostic output depends on a valid loopback principal.
+  }
+}
+
 function shouldRejectNonHttpPopup(top, principal, rawURL) {
   const state = engine;
   if (!state || !state.imported || rawURL.length > MAX_FILTER_URL_BYTES) {
+    traceOpaquePopup(principal, "no-import");
     return false;
   }
   const popup = initialPopupWindow(top, principal);
   if (!popup || popup.sourceHost.length > MAX_HOST_BYTES) {
+    traceOpaquePopup(principal, "unverified-initial-window");
     return false;
   }
 
@@ -719,6 +735,7 @@ function shouldRejectNonHttpPopup(top, principal, rawURL) {
   const line = ctypes.uint32_t();
   const result = state.matchPopupURL(state.imported, url, url.length - 1, source, source.length - 1,
                                     decision.address(), line.address());
+  traceOpaquePopup(principal, "native status=" + result + " decision=" + decision.value + " line=" + line.value);
   if (result !== 0 || decision.value !== BLOCK) {
     return false;
   }
@@ -1269,7 +1286,7 @@ function startup(data) {
     popupPolicy = Cu.import(POPUP_POLICY_MODULE, {}).PopupPolicy;
     state = openNative(data);
     documentTools.start();
-    popupPolicy.start(shouldRejectNonHttpPopup);
+    popupPolicy.start(shouldRejectNonHttpPopup, diagnostics ? traceOpaquePopup : null);
     scriptletTools.start();
     Services.obs.addObserver(observer, REQUEST, false);
     requestRegistered = true;

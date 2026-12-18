@@ -3789,7 +3789,7 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
             with stand.lock:
                 observed = [request for request in case["requests"] if request["path"] == "/opaque-popup/loaded"]
             result = case["result"]
-            item.update({"page": result, "requests": observed})
+            item.update({"page": result, "requests": observed, "native": diagnostic_lines(profile)})
             if len(observed) != (0 if blocked or about else 1):
                 raise RuntimeError(f"{label}: unexpected blob document requests {observed!r}")
             if same_tab:

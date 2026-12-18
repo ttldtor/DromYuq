@@ -14,6 +14,7 @@ const CLASS = Components.ID("{3254675e-2d60-4ece-a216-5922a062157e}");
 
 let seen = new WeakSet();
 let decide = null;
+let trace = null;
 let registered = false;
 
 const policy = {
@@ -63,7 +64,7 @@ function categoryManager() {
   return Cc["@mozilla.org/categorymanager;1"].getService(Ci.nsICategoryManager);
 }
 
-function start(callback) {
+function start(callback, onTrace) {
   if (registered) {
     return;
   }
@@ -88,6 +89,7 @@ function start(callback) {
   }
   registered = true;
   decide = callback;
+  trace = onTrace;
 }
 
 function stop() {
