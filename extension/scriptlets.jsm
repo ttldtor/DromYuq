@@ -75,6 +75,18 @@ let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let xhrDiagnostic = null;
 let xhrDiagnosticRemaining = 256;
+const XHR_GLOBAL_PROOF_TOPIC = "content-document-global-created";
+const XHR_GLOBAL_PROOF_EVENT = "dromyuq-xhr-native-proof";
+const MAX_XHR_PROOF_OWNERS = 32;
+const MAX_XHR_PROOF_SIGNALS = 4;
+let xhrGlobalProofRegistered = false;
+let xhrGlobalProofCache = new WeakMap();
+let xhrGlobalProofOwners = new Set();
+let xhrGlobalProofDocuments = new Set();
+let xhrGlobalProofSignals = new WeakMap();
+let xhrGlobalProofLastOwner = null;
+let xhrGlobalProofCaptures = 0;
+let xhrGlobalProofAttachments = 0;
 
 function xhrCheckpoint(label, flags) {
   if (!xhrDiagnostic || xhrDiagnosticRemaining === 0) {
@@ -86,6 +98,142 @@ function xhrCheckpoint(label, flags) {
   } catch (_) {
     // Diagnostic output never changes the original browser path.
   }
+}
+
+function xhrProofSweep(references) {
+  for (const reference of references) {
+    if (!reference.get()) {
+      references.delete(reference);
+    }
+  }
+}
+
+function xhrProofView(window) {
+  const nativePrototype = window.XMLHttpRequest.prototype;
+  const prototype = Cu.waiveXrays(nativePrototype);
+  const owner = Cu.waiveXrays(Cu.getGlobalForObject(prototype));
+  const methods = {};
+  let nativeSourceMatches = true;
+  for (const name of ["open", "send", "abort"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    const data = Boolean(descriptor && Object.prototype.hasOwnProperty.call(descriptor, "value"));
+    const callable = data && typeof descriptor.value === "function";
+    const proxy = callable && Cu.isProxy(descriptor.value);
+    const value = callable && !proxy ? Cu.waiveXrays(descriptor.value) : null;
+    methods[name] = { data, callable, proxy, value };
+    const intrinsic = Object.getOwnPropertyDescriptor(nativePrototype, name);
+    nativeSourceMatches = nativeSourceMatches && Boolean(value && intrinsic &&
+      typeof intrinsic.value === "function" && !Cu.isProxy(intrinsic.value) &&
+      Function.prototype.toString.call(value) === Function.prototype.toString.call(intrinsic.value));
+  }
+  return { prototype, owner, methods, nativeSourceMatches };
+}
+
+function xhrProofCompare(window, document, label) {
+  try {
+    if (window.top !== window) {
+      return;
+    }
+    const uri = document.nodePrincipal.URI;
+    const initialBlank = document.documentURI === "about:blank";
+    if (!initialBlank && (!uri || (uri.scheme !== "http" && uri.scheme !== "https"))) {
+      return;
+    }
+    const view = xhrProofView(window);
+    const early = xhrGlobalProofCache.get(view.owner);
+    const last = xhrGlobalProofLastOwner && xhrGlobalProofLastOwner.get();
+    xhrCheckpoint(label, { capturedOwner: Boolean(early), initialBlank,
+      lastCreatedOwner: Boolean(last && Cu.waiveXrays(last) === view.owner),
+      prototypeSame: Boolean(early && early.prototype === view.prototype),
+      openSame: Boolean(early && early.open === view.methods.open.value),
+      sendSame: Boolean(early && early.send === view.methods.send.value),
+      abortSame: Boolean(early && early.abort === view.methods.abort.value),
+      openData: view.methods.open.data, openCallable: view.methods.open.callable,
+      openProxy: view.methods.open.proxy, nativeSourceMatches: view.nativeSourceMatches });
+    const documentKey = Cu.waiveXrays(document);
+    if (!xhrGlobalProofSignals.has(documentKey)) {
+      xhrProofSweep(xhrGlobalProofDocuments);
+      if (xhrGlobalProofAttachments < MAX_XHR_PROOF_OWNERS) {
+        const reference = Cu.getWeakReference(document);
+        document.addEventListener(XHR_GLOBAL_PROOF_EVENT, xhrProofPageSignal, true);
+        xhrGlobalProofDocuments.add(reference);
+        xhrGlobalProofSignals.set(documentKey, MAX_XHR_PROOF_SIGNALS);
+        xhrGlobalProofAttachments++;
+      }
+    }
+  } catch (_) {
+    xhrCheckpoint(label + "-throw", { threw: true });
+  }
+}
+
+const xhrProofPageSignal = {
+  handleEvent(event) {
+    // The target is our native Document registration; no event detail, page data or principal is consumed.
+    const document = event.currentTarget;
+    const documentKey = Cu.waiveXrays(document);
+    const remaining = xhrGlobalProofSignals.get(documentKey) || 0;
+    if (remaining === 0) {
+      document.removeEventListener(XHR_GLOBAL_PROOF_EVENT, xhrProofPageSignal, true);
+      return;
+    }
+    xhrGlobalProofSignals.set(documentKey, remaining - 1);
+    if (remaining === 1) {
+      document.removeEventListener(XHR_GLOBAL_PROOF_EVENT, xhrProofPageSignal, true);
+    }
+    xhrProofCompare(document.defaultView, document, "global-proof-page");
+  }
+};
+
+const xhrProofGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) {
+        return;
+      }
+      const view = xhrProofView(window);
+      const knownOwner = xhrGlobalProofCache.has(view.owner);
+      xhrProofSweep(xhrGlobalProofOwners);
+      const capacity = knownOwner || xhrGlobalProofCaptures < MAX_XHR_PROOF_OWNERS;
+      const complete = ["open", "send", "abort"].every(name => Boolean(view.methods[name].value));
+      if (!knownOwner && capacity && complete) {
+        const reference = Cu.getWeakReference(view.owner);
+        xhrGlobalProofCache.set(view.owner, { prototype: view.prototype,
+          open: view.methods.open.value, send: view.methods.send.value, abort: view.methods.abort.value });
+        xhrGlobalProofOwners.add(reference);
+        xhrGlobalProofLastOwner = reference;
+        xhrGlobalProofCaptures++;
+      }
+      xhrCheckpoint("global-proof-created", { knownOwner, capacity, complete,
+        initialBlank: window.document.documentURI === "about:blank", nativeSourceMatches: view.nativeSourceMatches,
+        cached: xhrGlobalProofCache.has(view.owner) });
+    } catch (_) {
+      xhrCheckpoint("global-proof-created-throw", { threw: true });
+    }
+  }
+};
+
+function stopXHRGlobalProof() {
+  if (xhrGlobalProofRegistered) {
+    try { Services.obs.removeObserver(xhrProofGlobalObserver, XHR_GLOBAL_PROOF_TOPIC); }
+    catch (_) { }
+    xhrGlobalProofRegistered = false;
+  }
+  for (const reference of xhrGlobalProofDocuments) {
+    try {
+      const document = reference.get();
+      if (document) {
+        document.removeEventListener(XHR_GLOBAL_PROOF_EVENT, xhrProofPageSignal, true);
+      }
+    } catch (_) { }
+  }
+  xhrGlobalProofCache = new WeakMap();
+  xhrGlobalProofOwners.clear();
+  xhrGlobalProofDocuments.clear();
+  xhrGlobalProofSignals = new WeakMap();
+  xhrGlobalProofLastOwner = null;
+  xhrGlobalProofCaptures = 0;
+  xhrGlobalProofAttachments = 0;
 }
 
 
@@ -1030,6 +1178,14 @@ function applyStorageRule(window, rule) {
 
 const observer = {
   observe(subject) {
+    try {
+      const document = subject.QueryInterface(Ci.nsIDOMDocument);
+      if (document.defaultView) {
+        xhrProofCompare(document.defaultView, document, "global-proof-element");
+      }
+    } catch (_) {
+      xhrCheckpoint("global-proof-element-throw", { threw: true });
+    }
     if (!active.length) {
       return;
     }
@@ -1213,6 +1369,10 @@ const observer = {
 function start(diagnostic = null) {
   xhrDiagnostic = typeof diagnostic === "function" ? diagnostic : null;
   xhrDiagnosticRemaining = 256;
+  if (!xhrGlobalProofRegistered) {
+    Services.obs.addObserver(xhrProofGlobalObserver, XHR_GLOBAL_PROOF_TOPIC, false);
+    xhrGlobalProofRegistered = true;
+  }
   if (!registered) {
     Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
     registered = true;
@@ -1230,6 +1390,7 @@ function replace(rules) {
 function stop() {
   active = [];
   hasEntityScopes = false;
+  stopXHRGlobalProof();
   try {
     if (registered) {
       Services.obs.removeObserver(observer, DOCUMENT_TOPIC);

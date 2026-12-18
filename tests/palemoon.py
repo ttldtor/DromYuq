@@ -1165,6 +1165,37 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path == "/xhr-proof/warm":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>setInterval(function() { fetch('/next' + location.search).then(function(r) {
+  if (r.status === 200) r.text().then(function(url) { location.replace(url); });
+}); }, 100);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/xhr-proof/target":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const proto = XMLHttpRequest.prototype;
+  const saved = Object.getOwnPropertyDescriptor(proto, 'open');
+  let replacementCalls = 0, getterCalls = 0;
+  const steps = [];
+  const signal = name => { steps.push(name); document.dispatchEvent(new Event('dromyuq-xhr-native-proof')); };
+  const nativeDescriptor = !!saved && typeof saved.value === 'function' &&
+    !saved.get && !saved.set && saved.configurable &&
+    /\\[native code\\]/.test(Function.prototype.toString.call(saved.value));
+  try {
+    signal('default');
+    Object.defineProperty(proto, 'open', Object.assign({}, saved, {value: function open() { replacementCalls++; }}));
+    signal('replacement');
+    Object.defineProperty(proto, 'open', saved);
+    signal('restored');
+    Object.defineProperty(proto, 'open', {configurable: true, enumerable: saved.enumerable,
+      get() { getterCalls++; return saved.value; }});
+    signal('getter');
+  } finally { Object.defineProperty(proto, 'open', saved); }
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({
+    nativeDescriptor, steps, replacementCalls, getterCalls})});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-xhr/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4373,6 +4404,38 @@ def check_imported_csp(args, stand, profile_root, probe, report):
 
 def check_xhr_scriptlet(args, stand, profile_root, report):
     row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
+    profile = create_profile(profile_root, "xhr-proof-warm")
+    stage(profile, args.xpi)
+    warm = stand.new_run("xhr-proof-warm")
+    target = stand.new_run("xhr-proof-target")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-proof/warm?run={warm}")
+    proof = {"scenario": "native-proof-warmed", "errors": []}
+    row["scenarios"].append(proof)
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/xhr-proof/target?run={target}"
+        case = stand.runs[target]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No warmed XHR native proof result")
+        with stand.lock:
+            proof["page"] = case["result"]
+        expected = {"nativeDescriptor": True, "steps": ["default", "replacement", "restored", "getter"],
+                    "replacementCalls": 0, "getterCalls": 0}
+        if proof["page"] != expected:
+            raise RuntimeError(f"Unexpected warmed XHR proof result: {proof['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        proof["errors"].append(str(error))
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        proof["graceful_exit"] = browser.graceful
+        proof["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("native-proof-warmed: browser did not quit gracefully")
     filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
     expected_events = [["readystatechange", state, True, False] for state in (1, 2, 3, 4)]
     expected_events.extend((["load", 4, True, False], ["loadend", 4, True, False]))
