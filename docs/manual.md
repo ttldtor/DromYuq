@@ -352,7 +352,7 @@ Parentheses are allowed in arguments. Each action still checks its own
 supported arguments. DromYuq accepts up to 4,096 characters between the
 outer parentheses of a scriptlet rule.
 
-A timer, listener, fetch or node-text predicate can also use a slash-delimited
+A window-open, timer, listener, fetch or node-text predicate can also use a slash-delimited
 expression. For example, `/^head$/i` matches a method named HEAD without
 regard to case. The expression supports up to 16 literal alternatives, optional
 start and end anchors, and the optional `i` flag. Its body can contain up to
@@ -396,13 +396,14 @@ navigation.
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
 can return `null` before a new top-level HTTP(S) page's script calls `window.open()`.
 Use no argument to match all calls, a case-sensitive substring such as `_blank` to match
-the joined call arguments, or prefix the substring with `!` to invert the match.
+the joined call arguments, or use a supported regular expression. A leading `!`
+inverts the match.
 Ordinary hostname and entity scopes and scriptlet exceptions apply.
 
-Literal matching accepts up to 16 arguments and 4,096 characters per string. For literal
-rules, calls with object arguments use the browser's original conversion and behavior. Regular expressions,
-timed decoys and debug forms are reported as skipped. This family has a separate 128-line
-limit from constant scriptlets.
+Predicate matching accepts up to 16 arguments and 4,096 characters per string.
+For rules with a predicate, calls with object arguments use the browser's original
+conversion and behavior. Timed decoys and debug forms are reported as skipped.
+This family has a separate 128-line capacity.
 
 ### Preventing scripted timer callbacks
 
