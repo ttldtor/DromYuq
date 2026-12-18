@@ -4,7 +4,8 @@
 
 var EXPORTED_SYMBOLS = ["ProceduralText"];
 
-const { classes: Cc, interfaces: Ci } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { ProceduralXPath } = Cu.import("chrome://dromyuq/content/procedural-xpath.jsm", {});
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -95,6 +96,9 @@ function matchesText(document, element, rule, budget) {
 }
 
 function matchesRule(document, element, rule, budget) {
+  if (rule.xpath) {
+    return ProceduralXPath.matches(document, element, rule.xpath, budget);
+  }
   if (rule.requiredRelation) {
     const required = matchesRelation(document, element, rule.requiredRelation, null, budget);
     if (required !== true) {
@@ -135,7 +139,7 @@ function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
-                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS };
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {

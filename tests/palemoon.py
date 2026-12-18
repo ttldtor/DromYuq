@@ -1100,6 +1100,30 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/xpath-inequality-test":
+            fixture = case["xpath_inequality_fixture"]
+            subject_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["subject"])
+            reference_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["reference"])
+            expression = ('self::*[.//img[@alt="Promoted"]/@src != '
+                          '//div[starts-with(@data-test,"homepage-section-")]/section[@data-container]'
+                          '[substring(normalize-space(.),1,1) != ""]'
+                          '[contains("0123456789", substring(normalize-space(.),1,1))]'
+                          '//img[@alt="Promoted"]/@src]')
+            body = (f'<!doctype html><link rel="icon" href="data:,">'
+                    f'<div data-test="homepage-section-subject"><section id="subject" data-container>'
+                    f'alpha{subject_imgs}</section></div>'
+                    f'<div data-test="homepage-section-reference"><section data-container>'
+                    f'{fixture["reference_text"]}{reference_imgs}</section></div>'
+                    '<script>setTimeout(function() {'
+                    'const subject = document.getElementById("subject");'
+                    f'const oracle = document.evaluate({json.dumps(expression)}, subject, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue !== null;'
+                    'const style = getComputedStyle(subject);'
+                    f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify({{'
+                    'oracle, hidden: style.display === "none" || style.visibility === "hidden"'
+                    '})}); }, 1500);</script>').encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/xpath-inequality/"):
+            body, mime = pixel(), "image/png"
         elif path in ("/no-scripting/top", "/no-scripting/frame"):
             role = path.rsplit("/", 1)[-1]
             asset = f"/no-scripting/asset?run={run}&amp;role={role}&amp;kind="
@@ -3010,6 +3034,62 @@ def check_terminal_has(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_xpath_inequality(args, stand, profile_root, report):
+    row = report["xpath_inequality"] = {"scenarios": [], "errors": []}
+    selector = ('[data-test^="homepage-section-"] > section[data-container]'
+                ':xpath(self::*[.//img[@alt="Promoted"]/@src != '
+                '//div[starts-with(@data-test,"homepage-section-")]/section[@data-container]'
+                '[substring(normalize-space(.),1,1) != ""]'
+                '[contains("0123456789", substring(normalize-space(.),1,1))]'
+                '//img[@alt="Promoted"]/@src])')
+    rules = (f'site.dromyuq.test#?#{selector}\n'
+             f'except.site.dromyuq.test#@?#{selector}\n')
+    cases = (
+        ("empty-left", [], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
+        ("empty-right", ["/xpath-inequality/a"], [], "1", False, "site.dromyuq.test"),
+        ("equal-singletons", ["/xpath-inequality/a"], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
+        ("different", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True, "site.dromyuq.test"),
+        ("existential", ["/xpath-inequality/a", "/xpath-inequality/b"], ["/xpath-inequality/a"],
+         "1", True, "site.dromyuq.test"),
+        ("whitespace-digit", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "  &#9; 7", True, "site.dromyuq.test"),
+        ("whitespace-only", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "  &#9; ", False, "site.dromyuq.test"),
+        ("nondigit", ["/xpath-inequality/a"], ["/xpath-inequality/b"], " X", False, "site.dromyuq.test"),
+        ("domain-control", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True, "other.test"),
+        ("exact-exception", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True,
+         "except.site.dromyuq.test"),
+    )
+    for label, subject, reference, reference_text, expected, host in cases:
+        profile = create_profile(profile_root, "xpath-inequality-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("network.dns.localDomains", "site.dromyuq.test,except.site.dromyuq.test,other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("xpath-inequality-" + label)
+        case = stand.runs[run]
+        case["xpath_inequality_fixture"] = {"subject": subject, "reference": reference, "reference_text": reference_text}
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/xpath-inequality-test?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "expectedXPath": expected}
+        row["scenarios"].append(item)
+        try:
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XPath fixture result for {label}")
+            item["page"] = case["result"]
+            expected_hidden = expected and host == "site.dromyuq.test"
+            if case["result"] != {"oracle": expected, "hidden": expected_hidden}:
+                raise RuntimeError(f"{label}: expected oracle={expected}, hidden={expected_hidden}, got {case['result']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_procedural_relations(args, stand, profile_root, probe, report):
@@ -6604,6 +6684,7 @@ def main():
         check_procedural_text(args, stand, profiles, probe, report)
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
+        check_xpath_inequality(args, stand, profiles, report)
         check_terminal_has(args, stand, profiles, report)
         check_literal_patterns(args, stand, profiles, report)
         check_text_removal(args, stand, profiles, report)
@@ -6638,6 +6719,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "xpath_inequality" in report:
+        checks.append(report["xpath_inequality"])
     if "websocket_resource" in report:
         checks.append(report["websocket_resource"])
     if "ping_resource" in report:

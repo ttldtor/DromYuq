@@ -29,6 +29,7 @@ set(extension_files
   filter-import.jsm
   cosmetic.jsm
   procedural-text.jsm
+  procedural-xpath.jsm
   dynamic.jsm
   document-blocking.jsm
   blocked-document.xul
