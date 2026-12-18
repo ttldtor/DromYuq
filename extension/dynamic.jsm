@@ -12,7 +12,7 @@ const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
 const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
 const URL_TYPES = new Set([
-  "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket"
+  "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket", "popup"
 ]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
@@ -178,7 +178,8 @@ function matchURL(index, sources, reqURL, type) {
       }
       for (const [prefix, action] of prefixes) {
         if (reqURL.startsWith(prefix)) {
-          return action;
+          // A generic URL block does not select the popup behavior.
+          return type === "popup" && ruleType === "*" && action === "block" ? null : action;
         }
       }
     }
@@ -236,6 +237,21 @@ function match(index, sourceHost, targetHost, type, thirdParty, reqURL) {
     matchHostname(index.hosts, sources, target, type, thirdParty);
 }
 
+function matchPopup(index, sourceHost, targetHost, thirdParty, reqURL) {
+  const source = hostname(sourceHost);
+  const target = hostname(targetHost);
+  if (!source || !target || source === "*" || target === "*") {
+    return null;
+  }
+
+  const sources = [...hostsFromMostSpecific(source), "*"];
+  const url = matchURL(index.urls, sources, reqURL, "popup");
+  if (url === "block" || url === "allow") {
+    return url;
+  }
+  return matchHostname(index.hosts, sources, target, "popup", thirdParty) === "allow" ? "allow" : null;
+}
+
 function switchEnabled(switches, sourceHost) {
   if (!switches.size) {
     return false;
@@ -278,5 +294,5 @@ function blocksCspReports(index, destinationHost) {
 
 var DynamicRules = Object.freeze({
   DynamicRuleError, blocksCspReports, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
-  disablesScripting, load, match, rulesFile
+  disablesScripting, load, match, matchPopup, rulesFile
 });
