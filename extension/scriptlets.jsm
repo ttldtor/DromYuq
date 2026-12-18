@@ -4,17 +4,28 @@
 
 var EXPORTED_SYMBOLS = ["ScriptletFilters"];
 
-const { interfaces: Ci, utils: Cu } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
+const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
-const MAX_TIMER_CALLBACK_LENGTH = 16 * 1024;
+const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
+const MAX_REGEX_ALTERNATIVES = 16;
+const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
+const MAX_FETCH_URL_LENGTH = 16 * 1024;
+const FETCH_INIT_KEYS = ["method", "headers", "body", "referrer", "referrerPolicy", "mode", "credentials",
+                         "cache", "redirect", "integrity", "keepalive", "signal", "window", "duplex", "priority", "url"];
 const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
+const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
+const PROPERTY_ABORTS = new Map([
+  ["abort-on-property-read", "read"], ["aopr", "read"],
+  ["abort-on-property-write", "write"], ["aopw", "write"],
+]);
 const TIMER_METHODS = new Map([
   ["prevent-setTimeout", "setTimeout"], ["no-setTimeout-if", "setTimeout"],
   ["setTimeout-defuser", "setTimeout"], ["nostif", "setTimeout"],
@@ -23,6 +34,18 @@ const TIMER_METHODS = new Map([
 ]);
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
+const MAX_CHAIN_ASSIGNMENTS = 64;
+const MAX_STORAGE_KEY_LENGTH = 256;
+const STORAGE_METHODS = new Map([
+  ["set-local-storage-item", "localStorage"],
+  ["set-session-storage-item", "sessionStorage"],
+]);
+const STORAGE_VALUES = new Set((
+  "undefined null {} [] accept reject accepted rejected notaccepted allow disallow deny allowed denied approved " +
+  "disapproved checked unchecked dismiss dismissed enable disable enabled disabled essential nonessential forbidden " +
+  "forever hide hidden necessary required ok on off true t false f yes y no n all none functional granted done " +
+  "decline declined closed next mandatory disagree agree set unset given"
+).split(" ").concat("", '""', "$remove$"));
 const RESERVED = new Set(("await break case catch class const continue debugger default delete do else enum export " +
   "extends false finally for function if implements import in instanceof interface let new null package private " +
   "protected public return static super switch this throw true try typeof var void while with yield " +
@@ -43,39 +66,77 @@ let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 
-function unquote(token) {
-  const quote = token[0];
-  if (quote !== "'" && quote !== '"' && quote !== "\u0060") {
-    return token;
+
+function readArgument(body, from, delimiter) {
+  let value = "";
+  let segment = from;
+  let escaped = false;
+  for (let cursor = from; cursor < body.length; cursor++) {
+    if (body[cursor] === delimiter) {
+      if (!escaped) {
+        return { value: value + body.slice(segment, cursor), end: cursor };
+      }
+      value += body.slice(segment, cursor - 1);
+      segment = cursor;
+    }
+    escaped = body[cursor] === "\\" && !escaped;
   }
-  if (token.length < 2 || !token.endsWith(quote)) {
-    return null;
-  }
-  const value = token.slice(1, -1);
-  return value.includes(quote) || value.includes("\\") ? null : value;
+  return { value: value + body.slice(segment), end: body.length };
 }
 
-function literalPredicate(token) {
-  const pattern = unquote(token);
-  if (pattern === null) {
-    return null;
+function scriptletArguments(body) {
+  const args = [];
+  let from = 0;
+  while (from < body.length) {
+    const start = from + /^\s*/.exec(body.slice(from))[0].length;
+    const quote = body[start];
+    if (quote === "'" || quote === '"' || quote === "\u0060") {
+      const field = readArgument(body, start + 1, quote);
+      if (field.end < body.length) {
+        const after = field.end + 1;
+        const next = after + /^\s*/.exec(body.slice(after))[0].length;
+        if (next === body.length || body[next] === ",") {
+          args.push(field.value);
+          from = next + 1;
+          continue;
+        }
+      }
+    }
+    const field = readArgument(body, start, ",");
+    args.push(field.value.trimEnd());
+    from = field.end + 1;
   }
+  return args;
+}
+
+function methodPredicate(pattern) {
   const negated = pattern.startsWith("!");
-  const literal = negated ? pattern.slice(1) : pattern;
-  if (literal.length > MAX_METHOD_PREDICATE_LENGTH || (negated && !literal) ||
-      /^\/.+\/[gimsu]*$/.test(literal)) {
+  const value = negated ? pattern.slice(1) : pattern;
+  const parsed = parseFinitePattern(value);
+  if (!parsed || (negated && !value)) {
     return null;
   }
-  return { pattern, literal, negated };
+  return Object.assign(parsed, { negated });
+}
+
+function hasPattern(pattern) {
+  return pattern.regex !== undefined || pattern.literal !== "";
+}
+
+function patternMatches(pattern, value, exact = false) {
+  if (pattern.regex) {
+    return pattern.regex.test(value);
+  }
+  return exact ? pattern.literal === value : value.includes(pattern.literal);
 }
 
 function parseTimer(args, method) {
-  const predicate = literalPredicate(args[1] || "");
-  const delay = unquote(args[2] || "");
-  if (args.length > 3 || !predicate || delay === null) {
+  const predicate = methodPredicate(args[1] || "");
+  const delay = args[2] || "";
+  if (args.length > 3 || !predicate) {
     return null;
   }
-  const key = method + ":" + JSON.stringify([predicate.pattern, delay]);
+  const key = method + ":" + JSON.stringify(args.slice(1));
   if (!delay) {
     return Object.assign(predicate, { family: "timer", method, key });
   }
@@ -93,24 +154,129 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function parseFetch(args) {
+  const properties = args.length === 2 ? args[1] : null;
+  if (!properties) {
+    return null;
+  }
+  const predicates = new Map();
+  for (const token of properties.trim().split(/\s+/)) {
+    const colon = token.indexOf(":");
+    const property = colon < 0 ? "url" : token.slice(0, colon);
+    if ((property !== "url" && property !== "method") || predicates.has(property) ||
+        (colon >= 0 && token.indexOf(":", colon + 1) >= 0)) {
+      return null;
+    }
+    // Inner quotes belong to the property value. Only the complete argument is unquoted.
+    const predicate = methodPredicate(colon < 0 ? token : token.slice(colon + 1));
+    if (!predicate || !hasPattern(predicate)) {
+      return null;
+    }
+    predicates.set(property, predicate);
+  }
+  return { family: "fetch", predicates, key: "fetch:" + properties };
+}
+
+function parseFinitePattern(pattern) {
+  const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
+  if (!expression) {
+    return pattern.length <= MAX_METHOD_PREDICATE_LENGTH ? { literal: pattern } : null;
+  }
+
+  const [, body, flags] = expression;
+  if (body.length > MAX_METHOD_PREDICATE_LENGTH || (flags && flags !== "i")) {
+    return null;
+  }
+  const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
+  const finite = /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
+  if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body ||
+      branches.some(branch => !finite.test(branch))) {
+    return null;
+  }
+  return { regex: new RegExp(body, flags) };
+}
+
+function parseStorage(args, storage) {
+  const name = args[1];
+  if (args.length < 2 || args.length > 3 || !name || name.length > MAX_STORAGE_KEY_LENGTH) {
+    return null;
+  }
+
+  const raw = args[2] || "";
+  const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
+    return null;
+  }
+  const normalized = value.toLowerCase();
+  const doubleQuoted = normalized.length > 2 && normalized.startsWith('"') && normalized.endsWith('"');
+  const comparable = doubleQuoted ? normalized.slice(1, -1) : normalized;
+  if (!STORAGE_VALUES.has(comparable) &&
+      !(/^-?\d+$/.test(comparable) && Math.abs(Number(comparable)) <= MAX_INTEGER_MAGNITUDE)) {
+    return null;
+  }
+
+  const remove = value === "$remove$";
+  if (remove && /^\/.+\/[gimsu]*$/.test(name)) {
+    return null;
+  }
+  return { family: "storage", storage, name, value, remove,
+           key: "storage:" + storage + ":" + JSON.stringify(args.slice(1)) };
+}
+
+function validPropertyName(name) {
+  return typeof name === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name);
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
-  const args = body.split(",").map(value => value.trim());
-  const token = args[0].replace(/\.js$/, "");
+  const args = scriptletArguments(body);
+  const token = (args[0] || "").replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    const predicate = literalPredicate(args[1] || "");
+    const predicate = methodPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }
-    return Object.assign(predicate, { family: "popup", key: "open:" + predicate.pattern });
+    return Object.assign(predicate, { family: "popup", key: "open:" + JSON.stringify(args.slice(1)) });
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
   }
-  if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
-      !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) || RESERVED.has(args[1])) {
+  if (token === "rmnt" || token === "remove-node-text") {
+    const nodeName = args[1] || "";
+    const text = parseFinitePattern(args[2] || "");
+    if (args.length !== 3 || !text || !hasPattern(text) || !/^(?:script|style)$/i.test(nodeName)) {
+      return null;
+    }
+    return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
+      key: "text:" + JSON.stringify(args.slice(1)) });
+  }
+  if (token === "prevent-fetch" || token === "no-fetch-if") {
+    return parseFetch(args);
+  }
+  if (LISTENER_ALIASES.has(token)) {
+    const eventType = parseFinitePattern(args[1] || "");
+    const handler = parseFinitePattern(args[2] || "");
+    if (args.length > 3 || !eventType || !handler) {
+      return null;
+    }
+    return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
+  }
+  if (STORAGE_METHODS.has(token)) {
+    return parseStorage(args, STORAGE_METHODS.get(token));
+  }
+  if (PROPERTY_ABORTS.has(token)) {
+    const name = args[1];
+    if (args.length !== 2 || !validPropertyName(name)) {
+      return null;
+    }
+    const operation = PROPERTY_ABORTS.get(token);
+    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
+  }
+  const segments = (args[1] || "").split(".");
+  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
+      !segments.every(validPropertyName)) {
     return null;
   }
 
@@ -130,12 +296,14 @@ function parseAction(body, exception) {
   } else {
     return null;
   }
-  return { family: "constant", name: args[1], value, container, callable, key: "set:" + args[1] + ":" + valueToken };
+  return { family: "constant", name: args[1], root: segments.length === 2 ? segments[0] : null,
+           leaf: segments.length === 2 ? segments[1] : null,
+           value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
 function parse(source) {
-  const match = /^([^#]*)(#@?#)\+js\(([^()]*)\)$/.exec(source);
-  if (!match) {
+  const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
+  if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
     return null;
   }
   const exception = match[2] === "#@#";
@@ -148,9 +316,10 @@ function parse(source) {
     return Object.assign(action, { positive: [], negative: [], exception, global });
   }
 
-  const scopes = match[1].split(",");
+  const scopeText = match[1];
+  const scopes = scopeText.split(",", MAX_DOMAINS + 1);
   if (scopes.length > MAX_DOMAINS) {
-    return { family: action.family, limit: true };
+    return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(scopeText) });
   }
   const positive = [];
   const negative = [];
@@ -169,34 +338,49 @@ function parse(source) {
   if (exception && !positive.length) {
     return null;
   }
-  return Object.assign(action, { positive, negative, exception });
+  return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
 function compile(sources) {
   const candidates = [];
   const counts = new Map();
-  const limitedFamilies = new Set();
+  const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
     const rule = parse(source.text);
     if (!rule) {
       continue;
     }
-    const count = (counts.get(rule.family) || 0) + 1;
-    counts.set(rule.family, count);
-    if (rule.limit || count > MAX_RULES_PER_FAMILY || limitedFamilies.has(rule.family)) {
-      limitedFamilies.add(rule.family);
-      limitedLines.push(source.line);
-    } else {
+    const count = counts.get(rule.family) || 0;
+    if (!rule.limit && count < MAX_RULES_PER_FAMILY) {
+      counts.set(rule.family, count + 1);
       candidates.push({ rule, line: source.line });
+      continue;
+    }
+
+    limitedLines.push(source.line);
+    if (rule.exception || rule.hasNegative) {
+      const previous = withheldExceptions.get(rule.family);
+      if (previous === null) {
+        continue;
+      }
+      const withheld = previous || new Set();
+      withheld.add(rule.key);
+      // A null set withholds the whole family when its exception keys exceed the budget.
+      if (rule.broad || withheld.size > MAX_RULES_PER_FAMILY) {
+        withheldExceptions.set(rule.family, null);
+      } else {
+        withheldExceptions.set(rule.family, withheld);
+      }
     }
   }
 
   const rules = [];
   const acceptedLines = [];
   for (const { rule, line } of candidates) {
-    // Withheld exceptions must not leave the matching positive rules active.
-    if (limitedFamilies.has("all") || limitedFamilies.has(rule.family)) {
+    const withheld = withheldExceptions.get(rule.family);
+    // A discarded positive rule does not invalidate unrelated scriptlets.
+    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -215,12 +399,192 @@ function constantForPage(rule, page) {
   return rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
 }
 
-function wrapPageMethod(page, name, apply) {
+const MAX_CHAIN_PROTOTYPES = 8;
+
+function chainLeafDescriptor(target, name) {
+  if (target === null || typeof target !== "object") {
+    return null;
+  }
+  let descriptor;
+  let current = target;
+  for (let depth = 0; current !== null; ++depth) {
+    // Both utilities inspect internal engine state without invoking scripted Proxy traps.
+    if (depth >= MAX_CHAIN_PROTOTYPES || Cu.isProxy(current) || Cu.getClassName(current, true) !== "Object") {
+      return null;
+    }
+    // Exported setter arguments arrive through Xrays. Reflect only after the native guards pass.
+    current = Cu.waiveXrays(current);
+    const ownDescriptor = Object.getOwnPropertyDescriptor(current, name);
+    if (depth === 0) {
+      descriptor = ownDescriptor;
+    } else if (ownDescriptor) {
+      return null;
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  if (descriptor && (!Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+      !descriptor.configurable || !descriptor.writable)) {
+    return null;
+  }
+  return { descriptor, target: Cu.waiveXrays(target) };
+}
+
+function matchingAccessor(record) {
+  if (!record.target) {
+    return null;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(record.target, record.name);
+  return descriptor && descriptor.get === record.get && descriptor.set === record.set ? descriptor : null;
+}
+
+function ownedAccessor(record) {
+  const descriptor = matchingAccessor(record);
+  return !record.surrendered && descriptor && descriptor.configurable && descriptor.enumerable === record.enumerable;
+}
+
+function refreshChainOwnership(record) {
+  const descriptor = matchingAccessor(record);
+  if (descriptor && (!descriptor.configurable || descriptor.enumerable !== record.enumerable)) {
+    record.surrendered = true;
+    if (record.chain) {
+      clearChainLeaves(record);
+    }
+  }
+  return descriptor;
+}
+
+function restoreChainProperty(record) {
+  refreshChainOwnership(record);
+  if (!ownedAccessor(record)) {
+    return;
+  }
+  if (record.previous || record.assigned) {
+    Object.defineProperty(record.target, record.name, {
+      configurable: true, enumerable: record.previous ? record.previous.enumerable : true,
+      writable: record.previous ? record.previous.writable : true, value: record.value
+    });
+  } else {
+    delete record.target[record.name];
+  }
+}
+
+function clearChainLeaves(slot) {
+  for (const leaf of slot.leaves) {
+    try {
+      restoreChainProperty(leaf);
+    } catch (error) {
+      // Page-owned changes to a leaf do not prevent cleaning its siblings.
+    }
+  }
+  slot.leaves.length = 0;
+}
+
+function attachChainLeaves(slot, page, rules) {
+  for (const rule of rules) {
+    try {
+      const eligible = chainLeafDescriptor(slot.value, rule.leaf);
+      if (!eligible || slot.leaves.some(record => record.name === rule.leaf)) {
+        continue;
+      }
+      const previous = eligible.descriptor;
+      const value = constantForPage(rule, page);
+      if (previous && previous.value !== null && previous.value !== undefined && value !== null &&
+          value !== undefined && typeof previous.value !== typeof value) {
+        continue;
+      }
+      const leaf = { target: eligible.target, name: rule.leaf, value: previous ? previous.value : undefined,
+        previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null, assigned: false };
+      const getter = Cu.exportFunction(() => {
+        refreshChainOwnership(leaf);
+        return leaf.surrendered ? leaf.value : value;
+      }, page);
+      const setter = Cu.exportFunction(assigned => {
+        if (!refreshChainOwnership(leaf)) {
+          return;
+        }
+        leaf.value = assigned;
+        leaf.assigned = true;
+        if (leaf.surrendered) {
+          return;
+        }
+        if (value !== null && value !== undefined && assigned !== null && assigned !== undefined &&
+            typeof assigned !== typeof value) {
+          restoreChainProperty(leaf);
+          leaf.target = null;
+          leaf.value = undefined;
+        }
+      }, page);
+      Object.defineProperty(leaf.target, leaf.name, { configurable: true,
+        enumerable: previous ? previous.enumerable : true, get: getter, set: setter });
+      const installed = Object.getOwnPropertyDescriptor(leaf.target, leaf.name);
+      leaf.get = installed.get;
+      leaf.set = installed.set;
+      leaf.enumerable = installed.enumerable;
+      slot.leaves.push(leaf);
+    } catch (error) {
+      // Inaccessible, exotic and Proxy targets keep their original properties.
+    }
+  }
+}
+
+function inheritedChainName(page, name) {
+  let current = Object.getPrototypeOf(page);
+  for (let depth = 0; current !== null; ++depth) {
+    if (depth >= MAX_CHAIN_PROTOTYPES || Cu.isProxy(current) || Object.getOwnPropertyDescriptor(current, name)) {
+      return true;
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return false;
+}
+
+function installConstantChain(page, name, rules) {
   const previous = Object.getOwnPropertyDescriptor(page, name);
+  if ((!previous && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
+      !Object.prototype.hasOwnProperty.call(previous, "value") || typeof previous.value === "function"))) {
+    return null;
+  }
+  const slot = { chain: true, target: page, name, value: previous ? previous.value : undefined,
+    previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null,
+    assigned: false, assignments: 0, leaves: [] };
+  const getter = Cu.exportFunction(() => {
+    refreshChainOwnership(slot);
+    return slot.value;
+  }, page);
+  const setter = Cu.exportFunction(assigned => {
+    if (!refreshChainOwnership(slot)) {
+      return;
+    }
+    clearChainLeaves(slot);
+    slot.value = assigned;
+    slot.assigned = true;
+    if (slot.surrendered) {
+      return;
+    }
+    if (++slot.assignments >= MAX_CHAIN_ASSIGNMENTS) {
+      // Keep the latest page value when the bounded root watcher retires.
+      restoreChainProperty(slot);
+      slot.value = undefined;
+      return;
+    }
+    attachChainLeaves(slot, page, rules);
+  }, page);
+  Object.defineProperty(page, name, { configurable: true,
+    enumerable: previous ? previous.enumerable : true, get: getter, set: setter });
+  const installed = Object.getOwnPropertyDescriptor(page, name);
+  slot.get = installed.get;
+  slot.set = installed.set;
+  slot.enumerable = installed.enumerable;
+  attachChainLeaves(slot, page, rules);
+  return slot;
+}
+
+function wrapPageMethod(page, name, apply, target = page) {
+  const previous = Object.getOwnPropertyDescriptor(target, name);
   if (previous && (!previous.configurable || !Object.prototype.hasOwnProperty.call(previous, "value"))) {
     return null;
   }
-  const original = previous ? previous.value : page[name];
+  const original = previous ? previous.value : target[name];
   if (typeof original !== "function") {
     return null;
   }
@@ -228,15 +592,15 @@ function wrapPageMethod(page, name, apply) {
   const wrapped = Cu.exportFunction(function (...args) {
     return apply(original, this, args);
   }, page);
-  Object.defineProperty(page, name, {
+  Object.defineProperty(target, name, {
     configurable: true, enumerable: previous ? previous.enumerable : true,
     writable: previous ? previous.writable : true, value: wrapped
   });
-  return { name, previous, installed: Object.getOwnPropertyDescriptor(page, name) };
+  return { name, target, previous, installed: Object.getOwnPropertyDescriptor(target, name) };
 }
 
 function preventWindowOpen(page, rules) {
-  const blockAll = rules.some(rule => !rule.literal);
+  const blockAll = rules.some(rule => !hasPattern(rule));
   return wrapPageMethod(page, "open", (original, receiver, args) => {
     if (blockAll) {
       return null;
@@ -246,7 +610,7 @@ function preventWindowOpen(page, rules) {
         typeof arg === "boolean" || typeof arg === "number" ||
         (typeof arg === "string" && arg.length <= MAX_OPEN_ARGUMENT_LENGTH))) {
       const joined = args.join(" ");
-      if (rules.some(rule => joined.includes(rule.literal) !== rule.negated)) {
+      if (rules.some(rule => patternMatches(rule, joined) !== rule.negated)) {
         return null;
       }
     }
@@ -255,11 +619,11 @@ function preventWindowOpen(page, rules) {
 }
 
 function preventTimer(page, method, rules) {
-  const active = rules.filter(rule => rule.literal || rule.min !== undefined);
+  const active = rules.filter(rule => hasPattern(rule) || rule.min !== undefined);
   if (!active.length) {
     return null;
   }
-  const needsSource = active.some(rule => rule.literal);
+  const needsSource = active.some(hasPattern);
   const noop = Cu.exportFunction(() => undefined, page);
   return wrapPageMethod(page, method, (original, receiver, args) => {
     const callback = args[0];
@@ -278,13 +642,178 @@ function preventTimer(page, method, rules) {
       }
       const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
       if (active.some(rule =>
-        (!rule.literal || (source.length <= MAX_TIMER_CALLBACK_LENGTH && source.includes(rule.literal) !== rule.negated)) &&
+        (!hasPattern(rule) || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && patternMatches(rule, source) !== rule.negated)) &&
         (rule.min === undefined || (delay >= rule.min && delay <= rule.max) !== rule.delayNegated))) {
         args[0] = noop;
       }
     }
     return Reflect.apply(original, receiver, args);
   });
+}
+
+function preventEventListeners(page, rules) {
+  const active = rules.filter(rule => hasPattern(rule.eventType) || hasPattern(rule.handler));
+  const eventTarget = page.EventTarget && page.EventTarget.prototype;
+  const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
+  if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
+    return [];
+  }
+  const block = (original, receiver, args) => {
+    const [type, handler] = args;
+    if (typeof type === "string" && typeof handler === "function") {
+      const matching = active.filter(({ eventType }) => !hasPattern(eventType) ||
+        ((!eventType.regex || type.length <= MAX_CALLBACK_SOURCE_LENGTH) && patternMatches(eventType, type, true)));
+      let suppress = matching.some(rule => !hasPattern(rule.handler));
+      try {
+        if (!suppress && matching.length) {
+          const source = Function.prototype.toString.call(handler);
+          suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => patternMatches(rule.handler, source));
+        }
+        if (suppress) {
+          // A null removal checks the native receiver without examining page-defined prototypes.
+          Reflect.apply(nativeRemove.value, receiver, [type, null]);
+          return undefined;
+        }
+      } catch (error) {
+        // Preserve the original registration and its native receiver error.
+      }
+    }
+    return Reflect.apply(original, receiver, args);
+  };
+
+  const name = "addEventListener";
+  const owners = [eventTarget, page.document, page];
+  return owners.filter(owner => owner && Object.prototype.hasOwnProperty.call(owner, name))
+    .map(owner => wrapPageMethod(page, name, block, owner)).filter(Boolean);
+}
+
+function fetchMethod(options, objectPrototype) {
+  if (options === undefined || options === null) {
+    return { method: undefined };
+  }
+  if (typeof options !== "object" || Cu.isProxy(options) || Cu.getClassName(options, true) !== "Object") {
+    return null;
+  }
+  const init = Cu.waiveXrays(options);
+  const prototype = Object.getPrototypeOf(init);
+  if (prototype !== null && prototype !== objectPrototype) {
+    return null;
+  }
+
+  let method;
+  for (const key of FETCH_INIT_KEYS) {
+    // Exotic options, including inherited RequestInit properties, keep native fetch behavior.
+    if (prototype && Object.getOwnPropertyDescriptor(prototype, key)) {
+      return null;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(init, key);
+    if (!descriptor) {
+      continue;
+    }
+    if (key !== "method" || typeof descriptor.value !== "string") {
+      return null;
+    }
+    method = descriptor.value;
+  }
+  return { method };
+}
+
+function fetchMatches(rule, url, method) {
+  let matched = false;
+  for (const [property, predicate] of rule.predicates) {
+    const value = property === "url" ? url : method;
+    if (value === undefined) {
+      continue;
+    }
+    if ((predicate.regex && value.length > MAX_FETCH_URL_LENGTH) ||
+        patternMatches(predicate, value) === predicate.negated) {
+      return false;
+    }
+    matched = true;
+  }
+  return matched;
+}
+
+function preventFetch(page, rules) {
+  const { Request, Response, Promise, Object: PageObject } = page;
+  if (typeof Request !== "function" || typeof Response !== "function" || !Promise || !PageObject) {
+    return null;
+  }
+  const objectPrototype = Cu.waiveXrays(PageObject.prototype);
+  const resolve = Promise.resolve;
+  const headers = Cu.waiveXrays(Cu.cloneInto({ "content-length": "0" }, page));
+  Object.setPrototypeOf(headers, null);
+  const responseInit = Cu.waiveXrays(Cu.cloneInto({}, page));
+  Object.setPrototypeOf(responseInit, null);
+  responseInit.headers = headers;
+
+  return wrapPageMethod(page, "fetch", (original, receiver, args) => {
+    const [url, options] = args;
+    if (typeof url === "string" && url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
+      try {
+        const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
+        const details = ownCall ? fetchMethod(options, objectPrototype) : null;
+        if (details && rules.some(rule => fetchMatches(rule, url, details.method))) {
+          // Let the browser validate the URL and method before substituting the response.
+          if (details.method === undefined) {
+            new Request(url);
+          } else {
+            const requestInit = Cu.waiveXrays(Cu.cloneInto({ method: details.method }, page));
+            Object.setPrototypeOf(requestInit, null);
+            new Request(url, requestInit);
+          }
+          const response = new Response("", responseInit);
+          Object.defineProperties(Cu.waiveXrays(response), {
+            url: { value: url },
+            statusText: { value: "OK" },
+          });
+          return Reflect.apply(resolve, Promise, [response]);
+        }
+      } catch (error) {
+        // Leave URL conversion errors and inaccessible objects to native fetch.
+      }
+    }
+    return Reflect.apply(original, receiver, args);
+  });
+}
+
+function installPropertyAborts(page, window, rules, records) {
+  const PageReferenceError = page.ReferenceError;
+  if (typeof PageReferenceError !== "function") {
+    return;
+  }
+  const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+  const token = generator.generateUUID().toString();
+  const fail = Cu.exportFunction(() => { throw new PageReferenceError(token); }, page);
+  const ignore = Cu.exportFunction(() => undefined, page);
+  const before = records.length;
+  for (const { name, operation } of rules) {
+    try {
+      const previous = Object.getOwnPropertyDescriptor(page, name);
+      if (previous ? !previous.configurable || !previous.writable : name in page) {
+        continue;
+      }
+      const installed = {
+        configurable: true,
+        enumerable: previous ? previous.enumerable : false,
+        get: operation === "read" ? fail : undefined,
+        set: operation === "write" ? fail : ignore,
+      };
+      Object.defineProperty(page, name, installed);
+      records.push({ name, previous, installed });
+    } catch (error) {
+      // An unavailable property does not prevent other supported traps.
+    }
+  }
+  if (records.length !== before) {
+    const suppress = event => {
+      if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", suppress, true);
+    records.push({ stop: () => window.removeEventListener("error", suppress, true) });
+  }
 }
 
 function clear() {
@@ -295,23 +824,39 @@ function clear() {
     }
     try {
       const page = Cu.waiveXrays(document.defaultView);
-      for (const record of owned.get(document) || []) {
-        const descriptor = Object.getOwnPropertyDescriptor(page, record.name);
+      const records = owned.get(document) || [];
+      for (const record of records) {
+        if (record.chain) {
+          clearChainLeaves(record);
+        }
+      }
+      for (const record of records) {
+        if (record.stop) {
+          record.stop();
+          continue;
+        }
+        if (record.chain) {
+          restoreChainProperty(record);
+          continue;
+        }
+        const target = record.target || page;
+        const descriptor = Object.getOwnPropertyDescriptor(target, record.name);
         if (!descriptor || !descriptor.configurable) {
           continue;
         }
         if (record.installed) {
           const installed = record.installed;
           if (descriptor.value === installed.value && descriptor.writable === installed.writable &&
-              descriptor.enumerable === installed.enumerable) {
+              descriptor.enumerable === installed.enumerable && descriptor.get === installed.get &&
+              descriptor.set === installed.set) {
             if (record.previous) {
-              Object.defineProperty(page, record.name, record.previous);
+              Object.defineProperty(target, record.name, record.previous);
             } else {
-              delete page[record.name];
+              delete target[record.name];
             }
           }
         } else if (descriptor.get === record.get && descriptor.set === record.set) {
-          delete page[record.name];
+          delete target[record.name];
         }
       }
     } catch (error) {
@@ -320,6 +865,21 @@ function clear() {
   }
   documents.clear();
   owned = new WeakMap();
+}
+
+function applyStorageRule(window, rule) {
+  try {
+    // Use the unwaived content window and its native Storage methods.
+    const storage = window[rule.storage];
+    const native = window.Storage.prototype;
+    if (rule.remove) {
+      Reflect.apply(native.removeItem, storage, [rule.name]);
+    } else if (Reflect.apply(native.getItem, storage, [rule.name]) !== rule.value) {
+      Reflect.apply(native.setItem, storage, [rule.name, rule.value]);
+    }
+  } catch (error) {
+    // Browsers can deny storage access for an otherwise eligible origin.
+  }
 }
 
 const observer = {
@@ -368,7 +928,16 @@ const observer = {
           selected.push(rule);
         }
       }
-      const applicable = selected.filter(rule => !exceptions.has(rule.key));
+      const applicable = [];
+      for (const rule of selected) {
+        if (!exceptions.has(rule.key)) {
+          if (rule.family === "storage") {
+            applyStorageRule(window, rule);
+          } else {
+            applicable.push(rule);
+          }
+        }
+      }
       if (!applicable.length) {
         return;
       }
@@ -392,8 +961,51 @@ const observer = {
           }
         }
       }
+      const textRules = applicable.filter(rule => rule.family === "text");
+      if (textRules.length) {
+        const stop = NodeTextScriptlets.start(document, textRules);
+        if (stop) {
+          records.push({ stop });
+        }
+      }
+      const fetchRules = applicable.filter(rule => rule.family === "fetch");
+      if (fetchRules.length) {
+        const fetch = preventFetch(page, fetchRules);
+        if (fetch) {
+          records.push(fetch);
+        }
+      }
+      const listenerRules = applicable.filter(rule => rule.family === "listener");
+      if (listenerRules.length) {
+        records.push(...preventEventListeners(page, listenerRules));
+      }
+      const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
+      if (abortRules.length) {
+        installPropertyAborts(page, window, abortRules, records);
+      }
+      const chains = new Map();
+      const simpleNames = new Set(applicable.filter(rule => rule.family === "constant" && !rule.root)
+        .map(rule => rule.name));
       for (const rule of applicable) {
-        if (rule.family !== "constant" || rule.name in page) {
+        if (rule.family === "constant" && rule.root && !simpleNames.has(rule.root)) {
+          if (!chains.has(rule.root)) {
+            chains.set(rule.root, []);
+          }
+          chains.get(rule.root).push(rule);
+        }
+      }
+      for (const [name, rules] of chains) {
+        try {
+          const slot = installConstantChain(page, name, rules);
+          if (slot) {
+            records.push(slot);
+          }
+        } catch (error) {
+          // A rejected root slot does not prevent independent scriptlets from installing.
+        }
+      }
+      for (const rule of applicable) {
+        if (rule.family !== "constant" || rule.root || rule.name in page) {
           continue;
         }
         // Empty containers belong to this page. The setter never calls or coerces page input.

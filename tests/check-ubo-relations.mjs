@@ -397,6 +397,25 @@ const installOpenScriptlet = runInNewContext(noWindowOpenIf + "\nnoWindowOpenIf;
     intercept = implementation;
   },
 }, { timeout: 1000 });
+const abortRead = declaration(scriptletsSource, "function abortOnPropertyRead(", "builtinScriptlets.push({");
+const abortWrite = declaration(scriptletsSource, "function abortOnPropertyWrite(", "builtinScriptlets.push({");
+const abortDecisions = constants.scenarios.map(({ host, page }) => {
+  const applies = host === "site.dromyuq.test";
+  const expected = JSON.parse(runInNewContext([
+    "const window = {}; const getExceptionTokenFn = () => 'reference-abort';",
+    abortRead, abortWrite,
+    applies ? "abortOnPropertyRead('__dryqAbortRead'); abortOnPropertyWrite('__dryqAbortWrite');" : "",
+    "function result(action) { try { return {value: action(), native: false}; }",
+    "  catch (error) { return {value: error.name, native: error instanceof ReferenceError}; } }",
+    "window.__dryqAbortRead = 'readable';",
+    "JSON.stringify({read: result(() => window.__dryqAbortRead),",
+    "  write: result(() => { window.__dryqAbortWrite = 'written'; return window.__dryqAbortWrite; }),",
+    "  control: result(() => { window.__dryqAbortControl = 'kept'; return window.__dryqAbortControl; })});",
+  ].join("\n"), { safeSelf: () => safe }, { timeout: 1000 }));
+  assert.deepEqual(page.propertyAborts, expected, host);
+  return { host, applies, expected };
+});
+constants.abortReference = { version: fixture.reference.version, decisions: abortDecisions };
 const popupParser = new AstFilterParser();
 const cancellation = constants.oracleRules.trim().split("\n").find(rule => rule.includes("#@#+js(prevent-window-open"));
 assert.ok(cancellation);
@@ -406,7 +425,7 @@ assert.deepEqual(popupParser.getScriptletArgs(), ["prevent-window-open", "_blank
 popupParser.finish();
 const popupPatterns = new Map([
   ["site.dromyuq.test", "_blank"],
-  ["site.dromyuq.co.uk", "!keep"],
+  ["site.dromyuq.co.uk", "!/KEEP|allowed217/i"],
   ["site.notdromyuq.co.uk", ""],
 ]);
 const windowOpenDecisions = constants.scenarios.flatMap(({ host, page }) => {
@@ -435,17 +454,37 @@ const timerFunctions = runInNewContext(rangeParser + timeout + interval + "\n[pr
   proxyApplyFn: (method, implementation) => timerInterceptors.set(method, implementation),
 }, { timeout: 1000 });
 const timerCases = [
-  ["timeoutMatch", "setTimeout", "function dryqBlocked() {}", 8],
-  ["delayControl", "setTimeout", "function dryqBlocked() {}", 32],
+  ["timeoutMatch", "setTimeout", "function dryqBlocked(left, right) {}", 8],
+  ["delayControl", "setTimeout", "function dryqBlocked(left, right) {}", 32],
   ["argumentControl", "setTimeout", "function control(value) {}", 24],
   ["intervalMatch", "setInterval", "function dryqRepeated() {}", 16],
   ["intervalControl", "setInterval", "function dryqRepeatControl() {}", 16],
 ];
+const scriptletArguments = new AstFilterParser();
+const expectedTimerPattern = "dryqBlocked(left, right)";
+const expectedListenerPattern = "dryqScopedHit()";
+const expectedEventType = "/^dryq-event$/";
+for (const rule of constants.oracleRules.trim().split("\n")) {
+  let expected;
+  if (rule.includes("dryqNoDelay")) {
+    expected = rule.endsWith(",,)") ? ["dryqNoDelay", ""] : ["dryqNoDelay"];
+  } else if (rule.includes("js(nostif,") || rule.includes("js(prevent-setTimeout,")) {
+    expected = [expectedTimerPattern, "8"];
+  } else if (rule.includes("js(aeld,") || rule.includes("js(prevent-addEventListener,")) {
+    expected = [expectedEventType, expectedListenerPattern];
+  } else {
+    continue;
+  }
+  scriptletArguments.parse(rule);
+  assert.ok(scriptletArguments.isScriptletFilter() && !scriptletArguments.hasError(), rule);
+  assert.deepEqual(scriptletArguments.getScriptletArgs().slice(1), expected, rule);
+}
+
 const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
   timerInterceptors.clear();
   if (host === "site.dromyuq.test") {
-    timerFunctions[0]("dryqBlocked", "8");
-    timerFunctions[1]("!dryqRepeatControl", "10-20");
+    timerFunctions[0](expectedTimerPattern, "8");
+    timerFunctions[1]("!/DRYQREPEATCONTROL|unused212/i", "10-20");
   }
   return timerCases.map(([field, method, source, delay]) => {
     const callArgs = [source, delay];
@@ -456,7 +495,178 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
     return { host, field, runs };
   });
 });
-constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions };
+const eventSource = await readFile(join(root, "js/resources/prevent-addeventlistener.js"), "utf8");
+const preventEvent = declaration(eventSource, "function preventAddEventListener(", "registerScriptlet(preventAddEventListener");
+const eventInterceptors = new Map();
+safe.parseVarargs = () => ({});
+safe.RegExp_test = (pattern, value) => pattern.test(value);
+const eventFunction = runInNewContext(preventEvent + "\npreventAddEventListener;", {
+  safeSelf: () => safe, runAt: action => action(), window: {}, document: {},
+  Window: class {}, Document: class {}, Element: class {},
+  proxyApplyFn: (method, implementation) => eventInterceptors.set(method, implementation),
+}, { timeout: 1000 });
+eventFunction(expectedEventType, expectedListenerPattern);
+const eventIntercept = eventInterceptors.get("EventTarget.prototype.addEventListener");
+assert.equal(typeof eventIntercept, "function");
+function dryqScopedHit() {}
+function controlHandler() {}
+const eventCases = [
+  ["matched", "dryq-event", dryqScopedHit],
+  ["otherType", "dryq-event-extra", dryqScopedHit],
+  ["otherHandler", "dryq-event", controlHandler],
+];
+const eventDecisions = constants.scenarios.flatMap(({ host, page }) => eventCases.map(([field, type, callback]) => {
+  const applies = host === "site.dromyuq.test";
+  const allowed = !applies || eventIntercept({ thisArg: {}, callArgs: [type, callback], reflect: () => true }) === true;
+  for (const [target, row] of Object.entries(page.listeners)) {
+    assert.equal(!!row[field], allowed, host + " " + target + " " + type);
+    assert.equal(row.toStringReads, 0, host + " " + target);
+  }
+  return { host, field, allowed };
+}));
+const applyChain = declaration(constantSource, "export function setConstantFn(", "registerScriptlet(setConstantFn,")
+  .replace(/^export /, "");
+const chainDecisions = constants.scenarios.map(({ host, page }) => {
+  const script = [
+    "const document = { currentScript: {} }; const window = {};",
+    "const runAt = action => action();",
+    "const safeSelf = () => ({ Object, Object_defineProperty: Object.defineProperty,",
+    "Object_getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor, parseVarargs: () => ({}),",
+    "makeLogPrefix() {}, uboLog() {}, uboErr() {} });",
+    literalFunction, applyChain,
+    "if (flag) setConstantFn(false, '__dryqChainRoot.flag', 'true');",
+    "if (level) setConstantFn(false, '__dryqChainRoot.level', '9');",
+    "document.currentScript = null;",
+    "function apply(other) { window.__dryqChainRoot = {other}; const root = window.__dryqChainRoot;",
+    "return {flag: root.flag === true, level: root.level === 9, other: root.other}; }",
+    "JSON.stringify({first: apply('first'), replacement: apply('replacement')});",
+  ].join("\n");
+  const reference = JSON.parse(runInNewContext(script, {
+    flag: host === "site.dromyuq.test",
+    level: host === "site.dromyuq.test" || host === "except.site.dromyuq.test",
+  }, { timeout: 1000 }));
+  const { accessor, ...first } = page.constantChain.first;
+  assert.equal(accessor, reference.first.level, host);
+  assert.deepEqual({ first, replacement: page.constantChain.replacement }, reference, host);
+  assert.equal(page.constantChain.accessorReads, 0, host);
+  assert.equal(page.constantChain.proxyReads, 0, host);
+  return { host, reference };
+});
+constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions,
+  eventDecisions, chainDecisions };
+
+const fetchFixture = matrix.fetch_scriptlet;
+assert.ok(fetchFixture && !fetchFixture.errors.length, "Missing successful fetch scriptlet fixture");
+const [fetchSource, fetchUtils] = await Promise.all([
+  readFile(join(root, "js/resources/prevent-fetch.js"), "utf8"),
+  readFile(join(root, "js/resources/utils.js"), "utf8"),
+]);
+const fetchFunctions = ["collateFetchArgumentsFn", "parsePropertiesToMatchFn", "matchObjectPropertiesFn", "generateContentFn"]
+  .map(name => declaration(fetchUtils, "export function " + name + "(", "registerScriptlet(" + name + ",").replace(/^export /, ""));
+const fetchImplementation = declaration(fetchSource, "function preventFetchFn(", "registerScriptlet(preventFetchFn,");
+const initPattern = declaration(safeSource, "        initPattern(", "        patternToRegex(");
+Object.assign(safe, runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }), {
+  RegExp, String_split: String.prototype.split, String_includes: String.prototype.includes,
+  JSON_stringify: JSON.stringify, Object_defineProperties: Object.defineProperties,
+});
+const fetchInterceptors = [];
+const installFetch = runInNewContext(fetchFunctions.join("\n") + fetchImplementation + "\npreventFetchFn;", {
+  self: { setTimeout }, Response, safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => {
+    assert.equal(method, "fetch");
+    fetchInterceptors.push(implementation);
+  },
+}, { timeout: 1000 });
+const fetchDecisions = [];
+for (const { scenario, page } of fetchFixture.scenarios) {
+  fetchInterceptors.length = 0;
+  if (scenario === "active") {
+    installFetch(false, "url:/scriptlet-fetch/ad");
+  }
+  installFetch(false, "method:/^HEAD$/i");
+  installFetch(false, "url:'/scriptlet-fetch/control'");
+  installFetch(false, "url:/scriptlet-fetch/compound method:POST");
+  for (const [field, url, init] of [
+    ["ad", page.raw, undefined],
+    ["head", page.raw.replace("/ad", "/head"), { method: "head" }],
+    ["control", page.raw.replace("/ad", "/control"), undefined],
+    ["compoundImplicit", page.raw.replace("/ad", "/compound-implicit"), undefined],
+    ["compoundExplicit", page.raw.replace("/ad", "/compound-explicit"), { method: "GET" }],
+  ]) {
+    const callArgs = [url, init];
+    const reflect = index => index >= 0
+      ? fetchInterceptors[index]({ callArgs, reflect: () => reflect(index - 1) }) : null;
+    const upstream = await reflect(fetchInterceptors.length - 1);
+    const observed = page[field];
+    assert.equal(observed.length === "0", upstream !== null, scenario + " " + field);
+    if (upstream !== null) {
+      assert.equal(observed.url, upstream.url);
+      assert.equal(observed.status, upstream.status);
+      assert.equal(observed.statusText, upstream.statusText);
+      assert.equal(observed.body, await upstream.text());
+      assert.equal(observed.length, upstream.headers.get("content-length"));
+    }
+    fetchDecisions.push({ scenario, field, synthetic: upstream !== null });
+  }
+}
+fetchFixture.reference = { version: fixture.reference.version, decisions: fetchDecisions };
+
+const storageFixture = matrix.storage_scriptlet;
+assert.ok(storageFixture && !storageFixture.errors.length, "Missing successful storage scriptlet fixture");
+const [storageSource, cookieSource] = await Promise.all([
+  readFile(join(root, "js/resources/localstorage.js"), "utf8"),
+  readFile(join(root, "js/resources/cookie.js"), "utf8"),
+]);
+const referenceStorage = declaration(storageSource,
+  "export function setLocalStorageItemFn(", "registerScriptlet(setLocalStorageItemFn,").replace(/^export /, "");
+const allowedStorageValues = declaration(cookieSource,
+  "export function getSafeCookieValuesFn(", "registerScriptlet(getSafeCookieValuesFn,").replace(/^export /, "");
+function storageMock(entries) {
+  const values = new Map(entries);
+  return {
+    get length() { return values.size; },
+    key: index => [...values.keys()][index] ?? null,
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+}
+const storageParser = new AstFilterParser();
+storageFixture.reference = { version: fixture.reference.version, decisions: storageFixture.scenarios.map(row => {
+  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"]]);
+  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"]]);
+  const apply = runInNewContext(allowedStorageValues + referenceStorage + "\nsetLocalStorageItemFn;", {
+    self: { localStorage, sessionStorage }, safeSelf: () => safe,
+  }, { timeout: 1000 });
+  const active = [];
+  const exceptions = new Set();
+  for (const rule of row.rules.trim().split("\n")) {
+    storageParser.parse(rule);
+    assert.ok(storageParser.isScriptletFilter() && !storageParser.hasError(), rule);
+    if (!rule.startsWith(row.host + "#")) {
+      continue;
+    }
+    const args = storageParser.getScriptletArgs();
+    if (rule.includes("#@#")) {
+      exceptions.add(JSON.stringify(args));
+    } else {
+      active.push(args);
+    }
+  }
+  for (const args of active.filter(args => !exceptions.has(JSON.stringify(args)))) {
+    const [token, key, value] = args;
+    apply(token === "set-session-storage-item" ? "session" : "local", false, key, value);
+  }
+  const expected = {
+    local: localStorage.getItem("dryq-value"),
+    session: sessionStorage.getItem("dryq-value"),
+    removed: localStorage.getItem("dryq-old"),
+    neighbor: localStorage.getItem("dryq-old-other"),
+    unlisted: sessionStorage.getItem("dryq-unlisted"),
+  };
+  assert.deepEqual(row.page, expected, row.scenario);
+  return { scenario: row.scenario, expected };
+}) };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

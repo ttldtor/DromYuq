@@ -1008,15 +1008,31 @@ function filterResponseHeaders(state, channel, uri, info) {
   }
 }
 
+function blockLargeMediaResponse(state, channel) {
+  if (!dynamicTools.blocksLargeMedia(state.dynamic, topDocumentHost(channel, true))) {
+    return;
+  }
+  const threshold = dynamicTools.largeMediaThresholdKiB();
+  if (threshold === 0) {
+    blockRequest(state, channel);
+    return;
+  }
+  const length = channel.contentLength;
+  if (Number.isSafeInteger(length) && length >= threshold * 1024) {
+    blockRequest(state, channel);
+  }
+}
+
 const responseObserver = {
-  observe(subject) {
+  observe(subject, topic) {
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
     const inlinePolicies = state && state.imported && state.inlinePolicyTypes;
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
+    const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
     if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
-                   !scriptingSwitch && !remoteFontSwitch && !headerRules)) {
+                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch)) {
       return;
     }
     try {
@@ -1027,6 +1043,11 @@ const responseObserver = {
       }
       const info = channel.loadInfo;
       const type = info && info.externalContentPolicyType;
+      if (largeMediaSwitch && topic === "http-on-examine-response" &&
+          (type === Ci.nsIContentPolicy.TYPE_IMAGE || type === Ci.nsIContentPolicy.TYPE_MEDIA)) {
+        blockLargeMediaResponse(state, channel);
+        return;
+      }
       if (type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST || type === Ci.nsIContentPolicy.TYPE_FETCH) {
         filterResponseHeaders(state, channel, uri, info);
         return;

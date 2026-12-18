@@ -295,7 +295,9 @@ Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
 and have a separate list-wide limit of 64 automata and 2,048 states. The index
 selects possible matches from the literal, then the automaton checks the full
-pattern and its anchors.
+pattern and its anchors. After existing allocations, ordinary request rules with
+a required literal of at least ten bytes can use a further 64 patterns and 4,096
+states, with up to four additional candidates per indexed prefix.
 When the generic automaton budget fills, unscoped patterns with a contiguous
 literal of at least six bytes can use a separate budget of 64 automata and
 2,048 states. The two indexed groups share the same URL scan.
@@ -337,6 +339,26 @@ A matching `$inline-font` rule blocks embedded font sources through the
 document's policy. External font requests retain their usual rules. The
 per-site `no-remote-fonts` switch also covers embedded font sources.
 
+### Scriptlet arguments
+
+Use commas to separate arguments. Enclose an argument in single quotes,
+double quotes or backticks to keep commas and surrounding whitespace within
+it. A backslash can escape a comma in an unquoted argument or the enclosing
+quote in a quoted argument. For example, the timer patterns in
+`+js(nostif, 'callback(left, right)', 8)` and
+`+js(nostif, callback(left\, right), 8)` are equivalent.
+
+Parentheses are allowed in arguments. Each action still checks its own
+supported arguments. DromYuq accepts up to 4,096 characters between the
+outer parentheses of a scriptlet rule.
+
+A window-open, timer, listener, fetch or node-text predicate can also use a slash-delimited
+expression. For example, `/^head$/i` matches a method named HEAD without
+regard to case. The expression supports up to 16 literal alternatives, optional
+start and end anchors, and the optional `i` flag. Its body can contain up to
+128 characters. Quantifiers, groups, other regex constructs and flags are
+reported as skipped.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new
@@ -345,7 +367,8 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use a simple property name and an explicit hostname or entity, such as
+The `set` alias is also accepted. Use a simple property name or a two-segment
+path such as `settings.exampleFlag` and an explicit hostname or entity, such as
 `example.*`. Entity matching uses the registrable domain, so the example also matches
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
@@ -356,22 +379,45 @@ Each page receives its own empty container. Fixed callables use `noopFunc`,
 supported scriptlets. Omit the hostname to exempt every site. A named exception without a hostname
 cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
 for that scriptlet and arguments at the specified site.
-The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
-properties and properties inherited by the page are left alone. New rules apply
-on the next navigation.
+The importer supports up to 128 rules per family and up to 16 included or excluded
+scopes per rule. An oversized inclusion is skipped. When the importer cannot retain
+an exception or exclusion, it also withholds the matching scriptlet and arguments.
+A discarded all-scriptlet exception or exhausted exception tracking can withhold
+a whole family. Existing page properties and properties inherited by the page are
+left alone by simple-name rules.
+Two-segment paths support ordinary objects, existing writable configurable data
+properties with compatible types, and later assignments to the first property.
+Proxy objects, inherited and accessor properties, and longer paths are outside
+this scope. Root tracking ends at the 64th assignment. New rules apply on the next
+navigation.
+
+### Aborting reads or writes to page properties
+
+`abort-on-property-read` (`aopr`) can stop a page script when it reads a
+simple property on `window`. `abort-on-property-write` (`aopw`) applies
+on assignment. Each trapped operation throws a page `ReferenceError`. These
+rules accept an explicit hostname or entity scope, and scriptlet exceptions
+apply before installing a property trap.
+
+DromYuq installs a trap on a new property or an existing writable configurable
+data property. Nested names, inherited properties and accessors are outside
+this scope. If multiple traps target the same available property, the first
+applicable trap claims it. Reload restores the previous definition while the
+installed descriptor is still in place.
 
 ### Preventing scripted window opens
 
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
 can return `null` before a new top-level HTTP(S) page's script calls `window.open()`.
 Use no argument to match all calls, a case-sensitive substring such as `_blank` to match
-the joined call arguments, or prefix the substring with `!` to invert the match.
+the joined call arguments, or use a supported regular expression. A leading `!`
+inverts the match.
 Ordinary hostname and entity scopes and scriptlet exceptions apply.
 
-Literal matching accepts up to 16 arguments and 4,096 characters per string. For literal
-rules, calls with object arguments use the browser's original conversion and behavior. Regular expressions,
-timed decoys and debug forms are reported as skipped. This family has a separate 128-line
-limit from constant scriptlets.
+Predicate matching accepts up to 16 arguments and 4,096 characters per string.
+For rules with a predicate, calls with object arguments use the browser's original
+conversion and behavior. Timed decoys and debug forms are reported as skipped.
+This family has a separate 128-line capacity.
 
 ### Preventing scripted timer callbacks
 
@@ -383,8 +429,62 @@ accepts an exact nonnegative number, a range such as `10-20`, either
 open end, and optional negation. A rule with neither condition leaves timer
 execution unchanged. The browser still assigns the timer ID and manages
 cancellation. Callback or delay objects requiring custom conversion use the
-original browser path. Regular expressions and additional arguments are
-reported as skipped. Timer rules have a separate 128-line capacity.
+original browser path. Additional arguments are reported as skipped.
+Timer rules have a separate 128-line capacity.
+
+### Preventing event listener registration
+
+`prevent-addEventListener` (`aeld`, `addEventListener-defuser`)
+can suppress registration of a function listener by exact event type and a
+case-sensitive substring of its source. Either field can also use a supported
+regular expression. Omit either argument to match any value in that field.
+A rule with neither argument leaves registration unchanged. Host and entity
+scopes and scriptlet exceptions apply. Element selectors and method protection
+are reported as skipped. Listeners
+provided as objects use the browser's regular registration path.
+
+### Removing matching text while a page loads
+
+`remove-node-text` (`rmnt`) can clear a script or style element that contains
+a case-sensitive literal substring. On supported top-level HTTP(S) documents,
+the filter can also stop matching inline scripts inserted by the HTML parser.
+Dynamically inserted inline scripts can execute before their text is cleared.
+Hostname and entity scopes and scriptlet exceptions apply.
+
+Supported element names are `script` and `style`. The text predicate must
+be nonempty. Extra options are reported as skipped. Observation ends
+when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
+code units per node and 4 Mi code units per document, with a bound on inspected
+nodes and children.
+
+### Preventing matching fetch calls
+
+`prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
+`method:` values in page fetch calls. Either field can also use a supported regular expression.
+A leading `!` negates the predicate.
+Supported options are a string URL and an optional plain options object with an
+explicit method. A match resolves to a browser Response with an empty body and
+status 200. Scoped exceptions use the original fetch.
+
+Request objects, complex options, custom bodies and response
+overrides remain outside this subset. The importer reports unsupported rule forms
+in the skipped-lines report, including property conditions with additional colons.
+
+### Setting and removing site storage items
+
+`set-local-storage-item` and `set-session-storage-item` can set a literal key
+in the matching top-level HTTP(S) page's local or session storage. They accept
+the untrusted storage values defined by uBlock Origin 1.77.4, including common
+Boolean and consent text, integers from −32,767 to 32,767, empty strings,
+`emptyArr` and `emptyObj`. Omit the value to write an empty string.
+An exact `$remove$` value removes that literal key. Hostname, entity and
+scriptlet exceptions apply.
+
+Keys support up to 256 UTF-16 code units, and values support up to 128.
+The action runs when an eligible document opens. Local storage changes persist
+under the browser's usual origin rules and exception rules prevent future
+writes. Regex deletion, arbitrary trusted values and automatic reload are
+reported as skipped.
 
 ### Query parameter removal
 
@@ -831,6 +931,37 @@ while browsing that top-level site. It uses the same hostname inheritance
 and wildcard default as the other switches. The switch is checked before
 static and dynamic network rules. An `off` entry returns font decisions to
 those rules. Reload the file to apply the policy to new requests.
+
+[Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
+
+### Scripting by site
+
+Add `no-scripting: example.test on` to stop inline and external scripts
+for that top-level site and its subframes. An exact `off` entry can override
+an inherited setting. Reload the rules and open a new document to apply the
+inline script policy.
+
+### CSP reports by destination
+
+Add `no-csp-reports: reports.example.test on` to suppress browser-generated
+CSP report uploads to that destination. Subdomains inherit the decision. An
+`off` entry can allow reports to a more specific destination. The protected
+page still enforces its original CSP, and ordinary requests to the reporting
+host keep their usual rules.
+
+### Large media by site
+
+Add `no-large-media: example.test on` to block uncached HTTP(S) responses
+for images, audio and video on that top-level site. An exact `off` entry
+can override an inherited rule. The default threshold is 50 KiB. Change it in
+Pale Moon's `about:config` using the integer preference
+`extensions.dromyuq.largeMediaThresholdKiB`.
+
+At a positive threshold the switch blocks responses at or above the size
+reported by the browser from `Content-Length`. A threshold of zero blocks
+eligible responses of any size, including responses without a reported length.
+XHR and Fetch requests keep their usual policies. Autoplay and temporary
+click-to-load controls are outside this subset.
 
 [Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
 

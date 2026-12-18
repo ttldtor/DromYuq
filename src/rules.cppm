@@ -78,6 +78,10 @@ inline constexpr std::size_t MAX_INDEXED_OVERFLOW_STATES = 2048;
 inline constexpr std::size_t MAX_POPUP_INDEXED_OVERFLOW_PATTERNS = 16;
 /// Additional late ordinary indexed patterns sharing the existing state budget.
 inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
+/// Additional indexed automata for ordinary requests with a longer required literal.
+inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS = 64;
+/// Additional automaton states reserved for eligible indexed rules.
+inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_STATES = 4096;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -94,6 +98,8 @@ inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_RULES = 320;
 inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_BYTES = 32 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
+/// Late scope groups indexed by the complete hostname required by each rule.
+inline constexpr std::size_t MAX_HOST_KEYED_SOURCE_SCOPES = 192;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
 inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
 /// Maximum source hostname memberships retained by opaque-scheme popup fallback rules.
@@ -649,8 +655,9 @@ private:
     std::uint16_t wildcardIndex = 0;
   };
 
-  using WildcardCandidates = std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
-                                         MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS>;
+  using WildcardCandidates =
+    std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS +
+                MAX_LATE_INDEXED_OVERFLOW_PATTERNS + MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -728,7 +735,8 @@ private:
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
-  static constexpr std::size_t SCOPE_WORDS = (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
+  static constexpr std::size_t SCOPE_WORDS =
+    (MAX_SOURCE_SCOPES + MAX_HOST_KEYED_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
   enum class StrictParty : std::uint8_t {
@@ -781,7 +789,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(ScopeEntry) <= 152);
+  static_assert(sizeof(ScopeEntry) <= 200);
 
   struct ScopeIndex {
     void add(const std::optional<HostScope> &scope, std::size_t index);
@@ -1437,6 +1445,8 @@ struct NetworkSyntax {
 
 constexpr std::size_t WILDCARD_KEY_BYTES = 6;
 constexpr std::size_t MIN_LATE_GENERIC_LITERAL_BYTES = 4;
+constexpr std::size_t MIN_EXTRA_INDEXED_LITERAL_BYTES = 10;
+constexpr std::size_t MAX_EXTRA_INDEXED_RULES_PER_KEY = 4;
 constexpr std::uint64_t WILDCARD_KEY_MASK = (std::uint64_t{1} << (8 * WILDCARD_KEY_BYTES)) - 1;
 
 std::string_view requiredNetworkLiteral(std::string_view pattern, std::size_t begin = 0) noexcept {
@@ -2403,6 +2413,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
   KeyedNetworkBudget keyedNetwork;
+  KeyedNetworkBudget hostKeyedScopes;
+  hostKeyedScopes.storageLimit = {MAX_HOST_KEYED_SOURCE_SCOPES, MAX_HOST_KEYED_SOURCE_SCOPES};
   std::size_t labelNetworkCount = 0;
   std::size_t labelNetworkStates = 0;
   std::size_t schemeWildcardCount = 0;
@@ -2411,6 +2423,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t indexedOverflowStates = 0;
   std::size_t popupIndexedOverflowCount = 0;
   std::size_t lateIndexedOverflowCount = 0;
+  std::size_t extraIndexedOverflowCount = 0;
+  std::size_t extraIndexedOverflowStates = 0;
+  std::map<std::string, std::size_t, std::less<>> extraIndexedKeys;
   std::size_t networkCount = 0;
   std::size_t lateGenericCount = 0;
   std::size_t scopedTypedCount = 0;
@@ -2450,11 +2465,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredLargeRules;
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
+  std::vector<ImportLine> deferredExtraIndexedRules;
+  std::vector<ImportLine> deferredHostKeyedScopes;
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
   std::vector<ImportLine> deferredLateKeyedRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
+  bool extraIndexedPhase = false;
+  bool hostKeyedScopePhase = false;
   bool lateGenericPhase = false;
   bool lateFixedPhase = false;
   bool lateKeyedPhase = false;
@@ -2620,6 +2639,26 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
+      std::string_view extraIndexedKey;
+      bool extraIndex = false;
+      if (indexedOverflow && indexedOverflowLimit != ImportLimitReason::NONE && !identity.badfilter &&
+          rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0) {
+        const auto literal = requiredNetworkLiteral(rule->pattern);
+        if (literal.size() >= MIN_EXTRA_INDEXED_LITERAL_BYTES) {
+          if (!extraIndexedPhase) {
+            deferredExtraIndexedRules.push_back(classified);
+            return;
+          }
+          extraIndexedKey = literal.substr(0, WILDCARD_KEY_BYTES);
+          const auto key = extraIndexedKeys.find(extraIndexedKey);
+          extraIndex = extraIndexedOverflowCount < MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS &&
+                       rule->pattern.size() + 1 <= MAX_EXTRA_INDEXED_OVERFLOW_STATES - extraIndexedOverflowStates &&
+                       (key == extraIndexedKeys.end() || key->second < MAX_EXTRA_INDEXED_RULES_PER_KEY);
+          if (extraIndex) {
+            indexedOverflowLimit = ImportLimitReason::NONE;
+          }
+        }
+      }
       const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.limited && !identity.badfilter &&
                              rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
       if (lateFixed && !lateFixedPhase) {
@@ -2719,12 +2758,35 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         auto *literals = &fragments;
 
         if (scope.active()) {
-          auto found =
-            std::ranges::find_if(scopes, [&](const ScopeBuilder &candidate) {
-              return candidate.scope == scope;
-            });
+          const bool ordinarySlot = scopes.size() < MAX_SOURCE_SCOPES;
+          const auto ordinaryEnd = scopes.begin() + std::min(scopes.size(), MAX_SOURCE_SCOPES);
+          const auto sameScope = [&](const ScopeBuilder &candidate) {
+            return candidate.scope == scope;
+          };
+          auto found = std::find_if(scopes.begin(), ordinaryEnd, sameScope);
+          if (found == ordinaryEnd) {
+            found = scopes.end();
+          }
 
-          if (found == scopes.end() && scopes.size() < MAX_SOURCE_SCOPES) {
+          std::string_view requiredHost;
+          bool additionalSlot = false;
+          if (!ordinarySlot && found == scopes.end() && !scope.destination &&
+              (rule->host || ((fixed || keyed) && !rule->isHostPrefix())) &&
+              (rule->resources & EXPLICIT_RESOURCE_MASK) == 0) {
+            if (!hostKeyedScopePhase) {
+              deferredHostKeyedScopes.push_back(classified);
+              return;
+            }
+
+            // Restrict selection of the late scope to a hostname the rule already requires.
+            requiredHost = rule->host ? std::string_view(rule->pattern) : fixedHostKey(*rule);
+            scope.destination = HostScope{{std::string(requiredHost)}, {}};
+            found = std::find_if(ordinaryEnd, scopes.end(), sameScope);
+            additionalSlot = found == scopes.end() &&
+                             hostKeyedScopes.limit(requiredHost, rule->exactHost, 1) == ImportLimitReason::NONE;
+          }
+
+          if (found == scopes.end() && (ordinarySlot || additionalSlot)) {
             const auto count = [](const std::optional<HostScope> &hosts) {
               return hosts ? hosts->positive.size() + hosts->negative.size() : 0;
             };
@@ -2732,6 +2794,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             const auto extra = memberships > MAX_SOURCE_DOMAINS ? memberships - MAX_SOURCE_DOMAINS : 0;
             if (extra <= MAX_EXTRA_SCOPE_MEMBERSHIPS - extraScopeMemberships) {
               extraScopeMemberships += extra;
+              if (additionalSlot) {
+                hostKeyedScopes.add(requiredHost, rule->exactHost, 1);
+              }
               scopes.push_back({std::move(scope), {}, {}});
               found = scopes.end() - 1;
             } else {
@@ -2806,6 +2871,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           } else if (schemeWildcard) {
             schemeWildcardStates += cost;
             ++schemeWildcardCount;
+          } else if (extraIndex) {
+            extraIndexedOverflowStates += cost;
+            ++extraIndexedOverflowCount;
+            ++extraIndexedKeys[std::string(extraIndexedKey)];
           } else if (indexedOverflow) {
             indexedOverflowStates += cost;
             if (popupIndex)
@@ -2819,7 +2888,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             ++networkCount;
             if (lateGenericAdmitted) ++lateGenericCount;
           }
-          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex, lateIndex);
+          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex,
+                                     lateIndex || extraIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -2887,6 +2957,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   lateKeyedPhase = true;
   keyedNetwork.storageLimit.include({MAX_LATE_KEYED_NETWORK_PATTERNS, MAX_LATE_KEYED_NETWORK_STATES});
   for (const auto &line : deferredLateKeyedRules) {
+    admit(line, false, false, false);
+  }
+
+  extraIndexedPhase = true;
+  for (const auto &line : deferredExtraIndexedRules) {
+    admit(line, false, false, false);
+  }
+
+  hostKeyedScopePhase = true;
+  for (const auto &line : deferredHostKeyedScopes) {
     admit(line, false, false, false);
   }
 
@@ -3174,10 +3254,11 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     }
     auto &keys = popupIndex ? indexOwner.popupWildcardLiteralKeys : indexOwner.wildcardLiteralKeys;
     auto &endBytes = popupIndex ? indexOwner.popupWildcardKeyEndBytes : indexOwner.wildcardKeyEndBytes;
+    // The shared ordinary key vector already includes entries from the late index range.
     const auto index = popupIndex  ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + keys.size()
                        : lateIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
                                        MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + indexOwner.lateWildcardKeyCount++
-                                   : keys.size();
+                                   : keys.size() - indexOwner.lateWildcardKeyCount;
     compiled.wildcardIndex = static_cast<std::uint16_t>(index);
     keys.push_back({prefix, compiled.wildcardIndex});
     endBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
