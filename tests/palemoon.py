@@ -4251,7 +4251,10 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                     expected.update(trustedLocal="original", trustedSession="session-original")
                     states = ("after_revoke",)
                 else:
-                    stored.write_bytes(profile_rules.replace("TrUe", "false").encode("utf-8"))
+                    replacement = profile_rules.replace("dryq-value, YeS", "dryq-value, false", 1)
+                    if replacement == profile_rules:
+                        raise RuntimeError("Storage reload fixture did not change the saved rule")
+                    stored.write_bytes(replacement.encode("utf-8"))
                     expected["local"] = "false"
                     states = ("after_reload", "after_invalid_reload")
                 for index, name in enumerate(states, 1):
