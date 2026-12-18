@@ -89,6 +89,7 @@ const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
 const MAX_STORAGE_KEY_LENGTH = 256;
+const MAX_TRUSTED_STORAGE_VALUE_UNITS = 4 * 1024;
 const STORAGE_METHODS = new Map([
   ["set-local-storage-item", "localStorage"],
   ["set-session-storage-item", "sessionStorage"],
@@ -513,7 +514,7 @@ function parseStorage(args, storage, trusted) {
 
   const raw = args[2] || "";
   const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
-  if (value.length > MAX_METHOD_PREDICATE_LENGTH || (trusted && /\$(?:now|currentDate|currentISODate)\$/.test(value))) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
     return null;
   }
   const normalized = value.toLowerCase();
@@ -2131,13 +2132,25 @@ function clear() {
 
 function applyStorageRule(window, rule) {
   try {
+    if (rule.requiresTrust && (trustedDigest === null || trustedDigest !== configuredTrustDigest())) return;
     // Use the unwaived content window and its native Storage methods.
     const storage = window[rule.storage];
     const native = window.Storage.prototype;
     if (rule.remove) {
       Reflect.apply(native.removeItem, storage, [rule.name]);
-    } else if (Reflect.apply(native.getItem, storage, [rule.name]) !== rule.value) {
-      Reflect.apply(native.setItem, storage, [rule.name, rule.value]);
+    } else {
+      let value = rule.value;
+      if (rule.requiresTrust) {
+        // All clock tokens in this assignment share one module-realm snapshot, never the page's Date.
+        const clock = new Date();
+        const tokens = { "$now$": String(clock.getTime()), "$currentDate$": clock.toString(),
+          "$currentISODate$": clock.toISOString() };
+        value = value.replace(/\$(?:now|currentDate|currentISODate)\$/g, token => tokens[token]);
+        if (value.length > MAX_TRUSTED_STORAGE_VALUE_UNITS) return;
+      }
+      if (Reflect.apply(native.getItem, storage, [rule.name]) === value) return;
+      if (rule.requiresTrust && (trustedDigest === null || trustedDigest !== configuredTrustDigest())) return;
+      Reflect.apply(native.setItem, storage, [rule.name, value]);
     }
   } catch (error) {
     // Browsers can deny storage access for an otherwise eligible origin.
