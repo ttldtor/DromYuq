@@ -13,6 +13,7 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
+const MAX_ANCHORED_ALTERNATIVES = 32;
 const MAX_HAS_LEVELS = 4;
 const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
@@ -181,7 +182,39 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseExactUnicodeAlternatives(pattern) {
+  const group = /^\^\(\?:([^()]+)\)\$$/.exec(pattern);
+  if (!group) {
+    return null;
+  }
+
+  const values = [];
+  for (const alternative of group[1].split("|")) {
+    const choice = /^([^\^$.*+?()[\]{}\\]*)(?:\[([^\[\]\\^\-\uD800-\uDFFF]+)\]([^\^$.*+?()[\]{}\\]*))?$/.exec(alternative);
+    if (!choice || !alternative) {
+      return null;
+    }
+    const [, prefix, characters, suffix] = choice;
+    if (values.length + (characters ? characters.length : 1) > MAX_ANCHORED_ALTERNATIVES) {
+      return null;
+    }
+    if (!characters) {
+      values.push(prefix);
+      continue;
+    }
+    for (const character of characters) {
+      values.push(prefix + character + suffix);
+    }
+  }
+  // Preserve the expression identity for exceptions across equivalent expansions.
+  return { values, longest: Math.max(...values.map(value => value.length)), exact: true, source: pattern };
+}
+
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
+  if (!ignoreCase && pattern.startsWith("^")) {
+    const alternatives = parseExactUnicodeAlternatives(pattern);
+    return alternatives ? { alternatives } : null;
+  }
   const padded = /^\((?:\?:)?(.+)\)\[\\u200b-\\u200d\\ufeff\]\*\$$/i.exec(pattern);
   const choices = padded ? padded[1] : pattern;
   if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(choices)) {
@@ -236,8 +269,8 @@ function isTextSubject(fragment, subject, compound = false) {
 function parseTextRelation(fragment, relative, level = 1, scopedDescendant = false) {
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
-  const child = direct ? selectorTokenAt(selector, ">", true) : -1;
-  const descendant = direct ? selectorTokenAt(selector, " ", true) : -1;
+  const child = selectorTokenAt(selector, ">", true);
+  const descendant = direct || child >= 0 ? selectorTokenAt(selector, " ", true) : -1;
   const separator = descendant >= 0 && (child < 0 || descendant < child) ? descendant : child;
   const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
   const lastChild = ":last-child";
@@ -329,7 +362,33 @@ function parseTextSelector(selector, fragment, operator, separator) {
   return { ...rule, needle };
 }
 
+function parseAdjacentRelation(relative, fragment) {
+  const selector = relative.slice(1).trim();
+  const separator = selectorTokenAt(selector, " ", true);
+  const subject = separator < 0 ? selector : selector.slice(0, separator);
+  if (!isTextSubject(fragment, subject, true)) {
+    return null;
+  }
+
+  if (separator < 0) {
+    return { subject, adjacent: true };
+  }
+
+  const descendant = selector.slice(separator + 1).trim();
+  const negation = ":not(";
+  const position = selectorTokenAt(descendant, negation, true);
+  const valid = position < 0 ? isTextSubject(fragment, descendant, true) :
+    descendant.endsWith(")") && descendant.length <= MAX_TEXT_SUBJECT_LENGTH &&
+    isTextSubject(fragment, descendant.slice(0, position), true) &&
+    isTextSubject(fragment, descendant.slice(position + negation.length, -1), true) &&
+    isValidSelector(fragment, descendant);
+  return valid ? { subject, adjacent: true, relation: { subject: descendant, direct: false } } : null;
+}
+
 function parseHasRelation(relative, fragment, level) {
+  if (relative.startsWith("+")) {
+    return parseAdjacentRelation(relative, fragment);
+  }
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
   const position = selectorTokenAt(selector, HAS_OPERATOR, true);
@@ -799,7 +858,8 @@ function effectsForHost(host, modes) {
         sum += rule.xpath.source.length;
       }
       if (rule.alternatives) {
-        sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
+        sum += (rule.alternatives.source || "").length +
+          rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }
       for (const root of [rule.relation, rule.requiredRelation]) {
         for (let relation = root; relation; relation = relation.relation) {

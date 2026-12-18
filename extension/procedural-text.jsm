@@ -32,6 +32,7 @@ function matchesText(document, element, rule, budget) {
   let tail = "";
   let beforePadding = "";
   const padded = alternatives && alternatives.padded;
+  const exact = alternatives && alternatives.exact;
   const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -54,6 +55,13 @@ function matchesText(document, element, rule, budget) {
     }
     if (match) {
       if (tail.length + node.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(node.data)) {
+        return false;
+      }
+      tail += node.data;
+      continue;
+    }
+    if (exact) {
+      if (tail.length + node.length > alternatives.longest) {
         return false;
       }
       tail += node.data;
@@ -92,6 +100,10 @@ function matchesText(document, element, rule, budget) {
     budget.text -= tailLength * alternatives.values.length;
     return budget.text < 0 ? null : alternatives.values.some(value => beforePadding.endsWith(value));
   }
+  if (exact) {
+    budget.text -= tail.length * alternatives.values.length;
+    return budget.text < 0 ? null : alternatives.values.includes(tail);
+  }
   return match ? match(tail, budget) : false;
 }
 
@@ -110,7 +122,25 @@ function matchesRule(document, element, rule, budget) {
 }
 
 function matchesRelation(document, element, relation, rule, budget) {
-  const { direct, subject } = relation;
+  const { direct, subject, adjacent } = relation;
+  if (adjacent) {
+    for (let sibling = element.nextSibling; sibling; sibling = sibling.nextSibling) {
+      if (--budget.nodes < 0) {
+        return null;
+      }
+      if (sibling.nodeType !== ELEMENT_NODE) {
+        continue;
+      }
+      if (--budget.selectors < 0) {
+        return null;
+      }
+      if (!sibling.matches(subject)) {
+        return false;
+      }
+      return relation.relation ? matchesRelation(document, sibling, relation.relation, rule, budget) : true;
+    }
+    return false;
+  }
   const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
   for (let child = direct ? element.firstChild : walker.nextNode(); child;
        child = direct ? child.nextSibling : walker.nextNode()) {
