@@ -1259,6 +1259,17 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             mime = "text/html; charset=utf-8"
         elif path == "/scope-only/asset":
             body, mime = b"control", "text/plain"
+        elif path == "/other-resource-test":
+            asset = f"/other-resource/asset?run={run}&kind="
+            body = ('<!DOCTYPE html><title>Other resource type</title>'
+                    f'<link rel="prefetch" href="{asset.replace("&", "&amp;")}prefetch">'
+                    '<script>window.addEventListener("load", () => {'
+                    f'fetch("{asset}fetch").then(() => setTimeout(() => '
+                    f'fetch("/result?run={run}", {{method: "POST", body: "true"}}), 2500));'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/other-resource/asset":
+            body, mime = b"control", "text/plain"
         elif path == "/websocket-resource-test":
             asset = f"127.0.0.1:{self.server.server_port}/websocket-resource/asset?run={run}&kind="
             body = ('<!DOCTYPE html><title>WebSocket resource</title><script>'
@@ -3815,6 +3826,50 @@ def check_scoped_request_types(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_other_resource(args, stand, profile_root, report):
+    row = report["other_resource"] = {"scenarios": [], "errors": []}
+    pattern = "/other-resource/asset?"
+    block = pattern + "*$other\n"
+    cases = (
+        ("baseline", "", {"fetch", "prefetch"}),
+        ("other-block", block, {"fetch"}),
+        ("other-exception", block + "@@" + pattern + "*kind=prefetch$other\n", {"fetch", "prefetch"}),
+    )
+    for label, rules, expected in cases:
+        profile = create_profile(profile_root, label)
+        stage(profile, args.xpi)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.prefetch-next", true);\n')
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run(label)
+        origin = f"http://127.0.0.1:{stand.server_port}/other-resource-test?run={run}"
+        browser = Browser(args.browser, profile, origin)
+        item = {"scenario": label, "pid": browser.process.pid}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No other resource page result for {label}")
+            with stand.lock:
+                observed = {parse_qs(event["query"])["kind"][0] for event in case["requests"]
+                            if event["method"] == "GET" and event["path"] == "/other-resource/asset"}
+            item.update({"requested": sorted(observed), "native_log": diagnostic_lines(profile)})
+            if observed != expected:
+                raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(observed)}")
+            if rules and not any(line.startswith("match type=15 status=0 decision=") for line in item["native_log"]):
+                raise RuntimeError(f"{label}: browser did not classify the prefetch as other")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_websocket_resource(args, stand, profile_root, report):
@@ -6605,6 +6660,7 @@ def main():
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
+        check_other_resource(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
@@ -6621,6 +6677,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "other_resource" in report:
+        checks.append(report["other_resource"])
     if "websocket_resource" in report:
         checks.append(report["websocket_resource"])
     if "ping_resource" in report:

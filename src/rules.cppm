@@ -113,19 +113,21 @@ enum class Resource {
   SPECIFICHIDE,
   OBJECT,
   PING,
-  WEBSOCKET
+  WEBSOCKET,
+  OTHER
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
-inline constexpr std::array ALL_HTTP_RESOURCES{
-  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::MEDIA,  Resource::FONT,  Resource::OBJECT,      Resource::PING,       Resource::WEBSOCKET};
+inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+                                               Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
+                                               Resource::FONT,       Resource::OBJECT,         Resource::PING,
+                                               Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
   Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET};
+  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -437,7 +439,8 @@ private:
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
     (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT)) |
-    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET));
+    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET)) |
+    (1u << static_cast<unsigned>(Resource::OTHER));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -1494,6 +1497,7 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"ping", Resource::PING},
                                Option{"beacon", Resource::PING},
                                Option{"websocket", Resource::WEBSOCKET},
+                               Option{"other", Resource::OTHER},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},

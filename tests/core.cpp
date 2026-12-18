@@ -4286,6 +4286,36 @@ void pingFilters() {
                 Resource::OBJECT);
 }
 
+void otherFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/mixed$other,subdocument,third-party\n"
+                                   "/other-only$other\n"
+                                   "@@/other-only?pass$other\n"
+                                   "/except-other$~other\n"
+                                   "||ordinary.test^\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>(5, 1),
+        "Other resource rules compile with unions, exceptions and exclusions");
+
+  for (const auto type : {Resource::OTHER, Resource::SUBDOCUMENT}) {
+    expectContext(rules, Decision::BLOCK, 1, "https://target.test/mixed", Party::THIRD, "target.test", type);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/mixed", Party::FIRST, "target.test", type);
+  }
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/mixed", Party::THIRD, "target.test",
+                Resource::SCRIPT);
+  expectContext(rules, Decision::BLOCK, 2, "https://target.test/other-only", Party::FIRST, "target.test",
+                Resource::OTHER);
+  expectContext(rules, Decision::EXCEPTION, 3, "https://target.test/other-only?pass", Party::FIRST, "target.test",
+                Resource::OTHER);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/except-other", Party::FIRST, "target.test",
+                Resource::OTHER);
+  expectContext(rules, Decision::BLOCK, 4, "https://target.test/except-other", Party::FIRST, "target.test",
+                Resource::SCRIPT);
+  expectContext(rules, Decision::BLOCK, 5, "https://ordinary.test/resource", Party::FIRST, "ordinary.test",
+                Resource::OTHER);
+}
+
 void websocketFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5319,6 +5349,7 @@ int main() {
   lateIndexedOverflow();
   popupIndexedOverflow();
   pingFilters();
+  otherFilters();
   websocketFilters();
   scopedTypedEmptyFilters();
   cosmeticExceptionFilters();
