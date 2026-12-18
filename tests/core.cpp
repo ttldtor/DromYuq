@@ -4470,7 +4470,7 @@ void allResourceFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters("||target.test/all^$all\n"
-                                   "|http://target.test/excluded?$all,~script,~inline-font\n"
+                                   "|https://target.test/excluded?$all,~script,~inline-font\n"
                                    "||target.test/typed^$all\n"
                                    "||target.test/typed^$script,badfilter\n"
                                    "||target.test/typed^$popup,badfilter\n"
@@ -4482,21 +4482,21 @@ void allResourceFilters() {
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     const bool syntheticHiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
     const auto decision = syntheticHiding ? Decision::NO_MATCH : Decision::BLOCK;
-    expectContext(rules, decision, syntheticHiding ? 0 : 1, "http://target.test/all?q", Party::FIRST, "target.test",
+    expectContext(rules, decision, syntheticHiding ? 0 : 1, "https://target.test/all?q", Party::FIRST, "target.test",
                   resource);
   }
-  expectContext(rules, Decision::NO_MATCH, 0, "http://target.test/excluded?q", Party::FIRST, "target.test",
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/excluded?q", Party::FIRST, "target.test",
                 Resource::SCRIPT);
-  expectContext(rules, Decision::NO_MATCH, 0, "http://target.test/excluded?q", Party::FIRST, "target.test",
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/excluded?q", Party::FIRST, "target.test",
                 Resource::INLINE_FONT);
-  expectContext(rules, Decision::BLOCK, 2, "http://target.test/excluded?q", Party::FIRST, "target.test",
+  expectContext(rules, Decision::BLOCK, 2, "https://target.test/excluded?q", Party::FIRST, "target.test",
                 Resource::DOCUMENT);
-  expectContext(rules, Decision::BLOCK, 3, "http://target.test/typed?q", Party::FIRST, "target.test", Resource::SCRIPT);
-  expectContext(rules, Decision::NO_MATCH, 0, "http://target.test/typed?q", Party::FIRST, "target.test",
+  expectContext(rules, Decision::BLOCK, 3, "https://target.test/typed?q", Party::FIRST, "target.test", Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/typed?q", Party::FIRST, "target.test",
                 Resource::POPUP);
-  expectContext(rules, Decision::NO_MATCH, 0, "http://target.test/common?q", Party::FIRST, "target.test",
+  expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/common?q", Party::FIRST, "target.test",
                 Resource::SCRIPT);
-  expectContext(rules, Decision::BLOCK, 6, "http://target.test/common?q", Party::FIRST, "target.test", Resource::POPUP);
+  expectContext(rules, Decision::BLOCK, 6, "https://target.test/common?q", Party::FIRST, "target.test", Resource::POPUP);
 }
 
 void otherFilters() {
