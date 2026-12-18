@@ -584,6 +584,21 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion and automatic reload are reported as skipped.
 The trusted-list rules below accept a wider range of literal values.
 
+### Setting site cookies
+
+The set-cookie scriptlet sets a scoped cookie to a signed decimal integer in
+the range −32,767 to 32,767. The name is a literal ASCII cookie name. Omit
+the path or use slash to apply the cookie at the site root.
+
+    example.test##+js(set-cookie, preference, 1)
+    example.test##+js(set-cookie-reload, consent, 1)
+
+The reload alias is equivalent to passing an empty path followed by
+reload, 1 to set-cookie. DromYuq requests a reload after Pale Moon confirms
+the new value. The same browser tab, origin, name and path can trigger
+one reload while the add-on stays loaded. Scope exceptions apply to both
+spellings. The browser's cookie policy controls whether the write succeeds.
+
 ### Removing site cookies
 
 DromYuq supports the two names remove-cookie and cookie-remover for the same
