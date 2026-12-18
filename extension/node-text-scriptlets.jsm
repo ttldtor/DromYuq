@@ -75,6 +75,11 @@ function start(document, rules) {
   }
 
   function apply(records) {
+    if (records.length > budget) {
+      stop();
+      return;
+    }
+    budget -= records.length;
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (!applyNode(node)) {
@@ -170,7 +175,12 @@ function start(document, rules) {
 
   function ready() {
     if (document.readyState !== "loading") {
-      const queued = pending.concat(observer.takeRecords());
+      const remaining = observer.takeRecords();
+      if (remaining.length > budget - pending.length) {
+        stop();
+        return;
+      }
+      const queued = pending.concat(remaining);
       stop();
       apply(queued);
     }
