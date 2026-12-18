@@ -1237,6 +1237,20 @@ class Handler(BaseHTTPRequestHandler):
     referenceStays = window.__dryqArray === array && window.__dryqObject === object &&
       window.__dryqArray[0] === "page" && window.__dryqObject.changedByPage;
   }
+  const noop = window.__dryqNoop;
+  const on = window.__dryqTrueFunction;
+  const off = window.__dryqFalseFunction;
+  const throws = window.__dryqThrowFunction;
+  const callableResult = {
+    noop: typeof noop === "function" && Object.getPrototypeOf(noop) === Function.prototype &&
+      noop() === undefined && noop === window.__dryqNoop,
+    true: typeof on === "function" && on() === true,
+    false: typeof off === "function" && off() === false,
+    throw: false
+  };
+  if (typeof throws === "function") {
+    try { throws(); } catch (error) { callableResult.throw = error === ""; }
+  }
   let strictError = false;
   let remained = false;
   let ignoredNull = false;
@@ -1256,7 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
   }
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
-                          lower, upper, rejectedInteger, containers, referenceStays})});
+                          lower, upper, rejectedInteger, containers, referenceStays, callableResult})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3864,7 +3878,12 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqOutOfRange, 32768)\n"
              "site.dromyuq.test##+js(set, __dryqArray, emptyArr)\n"
              "site.dromyuq.test##+js(set, __dryqObject, {})\n"
-             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n")
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n"
+             "site.dromyuq.test##+js(set, __dryqNoop, noopFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqTrueFunction, trueFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqFalseFunction, falseFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqThrowFunction, throwFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n")
     row["oracleRules"] = rules
     cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
              ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
@@ -3890,7 +3909,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
-                        "rejectedInteger": True, "containers": additional, "referenceStays": additional}
+                        "rejectedInteger": True, "containers": additional, "referenceStays": additional,
+                        "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")

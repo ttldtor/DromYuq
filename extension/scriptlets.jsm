@@ -17,6 +17,12 @@ const RESERVED = new Set(("await break case catch class const continue debugger 
   "__proto__ prototype constructor undefined NaN Infinity eval arguments Components ChromeUtils").split(" "));
 const VALUES = new Map([["true", true], ["false", false], ["null", null], ["undefined", undefined],
                         ["''", ""], ["", ""]]);
+const CALLABLES = new Map([
+  ["noopFunc", () => undefined],
+  ["trueFunc", () => true],
+  ["falseFunc", () => false],
+  ["throwFunc", () => { throw ""; }],
+]);
 
 let active = [];
 let registered = false;
@@ -60,9 +66,11 @@ function parse(source) {
   }
   const token = args[2];
   let value;
-  let container;
+  let container, callable;
   if (VALUES.has(token)) {
     value = VALUES.get(token);
+  } else if (CALLABLES.has(token)) {
+    callable = token;
   } else if (token === "[]" || token === "emptyArr") {
     container = "array";
   } else if (token === "{}" || token === "emptyObj") {
@@ -72,7 +80,7 @@ function parse(source) {
   } else {
     return null;
   }
-  return { positive, negative, exception, name: args[1], value, container, key: args[1] + ":" + token };
+  return { positive, negative, exception, name: args[1], value, container, callable, key: args[1] + ":" + token };
 }
 
 function compile(sources) {
@@ -99,6 +107,15 @@ function compile(sources) {
 function applies(rule, host) {
   const matches = domain => host === domain || host.endsWith("." + domain);
   return rule.positive.some(matches) && !rule.negative.some(matches);
+}
+
+function constantForPage(rule, page) {
+  if (rule.callable) {
+    const invoke = CALLABLES.get(rule.callable);
+    // Export one page-owned wrapper per property without passing website input.
+    return Cu.exportFunction(() => invoke(), page);
+  }
+  return rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
 }
 
 function clear() {
@@ -165,7 +182,7 @@ const observer = {
           continue;
         }
         // Empty containers belong to this page. The setter never calls or coerces page input.
-        const value = rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
+        const value = constantForPage(rule, page);
         const getter = Cu.exportFunction(() => value, page);
         let ownedGetter;
         let ownedSetter;
