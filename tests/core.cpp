@@ -1383,7 +1383,10 @@ void importLimitDiagnostics() {
   std::string rules;
   std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto body = "/a/*p";
+    constexpr std::string_view digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    std::string body = "/aa*p";
+    body[1] = digits[index / digits.size()];
+    body[2] = digits[index % digits.size()];
     rules += body + "|\n";
     if (index < dromyuq::MAX_NETWORK_PATTERNS) {
       expectedStates += static_cast<std::uint32_t>(body.size() + 1);
