@@ -3078,6 +3078,69 @@ void extraHostLabelWildcards() {
         "The indexed label state budget applies before the extra pattern count");
 }
 
+void lateScopedLabelExceptions() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
+       ++index)
+    source += "||fill.*/p" + std::to_string(index) + "^\n";
+  std::string sourceGroups;
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index)
+    sourceGroups += "/budget.js$domain=source" + std::to_string(index) + ".test\n";
+  source += sourceGroups;
+  const auto first = static_cast<std::uint32_t>(
+    dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS + dromyuq::MAX_SOURCE_SCOPES + 1);
+  source += "@@||gtm.idealo.*/gtm.js?$script,domain=owner.test|~blocked.owner.test\n"
+            "@@||kilimall.com*/js/sensorsdata.min.js$script,domain=shop.test\n"
+            "@@||example.*/three$script,domain=1.2.3.4\n"
+            "@@||example.*/four$script,domain=fourth.test\n"
+            "@@||example.*/five$script,domain=fifth.test\n"
+            "@@||example.*/cancel$script,domain=cancel.test\n"
+            "@@||example.*/cancel$script,domain=cancel.test,badfilter\n"
+            "||gtm.idealo.test/gtm.js?$script,important\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[first - 1] == 1 && dispositions[first + 3 - 1] == 1 && dispositions[first + 4 - 1] == 5 &&
+          dispositions[first + 5 - 1] == 7 && dispositions[first + 6 - 1] == 8,
+        "Late scoped labels have four slots and retain badfilter cancellation");
+  expectSite(rules, Decision::EXCEPTION, first, "https://sub.gtm.idealo.example:8443/gtm.js?x=1", Party::THIRD,
+             "child.owner.test.", "sub.gtm.idealo.example");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://sub.gtm.idealo.example:8443/gtm.js?x=1", Party::THIRD,
+             "blocked.owner.test", "sub.gtm.idealo.example");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://near-gtm.idealo.example/gtm.js?x=1", Party::THIRD, "owner.test",
+             "near-gtm.idealo.example");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+                "sub.gtm.idealo.example");
+  expectSite(rules, Decision::EXCEPTION, first + 1, "https://kilimall.com.example/js/sensorsdata.min.js", Party::THIRD,
+             "shop.test", "kilimall.com.example");
+  expectSite(rules, Decision::EXCEPTION, first + 2, "https://example.test/three", Party::THIRD, "1.2.3.4.",
+             "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/three", Party::THIRD, "5.1.2.3.4", "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/five", Party::THIRD, "fifth.test", "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/cancel", Party::THIRD, "cancel.test", "example.test");
+  expectSite(rules, Decision::BLOCK, first + 7, "https://gtm.idealo.test/gtm.js?x=1", Party::THIRD, "owner.test",
+             "gtm.idealo.test");
+
+  sourceGroups += "@@||kilimall.com*/js/sensorsdata.min.js$script,domain=shop.test\n"
+                  "@@||gtm.idealo.*/gtm.js?$script,domain=~blocked.test\n";
+  constexpr auto SCOPE_FIRST = static_cast<std::uint32_t>(dromyuq::MAX_SOURCE_SCOPES + 1);
+  const auto scopeOnly = importFilters(sourceGroups, dispositions);
+  check(dispositions[SCOPE_FIRST - 2] == 1 && dispositions[SCOPE_FIRST - 1] == 1 && dispositions[SCOPE_FIRST] == 1,
+        "Late label exceptions also admit scope overflow when the label index has space");
+  expectSite(scopeOnly, Decision::EXCEPTION, SCOPE_FIRST, "https://kilimall.company:8443/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "kilimall.company");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://kilimall.company@other.test/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "other.test");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://other.test/kilimall.company/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "other.test");
+  expectSite(scopeOnly, Decision::EXCEPTION, SCOPE_FIRST + 1, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+             "owner.test", "gtm.idealo.example");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+             "sub.blocked.test", "gtm.idealo.example");
+  expectContext(scopeOnly, Decision::NO_MATCH, 0, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+                "gtm.idealo.example");
+}
+
 void shortSchemeWildcards() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6032,6 +6095,7 @@ int main() {
   keyedNetworkPriority();
   firstLabelWildcards();
   extraHostLabelWildcards();
+  lateScopedLabelExceptions();
   schemeWildcardIndex();
   shortSchemeWildcards();
   indexedGenericOverflow();
