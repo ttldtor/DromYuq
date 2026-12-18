@@ -1538,6 +1538,37 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/cookie-proof/seed":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+location.replace('/cookie-proof/page' + location.search);</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Set-Cookie", "dryq_target_initial=fixture; Path=/")
+            self.send_header("Set-Cookie", "dryq_target_secret=fixture; Path=/; HttpOnly")
+            self.send_header("Set-Cookie", "dryq_neighbor=fixture; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/cookie-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+function names() { return document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort(); }
+window.addEventListener('load', function() { setTimeout(function() {
+  sessionStorage.setItem('dryq-cookie-before', JSON.stringify(names()));
+  document.cookie = 'dryq_target_late=fixture; Path=/';
+  sessionStorage.setItem('dryq-cookie-after-write', JSON.stringify(names()));
+  location.replace('/cookie-proof/finish' + location.search);
+}, 500); }, {once:true});</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/cookie-proof/finish":
+            cookie_names = sorted(part.strip().split('=', 1)[0] for part in self.headers.get('Cookie', '').split(';') if part.strip())
+            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {before:JSON.parse(sessionStorage.getItem('dryq-cookie-before')),
+  afterWrite:JSON.parse(sessionStorage.getItem('dryq-cookie-after-write')), server:COOKIE_NAMES,
+  visible:document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort()};
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>''').replace('COOKIE_NAMES', json.dumps(cookie_names)).encode('utf-8')
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -5707,6 +5738,51 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
             (profile / "reload-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_cookie_remover(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(remove-cookie, dryq_target)\n"
+             "except.site.dromyuq.test#@#+js(cookie-remover, dryq_target)\n")
+    row = report["cookie_remover"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "cookie-remover-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("cookie-proof-warm"), stand.new_run("cookie-proof")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/cookie-proof/seed?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No cookie proof result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            active = host == "site.dromyuq.test"
+            before = ["dryq_neighbor"] + ([] if active else ["dryq_target_initial"])
+            after = sorted(before + ["dryq_target_late"])
+            server = sorted((["dryq_neighbor", "dryq_target_secret"] if active else
+                             ["dryq_neighbor", "dryq_target_initial", "dryq_target_late", "dryq_target_secret"]))
+            expected = {"before": before, "afterWrite": after, "server": server,
+                        "visible": ["dryq_neighbor"] if active else after}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected cookie behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
@@ -10243,6 +10319,8 @@ def main():
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
                          help="run the loopback literal bracket query checks only")
+    focused.add_argument("--cookie-remover-only", action="store_true",
+                         help="run isolated JS-visible cookie removal checks only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10282,6 +10360,8 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
+        elif args.cookie_remover_only:
+            check_cookie_remover(args, stand, profiles, report)
         elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
@@ -10394,6 +10474,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "cookie_remover" in report:
+        checks.append(report["cookie_remover"])
     if "raf_scriptlet" in report:
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:

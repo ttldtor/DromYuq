@@ -578,6 +578,26 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion and automatic reload are reported as skipped.
 The trusted-list rules below accept a wider range of literal values.
 
+### Removing site cookies
+
+DromYuq supports the two names remove-cookie and cookie-remover for the same
+site-scoped action. Provide a nonempty literal of up to 128 ASCII cookie-name
+characters. The match is a case-sensitive substring of a script-readable
+cookie's name. Hostname, entity and scriptlet exceptions apply.
+
+For example, the following rule removes script-readable cookies with
+dns_cookie in their name on example.test.
+
+    example.test##+js(remove-cookie, dns_cookie)
+
+DromYuq checks the cookie names when the eligible top-level HTTP(S) document
+opens and on its first browser beforeunload event. It expires matching cookies
+with the default path or slash path, using host-only and exact hostname
+variants subject to the browser's cookie policy. Parent-domain overrides,
+regular expressions and additional event options are outside this subset.
+A pass processes up to 16 Ki UTF-16 code units, 128 cookie entries and 32
+distinct matching names. A list exceeding the pass budget is left untouched.
+
 ### Trusted filter lists
 
 Imported files are untrusted by default. To enable supported trusted actions
