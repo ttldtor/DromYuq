@@ -32,6 +32,7 @@ function matchesText(document, element, rule, budget) {
   let tail = "";
   let beforePadding = "";
   const padded = alternatives && alternatives.padded;
+  const exact = alternatives && alternatives.exact;
   const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -54,6 +55,13 @@ function matchesText(document, element, rule, budget) {
     }
     if (match) {
       if (tail.length + node.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(node.data)) {
+        return false;
+      }
+      tail += node.data;
+      continue;
+    }
+    if (exact) {
+      if (tail.length + node.length > alternatives.longest) {
         return false;
       }
       tail += node.data;
@@ -91,6 +99,10 @@ function matchesText(document, element, rule, budget) {
   if (padded) {
     budget.text -= tailLength * alternatives.values.length;
     return budget.text < 0 ? null : alternatives.values.some(value => beforePadding.endsWith(value));
+  }
+  if (exact) {
+    budget.text -= tail.length * alternatives.values.length;
+    return budget.text < 0 ? null : alternatives.values.includes(tail);
   }
   return match ? match(tail, budget) : false;
 }

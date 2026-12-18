@@ -1616,11 +1616,19 @@ setTimeout(function() {
 <div id="padded-text-plain" class="padded-text"><a>Ad</a></div>
 <div id="padded-text-tail" class="padded-text"><a>Sponsorisé&#x200B;<span> more</span></a></div>
 <div id="padded-text-middle" class="padded-text"><a>Spon&#x200B;sorisé</a></div>
+<div id="exact-text-split" class="exact-text"><a>An<span>ún</span>cio</a></div>
+<div id="exact-text-ascii" class="exact-text"><a>Anuncio</a></div>
+<div id="exact-text-short" class="exact-text"><a>広告</a></div>
+<div id="exact-text-prefix" class="exact-text"><a>Prefix AD</a></div>
+<div id="exact-text-newline" class="exact-text"><a>AD&#10;</a></div>
+<div id="exact-text-class-near" class="exact-text"><a>Anáncio</a></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["padded-text-split", "padded-text-plain", "padded-text-tail", "padded-text-middle", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+  ["padded-text-split", "padded-text-plain", "padded-text-tail", "padded-text-middle",
+   "exact-text-split", "exact-text-ascii", "exact-text-short", "exact-text-prefix",
+   "exact-text-newline", "exact-text-class-near", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -3091,7 +3099,9 @@ def check_terminal_has(args, stand, profile_root, report):
              "except.site.dromyuq.test#@?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
              "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n"
              "site.dromyuq.test#?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
-             "except.site.dromyuq.test#@?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n")
+             "except.site.dromyuq.test#@?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
+             "site.dromyuq.test#?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n"
+             "except.site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
@@ -3120,6 +3130,9 @@ def check_terminal_has(args, stand, profile_root, report):
                         "has-both": implicit_active, "has-text-only": False, "has-structure-only": False,
                         "has-reverse": active, "padded-text-split": implicit_active,
                         "padded-text-plain": implicit_active, "padded-text-tail": False, "padded-text-middle": False,
+                        "exact-text-split": implicit_active, "exact-text-ascii": implicit_active,
+                        "exact-text-short": implicit_active, "exact-text-prefix": False,
+                        "exact-text-newline": False, "exact-text-class-near": False,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
                         "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,

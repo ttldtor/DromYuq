@@ -13,6 +13,7 @@ const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
 const MAX_TEXT_SUBJECT_LENGTH = 256;
 const MAX_TEXT_ARGUMENT_LENGTH = 512;
+const MAX_ANCHORED_ALTERNATIVES = 32;
 const MAX_HAS_LEVELS = 4;
 const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
@@ -178,7 +179,38 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseExactUnicodeAlternatives(pattern) {
+  const group = /^\^\(\?:([^()]+)\)\$$/.exec(pattern);
+  if (!group) {
+    return null;
+  }
+
+  const values = [];
+  for (const alternative of group[1].split("|")) {
+    const choice = /^([^\^$.*+?()[\]{}\\]*)(?:\[([^\[\]\\^\-\uD800-\uDFFF]+)\]([^\^$.*+?()[\]{}\\]*))?$/.exec(alternative);
+    if (!choice || !alternative) {
+      return null;
+    }
+    const [, prefix, characters, suffix] = choice;
+    if (values.length + (characters ? characters.length : 1) > MAX_ANCHORED_ALTERNATIVES) {
+      return null;
+    }
+    if (!characters) {
+      values.push(prefix);
+      continue;
+    }
+    for (const character of characters) {
+      values.push(prefix + character + suffix);
+    }
+  }
+  return { values, longest: Math.max(...values.map(value => value.length)), exact: true };
+}
+
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
+  if (!ignoreCase && pattern.startsWith("^")) {
+    const alternatives = parseExactUnicodeAlternatives(pattern);
+    return alternatives ? { alternatives } : null;
+  }
   const padded = /^\((?:\?:)?(.+)\)\[\\u200b-\\u200d\\ufeff\]\*\$$/i.exec(pattern);
   const choices = padded ? padded[1] : pattern;
   if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(choices)) {
