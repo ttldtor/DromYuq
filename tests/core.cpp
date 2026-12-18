@@ -2973,9 +2973,8 @@ void firstLabelWildcards() {
     source += "||asset.edge.*/p" + std::to_string(index) + "$script,domain=" + sourceScope + "\n";
   }
   importFilters(source, dispositions);
-  auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
-  expected.front() = 5;
-  check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
+  const auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
+  check(dispositions == expected, "Spare capacity admits the partial label after existing large scoped filters");
 }
 
 void extraHostLabelWildcards() {
