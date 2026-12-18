@@ -225,7 +225,9 @@ const pseudoDecisions = pseudoFixture.scenarios.map(({host, page}) => {
   }
   assert.deepEqual(page, expected, host); return {host, expected};
 });
-pseudoFixture.reference = {version: 'uBlock Origin 1.77.4 source tag', compiled: pseudoRules, decisions: pseudoDecisions};
+pseudoFixture.reference = {
+  version: 'uBlock Origin 1.77.4 source tag', compiled: pseudoRules, decisions: pseudoDecisions
+};
 const baseCSS = matrix.matches_css_base;
 assert.ok(baseCSS && !baseCSS.errors.length, 'Missing base CSS fixture');
 const baseParser = new AstFilterParser();

@@ -1037,7 +1037,8 @@ function effectsForHost(host, modes) {
   const selectors = Array.from(hidden, id => active.selectors[id]);
   const styles = Array.from(styled).sort((left, right) => left[1] - right[1])
     .map(([id]) => active.selectors[id]);
-  const sheets = sheetChunks(selectors.filter(selector => typeof selector === "string" || selector.media).concat(styles));
+  const sheets = sheetChunks(
+    selectors.filter(selector => typeof selector === "string" || selector.media).concat(styles));
   const procedural = selectors.filter(selector => typeof selector !== "string" && !selector.media);
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {

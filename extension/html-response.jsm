@@ -86,8 +86,8 @@ function install(channel, ids, isCurrent, onReleased) {
         (encoding !== "" && encoding !== "identity") || !Number.isSafeInteger(http.contentLength) ||
         http.contentLength <= 0 || http.contentLength > MAX_BYTES) return null;
     const expected = http.contentLength;
-    let original = null, records = [], started = false, stopped = false, invalid = false, fatal = false, readFailed = false,
-      offset = 0;
+    let original = null, records = [], offset = 0;
+    let started = false, stopped = false, invalid = false, fatal = false, readFailed = false;
     let downstreamStatus = Cr.NS_OK;
     const active = request => {
       // A downstream callback can already have released the listener through STOP.

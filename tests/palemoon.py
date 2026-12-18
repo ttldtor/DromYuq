@@ -926,7 +926,8 @@ PROCEDURAL_RELATIONS_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="exception" class="except"><span class="label">Sponsored item</span></div>
 <div id="changed" class="outer"><span id="changed-label" class="label">Ordinary item</span></div>
 <div id="control" class="control"><span class="label">Sponsored item</span></div>
-<div id="up-nearest" class="up-parent"><div id="up-nearest-inner" class="up-parent"><span class="up-css">Ad</span></div></div>
+<div id="up-nearest" class="up-parent"><div id="up-nearest-inner"
+class="up-parent"><span class="up-css">Ad</span></div></div>
 <div id="up-self" class="up-self"><span class="up-self">Ad</span></div>
 <div id="up-number"><div><span class="up-numeric">Ad</span></div></div>
 <div id="up-missing"><span class="up-no-ancestor">Ad</span></div>
@@ -2307,14 +2308,17 @@ setTimeout(() => { const first = snapshot(); document.getElementById('late').cla
 .wrong::after { content: "Sponsored"; } .near::before { content: "Ordinary"; }
 .other { color: red; }
 </style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
-<div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control" class="other">x</div>
+<div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control"
+class="other">x</div>
 <script>setTimeout(function() { const result = {};
-['before','after','wrong','near','control'].forEach(function(id) { const s = getComputedStyle(document.getElementById(id));
+['before','after','wrong','near','control'].forEach(function(id) {
+const s = getComputedStyle(document.getElementById(id));
 result[id] = s.display === 'none' || s.visibility === 'hidden'; });
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/matches-media/parent":
-            body = b'''<!doctype html><link rel="icon" href="data:,"><iframe id="frame" style="width:900px;height:120px"></iframe><script>
+            body = b'''<!doctype html><link rel="icon" href="data:,"><iframe id="frame"
+style="width:900px;height:120px"></iframe><script>
 const run = new URLSearchParams(location.search).get('run'), frame = document.getElementById('frame');
 frame.onload = function() {
   const states = [];
@@ -3149,7 +3153,8 @@ def check_html_rule(args, stand, profile_root, report):
                 item["page"] = case["result"]
                 item["http"] = list(case["requests"])
             expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
-            samples = [event for event in item["http"] if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
+            samples = [event for event in item["http"]
+                       if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
                 raise RuntimeError(f"{label}: unexpected HTML result {item['page']!r}, sample GETs={len(samples)}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -3440,7 +3445,8 @@ def check_anchored_alternatives(args, stand, profile_root, report):
         stage(profile, args.xpi)
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("anchored-alternatives-" + host)
-        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/anchored-alternatives/page?run={run}")
+        url = f"http://{host}:{stand.server_port}/anchored-alternatives/page?run={run}"
+        browser = Browser(args.browser, profile, url)
         item = {"host": host}
         row["scenarios"].append(item)
         try:
