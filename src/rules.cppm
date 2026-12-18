@@ -798,7 +798,8 @@ private:
     SHORT_SCHEME_NETWORK,
     SCOPED_POPUP_PUNCTUATION,
     OPAQUE_POPUP,
-    INLINE_POLICY
+    INLINE_POLICY,
+    ALL_TYPES
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1762,6 +1763,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   ResourceMask excluded = 0;
   bool caseSensitive = false;
   bool important = false;
+  bool allTypes = false;
   std::size_t scopeEntries = 0;
   std::string sourceIdentity;
   std::string destinationIdentity;
@@ -1833,11 +1835,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         if (!denyallow) {
           return std::unexpected(line);
         }
+      } else if (option == "all" && !allTypes) {
+        allTypes = true;
       } else if (resource || elemhide) {
         const auto bits =
           elemhide ? COSMETIC_RESOURCE_MASK : resourceBit(*resource);
 
-        if (negated && (bits & EXPLICIT_RESOURCE_MASK) != 0) {
+        if (negated && (bits & COSMETIC_RESOURCE_MASK) != 0) {
           return std::unexpected(line);
         }
 
@@ -1857,8 +1861,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       options.remove_prefix(comma + 1);
     }
 
-    // Navigation/negative-HTTP mixtures require separate qualification.
-    if ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0) {
+    if (allTypes) {
+      included |= ALL_HTTP_RESOURCE_MASK | NAVIGATION_RESOURCE_MASK | INLINE_RESOURCE_MASK;
+    } else if ((excluded & EXPLICIT_RESOURCE_MASK) != 0 ||
+               ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0)) {
       return std::unexpected(line);
     }
 
@@ -1885,7 +1891,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
 
   if (priority) {
     const auto explicitTypes = included | excluded;
-    if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
+    if (allTypes) {
+      *priority = ImportPriority::ALL_TYPES;
+    } else if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
       *priority = ImportPriority::POPUP_REGEX;
     } else if ((explicitTypes & INLINE_RESOURCE_MASK) != 0) {
       *priority = ImportPriority::INLINE_POLICY;
@@ -1934,7 +1942,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                                                         : StrictParty::ANY;
 
   if (identity && !regexPattern) {
-    identity->atoms = included != 0 ? included : TYPELESS_ATOM;
+    // uBO emits one typeless atom for the ordinary network group and one per explicit type.
+    identity->atoms = allTypes        ? TYPELESS_ATOM | (resources & ~ALL_HTTP_RESOURCE_MASK)
+                      : included != 0 ? included
+                                      : TYPELESS_ATOM;
     identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
     if (identity->key) {
       auto &key = *identity->key;
@@ -1961,7 +1972,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       key.push_back(static_cast<char>(party));
       key.push_back(static_cast<char>(action));
       key.push_back(static_cast<char>(excluded & 0xFFu));
-      key.push_back(static_cast<char>(excluded >> 8));
+      key.push_back(static_cast<char>((excluded >> 8) & 0xFFu));
+      key.push_back(static_cast<char>(excluded >> 16));
     }
   }
 
@@ -2028,7 +2040,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         (syntax->body.starts_with("about:") || syntax->body.starts_with("blob:"))) {
       *priority = ImportPriority::OPAQUE_POPUP;
     }
-    if (priority && (included & INLINE_RESOURCE_MASK) != 0) {
+    if (priority && allTypes) {
+      *priority = ImportPriority::ALL_TYPES;
+    } else if (priority && (included & INLINE_RESOURCE_MASK) != 0) {
       *priority = ImportPriority::INLINE_POLICY;
     }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
@@ -2256,7 +2270,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::INLINE_POLICY)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::ALL_TYPES)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2411,7 +2425,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool regexSyntax = rule && rule->regex;
       if (regexSyntax) {
         const bool inlineOnly = (rule->resources & ~INLINE_RESOURCE_MASK) == 0;
-        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX && !inlineOnly) {
+        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX && !inlineOnly &&
+            priority != ImportPriority::ALL_TYPES) {
           rule = std::unexpected(number);
         } else {
           auto compiled = regex::Program::compile(rule->pattern, matchCase);
@@ -2437,13 +2452,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (rule && !identity.badfilter && identity.key && !scope.limited) {
         const auto found = cancellations.find(*identity.key);
         if (found != cancellations.end()) {
-          if (identity.atoms == TYPELESS_ATOM) {
-            if ((found->second & TYPELESS_ATOM) != 0) {
-              rule->resources = 0;
-            }
-          } else {
-            rule->resources &= static_cast<ResourceMask>(~found->second);
+          if ((identity.atoms & found->second & TYPELESS_ATOM) != 0) {
+            rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
           }
+          rule->resources &= ~(identity.atoms & found->second & ~TYPELESS_ATOM);
         }
       }
       const bool fixed = rule && isFixedHostRule(*rule);

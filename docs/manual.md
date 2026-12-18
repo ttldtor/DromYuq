@@ -307,6 +307,13 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### All resource types
+
+Use `$all` to select ordinary requests and the explicit document, popup,
+inline-script and inline-font contexts. An option such as `~script` excludes
+that resource type from the group. Cosmetic exception contexts use their own
+options.
+
 ### Inline scripts
 
 An explicit `$inline-script` filter can disable inline scripts for a matching

@@ -5349,6 +5349,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("overflow-near", base + "/overflow-witness/hit/end.png" + query("overflow-near"), False, False),
             ("overflow-type", base + "/overflow-witness/hit/end.js" + query("overflow-type"), True, False),
             ("overflow-exception", base + "/overflow-witness/allow/end.js" + query("overflow-exception"), False, False),
+            ("all-script", base + "/all-resources" + query("all-script"), False, True),
+            ("all-image", base + "/all-resources" + query("all-image"), True, True),
+            ("all-excluded-script", base + "/all-excluded" + query("all-excluded-script"), False, False),
+            ("all-excluded-image", base + "/all-excluded" + query("all-excluded-image"), True, True),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked,
                  "trackScriptExecutions": not image}
@@ -5379,7 +5383,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "@@://script.*.test:*/wild-scope/allow.js$script\n" +
              "".join(f"/pad{index:02x}*gap|$script\n" for index in range(generic_rule_count)) +
              "/overflow-witness/*/end.js$script\n"
-             "@@/overflow-witness/allow*/end.js$script\n")
+             "@@/overflow-witness/allow*/end.js$script\n"
+             "/all-resources^$all\n"
+             "/all-excluded^$all,~script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -5431,7 +5437,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{first_overflow_witness + 1} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{first_overflow_witness + 3} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:
