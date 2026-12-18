@@ -1334,25 +1334,24 @@ function logIPv6HostProof(subject) {
     const channel = subject.QueryInterface(Ci.nsIHttpChannel);
     if (ipv6ProofChannels.has(channel)) return;
     const uri = channel.URI;
+    // Match the exact loopback lab address and path before reading optional native properties.
+    const spec = uri.spec.split(/[?#]/, 1)[0];
+    const target = /^http:\/\/\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\]:[0-9]{1,5}\/ipv6-host-proof\/target$/;
+    if (!target.test(spec)) return;
     const host = uri.host, asciiHost = uri.asciiHost;
-    const unbracket = value => value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
-    const loopbackV6 = value => value === "::1" || /^(?:0{1,4}:){7}0{0,3}1$/.test(value);
-    if (uri.scheme !== "http" || !loopbackV6(unbracket(asciiHost)) || uri.userPass ||
-        uri.QueryInterface(Ci.nsIURL).filePath !== "/ipv6-host-proof/target") return;
     const info = channel.loadInfo;
-    const document = info && info.loadingDocument;
-    const source = document && document.nodePrincipal.URI;
+    const principal = info && info.loadingPrincipal;
+    const source = principal && principal.URI;
     if (!source || source.scheme !== "http") return;
     const sourceHost = source.host, sourceAsciiHost = source.asciiHost;
-    const sourceBare = unbracket(sourceAsciiHost);
-    if (sourceBare !== "127.0.0.1" && !loopbackV6(sourceBare)) return;
-    // Keep native spelling, but never persist query, fragment, credentials or a source document URL.
-    const spec = uri.spec.split(/[?#]/, 1)[0];
-    if (spec.length > 256) return;
+    const bare = sourceAsciiHost.startsWith("[") && sourceAsciiHost.endsWith("]")
+      ? sourceAsciiHost.slice(1, -1)
+      : sourceAsciiHost;
+    if (bare !== "::1" && bare !== "127.0.0.1" && !/^(?:0{1,4}:){7}0{0,3}1$/.test(bare)) return;
     ipv6ProofChannels.add(channel);
     ipv6ProofCount++;
     writeTestLog("ipv6-host-proof " + JSON.stringify({
-      spec, host, asciiHost, port: uri.port, loadingDocument: true, sourceHost, sourceAsciiHost,
+      spec, host, asciiHost, port: uri.port, loadingDocument: !!info.loadingDocument, sourceHost, sourceAsciiHost,
       hostBracketed: host.startsWith("[") && host.endsWith("]"),
       asciiHostBracketed: asciiHost.startsWith("[") && asciiHost.endsWith("]")
     }));

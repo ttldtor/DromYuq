@@ -1101,11 +1101,13 @@ class Handler(BaseHTTPRequestHandler):
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
-    def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
+    def send(self, code, body=b"", mime="text/plain", referrer_policy=None, allow_origin=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         if mime == "font/ttf":
             self.send_header("Access-Control-Allow-Origin", "*")
+        elif allow_origin:
+            self.send_header("Access-Control-Allow-Origin", allow_origin)
         self.send_header("Cache-Control", "no-store")
         if referrer_policy:
             self.send_header("Referrer-Policy", referrer_policy)
@@ -2873,7 +2875,12 @@ setTimeout(function() {
             if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view", "/cosmetic-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
-        self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
+        allow_origin = None
+        if path == "/ipv6-host-proof/target" and self.server.bind_host == "::1":
+            origin = f"http://[::1]:{self.server.server_port}"
+            if self.headers.get("Origin") == origin:
+                allow_origin = origin
+        self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None, allow_origin)
 
     def send_method_control(self, path, run, case):
         if case is None or not path.startswith("/method-filter/"):
@@ -5807,8 +5814,8 @@ def check_ipv6_host_proof(args, stand, profile_root, report):
         row["observations"] = [json.loads(line[len(prefix):]) for line in diagnostic_lines(profile)
                                if line.startswith(prefix)]
         if len(row["observations"]) != 2 or any(
-                entry.get("port") != stand.server_port or not entry.get("loadingDocument") or
-                not entry.get("host") or not entry.get("asciiHost") or not entry.get("sourceAsciiHost")
+                entry.get("port") != stand.server_port or not entry.get("host") or
+                not entry.get("asciiHost") or not entry.get("sourceAsciiHost")
                 for entry in row["observations"]):
             raise RuntimeError(f"Incomplete native IPv6 attribution: {row['observations']!r}")
         hits = Counter(parse_qs(e["query"]).get("case", [""])[0] for e in row["http"]
