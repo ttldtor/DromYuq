@@ -2306,6 +2306,34 @@ void partyAliasPaths() {
   }
 }
 
+void methodFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/method-test$xmlhttprequest,method=get|~post\n"
+                                   "/method-scope$xmlhttprequest,method=post,domain=owner.test\n"
+                                   "/method-cancel$xmlhttprequest,method=get\n"
+                                   "/method-cancel$badfilter,xmlhttprequest,method=get\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8}),
+        "HTTP method scopes import and preserve cancellation identity");
+  const auto match = [&](std::string_view path, std::string_view method, std::string_view source) {
+    return rules.matchRequestWithSite({"https", "site.test", path, Resource::XMLHTTPREQUEST, method},
+                                      "https://site.test" + std::string(path), Party::THIRD, source);
+  };
+  check(match("/method-test", "GET", {}).decision == Decision::BLOCK &&
+          match("/method-test", "get", {}).decision == Decision::BLOCK &&
+          match("/method-test", "PUT", {}).decision == Decision::BLOCK &&
+          match("/method-test", "POST", {}).decision == Decision::NO_MATCH &&
+          match("/method-test", "Get", {}).decision == Decision::NO_MATCH &&
+          match("/method-test", "", {}).decision == Decision::NO_MATCH,
+        "Method filters use reference positive-or-negative semantics and exact spelling");
+  check(match("/method-scope", "POST", "owner.test").decision == Decision::BLOCK &&
+          match("/method-scope", "POST", {}).decision == Decision::NO_MATCH &&
+          match("/method-scope", "GET", "owner.test").decision == Decision::NO_MATCH &&
+          match("/method-cancel", "GET", {}).decision == Decision::NO_MATCH,
+        "Method and hostname scopes intersect without affecting canceled rules");
+}
+
 void strictPartyFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5944,6 +5972,7 @@ int main() {
   sharedSourceBudgets();
   sourceLiteralPaths();
   partyAliasPaths();
+  methodFilters();
   strictPartyFilters();
   partyTokenCombinations();
   partyLiteralPriorityAndBudget();

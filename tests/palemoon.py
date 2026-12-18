@@ -1799,6 +1799,21 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
             mime = "text/html; charset=utf-8"
         elif path.startswith("/query-prune/"):
             body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
+        elif path == "/method-filter-test":
+            requests = json.dumps(case["method_requests"], ensure_ascii=True)
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>\n'
+                    f'const requests = {requests};\n' + """
+const run = new URLSearchParams(location.search).get("run");
+Promise.all(requests.map(({name, method}) =>
+  fetch("/method-filter/" + name + "?run=" + run, {method}).then(response => response.status === 204, () => false)
+)).then(allowed => fetch("/result?run=" + run, {
+  method: "POST", body: JSON.stringify(allowed),
+}));
+</script>""").encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -2231,8 +2246,22 @@ setTimeout(function() {
             self.record("GET", path, run, case, 200, len(body))
         self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
 
+    def send_method_control(self, path, run, case):
+        if case is None or not path.startswith("/method-filter/"):
+            self.send(404)
+            return
+        with self.server.lock:
+            self.record(self.command, path, run, case, 204, 0)
+        self.send(204)
+
+    def do_BREW(self):
+        self.send_method_control(*self.route())
+
     def do_HEAD(self):
         path, run, case = self.route()
+        if path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
         if case is None or path != "/scriptlet-fetch/head":
             self.send(404)
             return
@@ -2245,6 +2274,9 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if length == 0 and path.startswith("/method-filter/"):
+            self.send_method_control(path, run, case)
+            return
         if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
             report = json.loads(self.rfile.read(length))
             if not isinstance(report.get("csp-report"), dict):
@@ -5241,6 +5273,66 @@ def check_query_prune(args, stand, profile_root, report):
                               for event in row["http"] if event["path"].startswith("/query-prune/"))
         if row["page"] != expected_page or actual_http != expected_http:
             raise RuntimeError(f"Unexpected query pruning decisions: {row['page']!r}; requests: {actual_http!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
+def check_http_methods(args, stand, profile_root, report):
+    row = report["http_methods"] = {"errors": []}
+    profile = create_profile(profile_root, "http-methods")
+    with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+        preferences.write('\nuser_pref("network.dns.localDomains", "site.dromyuq.test");\n')
+    stage(profile, args.xpi)
+    rules = (
+        "/method-filter/positive$xmlhttprequest,method=get|head\n"
+        "/method-filter/negative$xmlhttprequest,method=~get|~head\n"
+        "/method-filter/mixed$xmlhttprequest,method=get|~post\n"
+        "/method-filter/exception$xmlhttprequest\n"
+        "@@/method-filter/exception$xmlhttprequest,method=get\n"
+        "@@/method-filter/important$xmlhttprequest\n"
+        "/method-filter/important$xmlhttprequest,method=get,important\n"
+        "/method-filter/scoped$xmlhttprequest,method=post,domain=site.dromyuq.test\n"
+        "/method-filter/wrong-scope$xmlhttprequest,method=post,domain=other.test\n"
+        "/method-filter/canceled$xmlhttprequest,method=get|post\n"
+        "/method-filter/canceled$xmlhttprequest,method=post|get,badfilter\n"
+    )
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    requests = [
+        ("positive", "GET", False), ("positive", "HEAD", False), ("positive", "POST", True),
+        ("negative", "GET", True), ("negative", "HEAD", True), ("negative", "POST", False),
+        ("negative", "BREW", True),
+        ("mixed", "GET", False), ("mixed", "HEAD", False), ("mixed", "POST", True),
+        ("exception", "GET", True), ("exception", "POST", False),
+        ("important", "GET", False), ("important", "POST", True),
+        ("scoped", "GET", True), ("scoped", "POST", False), ("wrong-scope", "POST", True),
+        ("canceled", "GET", True), ("canceled", "POST", True),
+    ]
+    run = stand.new_run("http-methods")
+    case = stand.runs[run]
+    case["method_requests"] = [{"name": name, "method": method} for name, method, _ in requests]
+    origin = f"http://site.dromyuq.test:{stand.server_port}"
+    row["oracle"] = {"rules": rules, "origin": origin,
+                     "requests": [{"url": f"{origin}/method-filter/{name}", "method": method}
+                                  for name, method, _ in requests]}
+    browser = Browser(args.browser, profile, f"{origin}/method-filter-test?run={run}")
+    try:
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No HTTP method filtering browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["traffic"] = [event for event in case["requests"] if event["path"].startswith("/method-filter/")]
+        expected = [allowed for _, _, allowed in requests]
+        received = Counter((event["path"].rsplit("/", 1)[-1], event["method"]) for event in row["traffic"])
+        expected_traffic = Counter((name, method) for name, method, allowed in requests if allowed)
+        if row["page"] != expected or received != expected_traffic:
+            raise RuntimeError(f"Unexpected method decisions {row['page']!r} and traffic {received!r}")
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
@@ -8351,6 +8443,7 @@ def main():
         check_csp_report_switch(args, stand, profiles, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
+        check_http_methods(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
         check_storage_scriptlet(args, stand, profiles, probe, report)
         check_attribute_scriptlet(args, stand, profiles, report)
@@ -8442,6 +8535,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "http_methods" in report:
+        checks.append(report["http_methods"])
     if "opaque_popup_filter" in report:
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:
