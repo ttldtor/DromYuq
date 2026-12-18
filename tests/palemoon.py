@@ -4069,7 +4069,8 @@ def check_imported_csp(args, stand, profile_root, probe, report):
 
 def check_fetch_scriptlet(args, stand, profile_root, report):
     row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
-    rules = ("127.0.0.1##+js(no-fetch-if, url:/scriptlet-fetch/ad)\n"
+    rules = ("127.0.0.1##+js(no-fetch-if, 'url:/scriptlet-fetch/ad')\n"
+             "127.0.0.1##+js(no-fetch-if, url:'/scriptlet-fetch/control')\n"
              "127.0.0.1##+js(no-fetch-if, method:HEAD)\n")
     for label, excepted in (("active", False), ("url-exception", True)):
         profile = create_profile(profile_root, "fetch-scriptlet-" + label)

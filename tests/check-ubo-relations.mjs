@@ -517,6 +517,7 @@ for (const { scenario, page } of fetchFixture.scenarios) {
     installFetch(false, "url:/scriptlet-fetch/ad");
   }
   installFetch(false, "method:HEAD");
+  installFetch(false, "url:'/scriptlet-fetch/control'");
   for (const [field, url, init] of [
     ["ad", page.raw, undefined],
     ["head", page.raw.replace("/ad", "/head"), { method: "HEAD" }],

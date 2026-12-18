@@ -59,8 +59,8 @@ function unquote(token) {
   return value.includes(quote) || value.includes("\\") ? null : value;
 }
 
-function literalPredicate(token) {
-  const pattern = unquote(token);
+function literalPredicate(token, decodeQuotes = true) {
+  const pattern = decodeQuotes ? unquote(token) : token;
   if (pattern === null) {
     return null;
   }
@@ -106,23 +106,25 @@ function plainLiteral(token) {
 }
 
 function parseFetch(args) {
-  if (args.length !== 2 || !args[1]) {
+  const properties = args.length === 2 ? unquote(args[1]) : null;
+  if (!properties) {
     return null;
   }
   const predicates = new Map();
-  for (const token of args[1].split(/\s+/)) {
+  for (const token of properties.trim().split(/\s+/)) {
     const colon = token.indexOf(":");
     const property = colon < 0 ? "url" : token.slice(0, colon);
     if ((property !== "url" && property !== "method") || predicates.has(property)) {
       return null;
     }
-    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1));
+    // Inner quotes belong to the property value. Only the complete argument is unquoted.
+    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1), false);
     if (!predicate || !predicate.literal) {
       return null;
     }
     predicates.set(property, predicate);
   }
-  return { family: "fetch", predicates, key: "fetch:" + args[1] };
+  return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
 function parseAction(body, exception) {
