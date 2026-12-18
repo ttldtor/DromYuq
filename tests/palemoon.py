@@ -4359,7 +4359,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n"
              "site.dromyuq.test##+js(nowoif, _blank)\n"
              "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
-             "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
+             "dromyuq.co.uk##+js(window.open-defuser, !/KEEP|allowed217/i)\n"
              "notdromyuq.co.uk##+js(no-window-open-if)\n"
              "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
              "#@#+js(set-constant, __dryqGlobalConstant, true)\n"

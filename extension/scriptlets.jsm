@@ -105,11 +105,11 @@ function scriptletArguments(body) {
   return args;
 }
 
-function methodPredicate(pattern, allowRegex = true) {
+function methodPredicate(pattern) {
   const negated = pattern.startsWith("!");
   const value = negated ? pattern.slice(1) : pattern;
   const parsed = parseFinitePattern(value);
-  if (!parsed || (negated && !value) || (!allowRegex && parsed.regex)) {
+  if (!parsed || (negated && !value)) {
     return null;
   }
   return Object.assign(parsed, { negated });
@@ -226,7 +226,7 @@ function parseAction(body, exception) {
   const args = scriptletArguments(body);
   const token = (args[0] || "").replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    const predicate = methodPredicate(args[1] || "", false);
+    const predicate = methodPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }
@@ -584,7 +584,7 @@ function wrapPageMethod(page, name, apply, target = page) {
 }
 
 function preventWindowOpen(page, rules) {
-  const blockAll = rules.some(rule => !rule.literal);
+  const blockAll = rules.some(rule => !hasPattern(rule));
   return wrapPageMethod(page, "open", (original, receiver, args) => {
     if (blockAll) {
       return null;
@@ -594,7 +594,7 @@ function preventWindowOpen(page, rules) {
         typeof arg === "boolean" || typeof arg === "number" ||
         (typeof arg === "string" && arg.length <= MAX_OPEN_ARGUMENT_LENGTH))) {
       const joined = args.join(" ");
-      if (rules.some(rule => joined.includes(rule.literal) !== rule.negated)) {
+      if (rules.some(rule => patternMatches(rule, joined) !== rule.negated)) {
         return null;
       }
     }

@@ -406,7 +406,7 @@ assert.deepEqual(popupParser.getScriptletArgs(), ["prevent-window-open", "_blank
 popupParser.finish();
 const popupPatterns = new Map([
   ["site.dromyuq.test", "_blank"],
-  ["site.dromyuq.co.uk", "!keep"],
+  ["site.dromyuq.co.uk", "!/KEEP|allowed217/i"],
   ["site.notdromyuq.co.uk", ""],
 ]);
 const windowOpenDecisions = constants.scenarios.flatMap(({ host, page }) => {
