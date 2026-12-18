@@ -617,20 +617,6 @@ function attachChainLeaves(slot, page, rules) {
       branches.get(rule.intermediate).push({ ...rule, intermediate: null });
     }
   }
-  for (const [name, children] of branches) {
-    try {
-      const eligible = chainLeafDescriptor(slot.value, name);
-      if (!eligible) {
-        continue;
-      }
-      const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
-      if (child) {
-        slot.leaves.push(child);
-      }
-    } catch (error) {
-      // Inaccessible intermediate objects do not affect sibling chains.
-    }
-  }
   for (const rule of rules) {
     if (rule.intermediate) {
       continue;
@@ -640,6 +626,11 @@ function attachChainLeaves(slot, page, rules) {
       const shared = target && Array.from(slot.budget.leaves).find(record =>
         record.target === target && record.name === rule.leaf && ownedAccessor(record));
       if (shared) {
+        // Different constants cannot both own the same property. Keep the
+        // earlier installation and do not claim the conflicting chain.
+        if (shared.constantToken !== rule.key.slice(rule.key.lastIndexOf(":") + 1)) {
+          continue;
+        }
         shared.references++;
         slot.leaves.push({ shared });
         continue;
@@ -682,11 +673,26 @@ function attachChainLeaves(slot, page, rules) {
       leaf.get = installed.get;
       leaf.set = installed.set;
       leaf.enumerable = installed.enumerable;
+      leaf.constantToken = rule.key.slice(rule.key.lastIndexOf(":") + 1);
       leaf.references = 1;
       slot.budget.leaves.add(leaf);
       slot.leaves.push(leaf);
     } catch (error) {
       // Inaccessible, exotic and Proxy targets keep their original properties.
+    }
+  }
+  for (const [name, children] of branches) {
+    try {
+      const eligible = chainLeafDescriptor(slot.value, name);
+      if (!eligible) {
+        continue;
+      }
+      const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
+      if (child) {
+        slot.leaves.push(child);
+      }
+    } catch (error) {
+      // Inaccessible intermediate objects do not affect sibling chains.
     }
   }
 }
