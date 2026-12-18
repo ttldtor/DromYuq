@@ -95,6 +95,241 @@ let owned = new WeakMap();
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
+// Diagnostic branch only: no filter parser, stack rule admission or production abort behavior is enabled.
+const AOST_STACK_PROOF_EVENT = "dromyuq-aost-stack-proof";
+const MAX_AOST_STACK_PROOF_DOCUMENTS = 4;
+let aostStackProofDocuments = new Set();
+let aostStackProofRecords = new WeakMap();
+let aostStackProofCount = 0;
+
+function aostStackProofEnabled() {
+  try {
+    return Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics") &&
+      Services.prefs.getBoolPref("extensions.dromyuq.testAostStackProof") &&
+      Services.prefs.getCharPref("extensions.dromyuq.testAostStackProofProfile") === "isolated-native-stack";
+  } catch (_) {
+    return false;
+  }
+}
+
+function writeAostStackProof(flags) {
+  try {
+    const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
+    file.append("dromyuq-diagnostics.log");
+    const stream = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+    stream.init(file, 0x02 | 0x08 | 0x10, 0o600, 0);
+    try {
+      const line = "aost-stack-proof " + JSON.stringify(flags) + "\n";
+      stream.write(line, line.length);
+    } finally {
+      stream.close();
+    }
+  } catch (_) {
+    // Never log an exception, stack, filename or native object as a diagnostic fallback.
+  }
+}
+
+function installAostStackProof(subject) {
+  if (!aostStackProofEnabled() || aostStackProofCount === MAX_AOST_STACK_PROOF_DOCUMENTS) {
+    return;
+  }
+  let document = subject.QueryInterface(Ci.nsIDOMDocument);
+  let documentKey = Cu.waiveXrays(document);
+  let window = document.defaultView;
+  const uri = document.nodePrincipal.URI;
+  if (!window || window.top !== window || !uri || uri.scheme !== "http" || uri.asciiHost !== "127.0.0.1" ||
+      uri.QueryInterface(Ci.nsIURL).filePath !== "/aost-stack-proof/page" || aostStackProofRecords.has(documentKey)) {
+    return;
+  }
+  let page = Cu.waiveXrays(window);
+  const names = ["__dryqAostStackProbe", "__dryqAostStackProofResult"];
+  if (!Object.isExtensible(page) || names.some(name => Object.getOwnPropertyDescriptor(page, name))) {
+    return;
+  }
+  const flags = { installed: false, pageFunctionData: false, pageFunctionNotProxy: false, pageReturnedTrue: false,
+    probeReadExactlyOnce: false, invocationFailed: false, capturedCtor: false, capturedGetter: false,
+    protectedGetter: false, ctorSourceCompatible: false, getterSourceCompatible: false, capturedPrototypeStable: false,
+    controlRan: false, controlPage: false, controlPrivileged: false, controlPrivateLocation: false,
+    actualRan: false, actualPage: false, actualPrivileged: false, actualPrivateLocation: false,
+    protectedRan: false, protectedPage: false, protectedPrivileged: false, protectedPrivateLocation: false,
+    actualCandidatePageOnly: false, protectedCandidatePageOnly: false };
+  let capturedCtor = null;
+  let capturedPrototype = null;
+  let prototypeDescriptor = null;
+  let actualGetter = null;
+  let protectedGetter = null;
+  let live = true;
+  let armed = false;
+  let reads = 0;
+  let publicResult = null;
+  const installed = [];
+  try {
+    const ctor = Object.getOwnPropertyDescriptor(page, "Error");
+    if (ctor && typeof ctor.value === "function" && !Cu.isProxy(ctor.value)) {
+      capturedCtor = Cu.waiveXrays(ctor.value);
+      flags.capturedCtor = true;
+      prototypeDescriptor = Object.getOwnPropertyDescriptor(capturedCtor, "prototype");
+      if (prototypeDescriptor && prototypeDescriptor.value && typeof prototypeDescriptor.value === "object" &&
+          !Cu.isProxy(prototypeDescriptor.value)) {
+        capturedPrototype = Cu.waiveXrays(prototypeDescriptor.value);
+        const descriptor = Object.getOwnPropertyDescriptor(capturedPrototype, "stack");
+        if (descriptor && typeof descriptor.get === "function" && !Cu.isProxy(descriptor.get)) {
+          actualGetter = Cu.waiveXrays(descriptor.get);
+          flags.capturedGetter = true;
+        }
+      }
+    }
+    const protectedCtor = window.Error;
+    const descriptor = Object.getOwnPropertyDescriptor(protectedCtor.prototype, "stack");
+    if (descriptor && typeof descriptor.get === "function" && !Cu.isProxy(descriptor.get)) {
+      protectedGetter = descriptor.get;
+      flags.protectedGetter = true;
+    }
+    // Observations in the controlled pre-script capture, not a production native identity authorization.
+    flags.ctorSourceCompatible = Boolean(capturedCtor && Function.prototype.toString.call(capturedCtor) ===
+      Function.prototype.toString.call(protectedCtor));
+    flags.getterSourceCompatible = Boolean(actualGetter && protectedGetter &&
+      Function.prototype.toString.call(actualGetter) === Function.prototype.toString.call(protectedGetter));
+  } catch (_) {
+    // Capability failures remain false; no thrown object or text is exported.
+  }
+
+  function classify(stack, kind) {
+    if (typeof stack !== "string") {
+      return;
+    }
+    flags[kind + "Ran"] = true;
+    flags[kind + "Page"] = stack.includes("dryqPageStackSentinel");
+    flags[kind + "Privileged"] = stack.includes("dryqPrivilegedAostSentinel");
+    flags[kind + "PrivateLocation"] = /(?:chrome|resource|file|jar):|scriptlets\.jsm/.test(stack);
+    // Only the booleans survive this call. The native Error and rendered string are never published or thrown.
+  }
+
+  function capture() {
+    try { classify(new Error().stack, "control"); }
+    catch (_) { }
+    try {
+      const current = capturedCtor && Object.getOwnPropertyDescriptor(capturedCtor, "prototype");
+      flags.capturedPrototypeStable = Boolean(current && current.value && !Cu.isProxy(current.value) &&
+        Cu.waiveXrays(current.value) === capturedPrototype &&
+        current.configurable === prototypeDescriptor.configurable &&
+        current.writable === prototypeDescriptor.writable && current.enumerable === prototypeDescriptor.enumerable);
+    } catch (_) { }
+    if (!flags.capturedPrototypeStable) {
+      return;
+    }
+    if (actualGetter) {
+      try { classify(Reflect.apply(actualGetter, new capturedCtor(), []), "actual"); }
+      catch (_) { }
+    }
+    if (protectedGetter) {
+      try { classify(Reflect.apply(protectedGetter, new capturedCtor(), []), "protected"); }
+      catch (_) { }
+    }
+  }
+
+  function dryqPrivilegedAostSentinel(pageFunction) {
+    return Reflect.apply(pageFunction, page, []);
+  }
+
+  function report() {
+    const validControl = flags.controlRan && flags.controlPage && flags.controlPrivileged;
+    const validCapture = flags.capturedCtor && flags.capturedGetter && flags.capturedPrototypeStable &&
+      flags.ctorSourceCompatible && flags.getterSourceCompatible && flags.probeReadExactlyOnce;
+    flags.actualCandidatePageOnly = validControl && validCapture && flags.actualRan && flags.actualPage &&
+      !flags.actualPrivileged && !flags.actualPrivateLocation;
+    flags.protectedCandidatePageOnly = validControl && validCapture && flags.protectedRan && flags.protectedPage &&
+      !flags.protectedPrivileged && !flags.protectedPrivateLocation;
+    try {
+      publicResult = Cu.cloneInto(flags, page);
+    } catch (_) {
+      flags.invocationFailed = true;
+      flags.actualCandidatePageOnly = flags.protectedCandidatePageOnly = false;
+    }
+    writeAostStackProof(flags);
+  }
+
+  function signal() {
+    document.removeEventListener(AOST_STACK_PROOF_EVENT, signal, true);
+    if (!live || !aostStackProofEnabled()) {
+      return;
+    }
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(page, "dryqPageStackSentinel");
+      flags.pageFunctionData = Boolean(descriptor && typeof descriptor.value === "function");
+      flags.pageFunctionNotProxy = flags.pageFunctionData && !Cu.isProxy(descriptor.value);
+      if (flags.pageFunctionNotProxy) {
+        armed = true;
+        flags.pageReturnedTrue = dryqPrivilegedAostSentinel(Cu.waiveXrays(descriptor.value)) === true;
+      }
+    } catch (_) {
+      flags.invocationFailed = true;
+    } finally {
+      armed = false;
+    }
+    flags.probeReadExactlyOnce = reads === 1;
+    report();
+  }
+
+  function stopProof() {
+    live = false;
+    armed = false;
+    try {
+      document.removeEventListener(AOST_STACK_PROOF_EVENT, signal, true);
+      for (const record of installed) {
+        const current = Object.getOwnPropertyDescriptor(page, record.name);
+        if (current && current.configurable && !current.enumerable && current.get === record.get && !current.set) {
+          Reflect.deleteProperty(page, record.name);
+        }
+      }
+    } finally {
+      capturedCtor = capturedPrototype = prototypeDescriptor = actualGetter = protectedGetter = publicResult = null;
+      installed.length = 0;
+      page = window = document = documentKey = null;
+    }
+  }
+
+  try {
+    const probe = Cu.exportFunction(() => {
+      if (!live || !armed) {
+        return false;
+      }
+      reads++;
+      if (reads === 1) {
+        capture();
+      }
+      return true;
+    }, page);
+    const result = Cu.exportFunction(() => live ? publicResult : null, page);
+    for (const [name, get] of [[names[0], probe], [names[1], result]]) {
+      Object.defineProperty(page, name, { configurable: true, enumerable: false, get });
+      installed.push({ name, get });
+    }
+    document.addEventListener(AOST_STACK_PROOF_EVENT, signal, true);
+    aostStackProofDocuments.add(Cu.getWeakReference(document));
+    aostStackProofRecords.set(documentKey, { stop: stopProof });
+    aostStackProofCount++;
+    flags.installed = true;
+  } catch (_) {
+    writeAostStackProof(flags);
+    stopProof();
+  }
+}
+
+function stopAostStackProofs() {
+  for (const reference of aostStackProofDocuments) {
+    try {
+      const document = reference.get();
+      const record = document && aostStackProofRecords.get(Cu.waiveXrays(document));
+      if (record) {
+        record.stop();
+      }
+    } catch (_) { }
+  }
+  aostStackProofDocuments.clear();
+  aostStackProofRecords = new WeakMap();
+  aostStackProofCount = 0;
+}
 
 
 function configuredTrustDigest() {
@@ -1303,6 +1538,8 @@ function applyStorageRule(window, rule) {
 
 const observer = {
   observe(subject) {
+    try { installAostStackProof(subject); }
+    catch (_) { }
     if (!active.length) {
       return;
     }
@@ -1509,6 +1746,7 @@ function revokeTrust() {
 
 function stop() {
   active = [];
+  stopAostStackProofs();
   revokeTrust();
   hasEntityScopes = false;
   try {
