@@ -8670,8 +8670,9 @@ def check_dot_js_third_party(args, stand, profile_root, report):
             row["errors"].append("Dot JS browser did not quit gracefully")
 
 
-def check_webtracking_domain(args, stand, profile_root, report):
-    rules = "/webtracking/*$~document,~subdocument,domain=~excluded.dromyuq.test\n"
+def check_webtracking_domain(args, stand, profile_root, report, *, saturated=False, probe=None):
+    prefill = "".join(f"/scope-fill$domain=source{index}.test\n" for index in range(448)) if saturated else ""
+    rules = prefill + "/webtracking/*$~document,~subdocument,domain=~excluded.dromyuq.test\n"
     row = report["webtracking_domain"] = {"rules": rules, "scenarios": [], "errors": []}
     for host in ("active.dromyuq.test", "excluded.dromyuq.test"):
         profile = create_profile(profile_root, "webtracking-domain-" + host)
@@ -8680,6 +8681,9 @@ def check_webtracking_domain(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host},resource.other.test");\n')
         stage(profile, args.xpi)
+        if saturated:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("webtracking-warm"), stand.new_run("webtracking-domain")
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
@@ -8687,6 +8691,12 @@ def check_webtracking_domain(args, stand, profile_root, report):
         row["scenarios"].append(item)
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            if saturated:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if ("error" in status or status.get("import", {}).get("imported") != "449 active rules" or
+                        status.get("import", {}).get("skipped") != "0"):
+                    raise RuntimeError(f"Unexpected saturated import: {status!r}")
             with stand.lock:
                 stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/webtracking-proof/page?run={run}"
             case = stand.runs[run]
@@ -8705,6 +8715,8 @@ def check_webtracking_domain(args, stand, profile_root, report):
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
+            if saturated:
+                (profile / "import-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             item["native_log"] = diagnostic_lines(profile)
@@ -10935,6 +10947,8 @@ def main():
                          help="run dot-led third-party script filtering checks only")
     focused.add_argument("--webtracking-domain-only", action="store_true",
                          help="run the scoped webtracking resource checks only")
+    focused.add_argument("--webtracking-overflow-only", action="store_true",
+                         help="run webtracking checks after filling source scope capacity")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
@@ -10995,6 +11009,13 @@ def main():
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.webtracking_overflow_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
         elif args.webtracking_domain_only:
             check_webtracking_domain(args, stand, profiles, report)
         elif args.dot_js_third_party_only:

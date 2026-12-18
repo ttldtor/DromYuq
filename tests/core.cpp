@@ -4194,6 +4194,37 @@ void mediaUnionsAndDefaults() {
                 Resource::MEDIA);
 }
 
+void lateNegativePathFilters() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index)
+    source += "/scope-fill$domain=source" + std::to_string(index) + ".test\n";
+  constexpr auto FIRST = dromyuq::MAX_SOURCE_SCOPES + 1;
+  source += "/webtracking/*$~document,~subdocument,domain=~wwwapps.ups.com\n"
+            "@@/webtracking/allow/*$~doc,~subdocument,domain=~blocked.test\n"
+            "/webtracking/force/*$~document,~subdocument,important,domain=~blocked.test\n"
+            "/cancel/*$~doc,~subdocument,domain=~cancel.test\n"
+            "/cancel/*$~document,~subdocument,domain=~cancel.test,badfilter\n"
+            "/last/*$~document,domain=~last.test\n"
+            "/overflow/*$~document,domain=~overflow.test\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[FIRST - 2] == 1 && dispositions[FIRST - 1] == 1 && dispositions[FIRST] == 1 &&
+          dispositions[FIRST + 1] == 1 && dispositions[FIRST + 2] == 7 && dispositions[FIRST + 3] == 8 &&
+          dispositions[FIRST + 4] == 1 && dispositions[FIRST + 5] == 5,
+        "A separate negative path reserve follows full ordinary scopes and enforces its own cap");
+  expectSite(rules, Decision::BLOCK, FIRST, "https://site.test/webtracking/a", Party::THIRD, "owner.test");
+  expectSite(rules, Decision::EXCEPTION, FIRST + 1, "https://site.test/webtracking/allow/a", Party::THIRD,
+             "owner.test");
+  expectSite(rules, Decision::BLOCK, FIRST + 2, "https://site.test/webtracking/force/a", Party::THIRD, "owner.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "sub.wwwapps.ups.com");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::SUBDOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/webtracking/a", Party::THIRD, "owner.test", "site.test",
+             Resource::DOCUMENT);
+}
+
 void negativeDocumentPathFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6630,6 +6661,7 @@ int main() {
   mediaUnionsAndDefaults();
   documentFilters();
   negativeDocumentPathFilters();
+  lateNegativePathFilters();
   documentNavigationSummaries();
   documentDefaultsAndGrammar();
   fontFilters();
