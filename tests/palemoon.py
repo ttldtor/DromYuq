@@ -1110,8 +1110,6 @@ class Handler(BaseHTTPRequestHandler):
                     'attempt("nonhttp129-noopener", "data:text/html,<script>setTimeout(window.close,1500)</scr" + "ipt>", "noopener");'
                     'location.hash = "same-tab-control";'
                     'setTimeout(() => { result.sameTabURL = location.href;'
-                    'for (const win of opened) { try { win.close(); } catch (_) {} }'
-                    'URL.revokeObjectURL(blob);'
                     f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify(result)}});'
                     '}, 2000); });</script>').encode("ascii")
             mime = "text/html; charset=utf-8"
@@ -5177,6 +5175,14 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
             if browser.process.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("No non-HTTP popup page result")
         observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
+        observation_deadline = time.monotonic() + min(args.timeout, 10)
+        while time.monotonic() < observation_deadline:
+            committed = [event for event in observed["observations"] if event.get("topic") == "DOMContentLoaded"]
+            if any((event.get("url") or "").startswith("data:") for event in committed) and any(
+                    (event.get("url") or "").startswith("blob:") for event in committed):
+                break
+            time.sleep(0.1)
+            observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         row.update(observed)
@@ -5190,11 +5196,20 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
                         "/nonhttp129/opener?" in (event.get("openerURL") or "")]
         if not popup_events:
             raise RuntimeError(f"No non-HTTP popup opener signal was observed: {observed!r}")
+        for scheme in ("data:", "blob:"):
+            if not any(event.get("topic") == "DOMContentLoaded" and
+                       (event.get("url") or "").startswith(scheme) for event in observed["observations"]):
+                raise RuntimeError(f"No committed {scheme} popup location was observed: {observed!r}")
         if not case["result"].get("sameTabURL", "").endswith("#same-tab-control"):
             raise RuntimeError("Same-tab control did not complete")
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
+        try:
+            (profile / "nonhttp-popup-stop").touch()
+            row["cleanup"] = read_status_probe(browser, args.timeout, "nonhttp-popup-done.json")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
         browser.close()
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:

@@ -10,6 +10,9 @@ const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
 let nonHttpPopupObserver = null;
+let nonHttpPopupReady = null;
+let nonHttpPopupWindow = null;
+let nonHttpPopupListener = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -344,6 +347,49 @@ function startup() {
     };
     Services.obs.addObserver(nonHttpPopupObserver, "domwindowopened", false);
     Services.obs.addObserver(nonHttpPopupObserver, "content-document-global-created", false);
+    nonHttpPopupReady = {
+      observe(subject) {
+        Services.obs.removeObserver(nonHttpPopupReady, BROWSER_READY);
+        nonHttpPopupReady = null;
+        nonHttpPopupWindow = subject;
+        nonHttpPopupListener = event => {
+          const win = safe(() => event.originalTarget.defaultView);
+          if (!win) return;
+          const url = safe(() => win.location.href);
+          const opener = safe(() => win.opener);
+          const openerURL = safe(() => opener.location.href);
+          const name = safe(() => win.name);
+          if (!(openerURL && openerURL.includes("/nonhttp129/opener?")) &&
+              !(url && url.includes("/nonhttp129/opener?")) &&
+              !(name && name.startsWith("nonhttp129-"))) return;
+          if (observations.length >= 100) return;
+          observations.push({topic: "DOMContentLoaded", url, name, openerURL,
+            openerPresent: !!opener, isTop: safe(() => win.top === win),
+            isSelfOpener: safe(() => opener === win)});
+          writeResult({observations}, "nonhttp-popup-observations.json");
+        };
+        subject.addEventListener("DOMContentLoaded", nonHttpPopupListener, true);
+        function poll() {
+          if (!profileFile("nonhttp-popup-stop").exists()) {
+            subject.setTimeout(poll, 50);
+            return;
+          }
+          const tabs = Array.from(subject.gBrowser.tabs);
+          let closedTabs = 0;
+          for (const tab of tabs) {
+            const browser = subject.gBrowser.getBrowserForTab(tab);
+            const name = safe(() => browser.contentWindow.name) || "";
+            if (name.startsWith("nonhttp129-")) {
+              subject.gBrowser.removeTab(tab);
+              ++closedTabs;
+            }
+          }
+          writeResult({closedTabs}, "nonhttp-popup-done.json");
+        }
+        subject.setTimeout(poll, 50);
+      }
+    };
+    Services.obs.addObserver(nonHttpPopupReady, BROWSER_READY, false);
     writeResult({observations}, "nonhttp-popup-observations.json");
     return;
   }
@@ -352,6 +398,15 @@ function startup() {
 }
 
 function shutdown() {
+  if (nonHttpPopupReady) {
+    Services.obs.removeObserver(nonHttpPopupReady, BROWSER_READY);
+    nonHttpPopupReady = null;
+  }
+  if (nonHttpPopupWindow && nonHttpPopupListener) {
+    nonHttpPopupWindow.removeEventListener("DOMContentLoaded", nonHttpPopupListener, true);
+    nonHttpPopupWindow = null;
+    nonHttpPopupListener = null;
+  }
   if (nonHttpPopupObserver) {
     Services.obs.removeObserver(nonHttpPopupObserver, "domwindowopened");
     Services.obs.removeObserver(nonHttpPopupObserver, "content-document-global-created");
