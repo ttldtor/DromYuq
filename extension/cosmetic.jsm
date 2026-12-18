@@ -23,8 +23,11 @@ const XPATH_OPERATOR = ":xpath(";
 const UPWARD_OPERATOR = ":upward(";
 const PATH_OPERATOR = ":matches-path(";
 const ATTRIBUTE_OPERATOR = ":matches-attr(";
+const COMPUTED_STYLE_OPERATOR = ":matches-css(";
 const BEFORE_CONTENT_OPERATOR = ":matches-css-before(";
 const AFTER_CONTENT_OPERATOR = ":matches-css-after(";
+// Display and used dimensions depend on our owned display:none and need separate measurement semantics.
+const COMPUTED_STYLE_PROPERTIES = new Set(["position", "visibility", "opacity", "z-index", "background-image"]);
 const MAX_UPWARD_DISTANCE = 255;
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
@@ -690,24 +693,28 @@ function parseAttributeSelector(selector, position, fragment) {
   return attrName && attrValue ? { subject, attributes: { name: attrName, value: attrValue } } : null;
 }
 
-function parseComputedContent(selector, position, operator, fragment) {
+function parseComputedStyle(selector, position, operator, fragment) {
   if (!selector.endsWith(")")) return null;
   const subject = selector.slice(0, position).trim();
   if (!isTextSubject(fragment, subject)) return null;
   const argument = selector.slice(position + operator.length, -1).trim();
   const colon = argument.indexOf(":");
-  if (argument.length > MAX_TEXT_ARGUMENT_LENGTH || colon < 0 ||
-      argument.slice(0, colon).trim() !== "content") return null;
+  if (argument.length > MAX_TEXT_ARGUMENT_LENGTH || colon < 0) return null;
+  const name = argument.slice(0, colon).trim();
+  const ordinary = operator === COMPUTED_STYLE_OPERATOR;
+  if (ordinary ? !COMPUTED_STYLE_PROPERTIES.has(name) : name !== "content") return null;
   const value = argument.slice(colon + 1).trim();
   if (!value || /[\x00-\x1F\x7F]/.test(value)) return null;
-  const pseudo = operator === BEFORE_CONTENT_OPERATOR ? "::before" : "::after";
+  const properties = ordinary ? { pseudo: null, name } :
+    { pseudo: operator === BEFORE_CONTENT_OPERATOR ? "::before" : "::after" };
   if (value.startsWith("/")) {
     const regex = parseTextRegex(value);
-    return regex ? { subject, computedContent: { pseudo, regex } } : null;
+    return regex ? { subject, computedContent: { ...properties, regex } } : null;
   }
+  if (ordinary && name === "background-image") return null;
   // Validate the bounded literal without decoding it: CSSOM quotes and escapes are significant.
   if (parseTextArgument(value) === null) return null;
-  return { subject, computedContent: { pseudo, literal: value } };
+  return { subject, computedContent: { ...properties, literal: value } };
 }
 
 function parseCosmetic(text, fragment, declaration) {
@@ -723,13 +730,13 @@ function parseCosmetic(text, fragment, declaration) {
   const original = text.slice(separator[0].length).trim();
   const flattened = flattenNestedTextHas(original, fragment);
   const selector = flattened || original;
-  for (const operator of [BEFORE_CONTENT_OPERATOR, AFTER_CONTENT_OPERATOR]) {
+  for (const operator of [COMPUTED_STYLE_OPERATOR, BEFORE_CONTENT_OPERATOR, AFTER_CONTENT_OPERATOR]) {
     const position = selectorTokenAt(selector, operator, true);
     if (position < 0) continue;
     if (marker.includes("$") || (!domains.limit && !domains.positive.length)) return null;
     const bytes = selectorBytes(original);
     if (domains.limit || bytes > MAX_SELECTOR_BYTES) return { limit: true };
-    const rule = parseComputedContent(selector, position, operator, fragment);
+    const rule = parseComputedStyle(selector, position, operator, fragment);
     return rule ? { domains, selector: rule, bytes, exception: marker.includes("@") } : null;
   }
   const attributeAt = selectorTokenAt(selector, ATTRIBUTE_OPERATOR, true);
@@ -1043,7 +1050,8 @@ function effectsForHost(host, modes) {
       }
       if (rule.computedContent) {
         const predicate = rule.computedContent;
-        sum += predicate.pseudo.length + (predicate.regex ? predicate.regex.pattern.length : predicate.literal.length);
+        sum += (predicate.pseudo || "").length + (predicate.name || "").length +
+          (predicate.regex ? predicate.regex.pattern.length : predicate.literal.length);
       }
       if (typeof rule.upward === "string") {
         sum += rule.upward.length;

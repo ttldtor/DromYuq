@@ -167,7 +167,7 @@ function matchesComputedContent(document, element, predicate, budget) {
     const window = Cu.unwaiveXrays(Cu.unwaiveXrays(document).defaultView);
     const style = window && window.getComputedStyle(Cu.unwaiveXrays(element), predicate.pseudo);
     if (!style) return null;
-    value = Cu.unwaiveXrays(style).getPropertyValue("content");
+    value = Cu.unwaiveXrays(style).getPropertyValue(predicate.name || "content");
   } catch (_) { return null; }
   if (typeof value !== "string" || value.length > MAX_REGEX_TEXT_UNITS) return null;
   budget.text -= value.length;

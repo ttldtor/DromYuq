@@ -851,6 +851,19 @@ exceptions. Procedural chains and style actions fall outside this subset.
 
 [uBlock Origin media-query syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-mediaarg)
 
+### Computed element styles
+
+A scoped rule such as `example.test##.promo:matches-css(position: absolute)`
+tests the computed CSS value of the selected element. This terminal form
+accepts literals and supported finite ASCII regexes for `position`,
+`visibility`, `opacity`, and `z-index`. For `background-image`,
+use a supported finite regex. Literals compare the complete CSSOM value.
+
+Exact cosmetic exceptions apply. The shared style budget and DOM-triggered
+rescans follow the pseudo-element rules below.
+
+[uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
+
 ### Computed pseudo-element content
 
 Use `example.test##.promo:matches-css-before(content: "Sponsored")` or

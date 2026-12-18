@@ -2273,6 +2273,34 @@ setTimeout(function() {
   fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
 }, 1000);</script>'''.encode('utf-8')
             mime = "text/html; charset=utf-8"
+        elif path == "/matches-css-base/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+.absolute {position:absolute} .relative {position:relative}
+</style><div id="positive" class="position-probe absolute">a</div>
+<div id="negative" class="position-probe relative">b</div>
+<div id="exception" class="position-except absolute">c</div>
+<div id="late" class="position-probe relative">d</div><div id="control">e</div>
+<div id="visibility" style="visibility:visible">f</div>
+<div id="opacity" style="opacity:0;position:relative;z-index:0">g</div>
+<div id="z-index" style="position:relative;z-index:17">h</div>
+<div id="background" style="background-image:linear-gradient(red, blue)">i</div>
+<script>
+const nativeStyle = window.getComputedStyle; let poisoned = 0;
+window.getComputedStyle = function() { poisoned++; throw Error('page style'); };
+CSSStyleDeclaration.prototype.getPropertyValue = function() { poisoned++; throw Error('page property'); };
+function snapshot() { const result = {};
+['positive','negative','exception','late','control','visibility','opacity','z-index','background'].forEach(id => {
+  const style = nativeStyle.call(window, document.getElementById(id));
+  result[id] = style.display === 'none' || style.visibility === 'hidden'; }); return result; }
+setTimeout(() => { const first = snapshot(); document.getElementById('late').className = 'position-probe absolute';
+  setTimeout(() => { const second = snapshot(); document.getElementById('control').setAttribute('data-rescan', '1');
+    setTimeout(() => fetch('/result' + location.search, {
+      method:'POST', body:JSON.stringify({first, second, third:snapshot(), poisoned})
+    }), 700);
+  }, 700);
+}, 700);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/matches-pseudo/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><style>
 .before::before { content: "Sponsored"; } .after::after { content: "Advertisement"; }
@@ -4049,6 +4077,49 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_matches_css_base(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test#?#.position-probe:matches-css(position: absolute)\n"
+             "site.dromyuq.test#?#.position-except:matches-css(position: absolute)\n"
+             "site.dromyuq.test#@?#.position-except:matches-css(position: absolute)\n"
+             "site.dromyuq.test#?##visibility:matches-css(visibility: visible)\n"
+             "site.dromyuq.test#?##opacity:matches-css(opacity: 0)\n"
+             "site.dromyuq.test#@?##opacity:matches-css(z-index: 0)\n"
+             "site.dromyuq.test#?##z-index:matches-css(z-index: 17)\n"
+             "site.dromyuq.test#?##background:matches-css(background-image: /^linear-gradient/)\n")
+    row = report["matches_css_base"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "matches-css-base-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("matches-css-base-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/matches-css-base/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No base CSS result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            first = {"positive": active, "negative": False, "exception": False, "late": False, "control": False,
+                     "visibility": active, "opacity": active, "z-index": active, "background": active}
+            later = dict(first, late=active)
+            if item["page"] != {"first": first, "second": later, "third": later, "poisoned": 0}:
+                raise RuntimeError(f"Unexpected base CSS behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_matches_pseudo(args, stand, profile_root, report):
@@ -8960,6 +9031,7 @@ def main():
             check_matches_attr(args, stand, profiles, report)
             check_matches_media(args, stand, profiles, report)
             check_matches_pseudo(args, stand, profiles, report)
+            check_matches_css_base(args, stand, profiles, report)
             check_xpath_inequality(args, stand, profiles, report)
             check_terminal_has(args, stand, profiles, report)
             check_literal_patterns(args, stand, profiles, report)
@@ -9057,6 +9129,8 @@ def main():
         checks.append(report["matches_media"])
     if "matches_pseudo" in report:
         checks.append(report["matches_pseudo"])
+    if "matches_css_base" in report:
+        checks.append(report["matches_css_base"])
     if "procedural_regex" in report:
         checks.append(report["procedural_regex"])
     if "procedural_text" in report:

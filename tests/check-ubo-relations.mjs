@@ -226,6 +226,48 @@ const pseudoDecisions = pseudoFixture.scenarios.map(({host, page}) => {
   assert.deepEqual(page, expected, host); return {host, expected};
 });
 pseudoFixture.reference = {version: 'uBlock Origin 1.77.4 source tag', compiled: pseudoRules, decisions: pseudoDecisions};
+const baseCSS = matrix.matches_css_base;
+assert.ok(baseCSS && !baseCSS.errors.length, 'Missing base CSS fixture');
+const baseParser = new AstFilterParser();
+const baseRules = baseCSS.rules.trim().split('\n').map(rule => {
+  baseParser.parse(rule);
+  assert.ok(baseParser.isCosmeticFilter() && !baseParser.hasError(), rule);
+  return {rule, compiled: JSON.parse(baseParser.result.compiled), exception: baseParser.result.exception};
+});
+baseParser.finish();
+const BaseCSSTask = runInNewContext(
+  declaration(taskSource, 'class PSelectorTask {', 'class PSelectorVoidTask') +
+  declaration(taskSource, 'class PSelectorMatchesCSSTask extends', 'class PSelectorMatchesMediaTask') +
+  '\nPSelectorMatchesCSSTask;', {window: {getComputedStyle: (node, pseudo) => {
+    assert.equal(pseudo, null); return node;
+  }}}, {timeout: 1000});
+const baseDecisions = baseCSS.scenarios.map(({host, page}) => {
+  function phase(late) {
+    const result = {positive: false, negative: false, exception: false, late: false, control: false,
+      visibility: false, opacity: false, 'z-index': false, background: false};
+    if (host === 'site.dromyuq.test') {
+      const cases = [
+        ['positive', 0, {position: 'absolute'}],
+        ['negative', 0, {position: 'relative'}],
+        ['late', 0, {position: late ? 'absolute' : 'relative'}],
+        ['visibility', 3, {visibility: 'visible'}],
+        ['opacity', 4, {opacity: '0', 'z-index': '0'}],
+        ['z-index', 6, {'z-index': '17'}],
+        ['background', 7, {'background-image': 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))'}],
+      ];
+      assert.notDeepEqual(baseRules[4].compiled, baseRules[5].compiled, 'Property is part of exception identity');
+      for (const [name, index, properties] of cases) {
+        const output = [];
+        new BaseCSSTask(baseRules[index].compiled.tasks[0]).transpose(properties, output);
+        result[name] = output.length > 0;
+      }
+    }
+    return result;
+  }
+  const expected = {first: phase(false), second: phase(true), third: phase(true), poisoned: 0};
+  assert.deepEqual(page, expected, host); return {host, expected};
+});
+baseCSS.reference = {version: 'uBlock Origin 1.77.4 source tag', compiled: baseRules, decisions: baseDecisions};
 const alternativeFixture = matrix.anchored_alternatives;
 assert.ok(alternativeFixture && !alternativeFixture.errors.length, "Missing anchored alternatives fixture");
 const alternativeParser = new AstFilterParser();
