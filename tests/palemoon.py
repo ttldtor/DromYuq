@@ -8833,6 +8833,44 @@ def check_upgrade(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_dynamic_ui(args, stand, profile_root, report, probe=None):
+    row = report["dynamic_ui"] = {"errors": []}
+    if probe is None:
+        fixture = Path(__file__).with_name("status-probe")
+        probe = args.evidence / "status-probe.xpi"
+        with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+            for name in ("install.rdf", "bootstrap.js"):
+                package.write(fixture / name, name)
+    profile = create_profile(profile_root, "dynamic-ui")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "dynamic-ui-probe").touch()
+    run = stand.new_run("dynamic-ui")
+    browser = Browser(args.browser, profile, stand.url(run))
+    try:
+        row["probe"] = read_status_probe(browser, args.timeout)
+        if "error" in row["probe"]:
+            raise RuntimeError(row["probe"]["error"])
+        editor = row["probe"]["editor"]
+        text = "127.0.0.1 127.0.0.1 * allow\n"
+        if (not editor["opened"]["visible"] or not editor["edited"]["apply"] or
+                editor["applied"]["apply"] or not editor["applied"]["save"] or
+                editor["applied"]["text"] != text or editor["saved"]["save"] or
+                editor["saved"]["text"] != text or not editor["invalid"]["message"] or
+                editor["invalid"]["message"] == editor["saved"]["message"] or
+                editor["invalid"]["text"] != "not a dynamic rule\n" or
+                editor["reverted"]["text"] != text or editor["reverted"]["apply"] or
+                (profile / "dromyuq-dynamic-rules.txt").read_text(encoding="utf-8") != text):
+            raise RuntimeError(f"Unexpected dynamic editor state: {editor!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Dynamic editor browser did not quit gracefully")
+
+
 def exercise(args, stand, profile_root, report):
     exe, xpi = args.browser, args.xpi
     both = ({"ad"}, True)
@@ -8963,6 +9001,8 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--dynamic-ui-only", action="store_true",
+                         help="run the installed XUL dynamic rules editor check only")
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--dynamic-editor-only", action="store_true",
@@ -9003,6 +9043,8 @@ def main():
             check_html_rule(args, stand, profiles, report)
         elif args.dynamic_editor_only:
             check_dynamic_editor(args, stand, profiles, report)
+        elif args.dynamic_ui_only:
+            check_dynamic_ui(args, stand, profiles, report)
         else:
             exercise(args, stand, profiles, report)
             probe = check_status_dialogs(args, profiles, report)
@@ -9013,6 +9055,7 @@ def main():
             check_strict_site_switch(args, stand, profiles, report)
             check_dynamic_rules(args, stand, profiles, probe, report)
             check_dynamic_editor(args, stand, profiles, report)
+            check_dynamic_ui(args, stand, profiles, report, probe)
             check_popup_filter(args, stand, profiles, probe, report)
             check_popup_site_switch(args, stand, profiles, probe, report)
             check_dynamic_url_rules(args, stand, profiles, probe, report)
@@ -9085,6 +9128,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "dynamic_ui" in report:
+        checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
     if "fetch_scriptlet" in report:

@@ -180,6 +180,7 @@ async function probe(parent) {
   let result;
   const reload = profileFile("reload-probe").exists();
   const importing = profileFile("import-probe").exists();
+  const dynamicUI = profileFile("dynamic-ui-probe").exists();
   const scriptErrors = [];
   const listener = {
     observe(message) {
@@ -206,7 +207,25 @@ async function probe(parent) {
     const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial],
                platform: Services.appinfo.OS + "_" + Services.appinfo.XPCOMABI };
-    if (importing) {
+    if (dynamicUI) {
+      const doc = dialog.document;
+      const node = id => doc.getElementById(id);
+      const state = () => ({text: node("dynamic-working-text").value,
+        message: node("dynamic-editor-message").textContent,
+        visible: !node("dynamic-editor").hidden, apply: !node("apply-dynamic-rules").disabled,
+        save: !node("save-dynamic-rules").disabled, revert: !node("revert-dynamic-rules").disabled});
+      const enter = value => { node("dynamic-working-text").value = value;
+        node("dynamic-working-text").dispatchEvent(new dialog.Event("input", {bubbles: true})); };
+      node("edit-dynamic-rules").doCommand();
+      result.editor = {opened: state()};
+      enter("127.0.0.1 127.0.0.1 * allow\n");
+      result.editor.edited = state();
+      node("apply-dynamic-rules").doCommand(); result.editor.applied = state();
+      node("save-dynamic-rules").doCommand(); result.editor.saved = state();
+      enter("not a dynamic rule\n"); node("apply-dynamic-rules").doCommand();
+      result.editor.invalid = state();
+      node("revert-dynamic-rules").doCommand(); result.editor.reverted = state();
+    } else if (importing) {
       result.import = importSnapshot(dialog);
       writeResult(result);
       await runImports(dialog);
