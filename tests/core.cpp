@@ -4450,6 +4450,22 @@ void pingFilters() {
                 Resource::OBJECT);
 }
 
+void inlineScriptScopePriority() {
+  std::string source;
+  for (std::size_t index = 0; index + 1 < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    source += "/filler" + std::to_string(index) + "$script,domain=source" + std::to_string(index) + ".test\n";
+  }
+  source += "||ad*.example.test^$script,domain=old.test\n";
+  source += "/inline!path$inline-script,domain=new.test\n";
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions.size() == dromyuq::MAX_SOURCE_SCOPES + 1 &&
+          dispositions[dromyuq::MAX_SOURCE_SCOPES - 1] == 1 && dispositions.back() == 5,
+        "An inline-script pattern cannot displace an existing hostname scope");
+  check(!rules.hasInlineScriptRules(), "A rejected inline-script rule does not enable response processing");
+}
+
 void otherFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -5562,6 +5578,7 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   otherFilters();
+  inlineScriptScopePriority();
   websocketFilters();
   scopedTypedEmptyFilters();
   cosmeticExceptionFilters();

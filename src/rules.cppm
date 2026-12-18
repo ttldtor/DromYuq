@@ -592,7 +592,7 @@ private:
     std::vector<std::uint32_t> explicitOutputs;
     std::vector<ExplicitSummary> explicitSummaries;
   };
-  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
+  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 80);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 49 MiB plus 188 bytes per possible root, including both party indexes in
@@ -2021,6 +2021,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     if (priority && scopedPopup && syntax->start &&
         (syntax->body.starts_with("about:") || syntax->body.starts_with("blob:"))) {
       *priority = ImportPriority::OPAQUE_POPUP;
+    }
+    if (priority && (included & resourceBit(Resource::INLINE_SCRIPT)) != 0) {
+      *priority = ImportPriority::INLINE_SCRIPT;
     }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
