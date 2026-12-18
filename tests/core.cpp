@@ -2897,11 +2897,11 @@ void anchoredNetworkBudgets() {
         "Unrelated hostnames also share the stored state budget");
 
   std::string labels;
-  for (std::size_t index = 0; index <= dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+  constexpr auto ALL_LABEL_PATTERNS = dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
+  for (std::size_t index = 0; index <= ALL_LABEL_PATTERNS; ++index) {
     labels += "||seed*/label-" + std::to_string(index) + "^$domain=~ignored" + std::to_string(index) + ".test\n";
   }
-  check(lastReason(labels, dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1) ==
-          ImportLimitReason::LABEL_NETWORK_COUNT,
+  check(lastReason(labels, ALL_LABEL_PATTERNS + 1) == ImportLimitReason::LABEL_NETWORK_COUNT,
         "First-label wildcard rule count is shared across scopes");
 
   constexpr std::string_view LABEL_START = "long.*/";
@@ -2999,7 +2999,7 @@ void extraHostLabelWildcards() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto extra = std::span<const std::uint8_t>(dispositions).subspan(BASE_LIMIT);
-  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 5, 1, 1, 1};
+  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 1, 1, 1, 1};
   check(std::ranges::equal(extra, expected), "Additional label capacity preserves admission, cancellations and limits");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 1, "https://asset.other.asset.edge.test:9443/promo/a.js",
@@ -3017,6 +3017,12 @@ void extraHostLabelWildcards() {
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 4, "https://asset.edge.test/promo/force.js", Party::THIRD,
                 "asset.edge.test");
   expectContext(rules, Decision::NO_MATCH, 0, "https://asset.edge.test/canceled", Party::THIRD, "asset.edge.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://sub.edgeabc.test/out-of-index", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.nearedgeabc.test/out-of-index", Party::THIRD,
+                "sub.nearedgeabc.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://edgeabc.edgeabc.test/out-of-index", Party::THIRD,
+                "edgeabc.edgeabc.test");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 8, "https://asset.edge.test/tie/item", Party::THIRD,
                 "asset.edge.test");
@@ -3030,6 +3036,15 @@ void extraHostLabelWildcards() {
   importFilters(source, dispositions);
   check(dispositions[BASE_LIMIT + EXTRA_LIMIT - 1] == 1 && dispositions.back() == 5,
         "An indexed label cannot exceed the shared extra pattern count");
+
+  source.resize(extraEnd);
+  source += "||prefix*/shared^$script\n";
+  for (std::size_t index = 0; index < EXTRA_LIMIT; ++index) {
+    source += "||complete" + std::to_string(index) + ".*/shared^$script\n";
+  }
+  importFilters(source, dispositions);
+  check(dispositions[BASE_LIMIT] == 5 && dispositions.back() == 1,
+        "A partial label does not displace a complete label in the shared bank");
 
   source.resize(extraEnd);
   constexpr std::string_view LABEL_START = "many.*/";
