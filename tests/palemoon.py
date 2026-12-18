@@ -1156,6 +1156,48 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/scriptlet-constant-test":
+            body = (f'<!doctype html><link rel="icon" href="data:,">'
+                    f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "script-src 'self'")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/scriptlet-constant/app.js":
+            body = ('''(function() {
+  "use strict";
+  const run = new URLSearchParams(location.search).get("run");
+  const present = Object.prototype.hasOwnProperty.call(window, "__dryqConstant");
+  const first = window.__dryqConstant === true;
+  const empty = window.__dryqEmpty === "";
+  const undef = Object.prototype.hasOwnProperty.call(window, "__dryqUndefined") && window.__dryqUndefined === undefined;
+  let strictError = false;
+  let remained = false;
+  let ignoredNull = false;
+  let surrendered = false;
+  let ordinary = false;
+  try {
+    window.__dryqConstant = false;
+    remained = window.__dryqConstant === true;
+    window.__dryqConstant = null;
+    ignoredNull = window.__dryqConstant === true;
+    window.__dryqConstant = 7;
+    surrendered = window.__dryqConstant === 7;
+    window.__dryqConstant = 9;
+    ordinary = window.__dryqConstant === 9;
+  } catch (error) {
+    strictError = true;
+  }
+  fetch("/result?run=" + run, {method: "POST",
+    body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError})});
+})();''').encode("ascii")
+            mime = "application/javascript"
         elif path == "/header-filter-test":
             requests = list(case["header_filter_cases"].values())
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -3547,6 +3589,50 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_constant_scriptlet(args, stand, profile_root, report):
+    row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
+             "site.dromyuq.test##+js(set-constant, __dryqEmpty, '')\n"
+             "site.dromyuq.test##+js(set-constant, __dryqUndefined, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqConstant, true)\n"
+             "broad.site.dromyuq.test#@#+js()\n")
+    row["oracleRules"] = rules
+    cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
+             ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
+    for host, constant, additional in cases:
+        profile = create_profile(profile_root, "constant-scriptlet-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("constant-scriptlet-" + host)
+        url = f"http://{host}:{stand.server_port}/scriptlet-constant-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No constant scriptlet result for {host}")
+            expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
+                        "remained": constant, "ignoredNull": constant, "surrendered": True,
+                        "ordinary": True, "strictError": False}
+            item["page"] = case["result"]
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
 
 
 def check_header_filter(args, stand, profile_root, report):
@@ -6710,6 +6796,7 @@ def main():
         check_local_replacements(args, stand, profiles, probe, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
+        check_constant_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6771,6 +6858,8 @@ def main():
         checks.append(report["imported_csp"])
     if "import_bundle" in report:
         checks.append(report["import_bundle"])
+    if "constant_scriptlet" in report:
+        checks.append(report["constant_scriptlet"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "query_prune" in report:

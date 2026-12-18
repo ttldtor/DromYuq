@@ -45,6 +45,7 @@ const SAVE_REPORT = "dromyuq-save-import-report";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
+const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
 const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
@@ -86,6 +87,7 @@ const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
 let cosmeticTools = null;
+let scriptletTools = null;
 let dynamicTools = null;
 let documentTools = null;
 let effectiveTLD = null;
@@ -463,6 +465,7 @@ function loadImport(state, file, persist) {
       if (!replaceCosmetics(candidate.cosmetics)) {
         state.importDetail += " Could not update element hiding.";
       }
+      scriptletTools.replace(candidate.scriptlets);
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
@@ -524,6 +527,7 @@ function removeImport() {
       if (!replaceCosmetics(null)) {
         state.importDetail += " Could not clear element hiding.";
       }
+      scriptletTools.replace(null);
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
@@ -1209,11 +1213,13 @@ function startup(data) {
   let requestRegistered = false;
   try {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
+    scriptletTools = Cu.import(SCRIPTLET_MODULE, {}).ScriptletFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
     state = openNative(data);
     documentTools.start();
+    scriptletTools.start();
     Services.obs.addObserver(observer, REQUEST, false);
     requestRegistered = true;
     for (const topic of RESPONSES) {
@@ -1229,6 +1235,9 @@ function startup(data) {
     }
     if (documentTools) {
       documentTools.stop();
+    }
+    if (scriptletTools) {
+      scriptletTools.stop();
     }
     if (state) {
       closeNative(state);
@@ -1256,6 +1265,9 @@ function closeNative(state) {
   const imported = state.imported;
   state.imported = null;
   try {
+    if (scriptletTools) {
+      scriptletTools.replace(null);
+    }
     listTools.releaseCsp(state, state.csp);
     listTools.releaseCsp(state, state.redirects);
     listTools.releaseCsp(state, state.queryRules);
@@ -1333,6 +1345,11 @@ function shutdown() {
     if (listTools) {
       listTools = null;
       Cu.unload(IMPORT_MODULE);
+    }
+    if (scriptletTools) {
+      scriptletTools.stop();
+      scriptletTools = null;
+      Cu.unload(SCRIPTLET_MODULE);
     }
     try {
       if (cosmeticTools) {

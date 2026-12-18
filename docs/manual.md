@@ -302,6 +302,20 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### Constant scriptlets
+
+Imported filters can define a new page global with a fixed primitive before scripts run in new
+top-level HTTP(S) documents. For example, an imported filter can contain:
+
+    example.test##+js(set-constant, exampleFlag, true)
+    except.example.test#@#+js(set-constant, exampleFlag, true)
+
+The `set` alias is also accepted. Use an explicit hostname and a simple property name. Supported values
+are `true`, `false`, `null`, `undefined`, and the empty string. A scoped `#@#+js()` exempts the site from all
+supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
+per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
+on the next navigation.
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
