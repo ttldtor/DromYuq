@@ -39,6 +39,20 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
+// Transparent bitmaps generated for the requested dimensions.
+const IMAGE_REPLACEMENTS = new Map([
+  ["1x1.gif", "data:image/gif;base64," +
+    "R0lGODlhAQABAIAAAPDw8A2qHCH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="],
+  ["2x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg=="],
+  ["3x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2DABQAAGgABbLeDLwAAAABJRU5ErkJggg=="],
+  ["32x32.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAAaSURBVFhH7cEBAQAAAIIg/69uSEABAAAA7wYQIAABwWAsnwAAAABJRU5ErkJggg=="]
+]);
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
@@ -866,9 +880,10 @@ function blockRequest(state, channel) {
 
 function replacementMatch(state, request, spec, sourceHost, party) {
   const resource = request[request.length - 1];
-  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" : "";
-  const group = state.redirects.find(candidate => candidate.resource === type);
-  if (!group || !spec) {
+  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" :
+    resource === RESOURCE_IMAGE ? "image" : "";
+  const groups = state.redirects.filter(candidate => candidate.resource === type);
+  if (!groups.length || !spec) {
     return null;
   }
   const { ctypes } = state;
@@ -876,12 +891,55 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
-                                    source, source ? source.length - 1 : 0, decision.address(), line.address());
-  if (result !== 0 || decision.value !== BLOCK) {
-    return null;
+  let legacyLine = 0;
+  let importantLegacyLine = 0;
+  let broadException = false;
+  let failed = false;
+  const exceptions = new Set();
+  const candidates = new Map();
+  for (const group of groups) {
+    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
+                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    if (result !== 0) { failed = true; continue; }
+    if (decision.value !== BLOCK) continue;
+    const sourceLine = group.lines[line.value - 1];
+    if (!sourceLine) { failed = true; continue; }
+    if (group.exception) {
+      if (group.broad) broadException = true;
+      else exceptions.add(group.raw);
+      continue;
+    }
+    if (group.legacy && (!legacyLine || sourceLine < legacyLine)) legacyLine = sourceLine;
+    if (group.legacy && group.important && (!importantLegacyLine || sourceLine < importantLegacyLine))
+      importantLegacyLine = sourceLine;
+    if (group.blockOnly) continue;
+    const uri = type === "script" ? SCRIPT_REPLACEMENT :
+      type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
+    const previous = candidates.get(group.raw);
+    if (!previous || (group.important && !previous.important) ||
+        (group.important === previous.important && sourceLine < previous.line)) {
+      candidates.set(group.raw, { uri, priority: group.priority, line: sourceLine, important: group.important });
+    }
   }
-  return { uri: type === "script" ? SCRIPT_REPLACEMENT : MEDIA_REPLACEMENT, line: group.lines[line.value - 1] };
+  const selected = { legacyLine, importantLegacyLine, uri: null, line: legacyLine };
+  if (failed || !candidates.size) return selected;
+  if (broadException) {
+    for (const [raw, candidate] of candidates) {
+      if (!candidate.important) candidates.delete(raw);
+    }
+  }
+  if (!candidates.size) return selected;
+  const priority = Math.max(...Array.from(candidates.values(), candidate => candidate.priority));
+  let winner = null;
+  for (const [raw, candidate] of candidates) {
+    if (candidate.priority !== priority) continue;
+    // Keep an exact exception in its numeric tier: do not fall back to a lower-priority payload.
+    if (!candidate.important && exceptions.has(raw)) return selected;
+    // Pinned equal-priority container order is outside this slice. Different payload ties keep the block.
+    if (!candidate.uri || (winner && candidate.uri !== winner.uri)) return selected;
+    if (!winner || candidate.line < winner.line) winner = candidate;
+  }
+  return winner ? { legacyLine, importantLegacyLine, uri: winner.uri, line: winner.line } : selected;
 }
 
 function requestPath(uri) {
@@ -1367,7 +1425,8 @@ const observer = {
         }
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
-          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA)) {
+          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA &&
+                                          resource !== RESOURCE_IMAGE)) {
             blockRequest(state, channel);
             return;
           }
@@ -1403,6 +1462,7 @@ const observer = {
       if (dynamicAllowed) {
         decision.value = EXCEPTION;
       }
+      const manualAllowed = decision.value === EXCEPTION;
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
@@ -1422,21 +1482,31 @@ const observer = {
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
         (path === "/document34-target" || path.startsWith("/document34-target?"));
       let redirected = false;
-      if (result === 0 && (dynamicBlocked || decision.value !== EXCEPTION)) {
+      if (result === 0 && (dynamicBlocked || (!manualAllowed && !dynamicAllowed))) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = loadingHost(info);
         const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
         if (replacement) {
-          decision.value = BLOCK;
-          line.value = replacement.line;
-          if (replacement.uri && channel.status === Cr.NS_OK) {
-            try {
-              channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
-              ++state.blockedRequests;
-              redirected = true;
-            } catch (error) {
-              // A failed replacement retains the blocking decision.
-              writeTestLog("replacement redirect failed");
+          if (decision.value === EXCEPTION && replacement.importantLegacyLine) {
+            decision.value = BLOCK;
+            line.value = replacement.importantLegacyLine;
+          }
+          if (dynamicBlocked || decision.value !== EXCEPTION) {
+            if (replacement.legacyLine && decision.value !== BLOCK) {
+              decision.value = BLOCK;
+              line.value = replacement.legacyLine;
+            }
+            const blocked = dynamicBlocked || decision.value === BLOCK;
+            if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
+              try {
+                channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
+                line.value = replacement.line;
+                ++state.blockedRequests;
+                redirected = true;
+              } catch (error) {
+                // A failed replacement retains the blocking decision.
+                writeTestLog("replacement redirect failed");
+              }
             }
           }
         }

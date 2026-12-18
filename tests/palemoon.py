@@ -1907,13 +1907,54 @@ const media = id => new Promise(resolve => {
     node.onerror = () => { clearTimeout(timer); resolve({error: node.error && node.error.code, currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc}); };
   }
 });
+const image = source => new Promise(resolve => {
+  const node = new Image();
+  const timer = setTimeout(() => resolve({timeout: true}), 5000);
+  node.onload = () => {
+    clearTimeout(timer);
+    const size = {width: node.naturalWidth, height: node.naturalHeight};
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = size.width;
+      canvas.height = size.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(node, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const transparent = pixels.every((value, index) => index % 4 !== 3 || value === 0);
+      resolve(Object.assign(size, {transparent}));
+    } catch (error) {
+      resolve(error.name === "SecurityError" ? Object.assign(size, {tainted: true}) : {error: String(error)});
+    }
+  };
+  node.onerror = () => { clearTimeout(timer); resolve({loadError: true}); };
+  node.src = source;
+});
+const images = ["replace.gif", "replace-2x2.png", "replace-3x2.png", "replace-32x32.png",
+                "allow.png", "dynamic-allow.png", "dynamic-block.png", "wrong-party.png",
+                "wrong-scope.png", "equal-first.png", "equal-reverse.png", "control.png",
+                "rule-alone.png", "rule-blocked.png", "rule-allowed.png", "rule-except.png", "rule-tie.png",
+                "priority-upper-except.png", "priority-exact.png", "priority-allow.png", "priority-lower.png",
+                "priority-important-exact.png", "priority-broad.png", "priority-important-broad.png",
+                "priority-manual.png", "priority-dynamic.png", "priority-dynamic-block.png",
+                "priority-alone.png", "priority-blocked.png"];
+const rawImages = ["1x1.gif", "2x2.png", "3x2.png", "32x32.png"];
 Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"),
-             media("replacement"), media("control"), media("direct")])
-  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect]) => fetch("/result?run=" + run, {
-    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks}),
-  }));
+             media("replacement"), media("control"), media("direct"),
+             Promise.all(images.map(name => image(path(name)))),
+             Promise.all(rawImages.map(name => image("/replacement-payload/" + name + "?run=" + run)))])
+  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect, imageResults, payloads]) =>
+    fetch("/result?run=" + run, {
+      method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect,
+        marks, images: Object.fromEntries(images.map((name, index) => [name, imageResults[index]])),
+        imagePayloads: Object.fromEntries(rawImages.map((name, index) => [name, payloads[index]])),
+      }),
+    }));
 </script>''').encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path.startswith("/replacement-payload/"):
+            body, mime = case["replacement_images"][path.rsplit("/", 1)[-1]]
+        elif path.startswith("/replacement/") and path.endswith((".gif", ".png")):
+            body, mime = pixel(), "image/png"
         elif path == "/replacement/control.mp4":
             body = case["replacement_media_bytes"]
             mime = "video/mp4"
@@ -5811,10 +5852,65 @@ def check_local_replacements(args, stand, profile_root, probe, report):
              base + "allow.js^$redirect=noopjs" + scoped +
              "@@" + base + "allow.js^$script\n" +
              base + "dynamic-allow.js^$redirect=noop.js" + scoped +
-             "/redirect(?=unsupported)/$redirect=noop.js\n")
+             "/redirect(?=unsupported)/$redirect=noop.js\n" +
+             base + "replace.gif^$redirect=1x1.gif" + scoped +
+             base + "replace-2x2.png^$image,redirect=2x2.png,1p" + scoped +
+             base + "replace-3x2.png^$redirect=3x2.png" + scoped +
+             base + "replace-32x32.png^$image,redirect=32x32.png" + scoped +
+             base + "allow.png^$redirect=2x2.png" + scoped +
+             "@@" + base + "allow.png^$image\n" +
+             base + "dynamic-allow.png^$redirect=2x2.png" + scoped +
+             base + "dynamic-block.png^$redirect=2x2.png" + scoped +
+             base + "wrong-party.png^$redirect=2x2.png,3p" + scoped +
+             base + "wrong-scope.png^$redirect=2x2.png,domain=example.test\n" +
+             base + "equal-first.png^$redirect=3x2.png" + scoped +
+             base + "equal-first.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=3x2.png" + scoped +
+             base + "rule-alone.png^$image,redirect-rule=1x1.gif" + scoped +
+             base + "rule-blocked.png^$image\n" +
+             base + "rule-blocked.png^$image,redirect-rule=2x2.png" + scoped +
+             base + "rule-allowed.png^$image\n" +
+             base + "rule-allowed.png^$image,redirect-rule=2x2.png" + scoped +
+             "@@" + base + "rule-allowed.png^$image\n" +
+             base + "rule-except.png^$image\n" +
+             base + "rule-except.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-except.png^$image,redirect-rule=2x2.png:1" + scoped +
+             "@@" + base + "rule-except.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-tie.png^$image\n" +
+             base + "rule-tie.png^$image,redirect-rule=1x1.gif:5" + scoped +
+             base + "rule-tie.png^$image,redirect-rule=2x2.png:5" + scoped +
+             base + "priority-upper-except.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-upper-except.png^$image,redirect=2x2.png:1" + scoped +
+             "@@" + base + "priority-upper-except.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-exact.png^$image,redirect=1x1.gif:2" + scoped +
+             "@@" + base + "priority-exact.png^$image,redirect-rule=1x1.gif:2" + scoped +
+             base + "priority-allow.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-allow.png^$image\n" +
+             base + "priority-lower.png^$image,redirect=1x1.gif:5" + scoped +
+             base + "priority-lower.png^$image,redirect=2x2.png:-5,important" + scoped +
+             base + "priority-important-exact.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-important-exact.png^$image,redirect=1x1.gif:2" + scoped +
+             base + "priority-broad.png^$image,redirect=1x1.gif:2" + scoped +
+             "@@" + base + "priority-broad.png^$image,redirect-rule" + scoped +
+             base + "priority-important-broad.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-important-broad.png^$image,redirect-rule" + scoped +
+             base + "priority-alone.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "priority-blocked.png^$image\n" +
+             base + "priority-blocked.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "priority-manual.png^$image,redirect=1x1.gif:2,important" + scoped +
+             base + "priority-dynamic.png^$image,redirect=1x1.gif:2,important" + scoped +
+             "@@" + base + "priority-dynamic-block.png^$image\n" +
+             base + "priority-dynamic-block.png^$image,redirect-rule=1x1.gif:2,important" + scoped +
+             base + "unsupported-rewrite.js^$rewrite=abp-resource:blank-js,important" + scoped)
+    (profile / "dromyuq-rules.txt").write_text("@@/replacement/priority-manual.png$image\n", encoding="utf-8")
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     (profile / "dromyuq-dynamic-rules.txt").write_text(
-        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.png image allow\n"
+        f"{host} http://{host}:{port}/replacement/priority-dynamic.png image allow\n"
+        f"{host} http://{host}:{port}/replacement/priority-dynamic-block.png image block\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-block.png image block\n", encoding="utf-8")
     run = stand.new_run("local-replacements")
     try:
         with zipfile.ZipFile(args.xpi) as package:
@@ -5826,7 +5922,22 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         decoded = base64.b64decode(encoded, validate=True)
         if not decoded:
             raise RuntimeError("Empty code-owned media replacement payload")
-        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded})
+        images = re.search(r"const IMAGE_REPLACEMENTS = new Map\(\[(.*?)\n\]\);", source, re.S)
+        if images is None:
+            raise RuntimeError("Missing code-owned image replacements")
+        image_replacements = {}
+        image_assets = r'\["([^"]+)", "data:(image/(?:gif|png));base64," \+(.*?)\]'
+        for token, mime, fragments in re.findall(image_assets, images.group(1), re.S):
+            payload = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', fragments))
+            contents = base64.b64decode(payload, validate=True)
+            magic = b"GIF89a" if mime == "image/gif" else b"\x89PNG\r\n\x1a\n"
+            if not contents.startswith(magic):
+                raise RuntimeError(f"Incorrect packaged MIME for {token}")
+            image_replacements[token] = (contents, mime)
+        if set(image_replacements) != {"1x1.gif", "2x2.png", "3x2.png", "32x32.png"}:
+            raise RuntimeError("Incomplete set of packaged image replacements")
+        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded,
+                               "replacement_images": image_replacements})
         row["media_fixture"] = {"bytes": len(decoded), "sha256": hashlib.sha256(decoded).hexdigest()}
     except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         row["errors"].append(str(error))
@@ -5835,7 +5946,7 @@ def check_local_replacements(args, stand, profile_root, probe, report):
     try:
         dialog = read_status_probe(browser, args.timeout)
         row["status"] = dialog.get("import", {})
-        if row["status"].get("imported") != "5 active rules" or row["status"].get("skipped") != "1":
+        if row["status"].get("imported") != "54 active rules" or row["status"].get("skipped") != "2":
             raise RuntimeError(f"Unexpected local replacement import status {dialog!r}")
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout
@@ -5845,12 +5956,32 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         allowed = {"allow.js", "dynamic-allow.js", "control.js"}
-        allowed_requests = allowed | {"control.mp4"}
+        allowed_images = {"allow.png", "dynamic-allow.png", "wrong-party.png", "wrong-scope.png", "control.png",
+                          "rule-alone.png", "rule-allowed.png", "priority-alone.png", "priority-manual.png",
+                          "priority-dynamic.png"}
+        allowed_requests = allowed | allowed_images | {"control.mp4"}
+        image_sizes = {"1x1.gif": (1, 1), "2x2.png": (2, 2), "3x2.png": (3, 2), "32x32.png": (32, 32)}
+        expected_payloads = {token: {"width": width, "height": height, "transparent": True}
+                             for token, (width, height) in image_sizes.items()}
+        expected_images = {name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images}
+        replacements = {"replace.gif": "1x1.gif", "replace-2x2.png": "2x2.png", "replace-3x2.png": "3x2.png",
+                        "replace-32x32.png": "32x32.png", "dynamic-block.png": "2x2.png",
+                        "rule-blocked.png": "2x2.png", "priority-allow.png": "1x1.gif",
+                        "priority-lower.png": "1x1.gif", "priority-important-exact.png": "1x1.gif",
+                        "priority-important-broad.png": "1x1.gif", "priority-blocked.png": "1x1.gif",
+                        "priority-dynamic-block.png": "1x1.gif"}
+        for name, token in replacements.items():
+            width, height = image_sizes[token]
+            expected_images[name] = {"width": width, "height": height, "tainted": True}
+        for name in ("equal-first.png", "equal-reverse.png", "rule-except.png", "rule-tie.png",
+                     "priority-upper-except.png", "priority-exact.png", "priority-broad.png"):
+            expected_images[name] = {"loadError": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
                     "video": {"width": 32, "height": 32, "duration": 1},
                     "videoControl": {"width": 32, "height": 32, "duration": 1},
                     "videoDirect": {"width": 32, "height": 32, "duration": 1},
-                    "marks": {name: True for name in allowed}}
+                    "marks": {name: True for name in allowed}, "images": expected_images,
+                    "imagePayloads": expected_payloads}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
                        if event["method"] == "GET" and event["path"].startswith("/replacement/"))
         if row["page"] != expected or set(seen) != allowed_requests or any(count < 1 for count in seen.values()):
