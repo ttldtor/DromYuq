@@ -1620,6 +1620,47 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/constant-handlers/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  const results = {};
+  function observe(tag) {
+    const node = document.createElement(tag); let called = false, listener = false;
+    node.onerror = () => { called = true; };
+    node.addEventListener('error', () => { listener = true; });
+    const shadow = node.onerror === undefined;
+    node.dispatchEvent(new Event('error'));
+    return {shadow, called, listener};
+  }
+  results.script = observe('script'); results.image = observe('img');
+  const div = document.createElement('div'), load = document.createElement('script');
+  let divCalled = false, loadCalled = false, inlineCalled = false, nativeCalled = false;
+  div.onerror = () => { divCalled = true; }; load.onload = () => { loadCalled = true; };
+  div.dispatchEvent(new Event('error')); load.dispatchEvent(new Event('load'));
+  window.dryqHandlerInline = () => { inlineCalled = true; };
+  const inline = document.createElement('img'); inline.setAttribute('onerror', 'dryqHandlerInline()');
+  inline.dispatchEvent(new Event('error'));
+  const nativeNode = document.createElement('script');
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'onerror');
+  if (nativeSetter && nativeSetter.set) nativeSetter.set.call(nativeNode, () => { nativeCalled = true; });
+  nativeNode.dispatchEvent(new Event('error'));
+  results.controls = {divCalled, loadCalled, inlineCalled, nativeCalled,
+    objectClean: !Object.prototype.hasOwnProperty('onerror')};
+  if (query.get('child') === '1') {
+    parent.postMessage({kind: 'constant-handler-child', result: results}, '*');
+    return;
+  }
+  window.addEventListener('message', function(event) {
+    if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'constant-handler-child') return;
+    results.child = event.data.result;
+    fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify(results)});
+  });
+  const frame = document.createElement('iframe');
+  frame.src = 'http://other.test:' + location.port + '/constant-handlers/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -5223,6 +5264,50 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(browser.close_message)
 
 
+def check_constant_handlers(args, stand, profile_root, report):
+    row = report["constant_handlers"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "site.dromyuq.test##+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLImageElement.prototype.onerror, undefined)\n")
+    row["oracleRules"] = rules
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "constant-handlers-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("constant-handlers-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/constant-handlers/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No constant handler result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            controls = {"divCalled": True, "loadCalled": True, "inlineCalled": True,
+                        "nativeCalled": True, "objectClean": True}
+            normal = {"shadow": False, "called": True, "listener": True}
+            shadow = {"shadow": True, "called": False, "listener": True}
+            expected = {"script": shadow if active else normal, "image": shadow if active else normal,
+                        "controls": controls, "child": {"script": normal, "image": normal, "controls": controls}}
+            if item["page"] != expected:
+                raise RuntimeError(f"{host}: unexpected constant handlers: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -8793,6 +8878,7 @@ def main():
             check_current_script_abort(args, stand, profiles, report)
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+            check_constant_handlers(args, stand, profiles, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
@@ -8882,6 +8968,8 @@ def main():
         checks.append(report["import_bundle"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
+    if "constant_handlers" in report:
+        checks.append(report["constant_handlers"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "opaque_popup_filter" in report:

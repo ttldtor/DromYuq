@@ -407,6 +407,15 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
+Two native paths are supported separately: `HTMLScriptElement.prototype.onerror`
+and `HTMLImageElement.prototype.onerror`, with the value `undefined` only. These
+scoped rules require unchanged native descriptors captured before page scripts.
+They shadow fresh property assignments on the eligible derived prototype; existing
+handlers, inline attribute handlers and `addEventListener` listeners remain intact.
+The inherited `HTMLElement.prototype` handlers, other elements and frame realms are
+unchanged. Cleanup removes only the owned shadow. `noopFunc`, `onload` and general
+prototype paths are not supported by this native-handler subset.
+
 ### Aborting reads or writes to page properties
 
 `abort-on-property-read` (`aopr`) can stop a page script when it reads a

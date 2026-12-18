@@ -12,6 +12,10 @@ const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-sc
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
+const NATIVE_HANDLER_PATHS = new Map([
+  ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
+  ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
+]);
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -182,6 +186,137 @@ let stackSnapshots = new WeakMap();
 let stackPrototypes = new WeakMap();
 let stackInners = new Map();
 let stackDocuments = new Set();
+let handlerSnapshots = new WeakMap();
+let handlerBaseSnapshots = new WeakMap();
+let handlerDocuments = new Set();
+
+function handlerInner(window) {
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  return Number.isSafeInteger(inner) && inner > 0 ? inner : null;
+}
+
+function handlerDescriptor(owner, name) {
+  if (!owner || Cu.isProxy(owner)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+  if (!descriptor) return null;
+  for (const key of ["value", "get", "set"]) {
+    const value = descriptor[key];
+    if (value !== null && ["object", "function"].includes(typeof value)) {
+      if (Cu.isProxy(value)) return null;
+      descriptor[key] = Cu.waiveXrays(value);
+    }
+  }
+  return descriptor;
+}
+
+function sameHandlerDescriptor(actual, expected) {
+  return Boolean(actual && expected && ["value", "get", "set", "configurable", "enumerable", "writable"]
+    .every(key => actual[key] === expected[key]));
+}
+
+function handlerConstructor(page, name) {
+  const slot = handlerDescriptor(page, name);
+  if (!slot || typeof slot.value !== "function" || !Object.prototype.hasOwnProperty.call(slot, "value")) return null;
+  const prototype = handlerDescriptor(slot.value, "prototype");
+  if (!prototype || !prototype.value || typeof prototype.value !== "object" ||
+      !Object.prototype.hasOwnProperty.call(prototype, "value")) return null;
+  return { slot, prototype, target: prototype.value };
+}
+
+function handlerAccessor(owner, name) {
+  const descriptor = handlerDescriptor(owner, name);
+  return descriptor && typeof descriptor.get === "function" && typeof descriptor.set === "function" &&
+    !Object.prototype.hasOwnProperty.call(descriptor, "value") ? descriptor : null;
+}
+
+function handlerParent(target, parent) {
+  const prototype = Object.getPrototypeOf(target);
+  return prototype && !Cu.isProxy(prototype) && Cu.waiveXrays(prototype) === parent;
+}
+
+const handlerGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) return;
+      const currentDocument = window.document;
+      if (!currentDocument) return;
+      const document = Cu.waiveXrays(currentDocument);
+      if (handlerSnapshots.has(document)) return;
+      // A failed earliest capture must not authorize a later, potentially modified view of this document.
+      handlerSnapshots.set(document, null);
+      const inner = handlerInner(window);
+      if (inner === null) return;
+      for (const reference of handlerDocuments) {
+        if (!reference.get()) handlerDocuments.delete(reference);
+      }
+      if (handlerDocuments.size >= MAX_DOCUMENTS) return;
+      const page = Cu.waiveXrays(window);
+      const base = handlerConstructor(page, "HTMLElement");
+      const inherited = base && handlerAccessor(base.target, "onerror");
+      if (!base || !inherited || !inherited.configurable || handlerBaseSnapshots.has(base.target)) return;
+      const targets = new Map();
+      for (const name of NATIVE_HANDLER_PATHS.values()) {
+        const target = handlerConstructor(page, name);
+        if (target && handlerParent(target.target, base.target) &&
+            !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+      }
+      if (!targets.size) return;
+      const reference = Cu.getWeakReference(document);
+      const snapshot = { document: reference, inner, base, inherited, targets };
+      handlerSnapshots.set(document, snapshot);
+      handlerBaseSnapshots.set(base.target, snapshot);
+      handlerDocuments.add(reference);
+    } catch (_) {
+      // Unavailable early descriptors disable this family; no inherited accessor is invoked as a fallback.
+    }
+  },
+};
+
+function sameHandlerConstructor(page, name, captured) {
+  return sameHandlerDescriptor(handlerDescriptor(page, name), captured.slot) &&
+    sameHandlerDescriptor(handlerDescriptor(captured.slot.value, "prototype"), captured.prototype);
+}
+
+function installNativeHandlers(page, document, window, rules, records) {
+  try {
+    const key = Cu.waiveXrays(document);
+    const snapshot = handlerSnapshots.get(key);
+    const referent = snapshot && snapshot.document.get();
+    if (!snapshot || !referent || Cu.waiveXrays(referent) !== key || Cu.waiveXrays(window.document) !== key ||
+        snapshot.inner !== handlerInner(window) ||
+        handlerBaseSnapshots.get(snapshot.base.target) !== snapshot ||
+        !sameHandlerConstructor(page, "HTMLElement", snapshot.base) ||
+        !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited)) return;
+    const names = new Set(rules.map(rule => rule.constructorName));
+    for (const name of names) {
+      try {
+        const captured = snapshot.targets.get(name);
+        if (!captured || !sameHandlerConstructor(page, name, captured) ||
+            !handlerParent(captured.target, snapshot.base.target) ||
+            Object.getOwnPropertyDescriptor(captured.target, "onerror")) continue;
+        const target = captured.target;
+        let installed = null;
+        Object.defineProperty(target, "onerror", { configurable: true, enumerable: false,
+          get: Cu.exportFunction(() => undefined, page), set: Cu.exportFunction(() => {}, page) });
+        records.push({ stop() {
+          if (sameHandlerDescriptor(handlerAccessor(target, "onerror"), installed)) {
+            Reflect.deleteProperty(target, "onerror");
+          }
+        } });
+        // These are actual installed page accessors, not the differently wrapped exportFunction results.
+        const descriptor = handlerAccessor(target, "onerror");
+        if (descriptor && descriptor.configurable && !descriptor.enumerable &&
+            sameHandlerDescriptor(handlerAccessor(target, "onerror"), descriptor)) installed = descriptor;
+      } catch (_) {
+        // Reject one changed derived slot without touching its siblings or the inherited native handler.
+      }
+    }
+  } catch (_) {
+    // Missing realm provenance leaves native behavior intact.
+  }
+}
 
 
 function configuredTrustDigest() {
@@ -503,6 +638,11 @@ function parseAction(body, exception, trustedSource) {
     }
     const operation = PROPERTY_ABORTS.get(token);
     return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
+  }
+  if (["set-constant", "set"].includes(token) && args.length === 3 &&
+      NATIVE_HANDLER_PATHS.has(args[1]) && args[2] === "undefined") {
+    return { family: "nativeHandler", constructorName: NATIVE_HANDLER_PATHS.get(args[1]),
+      key: "set:" + args[1] + ":undefined" };
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -1722,6 +1862,8 @@ const observer = {
       const records = [];
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
+      const nativeHandlerRules = applicable.filter(rule => rule.family === "nativeHandler");
+      if (nativeHandlerRules.length) installNativeHandlers(page, document, window, nativeHandlerRules, records);
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
@@ -1861,6 +2003,7 @@ const globalCreationObserver = {
   observe(subject) {
     stackCreationObserver.observe(subject);
     xhrGlobalObserver.observe(subject);
+    handlerGlobalObserver.observe(subject);
   }
 };
 function start() {
@@ -1911,6 +2054,9 @@ function stop() {
     stackDocuments.clear();
     xhrCaptured = new WeakMap();
     xhrCapturedPrototypes = new WeakMap();
+    handlerSnapshots = new WeakMap();
+    handlerBaseSnapshots = new WeakMap();
+    handlerDocuments.clear();
   }
 }
 
