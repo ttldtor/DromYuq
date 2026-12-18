@@ -1561,6 +1561,25 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/set-cookie-proof/page":
+            form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+const names = document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort();
+setTimeout(async () => { const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})}); }, 1000);
+</script>''').encode('utf-8')
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if form == 'equal': self.send_header("Set-Cookie", "dryq_set331=1; Path=/")
+            if form == 'churn': self.send_header("Set-Cookie", "dryq_set331=; Max-Age=0; Path=/")
+            if form == 'httponly': self.send_header("Set-Cookie", "dryq_set331=secret; Path=/; HttpOnly")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/set-cookie-proof/inspect":
+            cookie_names = sorted(part.strip().split('=', 1)[0] for part in self.headers.get('Cookie', '').split(';') if part.strip())
+            body, mime = json.dumps(cookie_names).encode('ascii'), "application/json"
         elif path == "/cookie-proof/seed":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 location.replace('/cookie-proof/page' + location.search);</script>'''
@@ -5800,6 +5819,55 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_set_cookie_reload(args, stand, profile_root, report):
+    row = report["set_cookie_reload"] = {"scenarios": [], "errors": []}
+    cases = (("alias", "site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 2, True),
+             ("named", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1,,reload,1", False, 2, True),
+             ("equal", "site.dromyuq.test", "equal", "set-cookie-reload, dryq_set331, 1", False, 1, True),
+             ("no-reload", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1", False, 1, True),
+             ("exception", "except.site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", True, 1, False),
+             ("out-of-scope", "other.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 1, False),
+             ("churn", "site.dromyuq.test", "churn", "set-cookie-reload, dryq_set331, 1", False, 2, True),
+             ("httponly", "site.dromyuq.test", "httponly", "set-cookie-reload, dryq_set331, 1", False, 1, False))
+    for label, host, form, args_text, excepted, count, visible in cases:
+        profile = create_profile(profile_root, "set-cookie-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        rules = f"site.dromyuq.test##+js({args_text})\n"
+        if excepted:
+            rules += "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("set-cookie-warm"), stand.new_run("set-cookie-" + label)
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "host": host, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/set-cookie-proof/page?run={run}&form={form}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No set-cookie result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            hits = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/set-cookie-proof/page"]
+            if len(hits) != count or ("dryq_set331" in item["page"]["visible"]) is not visible:
+                raise RuntimeError(f"{label}: unexpected cookie/reloads: {item['page']!r}, GETs={len(hits)}")
+            if label == "httponly" and "dryq_set331" not in item["page"]["server"]:
+                raise RuntimeError("HttpOnly control did not reach server")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_cookie_remover(args, stand, profile_root, report):
@@ -10381,6 +10449,8 @@ def main():
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--set-cookie-reload-only", action="store_true",
+                         help="run isolated set-cookie and bounded reload checks only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
     parser.add_argument("--procedural-marker-gc", action="store_true",
@@ -10433,6 +10503,8 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
+        elif args.set_cookie_reload_only:
+            check_set_cookie_reload(args, stand, profiles, report)
         elif args.cookie_remover_only:
             check_cookie_remover(args, stand, profiles, report)
         elif args.xhr_events_only:
@@ -10549,6 +10621,8 @@ def main():
         checks.append(report["nowebrtc"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
+    if "set_cookie_reload" in report:
+        checks.append(report["set_cookie_reload"])
     if "raf_scriptlet" in report:
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:

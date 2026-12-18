@@ -39,6 +39,10 @@ const MAX_COOKIE_ENTRIES = 128;
 const MAX_COOKIE_MATCHES = 32;
 const MAX_COOKIE_NAME_LENGTH = 128;
 const MAX_COOKIE_PASSES = 2;
+const MAX_COOKIE_SET_WRITES = 32;
+const MAX_COOKIE_RELOAD_TABS = 128;
+const MAX_COOKIE_RELOAD_KEYS_PER_TAB = 32;
+const MAX_COOKIE_RELOAD_KEYS = 1024;
 const COOKIE_NAME = /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
@@ -200,6 +204,9 @@ let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
 let cookieGeneration = 0;
+// Numeric identities and bounded keys only; ordinary rule replacement must not reopen a reload loop.
+const cookieReloads = new Map();
+let cookieReloadKeys = 0;
 let animationFrameGeneration = 0;
 let stackSnapshots = new WeakMap();
 let stackPrototypes = new WeakMap();
@@ -604,6 +611,18 @@ function parseAction(body, exception, trustedSource) {
     const needle = args[1];
     return args.length === 2 && needle && needle.length <= MAX_COOKIE_NAME_LENGTH && COOKIE_NAME.test(needle) ?
       { family: "cookie", needle, key: "cookie:" + JSON.stringify(args.slice(1)) } : null;
+  }
+  if (token === "set-cookie" || token === "set-cookie-reload") {
+    const name = args[1], value = args[2], path = args[3] || "";
+    const alias = token === "set-cookie-reload";
+    const explicitReload = !alias && args.length === 6 && args[4] === "reload" && args[5] === "1";
+    if ((!explicitReload && args.length !== 3 && args.length !== 4) ||
+        !name || name.length > MAX_COOKIE_NAME_LENGTH || !COOKIE_NAME.test(name) ||
+        !value || value.length > MAX_METHOD_PREDICATE_LENGTH || !/^-?\d+$/.test(value) ||
+        Math.abs(Number(value)) > MAX_INTEGER_MAGNITUDE || (path !== "" && path !== "/")) return null;
+    const reload = alias || explicitReload;
+    return { family: "cookieSet", name, value, reload,
+      key: "cookie-set:" + JSON.stringify([name, value, "/", reload]) };
   }
   if (WINDOW_OPEN_ALIASES.has(token)) {
     const predicate = methodPredicate(args[1] || "");
@@ -1901,8 +1920,7 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
   }
 }
 
-function removeCookies(document, window, rules) {
-  let binding = null;
+function nativeCookieBinding(document) {
   let owner = Object.getPrototypeOf(Cu.unwaiveXrays(document));
   for (let depth = 0; owner && depth < MAX_CHAIN_PROTOTYPES; depth++) {
     if (Cu.isProxy(owner)) return null;
@@ -1910,11 +1928,81 @@ function removeCookies(document, window, rules) {
     if (descriptor) {
       if (typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
           Cu.isProxy(descriptor.get) || Cu.isProxy(descriptor.set)) return null;
-      binding = descriptor;
-      break;
+      return descriptor;
     }
     owner = Object.getPrototypeOf(owner);
   }
+  return null;
+}
+
+function cookieValue(document, binding, name) {
+  const text = Reflect.apply(binding.get, Cu.unwaiveXrays(document), []);
+  if (typeof text !== "string" || text.length > MAX_COOKIE_TEXT_UNITS) return null;
+  const entries = text.split(";", MAX_COOKIE_ENTRIES + 1);
+  if (entries.length > MAX_COOKIE_ENTRIES) return null;
+  let value;
+  let found = false;
+  for (const entry of entries) {
+    const equal = entry.indexOf("=");
+    if (equal < 1 || entry.slice(0, equal).trim() !== name) continue;
+    if (found) return null;
+    found = true;
+    value = entry.slice(equal + 1);
+  }
+  return { value };
+}
+
+function reserveCookieReload(document, window, name) {
+  if (window.top !== window) return false;
+  const outer = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils).outerWindowID;
+  const uri = document.nodePrincipal.URI;
+  if (!Number.isSafeInteger(outer) || outer <= 0 || !uri || uri.asciiHost.length > 253 ||
+      (uri.scheme !== "http" && uri.scheme !== "https")) return false;
+  const port = uri.port < 0 ? (uri.scheme === "https" ? 443 : 80) : uri.port;
+  const key = uri.scheme + "://" + uri.asciiHost.toLowerCase() + ":" + port + " " + name + " /";
+  let keys = cookieReloads.get(outer);
+  if ((keys && (keys.has(key) || keys.size >= MAX_COOKIE_RELOAD_KEYS_PER_TAB)) ||
+      (!keys && cookieReloads.size >= MAX_COOKIE_RELOAD_TABS) ||
+      cookieReloadKeys >= MAX_COOKIE_RELOAD_KEYS) return false;
+  if (!keys) { keys = new Set(); cookieReloads.set(outer, keys); }
+  keys.add(key);
+  cookieReloadKeys++;
+  return true;
+}
+
+function setCookies(document, window, rules, records) {
+  const binding = nativeCookieBinding(document);
+  if (!binding) return;
+  const generation = cookieGeneration;
+  const inner = handlerInner(window);
+  if (!inner) return;
+  const current = () => generation === cookieGeneration && owned.get(document) === records &&
+    handlerInner(window) === inner && Cu.waiveXrays(window.document) === Cu.waiveXrays(document);
+  let writes = 0;
+  for (const rule of rules) {
+    try {
+      if (!current() || writes >= MAX_COOKIE_SET_WRITES) return;
+      const before = cookieValue(document, binding, rule.name);
+      if (!before || !current()) continue;
+      if (rule.reload && before.value === rule.value) continue;
+      writes++;
+      Reflect.apply(binding.set, Cu.unwaiveXrays(document), [rule.name + "=" + rule.value + "; Path=/"]);
+      if (!current()) return;
+      const after = cookieValue(document, binding, rule.name);
+      if (rule.reload && after && after.value === rule.value && before.value !== rule.value && current() &&
+          reserveCookieReload(document, window, rule.name)) {
+        // Reserve before calling native reload; neither a failed reload nor a server reset refunds this key.
+        try { Cu.unwaiveXrays(Cu.unwaiveXrays(window).location).reload(); } catch (_) { }
+        return;
+      }
+    } catch (_) {
+      // Native refusal or uncertain readback authorizes no reload and grants no cookie privileges.
+    }
+  }
+}
+
+function removeCookies(document, window, rules) {
+  const binding = nativeCookieBinding(document);
   if (!binding) return null;
   const reference = Cu.getWeakReference(document);
   const inner = handlerInner(window);
@@ -2284,6 +2372,8 @@ const observer = {
         const animation = filterAnimationFrames(page, animationRules);
         if (animation) records.push(animation);
       }
+      const setters = applicable.filter(rule => rule.family === "cookieSet");
+      if (setters.length) setCookies(document, window, setters, records);
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.
     }
@@ -2326,6 +2416,9 @@ function revokeTrust() {
 }
 
 function stop() {
+  // Only an explicit add-on stop/unload resets the one-shot ledger; there is no TTL or eviction.
+  cookieReloads.clear();
+  cookieReloadKeys = 0;
   active = [];
   revokeTrust();
   hasEntityScopes = false;
