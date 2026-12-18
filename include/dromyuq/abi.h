@@ -342,11 +342,15 @@ DROMYUQ_API int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
  * A bare star pattern requires a hostname scope and uses the network budget.
  * Up to 256 eligible overflow rules with a source scope and explicit types
  * match without automaton states when their source scope is selected.
- * At most 160 combined raw source, destination and denyallow entries per rule
- * and 448 normalized hostname scope groups are accepted. Groups exceeding 64
- * normalized entries share an additional budget of 4096 memberships. Other
- * supported rows exceeding these bounds receive
- * DROMYUQ_IMPORT_LIMIT. Reordered or repeated entries in an accepted option
+ * The primary hostname-scope index accepts up to 160 combined raw source,
+ * destination and denyallow entries per rule and 448 groups. Groups exceeding
+ * 64 normalized entries share an additional budget of 4096 memberships.
+ * A separate late reserve accepts up to four eligible fixed-host exceptions
+ * with source-only scopes, with a combined budget of 512 memberships and
+ * 16 KiB of hostname bytes. It requires a complete cancellation prepass
+ * within 16 controls and 128 KiB of identity bytes.
+ * Supported rows exceeding applicable bounds receive DROMYUQ_IMPORT_LIMIT.
+ * Reordered or repeated entries in an accepted option
  * share the same normalized scope. Literal and automaton budgets are global
  * across unscoped and scoped rules. Supported conditional expressions select
  * active branches before import. Include directives remain skipped. Borrowed buffers are consumed
