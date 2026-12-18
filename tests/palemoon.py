@@ -1455,6 +1455,9 @@ setTimeout(function() {
 <div id="self-yes" class="self-text">Supported by</div>
 <div id="self-child" class="self-text"><span>Supported by</span></div>
 <div id="self-no" class="self-text">Ordinary</div>
+<div id="nested-has-yes" class="css-one"><a><span>Sponsored</span></a></div>
+<div id="nested-has-deep" class="css-one"><div><a><span>Sponsored</span></a></div></div>
+<div id="nested-has-wrong" class="css-one"><a><span>Ordinary</span></a></div>
 <div class="video-holder"><center><div id="implicit-yes">Advertisement</div><div id="implicit-no">Ordinary</div><div id="implicit-exception" class="implicit-exception">Advertisement</div></center><div id="implicit-sibling">Advertisement</div></div>
 <div id="implicit-parent" class="video-holder">Advertisement<center><div id="implicit-deep"><span>Advertisement</span></div></center></div>
 <div class="mixed"><div id="mixed-yes" class="item"><div class="goods"><span class="label">AD</span></div></div>
@@ -1465,7 +1468,7 @@ setTimeout(function() {
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -2916,6 +2919,9 @@ def check_terminal_has(args, stand, profile_root, report):
     rules = ("site.dromyuq.test#?#.terminal:has(ul.product)\n"
              "site.dromyuq.test#?#a.structural:has(div:last-child:has-text(Hide))\n"
              "site.dromyuq.test#?#.self-text:has(:has-text(Supported by))\n"
+             "site.dromyuq.test#?#div[class^=\"css-\"]:has(>a:has(span:has-text(Sponsored)))\n"
+             "site.dromyuq.test#@?#div[class^=\"css-\"]:has(>a span:has-text(Sponsored))\n"
+             "except.site.dromyuq.test#@?#div[class^=\"css-\"]:has(>a:has(span:has-text(Sponsored)))\n"
              "site.dromyuq.test#?#.video-holder > center > :has-text(/^Advertisement$/)\n"
              "except.site.dromyuq.test#@?#.video-holder > center > :has-text(/^Advertisement$/)\n"
              "site.dromyuq.test#?#.mixed .item:has(> .goods .label:has-text(/^AD$/))\n")
@@ -2945,6 +2951,7 @@ def check_terminal_has(args, stand, profile_root, report):
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
                         "self-yes": active, "self-child": active, "self-no": False,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
+                        "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,
                         "implicit-sibling": False, "implicit-parent": False, "implicit-deep": implicit_active}
             item["page"] = case["result"]

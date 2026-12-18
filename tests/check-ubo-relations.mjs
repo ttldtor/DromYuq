@@ -39,6 +39,13 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
+  if (/^(?::scope\s*)?>\s*a\s+span$/.test(selector)) {
+    return this.children.filter(node => node.tag === "a")
+      .flatMap(node => descendants(node).filter(child => child.tag === "span"));
+  }
+  if (selector === 'div[class^="css-"]') {
+    return descendants(this).filter(node => node.tag === "div" && node.classes.join(" ").startsWith("css-"));
+  }
   if (/^head\s*>\s*style$/.test(selector)) {
     return descendants(this).filter(node => node.tag === "head")
       .flatMap(node => node.children.filter(child => child.tag === "style"));
@@ -160,9 +167,11 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 6);
-assert.equal(terminalRules.filter(rule => rule.exception).length, 1);
-assert.equal(terminalRules[3].key, terminalRules[4].key, "Exception must target the same compiled child selector");
+assert.equal(terminalRules.length, 9);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 3);
+assert.notEqual(terminalRules[3].key, terminalRules[4].key, "A flat exception must not cancel an explicit nested relation");
+assert.equal(terminalRules[3].key, terminalRules[5].key, "A matching nested exception must cancel the explicit relation");
+assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target the same compiled child selector");
 
 const terminalElements = [
   { id: "has-yes", classes: ["terminal"], children: [{ tag: "ul", classes: ["product"] }] },
@@ -195,7 +204,21 @@ const implicitElements = [
     ] },
   ] },
 ];
-documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements }, ...implicitElements]
+const nestedTextElements = [
+  { id: "nested-has-yes", classes: ["css-one"], children: [
+    { tag: "a", classes: [], children: [{ tag: "span", classes: [], text: "Sponsored" }] },
+  ] },
+  { id: "nested-has-deep", classes: ["css-one"], children: [
+    { classes: [], children: [
+      { tag: "a", classes: [], children: [{ tag: "span", classes: [], text: "Sponsored" }] },
+    ] },
+  ] },
+  { id: "nested-has-wrong", classes: ["css-one"], children: [
+    { tag: "a", classes: [], children: [{ tag: "span", classes: [], text: "Ordinary" }] },
+  ] },
+];
+documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements },
+  ...implicitElements, ...nestedTextElements]
   .map(spec => element(spec, ""));
 const terminalIds = descendants(documentNode).map(({ id }) => id).filter(Boolean).concat("mixed-boundary");
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
