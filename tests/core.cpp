@@ -1383,7 +1383,10 @@ void importLimitDiagnostics() {
   std::string rules;
   std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto body = "/" + std::to_string(index) + "/*p";
+    constexpr std::string_view digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    std::string body = "/aa*p";
+    body[1] = digits[index / digits.size()];
+    body[2] = digits[index % digits.size()];
     rules += body + "|\n";
     if (index < dromyuq::MAX_NETWORK_PATTERNS) {
       expectedStates += static_cast<std::uint32_t>(body.size() + 1);
@@ -1596,12 +1599,12 @@ void networkPriorityAndLimits() {
 
   check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
           dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
-          dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
+          dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1,
         "Network count limit is explicit");
   expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
                 "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1), Party::UNKNOWN);
-  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS),
-                Party::UNKNOWN);
+  expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1,
+                "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS), Party::UNKNOWN);
 
   source.clear();
 
@@ -2105,7 +2108,7 @@ void sharedSourceBudgets() {
 
     check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
             dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
-            dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
+            dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1,
           "Network pattern budget is shared across scoped matchers");
     const auto last = std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1);
     const auto beyond = std::to_string(dromyuq::MAX_NETWORK_PATTERNS);
@@ -2113,7 +2116,7 @@ void sharedSourceBudgets() {
     expectSite(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
                "https://site.test/glob-" + last + 'x', Party::UNKNOWN,
                "source" + last + ".test");
-    expectSite(rules, Decision::NO_MATCH, 0,
+    expectSite(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1,
                "https://site.test/glob-" + beyond + 'x', Party::UNKNOWN,
                "source" + beyond + ".test");
   }
@@ -2750,7 +2753,7 @@ void fixedHostCoverageAndBudgets() {
         dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT - 1] == 1 &&
-        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 5 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 1,
       "Fixed and hostname-indexed automata retain independent capacities");
     expectContext(
@@ -2761,7 +2764,8 @@ void fixedHostCoverageAndBudgets() {
       "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
     expectContext(rules, Decision::BLOCK, 1, "https://site.test/nfa-0x",
                   Party::UNKNOWN);
-    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/lastx", Party::UNKNOWN);
+    expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1,
+                  "https://site.test/lastx", Party::UNKNOWN);
   }
 
   source.clear();
@@ -3012,7 +3016,7 @@ void schemeWildcardIndex() {
   }
   source += "/over*guard^\n://seed*/a\n";
   const auto independent = importFilters(source, dispositions);
-  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5 && dispositions.back() == 1,
+  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 && dispositions.back() == 1,
         "Exhausting generic admission leaves room for scheme-delimiter wildcard rules");
   expectContext(independent, Decision::BLOCK, dispositions.size(), "https://seed.test/a", Party::THIRD, "seed.test");
 
@@ -3048,8 +3052,8 @@ void indexedGenericOverflow() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   auto expected = std::vector<std::uint8_t>(LEGACY, 1);
-  expected.insert(expected.end(), {1, 1, 1, 5, 5, 7, 8});
-  check(dispositions == expected, "Only eligible unscoped overflow rules get an additional wildcard budget");
+  expected.insert(expected.end(), {1, 1, 1, 1, 1, 7, 8});
+  check(dispositions == expected, "Late generic admits the short and scoped patterns after indexed admission");
   expectContext(rules, Decision::BLOCK, LEGACY + 1, "https://site.test/overflow/ad", Party::THIRD);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/overflow/ad", Party::FIRST);
   expectSite(rules, Decision::EXCEPTION, LEGACY + 2, "https://site.test/overflow/ad", Party::THIRD, "owner.test");
@@ -4178,7 +4182,7 @@ void extendedNetworkCharacters() {
     saturated += key + "*/a^\n";
   }
   const auto bounded = importFilters(saturated, dispositions);
-  check(dispositions[0] == 1 && dispositions[1] == 5 && dispositions.back() == 1,
+  check(dispositions[0] == 1 && dispositions[1] == 1 && dispositions.back() == 1,
         "New grammar cannot consume an earlier generic automaton budget");
   expectContext(bounded, Decision::BLOCK, dispositions.size(), "https://site.test" + key + "/x/a?", Party::THIRD);
 
@@ -4205,6 +4209,30 @@ void extendedNetworkCharacters() {
                 Party::THIRD, "site.test", Resource::POPUP);
   expectContext(fullIndex, Decision::NO_MATCH, 0, "https://site.test/extended16|x|marker;", Party::THIRD, "site.test",
                 Resource::POPUP);
+}
+
+void lateGenericOverflow() {
+  using dromyuq::Party;
+  std::string source = "/newfirst*tail$domain=owner.test,third-party\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    constexpr std::string_view digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    std::string pattern = "/gaa*/a^\n";
+    pattern[2] = digits[index / digits.size()];
+    pattern[3] = digits[index % digits.size()];
+    source += pattern;
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_GENERIC_PATTERNS; ++index) {
+    source += "/late" + std::to_string(index) + "*tail$domain=owner.test,third-party\n";
+  }
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions.front() == 1 && dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
+          dispositions[dispositions.size() - 2] == 1 && dispositions.back() == 5,
+        "Late generic reservation retains earlier admissions and caps its own rules");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/newfirstXtail", Party::THIRD, "owner.test", "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::FIRST, "owner.test", "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::THIRD, "other.test", "site.test");
+  expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1, "https://site.test/g5b/x/a?", Party::THIRD);
 }
 
 void lateIndexedOverflow() {
@@ -5229,6 +5257,49 @@ void sampleGenericOverflowCost() {
   }
 }
 
+void sampleLateGenericCost() {
+  using Clock = std::chrono::steady_clock;
+  constexpr std::size_t MATCHES = 3;
+  constexpr auto BASELINE = dromyuq::MAX_NETWORK_PATTERNS;
+  constexpr auto TOTAL = BASELINE + dromyuq::MAX_LATE_GENERIC_PATTERNS;
+  constexpr std::string_view DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";
+  constexpr std::string_view ORIGIN = "https://site.test/?a=";
+
+  std::string filters;
+  std::string dense(ORIGIN);
+  std::size_t baselineEnd = 0;
+  std::vector<std::uint8_t> dispositions;
+  for (std::size_t index = 0; index < TOTAL; ++index) {
+    std::string key = "/gaa";
+    key[2] = DIGITS[index / DIGITS.size()];
+    key[3] = DIGITS[index % DIGITS.size()];
+    filters += key + "*tail^\n";
+    dense += key;
+    if (index + 1 == BASELINE) {
+      baselineEnd = filters.size();
+    }
+  }
+  const auto baseline = importFilters(filters.substr(0, baselineEnd), dispositions);
+  check(dispositions == std::vector<std::uint8_t>(BASELINE, 1), "The baseline measurement admits every ordinary rule");
+  const auto reserve = importFilters(filters, dispositions);
+  check(dispositions == std::vector<std::uint8_t>(TOTAL, 1), "The reserve measurement fills both generic phases");
+
+  const auto sample = [&](std::string url, std::string_view shape) {
+    url.resize(dromyuq::MAX_URL_BYTES, 'z');
+    for (const auto *rules : {&baseline, &reserve}) {
+      const auto begin = Clock::now();
+      for (std::size_t match = 0; match < MATCHES; ++match) {
+        expectContext(*rules, Decision::NO_MATCH, 0, url, dromyuq::Party::THIRD);
+      }
+      const std::chrono::duration<double, std::nano> elapsed = Clock::now() - begin;
+      std::cout << "late_generic_cost=" << (rules == &reserve ? TOTAL : BASELINE) << " shape=" << shape
+                << " url_bytes=" << url.size() << " match_ns=" << elapsed.count() / MATCHES << '\n';
+    }
+  };
+  sample(std::string(ORIGIN), "missing-keys");
+  sample(dense, "all-keys");
+}
+
 void sampleNetworkCandidateCost() {
   using Clock = std::chrono::steady_clock;
 
@@ -5372,6 +5443,7 @@ int main() {
   fontUnionsAndLegacy();
   objectFilters();
   extendedNetworkCharacters();
+  lateGenericOverflow();
   lateIndexedOverflow();
   popupIndexedOverflow();
   pingFilters();
@@ -5391,6 +5463,7 @@ int main() {
   sampleNetworkCandidateCost();
   sampleSchemeWildcardCost();
   sampleGenericOverflowCost();
+  sampleLateGenericCost();
   sampleSourceCost();
   sampleFixedHostCost();
   sampleHostPrefixCost();
