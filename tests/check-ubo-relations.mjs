@@ -446,7 +446,9 @@ const expectedTimerPattern = "dryqBlocked(left, right)";
 const expectedListenerPattern = "dryqScopedHit()";
 for (const rule of constants.oracleRules.trim().split("\n")) {
   let expected;
-  if (rule.includes("js(nostif,") || rule.includes("js(prevent-setTimeout,")) {
+  if (rule.includes("dryqNoDelay")) {
+    expected = rule.endsWith(",,)") ? ["dryqNoDelay", ""] : ["dryqNoDelay"];
+  } else if (rule.includes("js(nostif,") || rule.includes("js(prevent-setTimeout,")) {
     expected = [expectedTimerPattern, "8"];
   } else if (rule.includes("js(aeld,") || rule.includes("js(prevent-addEventListener,")) {
     expected = ["dryq-event", expectedListenerPattern];

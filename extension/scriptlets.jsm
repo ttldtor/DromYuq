@@ -110,7 +110,7 @@ function parseTimer(args, method) {
   if (args.length > 3 || !predicate) {
     return null;
   }
-  const key = method + ":" + JSON.stringify([predicate.pattern, delay]);
+  const key = method + ":" + JSON.stringify(args.slice(1));
   if (!delay) {
     return Object.assign(predicate, { family: "timer", method, key });
   }
@@ -192,7 +192,7 @@ function parseAction(body, exception) {
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }
-    return Object.assign(predicate, { family: "popup", key: "open:" + predicate.pattern });
+    return Object.assign(predicate, { family: "popup", key: "open:" + JSON.stringify(args.slice(1)) });
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
@@ -215,7 +215,7 @@ function parseAction(body, exception) {
     if (args.length > 3 || eventType === null || handler === null) {
       return null;
     }
-    return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify([eventType, handler]) };
+    return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
