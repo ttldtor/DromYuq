@@ -1563,11 +1563,11 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
       return Reflect.getOwnPropertyDescriptor(target, name);
     },
   })};
-  const sharedDeepObject = {flag: false};
+  const sharedDeepObject = {flag: 0};
   window.__dryqAliasedConstant = {left: sharedDeepObject, right: sharedDeepObject};
-  const aliasedBefore = sharedDeepObject.flag;
-  window.__dryqAliasedConstant.left = {flag: false};
-  const alias = [aliasedBefore, window.__dryqAliasedConstant.left.flag, window.__dryqAliasedConstant.right.flag];
+  const aliasedBefore = sharedDeepObject.flag === 9;
+  window.__dryqAliasedConstant.left = {flag: 0};
+  const alias = [aliasedBefore, window.__dryqAliasedConstant.left.flag === 9, window.__dryqAliasedConstant.right.flag === 9];
   const selfReferential = {flag: false};
   selfReferential.branch = selfReferential;
   window.__dryqSelfConstant = selfReferential;
@@ -4771,8 +4771,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.test#@#+js(set-constant, __dryqDeepConstant.inside.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqDeepAccessor.inside.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqDeepProxy.inside.flag, true)\n"
-             "site.dromyuq.test##+js(set, __dryqAliasedConstant.left.flag, true)\n"
-             "site.dromyuq.test##+js(set, __dryqAliasedConstant.right.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqAliasedConstant.left.flag, 9)\n"
+             "site.dromyuq.test##+js(set, __dryqAliasedConstant.right.flag, 09)\n"
              "site.dromyuq.test##+js(set, __dryqSelfConstant.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqSelfConstant.branch.flag, true)\n"
              "site.dromyuq.test##+js(aopr, __dryqAbortRead)\n"

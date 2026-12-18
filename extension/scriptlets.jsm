@@ -628,7 +628,8 @@ function attachChainLeaves(slot, page, rules) {
       if (shared) {
         // Different constants cannot both own the same property. Keep the
         // earlier installation and do not claim the conflicting chain.
-        if (shared.constantToken !== rule.key.slice(rule.key.lastIndexOf(":") + 1)) {
+        if (shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
+            !Object.is(shared.rule.value, rule.value)) {
           continue;
         }
         shared.references++;
@@ -673,7 +674,7 @@ function attachChainLeaves(slot, page, rules) {
       leaf.get = installed.get;
       leaf.set = installed.set;
       leaf.enumerable = installed.enumerable;
-      leaf.constantToken = rule.key.slice(rule.key.lastIndexOf(":") + 1);
+      leaf.rule = rule;
       leaf.references = 1;
       slot.budget.leaves.add(leaf);
       slot.leaves.push(leaf);
