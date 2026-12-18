@@ -1550,11 +1550,15 @@ setTimeout(function() {
 <div id="has-text-only" class="has-pair"><b class="label">Sponsored</b></div>
 <div id="has-structure-only" class="has-pair"><i class="marker"></i><b class="label">Ordinary</b></div>
 <div id="has-reverse" class="has-reverse"><i class="marker"></i><b class="label">Sponsored</b></div>
+<div id="padded-text-split" class="padded-text"><a>Prefix Spon<span>sorisé</span>&#x200B;<span>&#xFEFF;</span></a></div>
+<div id="padded-text-plain" class="padded-text"><a>Ad</a></div>
+<div id="padded-text-tail" class="padded-text"><a>Sponsorisé&#x200B;<span> more</span></a></div>
+<div id="padded-text-middle" class="padded-text"><a>Spon&#x200B;sorisé</a></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+  ["padded-text-split", "padded-text-plain", "padded-text-tail", "padded-text-middle", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -3014,7 +3018,9 @@ def check_terminal_has(args, stand, profile_root, report):
              "site.dromyuq.test#?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
              "site.dromyuq.test#@?#.has-pair:has(.label:has-text(/^Sponsored$/)):has(> .marker)\n"
              "except.site.dromyuq.test#@?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
-             "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n")
+             "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n"
+             "site.dromyuq.test#?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
+             "except.site.dromyuq.test#@?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
@@ -3041,7 +3047,8 @@ def check_terminal_has(args, stand, profile_root, report):
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
                         "self-yes": active, "self-child": active, "self-no": False,
                         "has-both": implicit_active, "has-text-only": False, "has-structure-only": False,
-                        "has-reverse": active,
+                        "has-reverse": active, "padded-text-split": implicit_active,
+                        "padded-text-plain": implicit_active, "padded-text-tail": False, "padded-text-middle": False,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
                         "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,

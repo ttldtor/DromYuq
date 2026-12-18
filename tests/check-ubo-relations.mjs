@@ -172,8 +172,8 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 13);
-assert.equal(terminalRules.filter(rule => rule.exception).length, 5);
+assert.equal(terminalRules.length, 15);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 6);
 assert.notEqual(terminalRules[3].key, terminalRules[4].key, "A flat exception must not cancel an explicit nested relation");
 assert.equal(terminalRules[3].key, terminalRules[5].key, "A matching nested exception must cancel the explicit relation");
 assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target the same compiled child selector");
@@ -181,7 +181,24 @@ assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target 
 assert.notEqual(terminalRules[9].key, terminalRules[10].key, "Clause order is part of the compiled exception identity");
 assert.equal(terminalRules[9].key, terminalRules[11].key, "A matching exception targets both required clauses");
 
+assert.equal(terminalRules[13].key, terminalRules[14].key, "An exact exception targets the zero-width suffix condition");
+
 const terminalElements = [
+  { id: "padded-text-split", classes: ["padded-text"], children: [
+    { tag: "a", classes: [], text: "Prefix Spon", children: [
+      { tag: "span", classes: [], text: "sorisé" },
+      { tag: "span", classes: [], text: "\u200B\uFEFF" },
+    ] },
+  ] },
+  { id: "padded-text-plain", classes: ["padded-text"], children: [
+    { tag: "a", classes: [], text: "Ad" },
+  ] },
+  { id: "padded-text-tail", classes: ["padded-text"], children: [
+    { tag: "a", classes: [], text: "Sponsorisé\u200B more" },
+  ] },
+  { id: "padded-text-middle", classes: ["padded-text"], children: [
+    { tag: "a", classes: [], text: "Spon\u200Bsorisé" },
+  ] },
   { id: "has-both", classes: ["has-pair"], children: [
     { tag: "i", classes: ["marker"] }, { tag: "b", classes: ["label"], text: "Sponsored" },
   ] },
