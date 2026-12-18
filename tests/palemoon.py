@@ -1156,6 +1156,48 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/replacement-test":
+            encoded = case["replacement_media_base64"]
+            body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
+                    f'<video id="replacement" preload="metadata" src="/replacement/replace.mp4?run={run}"></video>'
+                    f'<video id="control" preload="metadata" src="/replacement/control.mp4?run={run}"></video>'
+                    f'<video id="direct" preload="metadata" src="data:video/mp4;base64,{encoded}"></video>' + '''
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const marks = {};
+const path = name => "/replacement/" + name + "?run=" + run;
+const script = name => new Promise(resolve => {
+  const node = document.createElement("script");
+  const timer = setTimeout(() => resolve(false), 5000);
+  node.onload = () => { clearTimeout(timer); resolve(true); };
+  node.onerror = () => { clearTimeout(timer); resolve(false); };
+  node.src = path(name);
+  document.head.appendChild(node);
+});
+const media = id => new Promise(resolve => {
+  const node = document.getElementById(id);
+  const timer = setTimeout(() => resolve({timeout: true, ready: node.readyState,
+    currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc, error: node.error && node.error.code}), 5000);
+  const done = () => { clearTimeout(timer); resolve({width: node.videoWidth, height: node.videoHeight, duration: node.duration}); };
+  if (node.readyState >= 1) done();
+  else {
+    node.onloadedmetadata = done;
+    node.onerror = () => { clearTimeout(timer); resolve({error: node.error && node.error.code, currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc}); };
+  }
+});
+Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"),
+             media("replacement"), media("control"), media("direct")])
+  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect]) => fetch("/result?run=" + run, {
+    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks}),
+  }));
+</script>''').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/replacement/control.mp4":
+            body = case["replacement_media_bytes"]
+            mime = "video/mp4"
+        elif path.startswith("/replacement/") and path.endswith(".js"):
+            name = json.dumps(path.rsplit("/", 1)[-1])
+            body, mime = f"marks[{name}] = true;".encode("ascii"), "application/javascript"
         elif path == "/scope-only-test":
             asset = f"/scope-only/asset?run={run}"
             cross_site = f"http://asset.scope-only.test:{self.server.server_port}{asset}&kind=cross"
@@ -3383,6 +3425,85 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_local_replacements(args, stand, profile_root, probe, report):
+    row = report["local_replacements"] = {"errors": []}
+    profile = create_profile(profile_root, "local-replacements")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    port = stand.server_port
+    host = "127.0.0.1"
+    base = f"||{host}:{port}/replacement/"
+    scoped = f",domain={host}\n"
+    rules = (base + "replace.js^$rewrite=abp-resource:blank-js" + scoped +
+             base + "replace.mp4^$rewrite=abp-resource:blank-mp4" + scoped +
+             base + "allow.js^$redirect=noopjs" + scoped +
+             "@@" + base + "allow.js^$script\n" +
+             base + "dynamic-allow.js^$redirect=noop.js" + scoped +
+             "/redirect(?=unsupported)/$redirect=noop.js\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    (profile / "dromyuq-dynamic-rules.txt").write_text(
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
+    run = stand.new_run("local-replacements")
+    try:
+        with zipfile.ZipFile(args.xpi) as package:
+            source = package.read("bootstrap.js").decode("utf-8")
+        payload = re.search(r'const MEDIA_REPLACEMENT = "data:video/mp4;base64," \+(.*?);', source, re.S)
+        if not payload:
+            raise RuntimeError("Missing code-owned media replacement payload")
+        encoded = "".join(re.findall(r'"([A-Za-z0-9+/=]+)"', payload.group(1)))
+        decoded = base64.b64decode(encoded, validate=True)
+        if not decoded:
+            raise RuntimeError("Empty code-owned media replacement payload")
+        stand.runs[run].update({"replacement_media_base64": encoded, "replacement_media_bytes": decoded})
+        row["media_fixture"] = {"bytes": len(decoded), "sha256": hashlib.sha256(decoded).hexdigest()}
+    except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        row["errors"].append(str(error))
+        return
+    browser = Browser(args.browser, profile, f"http://{host}:{port}/replacement-test?run={run}")
+    try:
+        dialog = read_status_probe(browser, args.timeout)
+        row["status"] = dialog.get("import", {})
+        if row["status"].get("imported") != "5 active rules" or row["status"].get("skipped") != "1":
+            raise RuntimeError(f"Unexpected local replacement import status {dialog!r}")
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No local replacement browser result")
+        with stand.lock:
+            row.update({"page": case["result"], "http": list(case["requests"])})
+        allowed = {"allow.js", "dynamic-allow.js", "control.js"}
+        allowed_requests = allowed | {"control.mp4"}
+        expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
+                    "video": {"width": 32, "height": 32, "duration": 1},
+                    "videoControl": {"width": 32, "height": 32, "duration": 1},
+                    "videoDirect": {"width": 32, "height": 32, "duration": 1},
+                    "marks": {name: True for name in allowed}}
+        seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
+                       if event["method"] == "GET" and event["path"].startswith("/replacement/"))
+        if row["page"] != expected or set(seen) != allowed_requests or any(count < 1 for count in seen.values()):
+            raise RuntimeError(f"Unexpected local replacement result {row['page']!r}, requests {dict(seen)!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        with stand.lock:
+            row.setdefault("http", list(stand.runs[run]["requests"]))
+            row.setdefault("page", stand.runs[run]["result"])
+        row["native_log"] = diagnostic_lines(profile)
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(str(done["error"]))
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_scoped_request_types(args, stand, profile_root, report):
     row = report["scoped_request_types"] = {"scenarios": [], "errors": []}
     allowed_host = "control.test"
@@ -3806,7 +3927,7 @@ def check_stylesheet_exclusion(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "-ad-manager/$~stylesheet\n||ads.test^$redirect=noopjs\n", encoding="utf-8")
+        "-ad-manager/$~stylesheet\n||ads.test^$redirect=unsupported-fixture-token\n", encoding="utf-8")
     row = {"scenario": "stylesheet-exclusion-filter", "scenarios": [], "errors": []}
     report["stylesheet_exclusion_filter"] = row
 
@@ -3918,7 +4039,7 @@ def check_subdocument_filter(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "&subaffid=%$subdocument,third-party\n||ads.test^$redirect=noopjs\n"
+        "&subaffid=%$subdocument,third-party\n||ads.test^$redirect=unsupported-fixture-token\n"
         "&outeronly=%$subdocument\n",
         encoding="utf-8")
     row = {"scenario": "third-party-subdocument-filter", "scenarios": [], "errors": []}
@@ -4042,7 +4163,7 @@ def check_party_filter(args, stand, profile_root, probe, report):
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_text(
         "! Original test fixture\n[Adblock Plus 2.0]\n"
-        "&rb=&uuid=$third-party\n||ads.test^$redirect=noopjs\n", encoding="utf-8")
+        "&rb=&uuid=$third-party\n||ads.test^$redirect=unsupported-fixture-token\n", encoding="utf-8")
     row = {"scenario": "third-party-query-filter", "scenarios": [], "errors": []}
     report["party_filter"] = row
 
@@ -4711,7 +4832,7 @@ def check_badfilter_import(args, stand, profile_root, probe, report):
 def check_import(args, stand, profile_root, probe, report):
     manual = "/control.js$script\n@@/promo/ok.js$script\n"
     mixed = ("! Fixture – byte preservation\n[Adblock Plus 2.0]\n||127.0.0.1^$script\n"
-             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$redirect=noopjs\n!#if false\n"
+             "example.test##+js(noop," + "ad" * 50 + ")\n||ads.test^$redirect=unsupported-fixture-token\n!#if false\n"
              "||conditional.test^\n!#endif\n")
     decisions_before = {"ad": (0, 0), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
     decisions_imported = {"ad": (1, 3), "ok": (2, 2), "control": (1, 1), "pixel": (0, 0)}
@@ -6218,6 +6339,7 @@ def main():
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
+        check_local_replacements(args, stand, profiles, probe, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6275,6 +6397,8 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "local_replacements" in report:
+        checks.append(report["local_replacements"])
     if "scoped_request_types" in report:
         checks.append(report["scoped_request_types"])
     if "resource_type_filter" in report:
