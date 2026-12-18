@@ -2335,6 +2335,41 @@ fetch("/result?run=" + run, {method: "POST",
   body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
 </script>""").encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/chartbeat-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<style id="unrelated">body { margin: 0; }</style>
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const results = {};
+  const labels = ["canonical", "alias", "noop", "excepted", "control"];
+  for (const label of labels) {
+    window.pSUPERFLY = undefined;
+    window.chartbeatOriginal = false;
+    const hider = document.createElement("style");
+    const id = "chartbeat-flicker-control-" + label;
+    hider.id = id;
+    document.head.appendChild(hider);
+    const loaded = await new Promise(resolve => {
+      const tag = document.createElement("script");
+      tag.onload = () => resolve(true);
+      tag.onerror = () => resolve(false);
+      tag.src = "/chartbeat-resource/" + label + ".js?run=" + run;
+      document.head.appendChild(tag);
+    });
+    const api = window.pSUPERFLY;
+    results[label] = {loaded, original:window.chartbeatOriginal,
+      activity:!!api && typeof api.activity === "function" && api.activity() === undefined,
+      virtualPage:!!api && typeof api.virtualPage === "function" && api.virtualPage() === undefined,
+      hiderRemoved:!document.getElementById(id), unrelated:!!document.getElementById("unrelated")};
+    hider.remove();
+  }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/chartbeat-resource/") and path.endswith(".js"):
+            body, mime = b"window.chartbeatOriginal = true;", "application/javascript"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -6972,6 +7007,50 @@ def check_http_methods(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_chartbeat_resource(args, stand, profile_root, report):
+    row = report["chartbeat_resource"] = {"errors": []}
+    profile = create_profile(profile_root, "chartbeat-resource")
+    stage(profile, args.xpi)
+    template = "/chartbeat-resource/{}.js$script,redirect={}\n"
+    rules = (template.format("canonical", "chartbeat.js") +
+             template.format("alias", "static.chartbeat.com/chartbeat.js") +
+             template.format("noop", "noop.js") +
+             template.format("excepted", "chartbeat.js") +
+             "@@/chartbeat-resource/excepted.js$script\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    row["rules"] = rules
+    warm, run = stand.new_run("chartbeat-warm"), stand.new_run("chartbeat-resource")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/chartbeat-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No Chartbeat replacement browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"]
+                       if e["method"] == "GET" and e["path"].startswith("/chartbeat-resource/"))
+        for label in ("canonical", "alias", "noop", "excepted", "control"):
+            stub = label in ("canonical", "alias")
+            original = label in ("excepted", "control")
+            expected = {"loaded": True, "original": original, "activity": stub, "virtualPage": stub,
+                        "hiderRemoved": stub, "unrelated": True}
+            count = gets[f"/chartbeat-resource/{label}.js"]
+            if row["page"].get(label) != expected or bool(count) != original:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {row['page'].get(label)!r}; GETs={count}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Chartbeat resource browser did not quit gracefully")
+
+
 def check_local_replacements(args, stand, profile_root, probe, report):
     row = report["local_replacements"] = {"errors": []}
     profile = create_profile(profile_root, "local-replacements")
@@ -10385,6 +10464,8 @@ def main():
                          help="run the procedural regex fixture and observation diagnostics only")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
+    focused.add_argument("--chartbeat-resource-only", action="store_true",
+                         help="run the isolated Chartbeat resource and redirect controls only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -10433,6 +10514,8 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
+        elif args.chartbeat_resource_only:
+            check_chartbeat_resource(args, stand, profiles, report)
         elif args.cookie_remover_only:
             check_cookie_remover(args, stand, profiles, report)
         elif args.xhr_events_only:
@@ -10547,6 +10630,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "chartbeat_resource" in report:
+        checks.append(report["chartbeat_resource"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "raf_scriptlet" in report:

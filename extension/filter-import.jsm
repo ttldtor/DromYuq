@@ -631,6 +631,8 @@ const REDIRECT_RESOURCES = new Map([
   ["rewrite=abp-resource:blank-mp4", "media"],
   ["redirect=noopjs", "script"],
   ["redirect=noop.js", "script"],
+  ["redirect=chartbeat.js", "script"],
+  ["redirect=static.chartbeat.com/chartbeat.js", "script"],
   ["redirect=noopmp4-1s", "media"],
   ["redirect=noop-1s.mp4", "media"],
   ["redirect=1x1.gif", "image"],
@@ -667,7 +669,9 @@ function parseRedirect(source) {
       resource = REDIRECT_RESOURCES.get("redirect=" + match[1]);
       priority = match[2] === undefined ? 0 : Number(match[2]);
       if (!Number.isSafeInteger(priority) || Math.abs(priority) > MAX_REDIRECT_PRIORITY) return null;
-      token = resource === "image" ? match[1] : "";
+      token = resource === "image" ? match[1] :
+        resource === "script" && (match[1] === "chartbeat.js" ||
+          match[1] === "static.chartbeat.com/chartbeat.js") ? "chartbeat.js" : "";
     }
     if (!resource) return null;
   }
