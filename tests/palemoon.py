@@ -1432,8 +1432,8 @@ window.addEventListener("load", () => setTimeout(() => {
   const listenerReceiver = {fake: rejectsReceiver(fakeReceiver), proxy: rejectsReceiver(proxyReceiver), protoTraps};
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
                   intervalMatch: false, intervalControl: false, canceled: false};
-  const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
-  const mismatch = setTimeout(function dryqBlocked() { timers.delayControl = true; }, 32);
+  const match = setTimeout(function dryqBlocked(left, right) { timers.timeoutMatch = true; }, 8);
+  const mismatch = setTimeout(function dryqBlocked(left, right) { timers.delayControl = true; }, 32);
   const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
   const interval = setInterval(function dryqRepeated() { timers.intervalMatch = true; }, 16);
   const repeatControl = setInterval(function dryqRepeatControl() { timers.intervalControl = true; }, 16);
@@ -4285,12 +4285,12 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
              "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
              "##+js(set, __dryqGlobalActivation, true)\n"
-             "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
+             "site.dromyuq.test##+js(nostif, dryqBlocked(left\\, right), 8)\n"
              "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
-             "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setTimeout, 'dryqBlocked(left, right)', 8)\n"
              "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n"
-             "site.dromyuq.test##+js(aeld, dryq-event, dryqScopedHit)\n"
-             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit)\n"
+             "site.dromyuq.test##+js(aeld, dryq-event, \"dryqScopedHit()\")\n"
+             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit())\n"
              "site.dromyuq.test##+js(set, __dryqChainRoot.flag, true)\n"
              "site.dromyuq.test##+js(set-constant, __dryqChainRoot.level, 9)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"

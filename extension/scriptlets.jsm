@@ -12,6 +12,7 @@ const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
+const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_NODE_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
@@ -51,23 +52,49 @@ let owned = new WeakMap();
 let seen = new WeakSet();
 
 
-function unquote(token) {
-  const quote = token[0];
-  if (quote !== "'" && quote !== '"' && quote !== "\u0060") {
-    return token;
+function readArgument(body, from, delimiter) {
+  let value = "";
+  let segment = from;
+  let escaped = false;
+  for (let cursor = from; cursor < body.length; cursor++) {
+    if (body[cursor] === delimiter) {
+      if (!escaped) {
+        return { value: value + body.slice(segment, cursor), end: cursor };
+      }
+      value += body.slice(segment, cursor - 1);
+      segment = cursor;
+    }
+    escaped = body[cursor] === "\\" && !escaped;
   }
-  if (token.length < 2 || !token.endsWith(quote)) {
-    return null;
-  }
-  const value = token.slice(1, -1);
-  return value.includes(quote) || value.includes("\\") ? null : value;
+  return { value: value + body.slice(segment), end: body.length };
 }
 
-function literalPredicate(token, decodeQuotes = true) {
-  const pattern = decodeQuotes ? unquote(token) : token;
-  if (pattern === null) {
-    return null;
+function scriptletArguments(body) {
+  const args = [];
+  let from = 0;
+  while (from < body.length) {
+    const start = from + /^\s*/.exec(body.slice(from))[0].length;
+    const quote = body[start];
+    if (quote === "'" || quote === '"' || quote === "\u0060") {
+      const field = readArgument(body, start + 1, quote);
+      if (field.end < body.length) {
+        const after = field.end + 1;
+        const next = after + /^\s*/.exec(body.slice(after))[0].length;
+        if (next === body.length || body[next] === ",") {
+          args.push(field.value);
+          from = next + 1;
+          continue;
+        }
+      }
+    }
+    const field = readArgument(body, start, ",");
+    args.push(field.value.trimEnd());
+    from = field.end + 1;
   }
+  return args;
+}
+
+function literalPredicate(pattern) {
   const negated = pattern.startsWith("!");
   const literal = negated ? pattern.slice(1) : pattern;
   if (literal.length > MAX_METHOD_PREDICATE_LENGTH || (negated && !literal) ||
@@ -79,8 +106,8 @@ function literalPredicate(token, decodeQuotes = true) {
 
 function parseTimer(args, method) {
   const predicate = literalPredicate(args[1] || "");
-  const delay = unquote(args[2] || "");
-  if (args.length > 3 || !predicate || delay === null) {
+  const delay = args[2] || "";
+  if (args.length > 3 || !predicate) {
     return null;
   }
   const key = method + ":" + JSON.stringify([predicate.pattern, delay]);
@@ -101,16 +128,15 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
-function plainLiteral(token) {
-  const value = unquote(token);
-  if (value === null || value.length > MAX_METHOD_PREDICATE_LENGTH || /^\/.+\/[gimsu]*$/.test(value)) {
+function plainLiteral(value) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH || /^\/.+\/[gimsu]*$/.test(value)) {
     return null;
   }
   return value;
 }
 
 function parseFetch(args) {
-  const properties = args.length === 2 ? unquote(args[1]) : null;
+  const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
     return null;
   }
@@ -123,7 +149,7 @@ function parseFetch(args) {
       return null;
     }
     // Inner quotes belong to the property value. Only the complete argument is unquoted.
-    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1), false);
+    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1));
     if (!predicate || !predicate.literal) {
       return null;
     }
@@ -132,14 +158,13 @@ function parseFetch(args) {
   return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
-function parseNodeTextPattern(token) {
-  const pattern = unquote(token);
+function parseNodeTextPattern(pattern) {
   if (!pattern) {
     return null;
   }
   const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
   if (!expression) {
-    const literal = plainLiteral(token);
+    const literal = plainLiteral(pattern);
     return literal ? { pattern, literal } : null;
   }
 
@@ -160,8 +185,8 @@ function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
-  const args = body.split(",").map(value => value.trim());
-  const token = args[0].replace(/\.js$/, "");
+  const args = scriptletArguments(body);
+  const token = (args[0] || "").replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
     const predicate = literalPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
@@ -173,7 +198,7 @@ function parseAction(body, exception) {
     return parseTimer(args, TIMER_METHODS.get(token));
   }
   if (token === "rmnt" || token === "remove-node-text") {
-    const nodeName = unquote(args[1] || "");
+    const nodeName = args[1] || "";
     const text = parseNodeTextPattern(args[2] || "");
     if (args.length !== 3 || !nodeName || !text || !/^(?:script|style)$/i.test(nodeName)) {
       return null;
@@ -193,7 +218,7 @@ function parseAction(body, exception) {
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify([eventType, handler]) };
   }
   const segments = (args[1] || "").split(".");
-  if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) || segments.length > 2 ||
+  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
       !segments.every(name => /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name))) {
     return null;
   }
@@ -220,8 +245,8 @@ function parseAction(body, exception) {
 }
 
 function parse(source) {
-  const match = /^([^#]*)(#@?#)\+js\(([^()]*)\)$/.exec(source);
-  if (!match) {
+  const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
+  if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
     return null;
   }
   const exception = match[2] === "#@#";

@@ -339,6 +339,19 @@ A matching `$inline-font` rule blocks embedded font sources through the
 document's policy. External font requests retain their usual rules. The
 per-site `no-remote-fonts` switch also covers embedded font sources.
 
+### Scriptlet arguments
+
+Use commas to separate arguments. Enclose an argument in single quotes,
+double quotes or backticks to keep commas and surrounding whitespace within
+it. A backslash can escape a comma in an unquoted argument or the enclosing
+quote in a quoted argument. For example, the timer patterns in
+`+js(nostif, 'callback(left, right)', 8)` and
+`+js(nostif, callback(left\, right), 8)` are equivalent.
+
+Parentheses are allowed in arguments. Each action still checks its own
+supported arguments. DromYuq accepts up to 4,096 characters between the
+outer parentheses of a scriptlet rule.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new

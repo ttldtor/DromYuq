@@ -435,16 +435,33 @@ const timerFunctions = runInNewContext(rangeParser + timeout + interval + "\n[pr
   proxyApplyFn: (method, implementation) => timerInterceptors.set(method, implementation),
 }, { timeout: 1000 });
 const timerCases = [
-  ["timeoutMatch", "setTimeout", "function dryqBlocked() {}", 8],
-  ["delayControl", "setTimeout", "function dryqBlocked() {}", 32],
+  ["timeoutMatch", "setTimeout", "function dryqBlocked(left, right) {}", 8],
+  ["delayControl", "setTimeout", "function dryqBlocked(left, right) {}", 32],
   ["argumentControl", "setTimeout", "function control(value) {}", 24],
   ["intervalMatch", "setInterval", "function dryqRepeated() {}", 16],
   ["intervalControl", "setInterval", "function dryqRepeatControl() {}", 16],
 ];
+const scriptletArguments = new AstFilterParser();
+const expectedTimerPattern = "dryqBlocked(left, right)";
+const expectedListenerPattern = "dryqScopedHit()";
+for (const rule of constants.oracleRules.trim().split("\n")) {
+  let expected;
+  if (rule.includes("js(nostif,") || rule.includes("js(prevent-setTimeout,")) {
+    expected = [expectedTimerPattern, "8"];
+  } else if (rule.includes("js(aeld,") || rule.includes("js(prevent-addEventListener,")) {
+    expected = ["dryq-event", expectedListenerPattern];
+  } else {
+    continue;
+  }
+  scriptletArguments.parse(rule);
+  assert.ok(scriptletArguments.isScriptletFilter() && !scriptletArguments.hasError(), rule);
+  assert.deepEqual(scriptletArguments.getScriptletArgs().slice(1), expected, rule);
+}
+
 const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
   timerInterceptors.clear();
   if (host === "site.dromyuq.test") {
-    timerFunctions[0]("dryqBlocked", "8");
+    timerFunctions[0](expectedTimerPattern, "8");
     timerFunctions[1]("!dryqRepeatControl", "10-20");
   }
   return timerCases.map(([field, method, source, delay]) => {
@@ -466,7 +483,7 @@ const eventFunction = runInNewContext(preventEvent + "\npreventAddEventListener;
   Window: class {}, Document: class {}, Element: class {},
   proxyApplyFn: (method, implementation) => eventInterceptors.set(method, implementation),
 }, { timeout: 1000 });
-eventFunction("dryq-event", "dryqScopedHit");
+eventFunction("dryq-event", expectedListenerPattern);
 const eventIntercept = eventInterceptors.get("EventTarget.prototype.addEventListener");
 assert.equal(typeof eventIntercept, "function");
 function dryqScopedHit() {}
