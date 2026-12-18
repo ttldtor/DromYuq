@@ -1812,7 +1812,10 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
 const run = new URLSearchParams(location.search).get("run");
 const csp = location.pathname === "/xhr-event-proof/csp-page";
 const NativeEvent = window.Event;
+const NativePromise = window.Promise;
+const nativeTimeout = window.setTimeout;
 const nativeDispatch = window.EventTarget.prototype.dispatchEvent;
+const pause = delay => new NativePromise(resolve => Reflect.apply(nativeTimeout, window, [resolve, delay]));
 const helpers = {
   dryqXhrProofCreate() { return new NativeEvent("readystatechange"); },
   dryqXhrProofDispatch(xhr, event) { return Reflect.apply(nativeDispatch, xhr, [event]); },
@@ -1837,11 +1840,14 @@ if (csp) {
   });
 }
 try {
+  // Resolve the page timer machinery before the proof snapshots global properties.
+  await pause(0);
   document.dispatchEvent(new NativeEvent("dromyuq-xhr-event-proof"));
+  await pause(100);
   for (let attempt = 0; attempt < 200; attempt++) {
     proof = window.__dryqXhrEventProofResult || null;
     if (proof) break;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await pause(10);
   }
   if (!proof) failed = true;
 } catch (error) {
