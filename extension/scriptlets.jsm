@@ -31,6 +31,17 @@ const TIMER_METHODS = new Map([
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
+const MAX_STORAGE_KEY_LENGTH = 256;
+const STORAGE_METHODS = new Map([
+  ["set-local-storage-item", "localStorage"],
+  ["set-session-storage-item", "sessionStorage"],
+]);
+const STORAGE_VALUES = new Set((
+  "undefined null {} [] accept reject accepted rejected notaccepted allow disallow deny allowed denied approved " +
+  "disapproved checked unchecked dismiss dismissed enable disable enabled disabled essential nonessential forbidden " +
+  "forever hide hidden necessary required ok on off true t false f yes y no n all none functional granted done " +
+  "decline declined closed next mandatory disagree agree set unset given"
+).split(" ").concat("", '""', "$remove$"));
 const RESERVED = new Set(("await break case catch class const continue debugger default delete do else enum export " +
   "extends false finally for function if implements import in instanceof interface let new null package private " +
   "protected public return static super switch this throw true try typeof var void while with yield " +
@@ -181,6 +192,33 @@ function parseFinitePattern(pattern) {
   return { regex: new RegExp(body, flags) };
 }
 
+function parseStorage(args, storage) {
+  const name = args[1];
+  if (args.length < 2 || args.length > 3 || !name || name.length > MAX_STORAGE_KEY_LENGTH) {
+    return null;
+  }
+
+  const raw = args[2] || "";
+  const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
+    return null;
+  }
+  const normalized = value.toLowerCase();
+  const doubleQuoted = normalized.length > 2 && normalized.startsWith('"') && normalized.endsWith('"');
+  const comparable = doubleQuoted ? normalized.slice(1, -1) : normalized;
+  if (!STORAGE_VALUES.has(comparable) &&
+      !(/^-?\d+$/.test(comparable) && Math.abs(Number(comparable)) <= MAX_INTEGER_MAGNITUDE)) {
+    return null;
+  }
+
+  const remove = value === "$remove$";
+  if (remove && /^\/.+\/[gimsu]*$/.test(name)) {
+    return null;
+  }
+  return { family: "storage", storage, name, value, remove,
+           key: "storage:" + storage + ":" + JSON.stringify(args.slice(1)) };
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -216,6 +254,9 @@ function parseAction(body, exception) {
       return null;
     }
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
+  }
+  if (STORAGE_METHODS.has(token)) {
+    return parseStorage(args, STORAGE_METHODS.get(token));
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
@@ -770,6 +811,21 @@ function clear() {
   owned = new WeakMap();
 }
 
+function applyStorageRule(window, rule) {
+  try {
+    // Use the unwaived content window and its native Storage methods.
+    const storage = window[rule.storage];
+    const native = window.Storage.prototype;
+    if (rule.remove) {
+      Reflect.apply(native.removeItem, storage, [rule.name]);
+    } else if (Reflect.apply(native.getItem, storage, [rule.name]) !== rule.value) {
+      Reflect.apply(native.setItem, storage, [rule.name, rule.value]);
+    }
+  } catch (error) {
+    // Browsers can deny storage access for an otherwise eligible origin.
+  }
+}
+
 const observer = {
   observe(subject) {
     if (!active.length) {
@@ -816,7 +872,16 @@ const observer = {
           selected.push(rule);
         }
       }
-      const applicable = selected.filter(rule => !exceptions.has(rule.key));
+      const applicable = [];
+      for (const rule of selected) {
+        if (!exceptions.has(rule.key)) {
+          if (rule.family === "storage") {
+            applyStorageRule(window, rule);
+          } else {
+            applicable.push(rule);
+          }
+        }
+      }
       if (!applicable.length) {
         return;
       }
