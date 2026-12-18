@@ -18,6 +18,7 @@ const POPUP_SWITCH = "no-popups:";
 const STRICT_SWITCH = "no-strict-blocking:";
 const REMOTE_FONT_SWITCH = "no-remote-fonts:";
 const SCRIPTING_SWITCH = "no-scripting:";
+const CSP_REPORT_SWITCH = "no-csp-reports:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -81,12 +82,14 @@ function compile(text) {
   const strictSwitches = new Map();
   const remoteFontSwitches = new Map();
   const scriptingSwitches = new Map();
+  const cspReportSwitches = new Map();
   const siteSwitches = new Map([
     [COSMETIC_SWITCH, cosmeticSwitches],
     [POPUP_SWITCH, popupSwitches],
     [STRICT_SWITCH, strictSwitches],
     [REMOTE_FONT_SWITCH, remoteFontSwitches],
-    [SCRIPTING_SWITCH, scriptingSwitches]
+    [SCRIPTING_SWITCH, scriptingSwitches],
+    [CSP_REPORT_SWITCH, cspReportSwitches]
   ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
@@ -126,8 +129,9 @@ function compile(text) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
   return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size ||
-    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches, scriptingSwitches } : null;
+    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size || cspReportSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches,
+        scriptingSwitches, cspReportSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -266,7 +270,11 @@ function disablesScripting(index, topHost) {
   return switchEnabled(index.scriptingSwitches, topHost);
 }
 
+function blocksCspReports(index, destinationHost) {
+  return switchEnabled(index.cspReportSwitches, destinationHost);
+}
+
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
+  DynamicRuleError, blocksCspReports, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
   disablesScripting, load, match, rulesFile
 });

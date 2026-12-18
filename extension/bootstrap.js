@@ -1003,7 +1003,9 @@ const observer = {
     const popupSwitch = policy && policy.popupSwitches.size;
     const remoteFontSwitch = policy && policy.remoteFontSwitches.size;
     const scriptingSwitch = policy && policy.scriptingSwitches.size;
-    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch && !remoteFontSwitch && !scriptingSwitch)) {
+    const cspReportSwitch = policy && policy.cspReportSwitches.size;
+    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch &&
+                   !remoteFontSwitch && !scriptingSwitch && !cspReportSwitch)) {
       return;
     }
     try {
@@ -1026,6 +1028,11 @@ const observer = {
       }
       if (type === Ci.nsIContentPolicy.TYPE_FONT && remoteFontSwitch &&
           dynamicTools.blocksRemoteFonts(policy, topDocumentHost(channel))) {
+        blockRequest(state, channel);
+        return;
+      }
+      if (type === Ci.nsIContentPolicy.TYPE_CSP_REPORT && cspReportSwitch &&
+          dynamicTools.blocksCspReports(policy, uri.asciiHost)) {
         blockRequest(state, channel);
         return;
       }

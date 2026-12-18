@@ -1227,6 +1227,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        elif path == "/csp-report-switch-test":
+            destination = f"/csp-report/submit?run={run}"
+            control = f"http://report.dromyuq.test:{self.server.server_port}/csp-report/control.png?run={run}"
+            body = ('<!doctype html><link rel="icon" href="data:,">'
+                    f'<img src="{control}"><script>window.cspReportInlineRan = true;</script>'
+                    f'<script src="/csp-report/control.js?run={run}"></script>').encode("ascii")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "script-src 'self'; report-uri " + destination)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/csp-report/control.js":
+            body = ('setTimeout(function() { fetch("/result?run=" + new URLSearchParams(location.search).get("run"), '
+                    '{method:"POST", body:JSON.stringify(Boolean(window.cspReportInlineRan))}); }, 1800);').encode("ascii")
+            mime = "application/javascript"
+        elif path == "/csp-report/control.png":
+            body, mime = pixel(), "image/png"
         elif path == "/query-prune-test":
             cases = case["query_prune_cases"]
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -1625,6 +1644,15 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
+            report = json.loads(self.rfile.read(length))
+            if not isinstance(report.get("csp-report"), dict):
+                self.send(400)
+                return
+            with self.server.lock:
+                self.record("POST", path, run, case, 204, length)
+            self.send(204)
+            return
         if case is not None and path == "/ping-resource/asset" and 0 < length <= 4096:
             self.rfile.read(length)
             with self.server.lock:
@@ -3727,6 +3755,58 @@ def check_header_filter(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_csp_report_switch(args, stand, profile_root, report):
+    row = report["csp_report_switch"] = {"scenarios": [], "errors": []}
+    target = "report.dromyuq.test"
+    override = "allowed." + target
+    block = f"no-csp-reports: {target} true\n"
+    cases = (
+        ("baseline", target, "", {target}),
+        ("destination-block", target, block, set()),
+        ("child-override", override, block + f"no-csp-reports: {override} false\n", {override}),
+    )
+    for label, report_host, rules, expected in cases:
+        profile = create_profile(profile_root, "csp-report-switch-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("security.csp.reporting.enabled", true);\n'
+                         f'user_pref("network.dns.localDomains", "{target},{override}");\n')
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("csp-report-switch-" + label)
+        url = f"http://{report_host}:{stand.server_port}/csp-report-switch-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "pid": browser.process.pid, "oracleRules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No CSP report switch result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            reports = {event["host"].split(":", 1)[0] for event in events
+                       if event["method"] == "POST" and event["path"] == "/csp-report/submit"
+                       and event["status"] == 204}
+            control = any(event["method"] == "GET" and event["path"] == "/csp-report/control.png"
+                          and event["host"].split(":", 1)[0] == target for event in events)
+            item.update({"report_hosts": sorted(reports), "control": control, "inline_ran": case["result"],
+                         "http": events})
+            if reports != expected or not control or case["result"] is not False:
+                raise RuntimeError(f"{label}: expected reports from {sorted(expected)}, found {sorted(reports)}. "
+                                   f"Control requested: {control}, inline script ran: {case['result']}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_query_prune(args, stand, profile_root, report):
@@ -6880,6 +6960,7 @@ def main():
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
+        check_csp_report_switch(args, stand, profiles, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
@@ -6951,6 +7032,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "csp_report_switch" in report:
+        checks.append(report["csp_report_switch"])
     if "query_prune" in report:
         checks.append(report["query_prune"])
     if "local_replacements" in report:
