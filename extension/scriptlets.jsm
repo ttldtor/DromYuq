@@ -55,10 +55,10 @@ function parse(source) {
     }
     (excluded ? negative : positive).push(host);
   }
-  if (!positive.length) {
+  const exception = match[2] === "#@#";
+  if (exception && !positive.length) {
     return null;
   }
-  const exception = match[2] === "#@#";
   if (exception && !match[3].trim()) {
     return { positive, negative, exception, broad: true };
   }
@@ -165,13 +165,28 @@ const observer = {
       }
       const host = uri.asciiHost.toLowerCase().replace(/\.$/, "");
       const keys = new Set(HostnameScopes.keys(host, hasEntityScopes));
-      const selected = active.filter(rule => rule.positive.some(domain => keys.has(domain)) &&
-        !rule.negative.some(domain => keys.has(domain)));
-      if (selected.some(rule => rule.exception && rule.broad)) {
-        return;
+      const selected = [];
+      const exceptions = new Set();
+      for (const rule of active) {
+        const positive = rule.positive.some(domain => keys.has(domain));
+        if (rule.exception) {
+          if (positive && rule.broad) {
+            return;
+          }
+          if (positive) {
+            exceptions.add(rule.key);
+          }
+          continue;
+        }
+        // A negative entry exempts the same scriptlet across matching lines.
+        if (rule.negative.some(domain => keys.has(domain))) {
+          exceptions.add(rule.key);
+        }
+        if (positive) {
+          selected.push(rule);
+        }
       }
-      const exceptions = new Set(selected.filter(rule => rule.exception).map(rule => rule.key));
-      const applicable = selected.filter(rule => !rule.exception && !exceptions.has(rule.key));
+      const applicable = selected.filter(rule => !exceptions.has(rule.key));
       if (!applicable.length) {
         return;
       }

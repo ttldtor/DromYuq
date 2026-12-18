@@ -3910,8 +3910,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqThrowFunction, throwFunc)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n"
              "dromyuq.*,~except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
              "dromyuq.*##+js(set, __dryqEntityException, true)\n"
-             "except.site.dromyuq.*#@#+js(set, __dryqEntityException, true)\n")
+             "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),

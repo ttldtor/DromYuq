@@ -102,6 +102,7 @@ try {
   const db = new StaticExtFilteringHostnameDB();
   db.store("dromyuq.*", "+entity");
   db.store("except.site.dromyuq.*", "-entity");
+  db.store("except.site.dromyuq.*", "+entity");
   db.store("dromyuq.*", "+entityException");
   db.store("except.site.dromyuq.*", "-entityException");
   db.store("broad.site.dromyuq.test", "-");
