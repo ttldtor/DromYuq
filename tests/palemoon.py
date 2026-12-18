@@ -1286,6 +1286,17 @@ window.addEventListener("load", ready, {once: true});
     }); }, 100);
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/nowebrtc/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {rtc: typeof window.RTCPeerConnection, webkit: typeof window.webkitRTCPeerConnection,
+                timeout: typeof window.setTimeout, fetch: typeof window.fetch,
+                createElement: typeof document.createElement};
+const replacement = function() {};
+window.RTCPeerConnection = replacement;
+result.replacementKept = window.RTCPeerConnection === replacement;
+fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4949,6 +4960,54 @@ def check_aopr_chain(args, stand, profile_root, probe, report):
             row["errors"].append(str(error))
         finally:
             (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_nowebrtc(args, stand, profile_root, probe, report):
+    row = report["nowebrtc"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(nowebrtc)\n"
+             "except.site.dromyuq.test#@#+js(nowebrtc.js)\n"
+             "site.dromyuq.test##+js(nowebrtc, extra)\n")
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "nowebrtc-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("nowebrtc-warm"), stand.new_run("nowebrtc")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected nowebrtc import: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/nowebrtc/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No nowebrtc result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"rtc": "undefined", "webkit": "undefined", "timeout": "function",
+                        "fetch": "function", "createElement": "function", "replacementKept": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected nowebrtc globals: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -9003,6 +9062,7 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_nowebrtc(args, stand, profiles, probe, report)
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -9034,6 +9094,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "nowebrtc" in report:
+        checks.append(report["nowebrtc"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
     if "stack_abort" in report:

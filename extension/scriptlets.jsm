@@ -12,6 +12,8 @@ const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-sc
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
+const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
+const NO_WEBRTC_APP_VERSION = "35.1.0";
 const NATIVE_HANDLER_PATHS = new Map([
   ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
   ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
@@ -543,12 +545,22 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function browserHasNoWebRTC() {
+  try {
+    // The official Pale Moon 35.1.0 main build omits WebRTC. This identity gate does not attest custom rebuilds.
+    return Services.appinfo.ID === NO_WEBRTC_APP_ID && Services.appinfo.version === NO_WEBRTC_APP_VERSION;
+  } catch (_) { return false; }
+}
+
 function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
   const args = scriptletArguments(body);
   const token = (args[0] || "").replace(/\.js$/, "");
+  if (token === "nowebrtc") {
+    return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
+  }
   if (WINDOW_OPEN_ALIASES.has(token)) {
     const predicate = methodPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
@@ -2110,8 +2122,10 @@ function start() {
 }
 
 function replace(rules, sourceDigest = null) {
-  clear();
-  active = rules || [];
+  // Browser-satisfied policies retain normal import/exception accounting without any page-owned setup.
+  const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
+  if (active.length || next.length) clear();
+  active = next;
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));

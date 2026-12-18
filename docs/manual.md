@@ -436,6 +436,15 @@ page. The trap keeps writes to the final property and releases it after a
 page-owned ancestor replacement or a rules reload. Functions, native console
 properties, and nested write filters fall outside this scope.
 
+### WebRTC rules on Pale Moon
+
+The scoped, zero-argument scriptlet nowebrtc or nowebrtc.js is understood
+on Pale Moon 35.1.0. The official build already omits both WebRTC peer
+connection constructors. DromYuq accepts the policy without installing
+a page wrapper. Builds that add WebRTC require their own qualification.
+
+[Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
+
 ### Preventing scripted window opens
 
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
