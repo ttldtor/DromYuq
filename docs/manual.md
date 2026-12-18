@@ -763,6 +763,12 @@ the request blocked. An important directive takes precedence over an ordinary
 exception on the same value. Different values still compete by numeric priority.
 An important <code>redirect-rule</code> requires an independent block.
 
+The script resource <code>chartbeat.js</code> also accepts
+<code>static.chartbeat.com/chartbeat.js</code>. It exposes inert
+<code>pSUPERFLY.activity</code> and <code>pSUPERFLY.virtualPage</code> methods
+and removes up to 64 Chartbeat flicker-control styles. The script inspects
+at most 1,024 style elements.
+
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
 local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
