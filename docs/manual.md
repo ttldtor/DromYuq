@@ -304,6 +304,9 @@ literal of at least six bytes can use a separate budget of 64 automata and
 allocations, up to 128 more ordinary rules can use the same index when they
 contain a single literal body, optionally with edge wildcards and URL anchors.
 These rules compare literal text directly and use no automaton states.
+A further 16 rules may use a literal body and one terminal separator.
+The separator matches one separator character or the end of the escaped URL.
+With a trailing URL anchor, a matched separator must be the last character.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 

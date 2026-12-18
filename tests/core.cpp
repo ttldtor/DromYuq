@@ -4494,12 +4494,15 @@ void directIndexedWildcards() {
             "@@*/direct-middle/force*$image\n"
             "*/direct-middle/force*$image,important\n"
             "|*/direct-flex/*|\n"
-            "/direct-separator^\n";
+            "/direct-separator^\n"
+            "|https://site.test/direct-locked^|$script\n"
+            "|https://site.test^$ping\n";
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto late = std::span<const std::uint8_t>(dispositions).subspan(FIRST - 1);
-  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 1, 1, 1, 1, 1, 5};
-  check(std::ranges::equal(late, expected), "Direct index extends saturated wildcard banks without separator matching");
+  const std::array<std::uint8_t, 12> expected{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  check(std::ranges::equal(late, expected),
+        "Direct indexes extend saturated wildcard banks with established separator semantics");
 
   expectContext(rules, Decision::BLOCK, FIRST, "https://site.test/direct-tail/p", Party::THIRD);
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-tail/p", Party::FIRST);
@@ -4519,6 +4522,22 @@ void directIndexedWildcards() {
                 "site.test", Resource::IMAGE);
   expectContext(rules, Decision::BLOCK, FIRST + 8, "https://site.test/sub/direct-flex/a", Party::THIRD);
 
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator/path", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator?q=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separatorx/direct-separator/a",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator-suffix", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator%2F", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator.css", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 10, "https://site.test/direct-locked", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 10, "https://site.test/direct-locked/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-locked/path", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 11, "https://site.test:8443/path", Party::THIRD, "site.test",
+                Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.tests/path", Party::THIRD, "site.tests", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test:8443/path", Party::THIRD);
+
   source.resize(baseSize);
   constexpr auto LIMIT = dromyuq::MAX_DIRECT_OVERFLOW_PATTERNS;
   for (std::size_t index = 0; index <= LIMIT; ++index) {
@@ -4529,6 +4548,21 @@ void directIndexedWildcards() {
         "Direct indexed patterns share an independent count limit");
   expectContext(capped, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/same-direct-127/a", Party::THIRD);
   expectContext(capped, Decision::NO_MATCH, 0, "https://site.test/same-direct-128/a", Party::THIRD);
+
+  constexpr auto SEPARATOR_LIMIT = dromyuq::MAX_DIRECT_SEPARATOR_PATTERNS;
+  constexpr std::uint32_t FIRST_SEPARATOR = FIRST + LIMIT + 1;
+  for (std::size_t index = 0; index <= SEPARATOR_LIMIT; ++index) {
+    source += "/same-separator-" + std::to_string(index) + "^\n";
+  }
+  const auto separatorCapped = importFilters(source, dispositions);
+  check(dispositions[FIRST + LIMIT - 1] == 5 && dispositions[FIRST_SEPARATOR + SEPARATOR_LIMIT - 2] == 1 &&
+          dispositions.back() == 5,
+        "Terminal separators have their own bounded capacity after existing direct patterns");
+  expectContext(separatorCapped, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/same-direct-127/a",
+                Party::THIRD);
+  expectContext(separatorCapped, Decision::BLOCK, FIRST_SEPARATOR + SEPARATOR_LIMIT - 1,
+                "https://site.test/same-separator-15/a", Party::THIRD);
+  expectContext(separatorCapped, Decision::NO_MATCH, 0, "https://site.test/same-separator-16/a", Party::THIRD);
 }
 
 void disjointWildcardIndexRanges() {
