@@ -195,11 +195,13 @@ void importedLines() {
                              "!#include https://example.test/other.txt\n"
                              "!\xFF\n"
                              "||127.0.0.1^\n"
-                             "||ads.example.test^$script\n";
+                             "||ads.example.test^$script\n"
+                             "[Adblock Plus 1.1]\n"
+                             "[Adblock Plus 1.1 unexpected]\n"
+                             "||header-control.test^$script\n";
   std::vector<std::uint8_t> dispositions;
   const auto rules = importHosts(source, dispositions);
-  const std::vector<std::uint8_t> expected = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3,
-                                              3, 3, 3, 3, 3, 3, 3, 4, 1, 1};
+  const std::vector<std::uint8_t> expected = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 1, 1, 0, 2, 1};
 
   check(dispositions == expected,
         "Every source line must retain its disposition");
@@ -214,6 +216,7 @@ void importedLines() {
   expect(rules, Decision::NO_MATCH, 0, "bad.test");
   expect(rules, Decision::NO_MATCH, 0, "site.test", "/promo/");
   expect(rules, Decision::BLOCK, 20, "127.0.0.1");
+  expect(rules, Decision::BLOCK, 24, "header-control.test");
   expect(rules, Decision::NO_MATCH, 0, "sub.127.0.0.1");
 
   const auto conditional =
