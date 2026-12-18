@@ -2834,6 +2834,7 @@ void anchoredNetworkBudgets() {
   using dromyuq::ImportLimitReason;
   using dromyuq::MAX_KEYED_NETWORK_PATTERNS;
   using dromyuq::MAX_KEYED_REQUEST_PATTERNS;
+  using dromyuq::MAX_LATE_KEYED_NETWORK_PATTERNS;
 
   const auto lastReason = [](const std::string &source, std::size_t count) {
     std::vector<std::uint8_t> dispositions(count);
@@ -2858,13 +2859,22 @@ void anchoredNetworkBudgets() {
                    MAX_KEYED_REQUEST_PATTERNS + 1) == ImportLimitReason::KEYED_REQUEST_WORK,
         "A new descendant includes the selected work of its ancestors");
 
+  constexpr auto STORED_PATTERNS = MAX_KEYED_NETWORK_PATTERNS + MAX_LATE_KEYED_NETWORK_PATTERNS;
   std::string distinct;
-  for (std::size_t index = 0; index <= MAX_KEYED_NETWORK_PATTERNS; ++index) {
+  for (std::size_t index = 0; index <= STORED_PATTERNS; ++index) {
     distinct += "||ad" + std::to_string(index) + ".test/*late^\n";
   }
-  check(lastReason(distinct, MAX_KEYED_NETWORK_PATTERNS + 1) ==
-          ImportLimitReason::KEYED_NETWORK_COUNT,
+  check(lastReason(distinct, STORED_PATTERNS + 1) == ImportLimitReason::KEYED_NETWORK_COUNT,
         "Unrelated hostnames share the stored automaton count budget");
+
+  std::string late = descendants;
+  for (std::size_t index = MAX_KEYED_REQUEST_PATTERNS; index < MAX_KEYED_NETWORK_PATTERNS; ++index) {
+    late += "||spare" + std::to_string(index) + ".test/*late^\n";
+  }
+  late += "||spare.test/*late^\n";
+  check(lastReason(late + "||ads.test/*late^\n", MAX_KEYED_NETWORK_PATTERNS + 2) ==
+          ImportLimitReason::KEYED_REQUEST_WORK,
+        "Late storage cannot overcommit simultaneously selected descendants and scopes");
 
   const auto longTail = "/" + std::string(230, 'p') + "*tail^\n";
   std::string shared;
@@ -2877,7 +2887,8 @@ void anchoredNetworkBudgets() {
   std::string stored;
   std::size_t charged = 0;
   std::size_t count = 0;
-  while (charged <= dromyuq::MAX_KEYED_NETWORK_STATES) {
+  constexpr auto STORED_STATES = dromyuq::MAX_KEYED_NETWORK_STATES + dromyuq::MAX_LATE_KEYED_NETWORK_STATES;
+  while (charged <= STORED_STATES) {
     const auto body = "ad" + std::to_string(count++) + ".test" + longTail;
     charged += body.size(); // The newline takes the place of the accepting state.
     stored += "||" + body;
@@ -3143,9 +3154,12 @@ void sampleKeyedNetworkCost() {
   const auto url = "https://" + std::string(HOST) + "/" +
                    std::string(PATH_BYTES, 'x') + "tailx";
 
-  for (const bool sharedHost : {false, true}) {
-    const auto limit = sharedHost ? dromyuq::MAX_KEYED_REQUEST_PATTERNS
-                                  : dromyuq::MAX_KEYED_NETWORK_PATTERNS;
+  const std::array scenarios{
+    std::pair{false, dromyuq::MAX_KEYED_NETWORK_PATTERNS},
+    std::pair{false, dromyuq::MAX_KEYED_NETWORK_PATTERNS + dromyuq::MAX_LATE_KEYED_NETWORK_PATTERNS},
+    std::pair{true, dromyuq::MAX_KEYED_REQUEST_PATTERNS},
+  };
+  for (const auto &[sharedHost, limit] : scenarios) {
     std::string source;
     for (std::size_t index = 0; index < limit; ++index) {
       const auto key = sharedHost ? std::string(HOST)

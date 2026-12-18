@@ -279,8 +279,9 @@ and 256 KiB of pattern text per list. After regular admission, ordinary request
 rules can also use separate reserves of 1,024 unscoped rules and 64 KiB, or 320
 scoped rules and 32 KiB. Each reserve admits up to eight extra candidates per
 hostname key, and scoped entries also count toward the normal scope limits.
-Automata with a complete hostname key
-use a separate limit of 256 patterns and 9,216 states. At most 16 such patterns
+Automata with a complete hostname key use a separate limit of 256 patterns
+and 9,216 states. After regular admission, ordinary request rules can use
+additional storage of 320 patterns and 16,384 states. At most 16 such patterns
 and 768 states may apply across the destination's hostname suffixes and all
 scopes. A hostname wildcard such as `||example.*/promo/` starts only at a
 matching label boundary in the actual request hostname. The text before the
