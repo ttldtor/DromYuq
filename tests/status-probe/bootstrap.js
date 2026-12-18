@@ -335,6 +335,13 @@ function startup() {
     const safe = read => { try { return read(); } catch (_) { return null; } };
     const policyEvents = [];
     const browserIds = new WeakMap();
+    const ownerIds = new WeakMap();
+    let nextOwnerId = 1;
+    const ownerId = win => {
+      if (!win) return null;
+      if (!ownerIds.has(win)) ownerIds.set(win, nextOwnerId++);
+      return ownerIds.get(win);
+    };
     let nextBrowserId = 1;
     const browserId = browser => {
       if (!browser) return null;
@@ -362,7 +369,7 @@ function startup() {
           if (policyEvents.length < 100 && (knownSource || knownTarget)) {
             policyEvents.push({type, url, originURL, principalURL, windowURL, openerURL, name,
               contextTag: safe(() => context.localName), contextType: safe(() => context.constructor.name),
-              contextBrowserId: browserId(context), contentName: safe(() => content.name),
+              contextBrowserId: browserId(context), ownerWindowId: ownerId(win), contentName: safe(() => content.name),
               contentURL: safe(() => content.location.href),
               contentOpenerURL: safe(() => content.opener.location.href),
               contextCurrentURI: safe(() => context.currentURI.spec),
@@ -451,9 +458,10 @@ function startup() {
             const url = safe(() => location.spec);
             if (!(name && name.startsWith("nonhttp129-")) &&
                 !(openerURL && openerURL.includes("/nonhttp129/opener?")) &&
-                !(url && url.includes("/nonhttp129/opener?"))) return;
+                !(url && (url.includes("/nonhttp129/opener?") || url.startsWith("blob:http://127.0.0.1:")))) return;
             if (observations.length >= 100) return;
             observations.push({topic: "onLocationChange", url, name, openerURL, browserId: browserId(browser),
+              ownerWindowId: ownerId(safe(() => browser.ownerDocument.defaultView)),
               openerPresent: !!opener, isTop: safe(() => win.top === win)});
             writeResult({observations}, "nonhttp-popup-observations.json");
           },

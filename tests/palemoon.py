@@ -1104,6 +1104,11 @@ class Handler(BaseHTTPRequestHandler):
                     'attempt("nonhttp129-data", "data:text/html,<title>data</title>");'
                     'const blob = URL.createObjectURL(new Blob(["<title>blob</title>"], {type:"text/html"}));'
                     'attempt("nonhttp129-blob", blob);'
+                    'const sameBlob = URL.createObjectURL(new Blob(["<title>same-tab blob</title>"], {type:"text/html"}));'
+                    'const windowBlob = URL.createObjectURL(new Blob(["<title>separate window blob</title>"],'
+                    '{type:"text/html"}));'
+                    'attempt("nonhttp129-window", windowBlob, "width=460,height=340");'
+                    'result.sameBlob = sameBlob; result.windowBlob = windowBlob;'
                     'const reused = attempt("nonhttp129-reused", "about:blank");'
                     'const second = attempt("nonhttp129-reused", "data:text/html,<title>reused</title>");'
                     'result.reusedSame = !!reused && reused === second;'
@@ -1112,7 +1117,7 @@ class Handler(BaseHTTPRequestHandler):
                     'setTimeout(() => { result.sameTabURL = location.href;'
                     f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify(result)}});'
                     'setTimeout(() => { for (const win of opened) { try { win.close(); } catch (_) {} }'
-                    'location.href = blob; }, 250);'
+                    'location.href = sameBlob; }, 250);'
                     'setTimeout(() => { for (const win of opened) { try { win.close(); } catch (_) {} }'
                     'URL.revokeObjectURL(blob); }, 4000);'
                     '}, 2000); });</script>').encode("ascii")
@@ -5164,7 +5169,8 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "nonhttp-popup")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
         output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
-                     'user_pref("browser.link.open_newwindow", 3);\n')
+                     'user_pref("browser.link.open_newwindow", 3);\n'
+                     'user_pref("browser.link.open_newwindow.restriction", 2);\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "nonhttp-popup-probe").touch()
@@ -5179,17 +5185,15 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
             if browser.process.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("No non-HTTP popup page result")
         observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
-        policy = read_status_probe(browser, args.timeout, "nonhttp-popup-policy.json")
         observation_deadline = time.monotonic() + min(args.timeout, 10)
+        same_blob = case["result"].get("sameBlob")
         while time.monotonic() < observation_deadline:
-            committed = [event for event in observed["observations"] if event.get("topic") == "DOMContentLoaded"]
-            if any((event.get("url") or "").startswith("blob:") for event in committed) and any(
-                    (event.get("url") or "").startswith("data:") and
-                    event.get("topic") in ("DOMContentLoaded", "onLocationChange")
-                    for event in observed["observations"]):
+            if same_blob and any(event.get("url") == same_blob and event.get("topic") == "onLocationChange"
+                                 for event in observed["observations"]):
                 break
             time.sleep(0.1)
             observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
+        policy = read_status_probe(browser, args.timeout, "nonhttp-popup-policy.json")
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         row.update(observed)
@@ -5215,6 +5219,19 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
             (event.get("url") or "").startswith("data:") for event in observed["observations"])
         row["data_attribution"] = ("committed-location-observed" if row["data_location_observed"]
                                    else "no-committed-location-observed-at-default-security")
+        initial = next((event for event in observed["observations"]
+                        if event.get("topic") == "onLocationChange" and event.get("url") == url), {})
+        same = next((event for event in policy["policyEvents"] if event.get("url") == same_blob), {})
+        separate = next((event for event in policy["policyEvents"]
+                         if event.get("url") == case["result"].get("windowBlob")), {})
+        first_tab = initial.get("browserId")
+        first_window = initial.get("ownerWindowId")
+        row["comparedTargets"] = {"initial": initial, "sameTab": same, "separateWindow": separate}
+        if not same_blob or not first_tab or same.get("contextBrowserId") != first_tab:
+            raise RuntimeError(f"No same-tab attribution to the initial browser: {row['comparedTargets']!r}")
+        if (not first_window or not separate.get("ownerWindowId") or
+                separate["ownerWindowId"] == first_window or separate.get("contextBrowserId") == first_tab):
+            raise RuntimeError(f"No separately identified popup window: {row['comparedTargets']!r}")
         if not case["result"].get("sameTabURL", "").endswith("#same-tab-control"):
             raise RuntimeError("Same-tab control did not complete")
     except (OSError, RuntimeError, KeyError) as error:
