@@ -1,0 +1,71 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-226 paired source scope timings
+on:
+  push:
+    branches:
+      - task/DRYQ-226-CORE-pair-scope-matcher-measurements
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: ordinary
+          ref: e1dda1e354b33341d7cafa758e7e7d446e3d7b47
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: unrestricted
+          ref: 136ba058097ccdbb48370e0a162a8884fd7c6c89
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: indexed
+          ref: 3b6743aeced711599ea430975e484a0e055ab9c6
+          persist-credentials: false
+      - name: Set up the common compiler and build tools
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/dromyuq-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/python" -m pip install --disable-pip-version-check cmake==4.4.2
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends clang-20 clang-tools-20 g++-14
+      - name: Build all sources and measure scope matching in alternating order
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/paired-scopes"
+          mkdir "$evidence"
+          test "$(git -C ordinary rev-parse HEAD)" = e1dda1e354b33341d7cafa758e7e7d446e3d7b47
+          test "$(git -C unrestricted rev-parse HEAD)" = 136ba058097ccdbb48370e0a162a8884fd7c6c89
+          test "$(git -C indexed rev-parse HEAD)" = 3b6743aeced711599ea430975e484a0e055ab9c6
+          lscpu > "$evidence/cpu.txt"
+          clang++-20 --version > "$evidence/compiler.txt"
+          variants=(ordinary unrestricted indexed)
+          for variant in "${variants[@]}"; do
+            cmake -S "$variant" -B "$variant/build" -G 'Ninja Multi-Config' \
+              -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
+            cmake --build "$variant/build" --config Release --target core_test
+          done
+          for ((round = 0; round < 9; ++round)); do
+            for ((offset = 0; offset < 3; ++offset)); do
+              variant="${variants[(round + offset) % 3]}"
+              log="$evidence/${variant}-$round.log"
+              ctest --test-dir "$variant/build" -C Release -V -R '^core$' --no-tests=error > "$log"
+              line=$(grep -m1 'source_scope_groups=' "$log")
+              printf '%s %s %s\n' "$round" "$variant" "$line" | tee -a "$evidence/measurements.txt"
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: paired-scope-timings
+          path: ${{ runner.temp }}/paired-scopes
+          if-no-files-found: warn
