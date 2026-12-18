@@ -485,8 +485,34 @@ const eventDecisions = constants.scenarios.flatMap(({ host, page }) => eventCase
   }
   return { host, field, allowed };
 }));
+const applyChain = declaration(constantSource, "export function setConstantFn(", "registerScriptlet(setConstantFn,")
+  .replace(/^export /, "");
+const chainDecisions = constants.scenarios.map(({ host, page }) => {
+  const script = [
+    "const document = { currentScript: {} }; const window = {};",
+    "const runAt = action => action();",
+    "const safeSelf = () => ({ Object, Object_defineProperty: Object.defineProperty,",
+    "Object_getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor, parseVarargs: () => ({}),",
+    "makeLogPrefix() {}, uboLog() {}, uboErr() {} });",
+    literalFunction, applyChain,
+    "if (flag) setConstantFn(false, '__dryqChainRoot.flag', 'true');",
+    "if (level) setConstantFn(false, '__dryqChainRoot.level', '9');",
+    "document.currentScript = null;",
+    "function apply(other) { window.__dryqChainRoot = {other}; const root = window.__dryqChainRoot;",
+    "return {flag: root.flag === true, level: root.level === 9, other: root.other}; }",
+    "JSON.stringify({first: apply('first'), replacement: apply('replacement')});",
+  ].join("\n");
+  const reference = JSON.parse(runInNewContext(script, {
+    flag: host === "site.dromyuq.test",
+    level: host === "site.dromyuq.test" || host === "except.site.dromyuq.test",
+  }, { timeout: 1000 }));
+  assert.deepEqual({ first: page.constantChain.first, replacement: page.constantChain.replacement }, reference, host);
+  assert.equal(page.constantChain.accessorReads, 0, host);
+  assert.equal(page.constantChain.proxyReads, 0, host);
+  return { host, reference };
+});
 constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions,
-  eventDecisions };
+  eventDecisions, chainDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

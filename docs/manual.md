@@ -340,7 +340,8 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use a simple property name and an explicit hostname or entity, such as
+The `set` alias is also accepted. Use a simple property name or a two-segment
+path such as `settings.exampleFlag` and an explicit hostname or entity, such as
 `example.*`. Entity matching uses the registrable domain, so the example also matches
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
@@ -352,8 +353,12 @@ supported scriptlets. Omit the hostname to exempt every site. A named exception 
 cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
 for that scriptlet and arguments at the specified site.
 The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
-properties and properties inherited by the page are left alone. New rules apply
-on the next navigation.
+properties and properties inherited by the page are left alone by simple-name rules.
+Two-segment paths support ordinary objects, existing writable configurable data
+properties with compatible types, and later assignments to the first property.
+Proxy objects, inherited and accessor properties, and longer paths are outside
+this scope. Root tracking ends at the 64th assignment. New rules apply on the next
+navigation.
 
 ### Preventing scripted window opens
 
