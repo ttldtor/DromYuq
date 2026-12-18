@@ -5025,6 +5025,35 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void pingWildcardFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("*$ping,third-party\n@@*$beacon,third-party\n*$ping,third-party,important\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1}), "Ping wildcards retain exception and important priority");
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::FIRST, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::UNKNOWN, "site.test", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test",
+                Resource::XMLHTTPREQUEST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::POPUP);
+  const auto cancelled = importFilters("*$ping,third-party\n*$beacon,third-party,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Ping and beacon wildcard identities cancel");
+  expectContext(cancelled, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
+
+  std::string source;
+  for (std::size_t index = 0; index <= dromyuq::MAX_PING_WILDCARDS; ++index)
+    source += "*$ping,third-party\n";
+  source += "*\n||site.test^$ping\n";
+  const auto full = importFilters(source, dispositions);
+  check(dispositions.front() == 1 && dispositions[dromyuq::MAX_PING_WILDCARDS - 1] == 1 &&
+          dispositions[dromyuq::MAX_PING_WILDCARDS] == 5 && dispositions[dromyuq::MAX_PING_WILDCARDS + 1] == 2 &&
+          dispositions.back() == 1,
+        "Unscoped ping wildcards keep a separate admission limit");
+  expectContext(full, Decision::BLOCK, 1, "https://other.test/a", Party::THIRD, "other.test", Resource::PING);
+  expectContext(full, Decision::NO_MATCH, 0, "https://other.test/a", Party::THIRD, "other.test", Resource::SCRIPT);
+}
+
 void pingFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6266,6 +6295,7 @@ int main() {
   opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
+  pingWildcardFilters();
   otherFilters();
   allResourceFilters();
   inlineScriptScopePriority();
