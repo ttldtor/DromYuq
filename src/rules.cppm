@@ -1542,6 +1542,13 @@ struct NetworkSyntax {
 };
 
 constexpr std::size_t WILDCARD_KEY_BYTES = 6;
+
+bool dotSeparatorLiteral(std::string_view pattern) noexcept {
+  if (!pattern.starts_with('.') || !pattern.ends_with('^') || pattern.size() <= WILDCARD_KEY_BYTES ||
+      pattern.find_first_of("/*?|") != pattern.npos || pattern.find('^') != pattern.size() - 1)
+    return false;
+  return validFragment(pattern.substr(0, pattern.size() - 1));
+}
 constexpr std::size_t MIN_LATE_GENERIC_LITERAL_BYTES = 4;
 constexpr std::size_t MIN_EXTRA_INDEXED_LITERAL_BYTES = 10;
 constexpr std::size_t MAX_EXTRA_INDEXED_RULES_PER_KEY = 4;
@@ -1677,7 +1684,8 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     const bool safePrefix = opaquePopup || syntax.opaqueGlob || syntax.schemeWildcard || syntax.shortSchemeWildcard ||
                             syntax.scopedPopupPunctuation || rest.starts_with('/') || rest.starts_with('?') ||
                             rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
-                            (rest.starts_with('.') && rest.contains('?'));
+                            (rest.starts_with('.') && rest.contains('?')) ||
+                            (!syntax.start && !syntax.end && dotSeparatorLiteral(body));
 
     if (!safePrefix) {
       return std::nullopt;
@@ -2217,6 +2225,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   if (!literal && !syntax) {
     return std::unexpected(line);
   }
+  if (syntax && !syntax->start && !syntax->end && dotSeparatorLiteral(syntax->body) && scopes.active())
+    return std::unexpected(line);
   if (syntax && syntax->end && !syntax->start && syntax->body.starts_with('/') && syntax->body.ends_with('/') &&
       !syntax->body.contains('*') && !syntax->body.contains('^') && scopes.active()) {
     return std::unexpected(line);
@@ -2489,6 +2499,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t cancellationBytes = 0;
   auto methodCancellationLimit = ImportLimitReason::NONE;
   auto slashCancellationLimit = ImportLimitReason::NONE;
+  auto dotCancellationLimit = ImportLimitReason::NONE;
   auto pingControlLimit = ImportLimitReason::NONE;
   constexpr auto PRIOR_TO_PING_WILDCARD = static_cast<std::size_t>(ImportPriority::ALL_TYPES);
   using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING_WILDCARD)>;
@@ -2498,8 +2509,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     std::vector<ImportLine> deferredLargeCancellations;
     std::vector<ImportLine> deferredMethodCancellations;
     std::vector<ImportLine> deferredSlashCancellations;
+    std::vector<ImportLine> deferredDotCancellations;
     bool methodCancellationPhase = false;
     bool slashCancellationPhase = false;
+    bool dotCancellationPhase = false;
     const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
@@ -2510,6 +2523,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      const bool dotSuffix =
+        rule && !scope.active() && !rule->startAnchor && !rule->endAnchor && dotSeparatorLiteral(rule->pattern);
+      if (dotSuffix && !dotCancellationPhase) {
+        deferredDotCancellations.push_back(line);
         return;
       }
       const bool slashSuffix = rule && !scope.active() && rule->endAnchor && !rule->startAnchor &&
@@ -2571,6 +2590,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES)) {
         slashCancellationLimit = limitReason;
       }
+      if (dotSuffix &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES))
+        dotCancellationLimit = limitReason;
       if (priority == ImportPriority::PING_WILDCARD && disposition == ImportDisposition::LIMIT) {
         pingControlLimit = limitReason;
       }
@@ -2609,6 +2631,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
     slashCancellationPhase = true;
     for (const auto &line : deferredSlashCancellations) {
+      cancel(line, false, false);
+    }
+    dotCancellationPhase = true;
+    for (const auto &line : deferredDotCancellations) {
       cancel(line, false, false);
     }
     for (const auto &line : deferredCancellations.back()) {
@@ -2690,6 +2716,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredFinalIndexedRules;
   std::vector<ImportLine> deferredSlashSuffixRules;
   bool slashSuffixPhase = false;
+  std::vector<ImportLine> deferredDotSuffixRules;
+  bool dotSuffixPhase = false;
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredPrefixLabelRules;
   std::vector<ImportLine> deferredMethodRules;
@@ -2733,6 +2761,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      const bool dotSuffix =
+        rule && !scope.active() && !rule->startAnchor && !rule->endAnchor && dotSeparatorLiteral(rule->pattern);
+      if (dotSuffix && !identity.badfilter && dotCancellationLimit != ImportLimitReason::NONE) {
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty())
+          limitReasons[number - 1] = dotCancellationLimit;
+        return;
+      }
+      if (dotSuffix && !identity.badfilter && !dotSuffixPhase) {
+        deferredDotSuffixRules.push_back(classified);
+        return;
+      }
       const bool slashSuffix = rule && !scope.active() && rule->endAnchor && !rule->startAnchor &&
                                rule->pattern.starts_with('/') && rule->pattern.ends_with('/') &&
                                !rule->pattern.contains('*') && !rule->pattern.contains('^');
@@ -3558,6 +3598,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
   slashSuffixPhase = true;
   for (const auto &line : deferredSlashSuffixRules) {
+    admit(line, false, false, false);
+  }
+  dotSuffixPhase = true;
+  for (const auto &line : deferredDotSuffixRules) {
     admit(line, false, false, false);
   }
   for (const auto &line : deferredRules.back()) {

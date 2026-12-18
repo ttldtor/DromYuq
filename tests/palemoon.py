@@ -8162,6 +8162,58 @@ def check_query_brackets(args, stand, profile_root, report):
             row["errors"].append("Query bracket browser did not quit gracefully")
 
 
+def check_dot_js_third_party(args, stand, profile_root, report):
+    fragments = (".1.1.1.l80.js", ".n.2.1.js", ".n.2.1.l50.js", ".n.2.1.l60.js")
+    rules = "".join(fragment + "^$third-party\n" for fragment in fragments)
+    row = report["dot_js_third_party"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "dot-js-third-party")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "app.dromyuq.test,third.other.test");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("dot-js-warm"), stand.new_run("dot-js-third-party")
+    port = stand.server_port
+    requests = []
+    for index, fragment in enumerate(fragments):
+        for label, host, suffix, allowed in (("third", "third.other.test", "", False),
+                                             ("first", "app.dromyuq.test", "", True),
+                                             ("near", "third.other.test", "X", True)):
+            name = f"{label}-{index}"
+            requests.append({"name": name, "url": f"http://{host}:{port}/asset{fragment}{suffix}?run={run}&pattern={name}",
+                             "image": False, "trackScriptExecutions": True, "allowed": allowed})
+    stand.runs[run]["pattern_cases"] = requests
+    row["oracle"] = {"rules": rules, "origin": f"http://app.dromyuq.test:{port}/pattern-test?run={run}",
+                     "requests": requests}
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = row["oracle"]["origin"]
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No third-party dot JS result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        for item in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [item["name"]]]
+            allowed = item["allowed"]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(item["name"]) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{item['name']}: got {row['page'].get(item['name'])!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Dot JS browser did not quit gracefully")
+
+
 def check_network_patterns(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "network-patterns")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -10379,6 +10431,8 @@ def main():
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
                          help="run the loopback literal bracket query checks only")
+    focused.add_argument("--dot-js-third-party-only", action="store_true",
+                         help="run dot-led third-party script filtering checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
     focused.add_argument("--procedural-regex-only", action="store_true",
@@ -10431,6 +10485,8 @@ def main():
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.dot_js_third_party_only:
+            check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
         elif args.cookie_remover_only:
@@ -10665,6 +10721,8 @@ def main():
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "dot_js_third_party" in report:
+        checks.append(report["dot_js_third_party"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

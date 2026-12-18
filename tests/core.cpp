@@ -5183,6 +5183,25 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void dotSeparatorFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(".1.1.1.l80.js^$third-party\n.n.2.1.js^$third-party\n"
+                                   ".n.2.1.l50.js^$third-party\n.n.2.1.l60.js^$third-party\n"
+                                   ".cancel.js^$script\n.cancel.js^$script,badfilter\n"
+                                   ".bad*name^\n.bad^name^\n|.badname^\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 2, 2, 2}),
+        "Only bounded unanchored dot separator literals are admitted");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a.1.1.1.L80.JS?x=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/a.n.2.1.js", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.jsx", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js-extra", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.n.2.1.js", Party::UNKNOWN);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a.cancel.js?x=1", Party::THIRD);
+}
+
 void slashSuffixFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6537,6 +6556,7 @@ int main() {
   popupIndexedOverflow();
   pingFilters();
   slashSuffixFilters();
+  dotSeparatorFilters();
   pingWildcardFilters();
   otherFilters();
   allResourceFilters();
