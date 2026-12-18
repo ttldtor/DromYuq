@@ -518,6 +518,18 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### XPath attribute comparison
+
+Development builds accept scoped `:xpath(self::*[left != right])` filters with a relative attribute
+path on the left and a document-root attribute path on the right. Paths support named child and
+descendant steps, attribute presence and equality, attribute prefixes, and the first character after
+XPath whitespace normalization. A match requires at least one pair of unequal attribute values.
+
+    example.test#?#.card:xpath(self::*[.//img/@src != //div[@data-index]//img/@src])
+
+Document-root paths are evaluated once per rule in a scan. The shared DOM and text budgets apply
+to the whole comparison, including the relative paths and strings used by predicates.
+
 ### Nested `:has()`
 
 `example.test##.card:has(> .header:has(.sponsored))` hides a card

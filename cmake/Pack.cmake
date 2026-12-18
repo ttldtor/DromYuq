@@ -30,6 +30,7 @@ set(extension_files
   cosmetic.jsm
   scriptlets.jsm
   procedural-text.jsm
+  procedural-xpath.jsm
   dynamic.jsm
   document-blocking.jsm
   blocked-document.xul

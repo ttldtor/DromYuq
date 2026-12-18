@@ -26,7 +26,7 @@ string(REPLACE "\n" ";" archive_members "${archive_members}")
 get_filename_component(native_name "${NATIVE_LIBRARY}" NAME)
 set(expected
   install.rdf bootstrap.js chrome.manifest status.xul status.js filter-import.jsm
-  cosmetic.jsm procedural-text.jsm scriptlets.jsm dynamic.jsm document-blocking.jsm
+  cosmetic.jsm procedural-text.jsm procedural-xpath.jsm scriptlets.jsm dynamic.jsm document-blocking.jsm
   blocked-document.xul blocked-document.js LICENSE "${native_name}")
 list(SORT archive_members)
 list(SORT expected)
