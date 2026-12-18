@@ -357,6 +357,107 @@ assert.notEqual(compiledActions[1].compiled.raw, compiledActions[4].compiled.raw
 assert.deepEqual(compiledActions[5].compiled.tasks, [["has-text", "Sponsored"]]);
 matrix.cosmetic_filter.actionReference = { version: fixture.reference.version, rules: compiledActions };
 
+const constants = matrix.constant_scriptlet;
+assert.ok(constants && !constants.errors.length, "Missing successful constant scriptlet fixture");
+const constantSource = await readFile(join(root, "js/resources/set-constant.js"), "utf8");
+const literalFunction = declaration(constantSource, "export function validateConstantFn(", "registerScriptlet(validateConstantFn,")
+  .replace(/^export /, "");
+const validateConstant = runInNewContext(literalFunction + "\nvalidateConstantFn;",
+  { safeSelf: () => ({}) }, { timeout: 1000 });
+const constantTypes = [
+  ["noop", "noopFunc", undefined], ["true", "trueFunc", true],
+  ["false", "falseFunc", false], ["throw", "throwFunc", ""],
+];
+const callableDecisions = constants.scenarios.flatMap(({ host, page }) => constantTypes.map(([key, token, value]) => {
+  const callable = validateConstant(false, token);
+  assert.equal(typeof callable, "function", token);
+  if (key === "throw") {
+    assert.throws(() => callable(), error => error === value);
+  } else {
+    assert.equal(callable(), value);
+  }
+  const enabled = host === "site.dromyuq.test" || (host === "except.site.dromyuq.test" && key !== "noop");
+  assert.equal(page.callableResult[key], enabled, host + " " + token);
+  return { host, token, observed: page.callableResult[key], enabled };
+}));
+const [scriptletsSource, safeSource] = await Promise.all([
+  readFile(join(root, "js/resources/scriptlets.js"), "utf8"),
+  readFile(join(root, "js/resources/safe-self.js"), "utf8"),
+]);
+const noWindowOpenIf = declaration(scriptletsSource, "function noWindowOpenIf(", "builtinScriptlets.push({");
+const escapeRegexChars = declaration(safeSource, "        escapeRegexChars(s) {", "        initPattern(");
+const patternToRegex = declaration(safeSource, "        patternToRegex(", "        parseVarargs(");
+const safe = runInNewContext("({" + escapeRegexChars + patternToRegex + "})", {}, { timeout: 1000 });
+safe.makeLogPrefix = safe.uboLog = () => undefined;
+let intercept;
+const installOpenScriptlet = runInNewContext(noWindowOpenIf + "\nnoWindowOpenIf;", {
+  self: { setTimeout }, safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => {
+    assert.equal(method, "open");
+    intercept = implementation;
+  },
+}, { timeout: 1000 });
+const popupParser = new AstFilterParser();
+const cancellation = constants.oracleRules.trim().split("\n").find(rule => rule.includes("#@#+js(prevent-window-open"));
+assert.ok(cancellation);
+popupParser.parse(cancellation);
+assert.ok(popupParser.isScriptletFilter() && popupParser.isException());
+assert.deepEqual(popupParser.getScriptletArgs(), ["prevent-window-open", "_blank"]);
+popupParser.finish();
+const popupPatterns = new Map([
+  ["site.dromyuq.test", "_blank"],
+  ["site.dromyuq.co.uk", "!keep"],
+  ["site.notdromyuq.co.uk", ""],
+]);
+const windowOpenDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  intercept = null;
+  if (popupPatterns.has(host)) {
+    installOpenScriptlet(popupPatterns.get(host));
+  }
+  return ["_blank", "dryq-keep", "dryq-control"].map(name => {
+    const result = intercept ? intercept({ callArgs: ["about:blank", name], reflect: () => true }) : true;
+    const block = result === null;
+    assert.equal(page.windowOpen[name], block, host + " " + name);
+    return { host, name, block };
+  });
+});
+const timerSource = await readFile(join(root, "js/resources/prevent-settimeout.js"), "utf8");
+const rangeParser = declaration(timerSource, "class RangeParser {", "registerScriptlet(RangeParser,");
+const timeout = declaration(timerSource, "export function preventSetTimeout(", "registerScriptlet(preventSetTimeout,")
+  .replace(/^export /, "");
+const interval = declaration(timerSource, "export function preventSetInterval(", "registerScriptlet(preventSetInterval,")
+  .replace(/^export /, "");
+safe.String = String;
+safe.Function_toString = callback => Function.prototype.toString.call(callback);
+const timerInterceptors = new Map();
+const timerFunctions = runInNewContext(rangeParser + timeout + interval + "\n[preventSetTimeout, preventSetInterval];", {
+  safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => timerInterceptors.set(method, implementation),
+}, { timeout: 1000 });
+const timerCases = [
+  ["timeoutMatch", "setTimeout", "function dryqBlocked() {}", 8],
+  ["delayControl", "setTimeout", "function dryqBlocked() {}", 32],
+  ["argumentControl", "setTimeout", "function control(value) {}", 24],
+  ["intervalMatch", "setInterval", "function dryqRepeated() {}", 16],
+  ["intervalControl", "setInterval", "function dryqRepeatControl() {}", 16],
+];
+const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  timerInterceptors.clear();
+  if (host === "site.dromyuq.test") {
+    timerFunctions[0]("dryqBlocked", "8");
+    timerFunctions[1]("!dryqRepeatControl", "10-20");
+  }
+  return timerCases.map(([field, method, source, delay]) => {
+    const callArgs = [source, delay];
+    const callback = timerInterceptors.get(method)?.({ callArgs, reflect: () => callArgs[0] }) ?? source;
+    const runs = callback === source;
+    assert.equal(page.timers[field], runs, host + " " + field);
+    assert.ok(page.timers.nativeIds && !page.timers.canceled, host);
+    return { host, field, runs };
+  });
+});
+constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

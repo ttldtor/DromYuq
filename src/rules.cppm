@@ -78,6 +78,12 @@ inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
+/// Maximum late fixed-host rules with no hostname or synthetic context restrictions.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES = 1024;
+/// Total pattern bytes in the separate late fixed-host capacity.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_BYTES = 64 * 1024;
+/// Maximum late candidates tested for any one fixed hostname anchor.
+inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES_PER_KEY = 8;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
@@ -124,7 +130,9 @@ enum class Resource {
   OBJECT,
   PING,
   WEBSOCKET,
-  OTHER
+  OTHER,
+  INLINE_SCRIPT,
+  INLINE_FONT
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
@@ -135,18 +143,18 @@ inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::I
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER};
+  Resource::SCRIPT,        Resource::IMAGE,      Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
+  Resource::POPUP,         Resource::MEDIA,      Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
+  Resource::SPECIFICHIDE,  Resource::OBJECT,     Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER,
+  Resource::INLINE_SCRIPT, Resource::INLINE_FONT};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
                                                  Resource::DOCUMENT};
 
 /// Non-HTTP matching contexts with lazily allocated literal summaries.
-inline constexpr std::array EXPLICIT_RESOURCES{
-  Resource::POPUP, Resource::DOCUMENT, Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE};
+inline constexpr std::array EXPLICIT_RESOURCES{Resource::POPUP,        Resource::DOCUMENT,      Resource::GENERICHIDE,
+                                               Resource::SPECIFICHIDE, Resource::INLINE_SCRIPT, Resource::INLINE_FONT};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION, INDETERMINATE };
@@ -414,6 +422,13 @@ public:
     return cosmeticExceptionKinds;
   }
 
+  /** Report adopted inline response policy types.
+   * @return Bit 0 for inline script, bit 1 for inline font, or zero.
+   */
+  std::uint32_t inlinePolicyTypes() const noexcept {
+    return inlinePolicies;
+  }
+
   /**
    * Match without allocation or mutation. Invalid context fails open.
    * @param request Borrowed URI components and browser resource type.
@@ -458,7 +473,7 @@ public:
   Match matchOpaquePopup(std::string_view url, std::string_view sourceHost) const noexcept;
 
 private:
-  using ResourceMask = std::uint16_t;
+  using ResourceMask = std::uint32_t;
 
   static constexpr ResourceMask LEGACY_DEFAULT_RESOURCES =
     (1u << static_cast<unsigned>(Resource::SCRIPT)) |
@@ -501,8 +516,10 @@ private:
   static constexpr ResourceMask COSMETIC_RESOURCE_MASK =
     (1u << static_cast<unsigned>(Resource::GENERICHIDE)) |
     (1u << static_cast<unsigned>(Resource::SPECIFICHIDE));
+  static constexpr ResourceMask INLINE_RESOURCE_MASK =
+    (1u << static_cast<unsigned>(Resource::INLINE_SCRIPT)) | (1u << static_cast<unsigned>(Resource::INLINE_FONT));
   static constexpr ResourceMask EXPLICIT_RESOURCE_MASK =
-    NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK;
+    NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK | INLINE_RESOURCE_MASK;
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
   enum class RuleAction : std::uint8_t { BLOCK, EXCEPTION, IMPORTANT_BLOCK };
@@ -517,16 +534,16 @@ private:
   struct Rule {
     std::string pattern;
     std::uint32_t line;
-    RuleAction action;
-    bool host;
-    bool exactHost;
-    bool regex = false;
     ResourceMask resources;
+    std::uint16_t domainBytes = 0;
+    RuleAction action;
     PartyRestriction party = PartyRestriction::ANY;
     NetworkKind network = NetworkKind::NONE;
-    bool startAnchor = false;
-    bool endAnchor = false;
-    std::uint16_t domainBytes = 0;
+    bool host : 1 = false;
+    bool exactHost : 1 = false;
+    bool regex : 1 = false;
+    bool startAnchor : 1 = false;
+    bool endAnchor : 1 = false;
 
     bool isNetwork() const noexcept { return network != NetworkKind::NONE; }
     bool isHostPrefix() const noexcept { return network == NetworkKind::HOST_PREFIX; }
@@ -590,17 +607,18 @@ private:
     std::vector<std::uint32_t> explicitOutputs;
     std::vector<ExplicitSummary> explicitSummaries;
   };
-  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
+
+  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 96);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
-  // Explicit payload reserves four bytes per state and 64 per explicit
+  // Explicit payload reserves four bytes per state and 96 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
-  // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
+  // 4 * (262144 + 898) + 96 * floor(262144 / 3) = 9,440,744 payload bytes.
   static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
@@ -772,7 +790,7 @@ private:
   };
   // Keep find-based singleton scans short; long literals retain linear AC.
   static constexpr std::size_t SINGLETON_LITERAL_MAX_BYTES = 128;
-  static constexpr ResourceMask TYPELESS_ATOM = 1u << 15;
+  static constexpr ResourceMask TYPELESS_ATOM = ResourceMask{1} << (std::numeric_limits<ResourceMask>::digits - 1);
   static_assert(SUPPORTED_RESOURCES.size() <
                 std::numeric_limits<ResourceMask>::digits);
 
@@ -795,7 +813,9 @@ private:
     SHORT_SCHEME_NETWORK,
     SCOPED_POPUP_PUNCTUATION,
     OPAQUE_POPUP,
-    OPAQUE_GLOB
+    OPAQUE_GLOB,
+    INLINE_POLICY,
+    ALL_TYPES
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -873,6 +893,7 @@ private:
   ScopeIndex destinationIndex;
   std::optional<StrictScopeMasks> strictScopes;
   std::uint32_t cosmeticExceptionKinds = 0;
+  std::uint32_t inlinePolicies = 0;
 };
 
 } // namespace dromyuq
@@ -1576,6 +1597,8 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"beacon", Resource::PING},
                                Option{"websocket", Resource::WEBSOCKET},
                                Option{"other", Resource::OTHER},
+                               Option{"inline-script", Resource::INLINE_SCRIPT},
+                               Option{"inline-font", Resource::INLINE_FONT},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},
@@ -1687,8 +1710,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
                                             : LEGACY_DEFAULT_RESOURCES;
 
   const auto action = exception ? RuleAction::EXCEPTION : RuleAction::BLOCK;
-  Rule rule{
-    std::string(pattern), line, action, host, exactHost, false, resources};
+  Rule rule{.pattern = std::string(pattern),
+            .line = line,
+            .resources = resources,
+            .action = action,
+            .host = host,
+            .exactHost = exactHost};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -1757,6 +1784,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   ResourceMask excluded = 0;
   bool caseSensitive = false;
   bool important = false;
+  bool allTypes = false;
   std::size_t scopeEntries = 0;
   std::string sourceIdentity;
   std::string destinationIdentity;
@@ -1828,11 +1856,13 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         if (!denyallow) {
           return std::unexpected(line);
         }
+      } else if (option == "all" && !allTypes) {
+        allTypes = true;
       } else if (resource || elemhide) {
         const auto bits =
           elemhide ? COSMETIC_RESOURCE_MASK : resourceBit(*resource);
 
-        if (negated && (bits & EXPLICIT_RESOURCE_MASK) != 0) {
+        if (negated && (bits & COSMETIC_RESOURCE_MASK) != 0) {
           return std::unexpected(line);
         }
 
@@ -1852,8 +1882,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       options.remove_prefix(comma + 1);
     }
 
-    // Navigation/negative-HTTP mixtures require separate qualification.
-    if ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0) {
+    if (allTypes) {
+      included |= ALL_HTTP_RESOURCE_MASK | NAVIGATION_RESOURCE_MASK | INLINE_RESOURCE_MASK;
+    } else if ((excluded & EXPLICIT_RESOURCE_MASK) != 0 ||
+               ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0)) {
       return std::unexpected(line);
     }
 
@@ -1873,15 +1905,19 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  const auto typedEmptyResources =
-    resourceBit(Resource::XMLHTTPREQUEST) | resourceBit(Resource::POPUP) | resourceBit(Resource::GENERICHIDE);
+  const auto typedEmptyResources = resourceBit(Resource::XMLHTTPREQUEST) | resourceBit(Resource::POPUP) |
+                                   resourceBit(Resource::GENERICHIDE) | INLINE_RESOURCE_MASK;
   const bool typedEmpty = pattern.empty() && scopes.source && !scopes.destination && included != 0 &&
                           (included & ~typedEmptyResources) == 0 && excluded == 0;
 
   if (priority) {
     const auto explicitTypes = included | excluded;
-    if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
+    if (allTypes) {
+      *priority = ImportPriority::ALL_TYPES;
+    } else if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
       *priority = ImportPriority::POPUP_REGEX;
+    } else if ((explicitTypes & INLINE_RESOURCE_MASK) != 0) {
+      *priority = ImportPriority::INLINE_POLICY;
     } else if (typedEmpty) {
       *priority = ImportPriority::TYPED_EMPTY;
     } else if ((explicitTypes & resourceBit(Resource::WEBSOCKET)) != 0) {
@@ -1927,7 +1963,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                                                         : StrictParty::ANY;
 
   if (identity && !regexPattern) {
-    identity->atoms = included != 0 ? included : TYPELESS_ATOM;
+    // uBO emits one typeless atom for the ordinary network group and one per explicit type.
+    identity->atoms = allTypes        ? TYPELESS_ATOM | (resources & ~ALL_HTTP_RESOURCE_MASK)
+                      : included != 0 ? included
+                                      : TYPELESS_ATOM;
     identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
     if (identity->key) {
       auto &key = *identity->key;
@@ -1954,7 +1993,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       key.push_back(static_cast<char>(party));
       key.push_back(static_cast<char>(action));
       key.push_back(static_cast<char>(excluded & 0xFFu));
-      key.push_back(static_cast<char>(excluded >> 8));
+      key.push_back(static_cast<char>((excluded >> 8) & 0xFFu));
+      key.push_back(static_cast<char>(excluded >> 16));
     }
   }
 
@@ -1962,14 +2002,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     if (matchCase) {
       *matchCase = caseSensitive;
     }
-    Rule rule{std::string(pattern.substr(1, regexEnd - 1)),
-              line,
-              action,
-              false,
-              false,
-              true,
-              resources,
-              party};
+    Rule rule{.pattern = std::string(pattern.substr(1, regexEnd - 1)),
+              .line = line,
+              .resources = resources,
+              .action = action,
+              .party = party,
+              .regex = true};
     return rule;
   }
 
@@ -1996,14 +2034,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     return std::unexpected(line);
   }
 
-  Rule rule{std::string(literal ? pattern : syntax->body),
-            line,
-            action,
-            false,
-            false,
-            false,
-            resources,
-            party};
+  Rule rule{.pattern = std::string(literal ? pattern : syntax->body),
+            .line = line,
+            .resources = resources,
+            .action = action,
+            .party = party};
 
   if (syntax) {
     if (syntax->opaqueGlob) {
@@ -2033,6 +2068,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
     if (priority && syntax->opaqueGlob) {
       *priority = ImportPriority::OPAQUE_GLOB;
+    } else if (priority && allTypes) {
+      *priority = ImportPriority::ALL_TYPES;
+    } else if (priority && (included & INLINE_RESOURCE_MASK) != 0) {
+      *priority = ImportPriority::INLINE_POLICY;
     }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
@@ -2259,7 +2298,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::OPAQUE_GLOB)>;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::ALL_TYPES)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2369,6 +2408,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
+  std::size_t lateFixedCount = 0;
+  std::size_t lateFixedBytes = 0;
+  std::map<std::string, std::size_t, std::less<>> lateFixedKeys;
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
@@ -2378,9 +2420,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredLateGenericRules;
+  std::vector<ImportLine> deferredLateFixedRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool lateGenericPhase = false;
+  bool lateFixedPhase = false;
   std::size_t extraScopeMemberships = 0;
   std::size_t opaquePopupMemberships = 0;
   std::size_t opaqueGlobMemberships = 0;
@@ -2414,7 +2458,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto regexLimit = ImportLimitReason::NONE;
       const bool regexSyntax = rule && rule->regex;
       if (regexSyntax) {
-        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX) {
+        const bool inlineOnly = (rule->resources & ~INLINE_RESOURCE_MASK) == 0;
+        if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX && !inlineOnly &&
+            priority != ImportPriority::ALL_TYPES) {
           rule = std::unexpected(number);
         } else {
           auto compiled = regex::Program::compile(rule->pattern, matchCase);
@@ -2440,13 +2486,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (rule && !identity.badfilter && identity.key && !scope.limited) {
         const auto found = cancellations.find(*identity.key);
         if (found != cancellations.end()) {
-          if (identity.atoms == TYPELESS_ATOM) {
-            if ((found->second & TYPELESS_ATOM) != 0) {
-              rule->resources = 0;
-            }
-          } else {
-            rule->resources &= static_cast<ResourceMask>(~found->second);
+          if ((identity.atoms & found->second & TYPELESS_ATOM) != 0) {
+            rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
           }
+          rule->resources &= ~(identity.atoms & found->second & ~TYPELESS_ATOM);
         }
       }
       const bool fixed = rule && isFixedHostRule(*rule);
@@ -2466,7 +2509,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         genericLimited && !identity.badfilter && !scope.limited && scope.source && rule->pattern == "*" &&
         !rule->startAnchor && !rule->endAnchor &&
         ((rule->resources == resourceBit(Resource::WEBSOCKET) && priority == ImportPriority::WEBSOCKET) ||
-         priority == ImportPriority::TYPED_EMPTY);
+         priority == ImportPriority::TYPED_EMPTY || priority == ImportPriority::INLINE_POLICY);
       // The overflow path must leave scope groups available to ordinary WebSocket rules.
       if (scopedTypedWildcard && deferScopedWebsocket) {
         deferredScopedWebsocketRules.push_back(classified);
@@ -2536,8 +2579,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
+      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.active() && !scope.limited &&
+                             !identity.badfilter && rule->resources != 0 &&
+                             (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
+      if (lateFixed && !lateFixedPhase) {
+        deferredLateFixedRules.push_back(classified);
+        return;
+      }
+      bool lateFixedAdmitted = false;
+      if (lateFixed && lateFixedCount < MAX_LATE_FIXED_HOST_RULES &&
+          rule->pattern.size() <= MAX_LATE_FIXED_HOST_BYTES - lateFixedBytes) {
+        const auto key = lateFixedKeys.find(fixedHostKey(*rule));
+        lateFixedAdmitted = key == lateFixedKeys.end() || key->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
+      }
       const bool fixedLimited =
-        fixed && (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
+        fixed && !lateFixedAdmitted &&
+        (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
         rule && !rule->regex && !rule->host && !rule->isNetwork() &&
         (rule->pattern.size() > MAX_FRAGMENT_BYTES || rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
@@ -2655,6 +2712,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
 
         if (matcher) {
+          output.inlinePolicies |=
+            (rule->appliesTo(Resource::INLINE_SCRIPT) ? 1u : 0u) | (rule->appliesTo(Resource::INLINE_FONT) ? 2u : 0u);
           output.cosmeticExceptionKinds |=
             (rule->appliesTo(Resource::GENERICHIDE) ? 1u : 0u) |
             (rule->appliesTo(Resource::SPECIFICHIDE) ? 2u : 0u);
@@ -2687,8 +2746,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           matcher->hostRules.push_back(std::move(*rule));
           disposition = ImportDisposition::IMPORTED;
         } else if (fixed) {
-          ++fixedCount;
-          fixedBytes += rule->pattern.size();
+          if (lateFixedAdmitted) {
+            ++lateFixedCount;
+            lateFixedBytes += rule->pattern.size();
+            ++lateFixedKeys[std::string(fixedHostKey(*rule))];
+          } else {
+            ++fixedCount;
+            fixedBytes += rule->pattern.size();
+          }
           auto &index = rule->isHostPrefix() ? matcher->hostPrefixRules
                                          : matcher->fixedHostRules;
           index.push_back(std::move(*rule));
@@ -2778,6 +2843,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     for (const auto &line : group) {
       admit(line, false, false, false);
     }
+  }
+
+  lateFixedPhase = true;
+  for (const auto &line : deferredLateFixedRules) {
+    admit(line, false, false, false);
   }
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);

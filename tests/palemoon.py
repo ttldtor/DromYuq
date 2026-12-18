@@ -880,9 +880,18 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    setTimeout(function() {
-      post("/cosmetic-observation", {index: job.index, page: snapshot()});
-    }, 1000);
+    const observationDeadline = performance.now() + 4000;
+    function observeUpdate() {
+      const page = snapshot();
+      const stillHidden = page.changed || page["min-changed"];
+      // One delayed snapshot can precede the extension's debounced DOM pass.
+      if (job.waitForVisible && stillHidden && performance.now() < observationDeadline) {
+        setTimeout(observeUpdate, 125);
+      } else {
+        post("/cosmetic-observation", {index: job.index, page: page});
+      }
+    }
+    setTimeout(observeUpdate, 1000);
   };
   request.send();
   var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
@@ -1216,7 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         elif path == "/scriptlet-constant/app.js":
-            body = ('''(function() {
+            body = ('''(async function() {
   "use strict";
   const run = new URLSearchParams(location.search).get("run");
   const present = Object.prototype.hasOwnProperty.call(window, "__dryqConstant");
@@ -1226,6 +1235,10 @@ class Handler(BaseHTTPRequestHandler):
   const lower = window.__dryqLower === -32767;
   const upper = window.__dryqUpper === 32767;
   const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
+  const entity = window.__dryqEntity === true;
+  const entityException = window.__dryqEntityException === true;
+  const globalConstant = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalConstant");
+  const globalActivation = Object.prototype.hasOwnProperty.call(window, "__dryqGlobalActivation");
   const array = window.__dryqArray;
   const object = window.__dryqObject;
   const containers = Array.isArray(array) && array.length === 0 &&
@@ -1236,6 +1249,20 @@ class Handler(BaseHTTPRequestHandler):
     object.changedByPage = true;
     referenceStays = window.__dryqArray === array && window.__dryqObject === object &&
       window.__dryqArray[0] === "page" && window.__dryqObject.changedByPage;
+  }
+  const noop = window.__dryqNoop;
+  const on = window.__dryqTrueFunction;
+  const off = window.__dryqFalseFunction;
+  const throws = window.__dryqThrowFunction;
+  const callableResult = {
+    noop: typeof noop === "function" && Object.getPrototypeOf(noop) === Function.prototype &&
+      noop() === undefined && noop === window.__dryqNoop,
+    true: typeof on === "function" && on() === true,
+    false: typeof off === "function" && off() === false,
+    throw: false
+  };
+  if (typeof throws === "function") {
+    try { throws(); } catch (error) { callableResult.throw = error === ""; }
   }
   let strictError = false;
   let remained = false;
@@ -1254,9 +1281,30 @@ class Handler(BaseHTTPRequestHandler):
   } catch (error) {
     strictError = true;
   }
+  const windowOpen = Object.fromEntries(["_blank", "dryq-keep", "dryq-control"].map(name => {
+    const popup = window.open("about:blank", name);
+    if (popup) {
+      popup.close();
+    }
+    return [name, popup === null];
+  }));
+  const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
+                  intervalMatch: false, intervalControl: false, canceled: false};
+  const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
+  const mismatch = setTimeout(function dryqBlocked() { timers.delayControl = true; }, 32);
+  const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
+  const interval = setInterval(function dryqRepeated() { timers.intervalMatch = true; }, 16);
+  const repeatControl = setInterval(function dryqRepeatControl() { timers.intervalControl = true; }, 16);
+  const canceled = setTimeout(() => { timers.canceled = true; }, 30);
+  clearTimeout(canceled);
+  timers.nativeIds = [match, mismatch, control, interval, repeatControl, canceled].every(Number.isInteger);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  clearInterval(interval);
+  clearInterval(repeatControl);
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
-                          lower, upper, rejectedInteger, containers, referenceStays})});
+                          lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
+                          entityException, windowOpen, globalConstant, globalActivation, timers})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -1487,6 +1535,23 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = b"<!doctype html><meta charset=utf-8><title>Source</title>", "text/html; charset=utf-8"
         elif path == "/strict35/script.js":
             body, mime = b"window.strict35Executed = true;", "application/javascript"
+        elif path == "/inline-font-test":
+            font = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
+            embedded = "data:font/ttf;base64," + base64.b64encode(font).decode("ascii")
+            external = f"/font-resource/control?kind=inline-control&run={run}"
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const fonts = {json.dumps({"inline": embedded, "external": external})};'
+                    'const result = {};'
+                    'Promise.all(Object.entries(fonts).map(([name, url]) => {'
+                    'const style = document.createElement("style");'
+                    'style.textContent = "@font-face{font-family:" + name + "Fixture;src:url(" + url + ")}";'
+                    'document.head.appendChild(style);'
+                    'return document.fonts.load("20px " + name + "Fixture", "ABC").then('
+                    'faces => { result[name] = faces.length === 1 && faces[0].status === "loaded"; },'
+                    '() => { result[name] = false; });'
+                    '})).then(() => fetch("/result?run=" + new URLSearchParams(location.search).get("run"),'
+                    '{method:"POST",body:JSON.stringify(result)}));</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/font-resource-test":
             body, mime = FONT_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/font-resource/match", "/font-resource/control"):
@@ -2775,7 +2840,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -2921,7 +2986,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -3665,6 +3730,50 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
             row["errors"].extend(item["errors"])
 
 
+def check_inline_font(args, stand, profile_root, report):
+    row = report["inline_font"] = {"scenarios": [], "errors": []}
+    block = "||127.0.0.1^$inline-font\n"
+    exception = f"@@||127.0.0.1:{stand.server_port}/inline-font-test?$inline-font\n"
+    cases = (
+        ("baseline", "", "", True, True),
+        ("static", block, "", False, True),
+        ("exception", block + exception, "", True, True),
+        ("switch", "", "no-remote-fonts: 127.0.0.1 on\n", False, False),
+    )
+    for label, rules, dynamic, inline, external in cases:
+        profile = create_profile(profile_root, "inline-font-" + label)
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("inline-font-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/inline-font-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "url": url, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No inline-font result for {label}")
+            item["page"] = case["result"]
+            if item["page"] != {"inline": inline, "external": external}:
+                raise RuntimeError(f"{label}: unexpected font load results {item['page']!r}")
+            with stand.lock:
+                requests = [event for event in case["requests"] if event["path"] == "/font-resource/control"]
+            if bool(requests) != external:
+                raise RuntimeError(f"{label}: unexpected external font transfers {requests!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_font_resource(args, stand, profile_root, probe, report):
     font = Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf"
     row = {"scenario": "font-resource", "fixture_sha256": sha(font), "scenarios": [], "errors": []}
@@ -3750,21 +3859,34 @@ def check_no_scripting(args, stand, profile_root, report):
     rules = (f"no-scripting: {denied} true\nno-scripting: {allowed} false\n"
              f"no-scripting: {frame_host} false\n* * 1p-script allow\n* * 3p-script allow\n")
     port = stand.server_port
-    for host in (denied, allowed):
-        profile = create_profile(profile_root, "no-scripting-" + host)
+    static_rules = (f"$inline-script,domain={denied}|{frame_host}\n"
+                    f"@@||{allowed}^$inline-script\n")
+    row["inlineScriptRules"] = static_rules
+    scenarios = (("switch-block", denied, rules, "", {"top", "frame"}, True),
+                 ("switch-off", allowed, rules, "", set(), False),
+                 ("inline-both", denied, "", static_rules, {"top", "frame"}, False),
+                 ("inline-exception", allowed, "", static_rules, {"frame"}, False))
+    for label, host, dynamic, static, removed_inline, all_blocked in scenarios:
+        profile = create_profile(profile_root, "no-scripting-" + label)
         stage(profile, args.xpi)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host},{frame_host}");\n')
-        (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
-        run = stand.new_run("no-scripting-" + host)
-        browser = Browser(args.browser, profile, f"http://{host}:{port}/no-scripting/top?run={run}")
-        item = {"host": host}
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        if static:
+            (profile / "dromyuq-imported-filters.txt").write_text(static, encoding="utf-8")
+        run = stand.new_run("no-scripting-" + label)
+        documents = {"top": f"http://{host}:{port}/no-scripting/top?run={run}",
+                     "frame": f"http://{frame_host}:{port}/no-scripting/frame?run={run}"}
+        browser = Browser(args.browser, profile, documents["top"])
+        item = {"host": host, "scenario": label, "documents": documents}
         row["scenarios"].append(item)
         try:
-            expected = {(role, kind) for role in ("top", "frame")
-                        for kind in ("same-script", "cross-script", "inline", "data")} if host == allowed else set()
+            assets_allowed = {(role, kind) for role in ("top", "frame")
+                              for kind in ("same-script", "cross-script", "inline", "data")}
+            expected = set() if all_blocked else assets_allowed - {(role, "inline") for role in removed_inline}
             deadline = time.monotonic() + args.timeout
             stable_since = None
             while time.monotonic() < deadline and browser.process.poll() is None:
@@ -3877,18 +3999,48 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqOutOfRange, 32768)\n"
              "site.dromyuq.test##+js(set, __dryqArray, emptyArr)\n"
              "site.dromyuq.test##+js(set, __dryqObject, {})\n"
-             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n")
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n"
+             "site.dromyuq.test##+js(set, __dryqNoop, noopFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqTrueFunction, trueFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqFalseFunction, falseFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqThrowFunction, throwFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n"
+             "dromyuq.*,~except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "dromyuq.*##+js(set, __dryqEntityException, true)\n"
+             "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n"
+             "site.dromyuq.test##+js(nowoif, _blank)\n"
+             "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
+             "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
+             "notdromyuq.co.uk##+js(no-window-open-if)\n"
+             "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
+             "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
+             "##+js(set, __dryqGlobalActivation, true)\n"
+             "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
+             "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n")
     row["oracleRules"] = rules
-    cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
-             ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
-    for host, constant, additional in cases:
+    cases = (
+        ("site.dromyuq.test", True, True, True),
+        ("except.site.dromyuq.test", False, True, False),
+        ("broad.site.dromyuq.test", False, False, False),
+        ("other.test", False, False, False),
+        ("site.dromyuq.co.uk", False, False, True),
+        ("site.notdromyuq.co.uk", False, False, False),
+        ("global.site.dromyuq.test", False, False, False),
+    )
+    for host, constant, additional, entity in cases:
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("dom.disable_open_during_load", false);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        global_exception = host == "global.site.dromyuq.test"
+        profile_rules = rules + ("#@#+js()\n" if global_exception else "")
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
         run = stand.new_run("constant-scriptlet-" + host)
         url = f"http://{host}:{stand.server_port}/scriptlet-constant-test?run={run}"
         browser = Browser(args.browser, profile, url)
@@ -3900,10 +4052,22 @@ def check_constant_scriptlet(args, stand, profile_root, report):
             while not case["ready"].wait(0.2):
                 if browser.process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"No constant scriptlet result for {host}")
+            blocked_names = {
+                "site.dromyuq.test": {"_blank"},
+                "site.dromyuq.co.uk": {"_blank", "dryq-control"},
+                "site.notdromyuq.co.uk": {"_blank", "dryq-keep", "dryq-control"},
+            }.get(host, set())
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
-                        "rejectedInteger": True, "containers": additional, "referenceStays": additional}
+                        "rejectedInteger": True, "containers": additional, "referenceStays": additional,
+                        "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
+                        "entity": entity, "entityException": entity,
+                        "globalConstant": False, "globalActivation": False,
+                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")},
+                        "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
+                                   "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
+                                   "intervalControl": True, "canceled": False, "nativeIds": True}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
@@ -5307,6 +5471,10 @@ def check_network_patterns(args, stand, profile_root, probe, report):
             ("overflow-near", base + "/overflow-witness/hit/end.png" + query("overflow-near"), False, False),
             ("overflow-type", base + "/overflow-witness/hit/end.js" + query("overflow-type"), True, False),
             ("overflow-exception", base + "/overflow-witness/allow/end.js" + query("overflow-exception"), False, False),
+            ("all-script", base + "/all-resources" + query("all-script"), False, True),
+            ("all-image", base + "/all-resources" + query("all-image"), True, True),
+            ("all-excluded-script", base + "/all-excluded" + query("all-excluded-script"), False, False),
+            ("all-excluded-image", base + "/all-excluded" + query("all-excluded-image"), True, True),
         ]
         return [{"name": name, "url": url, "image": image, "blocked": blocked,
                  "trackScriptExecutions": not image}
@@ -5337,7 +5505,9 @@ def check_network_patterns(args, stand, profile_root, probe, report):
              "@@://script.*.test:*/wild-scope/allow.js$script\n" +
              "".join(f"/pad{index:02x}*gap|$script\n" for index in range(generic_rule_count)) +
              "/overflow-witness/*/end.js$script\n"
-             "@@/overflow-witness/allow*/end.js$script\n")
+             "@@/overflow-witness/allow*/end.js$script\n"
+             "/all-resources^$all\n"
+             "/all-excluded^$all,~script\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
 
     def page(run):
@@ -5389,7 +5559,7 @@ def check_network_patterns(args, stand, profile_root, probe, report):
         check(browser, before, False, 0)
         (profile / "import-1.go").touch()
         row["status"] = read_status_probe(browser, args.timeout, "import-1.json")
-        if row["status"]["imported"] != f"{first_overflow_witness + 1} active rules" or row["status"]["skipped"] != "0":
+        if row["status"]["imported"] != f"{first_overflow_witness + 3} active rules" or row["status"]["skipped"] != "0":
             raise RuntimeError(f"Unexpected pattern import status: {row['status']!r}")
         offset = len(diagnostic_lines(profile))
         with stand.lock:
@@ -6596,6 +6766,10 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     port = stand.server_port
     base = f"||127.0.0.1:{port}/popup27-target"
     imported_rules = base + "^$popup\n@@" + base + "?case=exception^$popup\n"
+    prefix = f"http://127.0.0.1:{port}/popup27-target"
+    row["oracleRules"] = imported_rules
+    normal_targets = ("direct", "blank", "exception", "reused", "noopener", "same-tab")
+    static_targets = ("exception", "reused", "noopener", "same-tab")
 
     def profile_for(name, dynamic, imported=False, reload=False):
         profile = create_profile(profile_root, name)
@@ -6614,12 +6788,19 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     for label, dynamic, imported, names in (
             ("switch-only", "no-popups: * on\n", False, ("noopener", "same-tab")),
             ("switch-over-exception", "no-popups: * true\n", True, ("noopener", "same-tab")),
-            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True,
-             ("exception", "reused", "noopener", "same-tab"))):
+            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True, static_targets),
+            ("popup-url-block", f"* {prefix} popup block\n", False,
+             ("reused", "noopener", "same-tab")),
+            ("generic-url-block", f"* {prefix} * block\n", False, normal_targets),
+            ("generic-url-allow", f"* {prefix} * allow\n", True, normal_targets),
+            ("host-allow", "* 127.0.0.1 * allow\n", True, normal_targets),
+            ("popup-noop", f"* {prefix} * allow\n* {prefix} popup noop\n", True, static_targets)):
         profile = profile_for("popup-switch-" + label, dynamic, imported)
         run = stand.new_run(label)
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/popup27-test?run={run}")
-        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": []}
+        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": [],
+                "dynamic": dynamic, "origin": f"http://127.0.0.1:{port}/popup27-test?run={run}",
+                "target": f"{prefix}?case=direct&run={run}", "expectedDirectBlocked": "direct" not in names}
         row["scenarios"].append(item)
         try:
             status = read_status_probe(browser, args.timeout)
@@ -7288,6 +7469,7 @@ def main():
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
+        check_inline_font(args, stand, profiles, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
@@ -7382,6 +7564,8 @@ def main():
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:
         checks.append(report["media_resource"])
+    if "inline_font" in report:
+        checks.append(report["inline_font"])
     if "font_resource" in report:
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:
