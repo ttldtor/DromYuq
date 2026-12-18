@@ -3030,6 +3030,26 @@ void extraHostLabelWildcards() {
   constexpr auto EXTRA_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
   const auto extraEnd = source.find("||asset.edge.*/promo/");
   source.resize(extraEnd);
+  source += "||edge*/check/$script\n"
+            "@@||edge*/check/allowed^$script,domain=owner.test\n"
+            "||edge*/check/forced^$script,important\n"
+            "@@||edge*/check/forced^$script\n"
+            "||edge*/disabled^$script\n"
+            "||edge*/disabled^$script,badfilter\n";
+  const auto scoped = importFilters(source, dispositions);
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://sub.EdGeabc.test:9443/check/file.js", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test@other.test/check/file.js", Party::THIRD,
+                "other.test");
+  expectSite(scoped, Decision::EXCEPTION, BASE_LIMIT + 2, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "owner.test", "edgeabc.test");
+  expectSite(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "other.test", "edgeabc.test");
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 3, "https://edgeabc.test/check/forced/file.js", Party::THIRD,
+                "edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test/disabled/file.js", Party::THIRD, "edgeabc.test");
+
+  source.resize(extraEnd);
   for (std::size_t index = 0; index <= EXTRA_LIMIT; ++index) {
     source += "||spare" + std::to_string(index) + ".*/a^\n";
   }

@@ -66,7 +66,7 @@ inline constexpr std::size_t MAX_KEYED_REQUEST_STATES = 768;
 inline constexpr std::size_t MAX_LABEL_NETWORK_PATTERNS = 48;
 /// Raw state charge for first-label wildcard automata across all scopes.
 inline constexpr std::size_t MAX_LABEL_NETWORK_STATES = 1280;
-/// Additional wildcard automata indexed by a mandatory complete hostname label.
+/// Additional wildcard automata indexed by a mandatory hostname label or label prefix.
 inline constexpr std::size_t MAX_EXTRA_LABEL_NETWORK_PATTERNS = 32;
 /// Raw state charge for wildcard automata admitted after the first-label limit.
 inline constexpr std::size_t MAX_EXTRA_LABEL_NETWORK_STATES = 1024;
