@@ -44,6 +44,13 @@ let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
+let chainTrace = [];
+
+function traceChain(stage) {
+  if (chainTrace.length < 128 && Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false)) {
+    chainTrace.push(stage);
+  }
+}
 
 function unquote(token) {
   const quote = token[0];
@@ -247,8 +254,11 @@ function chainLeafDescriptor(target, name) {
   for (let depth = 0; current !== null; ++depth) {
     // Both utilities inspect internal engine state without invoking scripted Proxy traps.
     if (depth >= MAX_CHAIN_PROTOTYPES || Cu.isProxy(current) || Cu.getClassName(current, true) !== "Object") {
+      traceChain("leaf-guard-rejected");
       return null;
     }
+    // Exported setter arguments arrive through Xrays. Reflect only after the native guards pass.
+    current = Cu.waiveXrays(current);
     const ownDescriptor = Object.getOwnPropertyDescriptor(current, name);
     if (depth === 0) {
       descriptor = ownDescriptor;
@@ -261,7 +271,7 @@ function chainLeafDescriptor(target, name) {
       !descriptor.configurable || !descriptor.writable)) {
     return null;
   }
-  return { descriptor };
+  return { descriptor, target: Cu.waiveXrays(target) };
 }
 
 function matchingAccessor(record) {
@@ -327,7 +337,7 @@ function attachChainLeaves(slot, page, rules) {
           value !== undefined && typeof previous.value !== typeof value) {
         continue;
       }
-      const leaf = { target: slot.value, name: rule.leaf, value: previous ? previous.value : undefined,
+      const leaf = { target: eligible.target, name: rule.leaf, value: previous ? previous.value : undefined,
         previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null, assigned: false };
       const getter = Cu.exportFunction(() => {
         refreshChainOwnership(leaf);
@@ -356,7 +366,9 @@ function attachChainLeaves(slot, page, rules) {
       leaf.set = installed.set;
       leaf.enumerable = installed.enumerable;
       slot.leaves.push(leaf);
+      traceChain("leaf-installed");
     } catch (error) {
+      traceChain("leaf-install-error");
       // Inaccessible, exotic and Proxy targets keep their original properties.
     }
   }
@@ -377,6 +389,7 @@ function installConstantChain(page, name, rules) {
   const previous = Object.getOwnPropertyDescriptor(page, name);
   if ((!previous && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
       !Object.prototype.hasOwnProperty.call(previous, "value") || typeof previous.value === "function"))) {
+    traceChain("root-guard-rejected");
     return null;
   }
   const slot = { chain: true, target: page, name, value: previous ? previous.value : undefined,
@@ -387,6 +400,7 @@ function installConstantChain(page, name, rules) {
     return slot.value;
   }, page);
   const setter = Cu.exportFunction(assigned => {
+    traceChain("root-assignment");
     if (!refreshChainOwnership(slot)) {
       return;
     }
@@ -410,6 +424,7 @@ function installConstantChain(page, name, rules) {
   slot.get = installed.get;
   slot.set = installed.set;
   slot.enumerable = installed.enumerable;
+  traceChain("root-installed");
   attachChainLeaves(slot, page, rules);
   return slot;
 }
@@ -659,6 +674,7 @@ const observer = {
             records.push(slot);
           }
         } catch (error) {
+          traceChain("root-install-error");
           // A rejected root slot does not prevent independent scriptlets from installing.
         }
       }
@@ -705,6 +721,7 @@ function start() {
 function replace(rules) {
   clear();
   active = rules || [];
+  chainTrace = [];
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
   // Existing documents are intentionally not revisited after a rule replacement.
@@ -724,4 +741,4 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, replace, start, stop });
+var ScriptletFilters = Object.freeze({ compile, replace, start, stop, chainDiagnostics: () => chainTrace.slice() });

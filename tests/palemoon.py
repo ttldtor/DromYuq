@@ -1288,9 +1288,14 @@ class Handler(BaseHTTPRequestHandler):
     }
     return [name, popup === null];
   }));
+  const rootBeforeAssignment = Object.getOwnPropertyDescriptor(window, "__dryqChainRoot");
+  const rootTrap = !!rootBeforeAssignment && typeof rootBeforeAssignment.get === "function" &&
+    typeof rootBeforeAssignment.set === "function";
   window.__dryqChainRoot = {other: "first"};
   const chainFirst = {flag: window.__dryqChainRoot.flag === true, level: window.__dryqChainRoot.level === 9,
-                      other: window.__dryqChainRoot.other};
+                      other: window.__dryqChainRoot.other,
+                      accessor: typeof (Object.getOwnPropertyDescriptor(window.__dryqChainRoot, "level") || {}).get ===
+                        "function"};
   window.__dryqChainRoot = {other: "replacement"};
   const chainReplacement = {flag: window.__dryqChainRoot.flag === true, level: window.__dryqChainRoot.level === 9,
                             other: window.__dryqChainRoot.other};
@@ -1316,7 +1321,7 @@ class Handler(BaseHTTPRequestHandler):
   const chainAfterOverride = {other: window.__dryqChainRoot.other, flag: window.__dryqChainRoot.flag === true,
                              enumerable: Object.getOwnPropertyDescriptor(window, "__dryqChainRoot").enumerable};
   const constantChain = {first: chainFirst, replacement: chainReplacement, afterOverride: chainAfterOverride,
-                         accessorReads, proxyReads};
+                         accessorReads, proxyReads, rootTrap};
   const listeners = Object.fromEntries([["window", window], ["document", document],
     ["element", document.createElement("span")]].map(([name, target]) => {
     let count = 0;
@@ -4142,10 +4147,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                                       for name in ("window", "document", "element")},
                         "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0},
                         "constantChain": {
-                            "first": {"flag": constant, "level": additional, "other": "first"},
+                            "first": {"flag": constant, "level": additional, "other": "first",
+                                      "accessor": additional},
                             "replacement": {"flag": constant, "level": additional, "other": "replacement"},
                             "afterOverride": {"other": "page-owned", "flag": False, "enumerable": False},
-                            "accessorReads": 0, "proxyReads": 0}}
+                            "accessorReads": 0, "proxyReads": 0, "rootTrap": additional}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")

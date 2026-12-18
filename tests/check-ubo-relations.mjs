@@ -506,7 +506,9 @@ const chainDecisions = constants.scenarios.map(({ host, page }) => {
     flag: host === "site.dromyuq.test",
     level: host === "site.dromyuq.test" || host === "except.site.dromyuq.test",
   }, { timeout: 1000 }));
-  assert.deepEqual({ first: page.constantChain.first, replacement: page.constantChain.replacement }, reference, host);
+  const { accessor, ...first } = page.constantChain.first;
+  assert.equal(accessor, reference.first.level, host);
+  assert.deepEqual({ first, replacement: page.constantChain.replacement }, reference, host);
   assert.equal(page.constantChain.accessorReads, 0, host);
   assert.equal(page.constantChain.proxyReads, 0, host);
   return { host, reference };
