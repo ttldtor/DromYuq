@@ -7856,7 +7856,8 @@ def check_hostname_underscore(args, stand, profile_root, report):
     warm, run = stand.new_run("hostname-underscore-warm"), stand.new_run("hostname-underscore")
     origin = f"http://127.0.0.1:{stand.server_port}"
     specs = [("blocked", target, "/asset.js", False), ("subdomain", subdomain, "/asset.js", False),
-             ("exception", target, control_path, True), ("lookalike", lookalike, "/asset.js", True)]
+             ("exception", target, control_path, True), ("subdomain-exception", subdomain, control_path, True),
+             ("lookalike", lookalike, "/asset.js", True)]
     stand.runs[run]["pattern_cases"] = [
         {"name": name, "url": f"http://{host}:{stand.server_port}{path}?run={run}&pattern={name}",
          "image": False, "trackScriptExecutions": True}
