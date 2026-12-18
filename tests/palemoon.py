@@ -7307,7 +7307,8 @@ def check_fingerprint2_redirect(args, stand, profile_root, report):
         for label in ("facade", "noop", "excepted", "control"):
             item = row["page"][label]
             original = label in ("excepted", "control")
-            if not item["loaded"] or item["original"] is not original or bool(gets[f"/fingerprint2-resource/{label}.js"]) is not original:
+            origin_requested = bool(gets[f"/fingerprint2-resource/{label}.js"])
+            if not item["loaded"] or item["original"] is not original or origin_requested is not original:
                 raise RuntimeError(f"Unexpected fingerprint2 resource {label}: {item!r}, GETs={gets!r}")
             if item["hasAPI"] is not (label == "facade"):
                 raise RuntimeError(f"Unexpected fingerprint2 API for {label}: {item!r}")

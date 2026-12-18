@@ -268,6 +268,19 @@ A form submission is blocked without a replay option.
 @@||example.test/promo/help^$document
 ~~~
 
+A slash-led ordinary URL filter can exclude top-level navigation with
+<code>~document</code> or <code>~doc</code>. Add <code>~subdocument</code>
+to exclude embedded documents as well. For example, the following filter
+applies to ordinary requests outside the excluded source hostname.
+
+~~~text
+/webtracking/*$~document,~subdocument,domain=~wwwapps.ups.com
+~~~
+
+This form covers ordinary HTTP request types and preserves source-domain
+and exception checks. It is limited to slash-led literal and wildcard
+patterns and ordinary resource options.
+
 [Document rules in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#document)
 
 ### HTTP methods
@@ -773,6 +786,12 @@ The script resource <code>chartbeat.js</code> also accepts
 <code>pSUPERFLY.activity</code> and <code>pSUPERFLY.virtualPage</code> methods
 and removes up to 64 Chartbeat flicker-control styles. The script inspects
 at most 1,024 style elements.
+
+The script resource <code>fingerprint2.js</code> exposes a compatibility
+facade for callers of Fingerprint2. The component-list methods return empty
+lists. The hash methods and the instance callback use one transient
+hexadecimal identifier for that script load, generated locally without
+reading device attributes or contacting a server.
 
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
