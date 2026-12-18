@@ -153,7 +153,7 @@ function install(window, page, rules, wrap, matches, capture) {
 
   function live(state) {
     const xhr = instance(state);
-    if (!enabled() || state.retired || !xhr || instances.get(xhr) !== state ||
+    if (!enabled() || state.retired || !state.quarantined || !xhr || instances.get(xhr) !== state ||
         Reflect.apply(native.readyState, xhr, []) !== 1) {
       retire(state);
       return null;
@@ -280,7 +280,7 @@ function install(window, page, rules, wrap, matches, capture) {
         if (tracked.size < MAX_INSTANCES) {
           try {
             state = { weak: Cu.getWeakReference(xhr), strong: null, url: args[1], sent: false,
-              synthetic: false, retired: false, descriptors: null };
+              synthetic: false, quarantined: false, backingFailed: false, retired: false, descriptors: null };
             // Register before native OPENED events, whose handlers may immediately call send or reopen.
             instances.set(xhr, state);
             tracked.add(state);
@@ -323,8 +323,26 @@ function install(window, page, rules, wrap, matches, capture) {
         return Reflect.apply(original, value, args);
       }
       state.sent = true;
+      // Disarm the original URL before committing the synthetic response. The backing request never sends here.
+      try {
+        Reflect.apply(native.open, xhr, ["GET", "data:text/plain,", true]);
+      } catch (error) {
+        if (instances.get(xhr) === state) {
+          state.backingFailed = true;
+          restoreResponse(xhr, state);
+        }
+        throw error;
+      }
+      if (!enabled() || state.retired || instances.get(xhr) !== state) {
+        return undefined;
+      }
       state.synthetic = true;
+      state.quarantined = true;
       state.strong = xhr;
+      if (!ownsResponse(xhr, state.descriptors)) {
+        retire(state);
+        return undefined;
+      }
       // Privileged Promise jobs share the microtask queue without consulting page Promise or then properties.
       let completion = Promise.resolve().then(() => undefined);
       for (let phase = 1; phase <= 4; phase++) {
@@ -342,7 +360,7 @@ function install(window, page, rules, wrap, matches, capture) {
     abort(original, value, args) {
       const xhr = receiver(value);
       const state = xhr && instances.get(xhr);
-      if (state) {
+      if (state && !state.backingFailed) {
         retire(state, false);
       }
       return Reflect.apply(original, value, args);
