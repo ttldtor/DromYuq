@@ -39,6 +39,10 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
+  if (/^\.video-holder\s*>\s*center\s*>\s*\*$/.test(selector)) {
+    return descendants(this).filter(node => node.classes.includes("video-holder"))
+      .flatMap(node => node.children.filter(child => child.tag === "center").flatMap(child => child.children));
+  }
   const relation = /^((?:(?::scope\s*)?>\s*)?\.[a-z][a-z-]*)\s+(\.[a-z][a-z-]*)$/.exec(selector);
   if (relation) {
     return Array.from(new Set(this.querySelectorAll(relation[1]).flatMap(node => node.querySelectorAll(relation[2]))));
@@ -148,10 +152,13 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
   assert.ok(terminalParser.isCosmeticFilter() && !terminalParser.hasError());
   const compiled = JSON.parse(terminalParser.result.compiled);
   const domains = Array.from(terminalParser.getExtFilterDomainIterator(), domain => ({ ...domain }));
-  return { compiled, domains };
+  return { compiled, domains, exception: terminalParser.result.exception,
+    key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 4);
+assert.equal(terminalRules.length, 6);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 1);
+assert.equal(terminalRules[3].key, terminalRules[4].key, "Exception must target the same compiled child selector");
 
 const terminalElements = [
   { id: "has-yes", classes: ["terminal"], children: [{ tag: "ul", classes: ["product"] }] },
@@ -169,17 +176,35 @@ const mixedElements = [
   ] }] },
   { id: "mixed-wrong", classes: ["item"], children: [{ classes: ["goods"], children: [{ classes: ["label"], text: "Other" }] }] },
 ];
-documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements }].map(spec => element(spec, ""));
-const terminalIds = [...terminalElements, ...mixedElements].map(({ id }) => id).concat("mixed-boundary");
+const implicitElements = [
+  { classes: ["video-holder"], children: [
+    { tag: "center", classes: [], children: [
+      { id: "implicit-yes", classes: [], text: "Advertisement" },
+      { id: "implicit-no", classes: [], text: "Ordinary" },
+      { id: "implicit-exception", classes: ["implicit-exception"], text: "Advertisement" },
+    ] },
+    { id: "implicit-sibling", classes: [], text: "Advertisement" },
+  ] },
+  { id: "implicit-parent", classes: ["video-holder"], text: "Advertisement", children: [
+    { tag: "center", classes: [], children: [
+      { id: "implicit-deep", classes: [], children: [{ tag: "span", classes: [], text: "Advertisement" }] },
+    ] },
+  ] },
+];
+documentNode.children = [...terminalElements, { classes: ["mixed"], children: mixedElements }, ...implicitElements]
+  .map(spec => element(spec, ""));
+const terminalIds = descendants(documentNode).map(({ id }) => id).filter(Boolean).concat("mixed-boundary");
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
-  const hidden = new Set(terminalRules.filter(rule => applies(rule, host))
+  const active = terminalRules.filter(rule => applies(rule, host));
+  const exceptions = new Set(active.filter(rule => rule.exception).map(rule => rule.key));
+  const hidden = new Set(active.filter(rule => !rule.exception && !exceptions.has(rule.key))
     .flatMap(rule => new Selector(rule.compiled).exec(documentNode)).map(node => node.id));
   assert.ok(Array.from(hidden).every(id => terminalIds.includes(id)), "Upstream task selected a non-subject node");
   const reference = Object.fromEntries(terminalIds.map(id => [id, hidden.has(id)]));
   return { host, observed: page, reference, agrees: Object.keys(reference).length === Object.keys(page).length &&
     Object.entries(reference).every(([name, value]) => page[name] === value) };
 });
-assert.equal(terminalDecisions.length, 2);
+assert.equal(terminalDecisions.length, 3);
 terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions };
 assert.deepEqual(terminalDecisions.filter(row => !row.agrees), [], "Terminal has behavior differs from upstream");
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
