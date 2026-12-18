@@ -2660,6 +2660,41 @@ void underscoreHostnames() {
              "fb_servpub-a.akamaihd.net");
 }
 
+void numericIPv6() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||[::1]^$script\n||[::]^$image\n"
+                                   "/scoped$script,domain=[::1]|~[::2]\n"
+                                   "||[2001:db8::1]^$script\n||[2001:0db8:0:0:0:0:0:1]^$script,badfilter\n"
+                                   "||[::ffff:127.0.0.1]^\n||[fe80::1%25eth0]^\n"
+                                   "||[1:2:3:4:5:6:7:8::]^\n||[::1].^\n"
+                                   "/negative$script,domain=~[::2]\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8, 2, 2, 2, 2, 1}),
+        "Numeric IPv6 host and source aliases are exact and reject unsupported address forms");
+  expectSite(rules, Decision::BLOCK, 1, "https://[::1]/asset.js", Party::THIRD, "other.test", "0:0:0:0:0:0:0:1");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://[::2]/asset.js", Party::THIRD, "other.test", "::2");
+  expectSite(rules, Decision::BLOCK, 1, "https://user:pass@[::1]:8443/asset.js", Party::THIRD, "other.test", "::1");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://[1:2:3:4:5:6:7:8::]/asset.js", Party::THIRD, "other.test",
+             "1:2:3:4:5:6:7:8::");
+  expectSite(rules, Decision::BLOCK, 2, "https://[::]/asset.js", Party::THIRD, "other.test", "0:0:0:0:0:0:0:0",
+             Resource::IMAGE);
+  const auto source = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                 "http://site.test/scoped", Party::THIRD, "0:0:0:0:0:0:0:1");
+  check(source.decision == Decision::BLOCK && source.line == 3, "IPv6 source aliases select the exact scope");
+  const auto excluded = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                   "http://site.test/scoped", Party::THIRD, "::2");
+  check(excluded.decision == Decision::NO_MATCH, "IPv6 negative source scope remains exact");
+  for (const auto invalid : {"::1.", "[::1]."}) {
+    const auto unknown = rules.matchRequestWithSite({"http", "site.test", "/negative", Resource::SCRIPT},
+                                                    "http://site.test/negative", Party::THIRD, invalid);
+    check(unknown.decision == Decision::NO_MATCH, "Malformed IPv6 source is unknown, not a DNS root-dot alias");
+    const auto target = rules.matchRequestWithSite({"http", invalid, "/asset", Resource::SCRIPT}, "http://[::1]/asset",
+                                                   Party::THIRD, "owner.test");
+    check(target.decision == Decision::NO_MATCH, "Malformed IPv6 destination is rejected");
+  }
+}
+
 void fixedHostSemantics() {
   using dromyuq::Party;
 
@@ -6502,6 +6537,7 @@ int main() {
   partyLiteralPriorityAndBudget();
   literalHostPrefixes();
   fixedHostSemantics();
+  numericIPv6();
   underscoreHostnames();
   keyedNetworkPriority();
   firstLabelWildcards();
