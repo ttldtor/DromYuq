@@ -1326,6 +1326,40 @@ window.addEventListener("load", () => setTimeout(() => {
     }
     return [name, popup === null];
   }));
+  const rootBeforeAssignment = Object.getOwnPropertyDescriptor(window, "__dryqChainRoot");
+  const rootTrap = !!rootBeforeAssignment && typeof rootBeforeAssignment.get === "function" &&
+    typeof rootBeforeAssignment.set === "function";
+  window.__dryqChainRoot = {other: "first"};
+  const chainFirst = {flag: window.__dryqChainRoot.flag === true, level: window.__dryqChainRoot.level === 9,
+                      other: window.__dryqChainRoot.other,
+                      accessor: typeof (Object.getOwnPropertyDescriptor(window.__dryqChainRoot, "level") || {}).get ===
+                        "function"};
+  window.__dryqChainRoot = {other: "replacement"};
+  const chainReplacement = {flag: window.__dryqChainRoot.flag === true, level: window.__dryqChainRoot.level === 9,
+                            other: window.__dryqChainRoot.other};
+  let accessorReads = 0;
+  let proxyReads = 0;
+  const accessorLeaf = Object.defineProperty({}, "flag", {
+    configurable: true, get() { ++accessorReads; return false; }
+  });
+  window.__dryqChainAccessor = accessorLeaf;
+  window.__dryqChainProxy = new Proxy({}, {
+    getOwnPropertyDescriptor(target, name) {
+      ++proxyReads;
+      return Reflect.getOwnPropertyDescriptor(target, name);
+    },
+    getPrototypeOf(target) {
+      ++proxyReads;
+      return Reflect.getPrototypeOf(target);
+    }
+  });
+  const chainDescriptor = Object.getOwnPropertyDescriptor(window, "__dryqChainRoot");
+  Object.defineProperty(window, "__dryqChainRoot", Object.assign({}, chainDescriptor, {enumerable: false}));
+  window.__dryqChainRoot = {other: "page-owned"};
+  const chainAfterOverride = {other: window.__dryqChainRoot.other, flag: window.__dryqChainRoot.flag === true,
+                             enumerable: Object.getOwnPropertyDescriptor(window, "__dryqChainRoot").enumerable};
+  const constantChain = {first: chainFirst, replacement: chainReplacement, afterOverride: chainAfterOverride,
+                         accessorReads, proxyReads, rootTrap};
   const listeners = Object.fromEntries([["window", window], ["document", document],
     ["element", document.createElement("span")]].map(([name, target]) => {
     let count = 0;
@@ -1375,7 +1409,7 @@ window.addEventListener("load", () => setTimeout(() => {
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver})});
+                          listenerReceiver, constantChain})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4142,7 +4176,12 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
              "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n"
              "site.dromyuq.test##+js(aeld, dryq-event, dryqScopedHit)\n"
-             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit)\n")
+             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit)\n"
+             "site.dromyuq.test##+js(set, __dryqChainRoot.flag, true)\n"
+             "site.dromyuq.test##+js(set-constant, __dryqChainRoot.level, 9)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqChainAccessor.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqChainProxy.flag, true)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4194,7 +4233,13 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
                                              "otherHandler": 1, "toStringReads": 0}
                                       for name in ("window", "document", "element")},
-                        "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0}}
+                        "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0},
+                        "constantChain": {
+                            "first": {"flag": constant, "level": additional, "other": "first",
+                                      "accessor": additional},
+                            "replacement": {"flag": constant, "level": additional, "other": "replacement"},
+                            "afterOverride": {"other": "page-owned", "flag": False, "enumerable": False},
+                            "accessorReads": 0, "proxyReads": 0, "rootTrap": additional}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
