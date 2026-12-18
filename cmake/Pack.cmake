@@ -30,6 +30,7 @@ set(extension_files
   cosmetic.jsm
   scriptlets.jsm
   node-text-scriptlets.jsm
+  attribute-scriptlets.jsm
   hostname-scopes.jsm
   procedural-text.jsm
   procedural-xpath.jsm
