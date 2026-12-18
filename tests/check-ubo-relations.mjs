@@ -918,6 +918,7 @@ const refMatchesStack = declaration(stackSource, "function matchesStackTraceFn("
 const refStackAbort = declaration(stackSource, "function abortOnStackTrace(", "registerScriptlet(abortOnStackTrace");
 const stackDecisions = stackAbortFixture.scenarios.filter(row => row.scenario !== "tampered").map(row => {
   const oracle = [
+    "const window = globalThis;",
     "const self = { location: { href: 'https://page.test/' } };",
     "const safeSelf = () => ({ Error, String_split: String.prototype.split, RegExp_exec: RegExp.prototype.exec,",
     "  initPattern: needle => ({needle}), testPattern: (details, stack) => stack.includes(details.needle),",
