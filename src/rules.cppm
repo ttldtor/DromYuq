@@ -128,6 +128,14 @@ inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
 /// Additional distinct hostname memberships available to extended source scopes.
 inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
+/// Separate late source-scoped hostname-label exception reserve.
+inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_EXCEPTIONS = 4;
+/// Maximum total raw NFA states in the late scoped label reserve.
+inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_STATES = 1024;
+/// Maximum source hostname memberships charged to the late scoped label reserve.
+inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_MEMBERSHIPS = 256;
+/// Maximum source hostname payload bytes charged to the late scoped label reserve.
+inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_HOST_BYTES = 16 * 1024;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
 /// Maximum total compiled regex states across all scopes.
@@ -927,6 +935,8 @@ private:
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
+  std::vector<Ruleset> lateScopedLabelRules;
+  ScopeIndex lateScopedLabelIndex;
   /// Fallback rules retained after the shared scope group budget is full.
   std::vector<OpaquePopupRule> opaquePopupRules;
   std::vector<OpaqueGlobRule> opaqueGlobRules;
@@ -2522,6 +2532,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
   std::vector<ImportLine> deferredLateKeyedRules;
+  std::vector<ImportLine> deferredScopedLabelExceptions;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool extraIndexedPhase = false;
@@ -3067,8 +3078,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           disposition = ImportDisposition::IMPORTED;
         }
       }
+      if (disposition == ImportDisposition::LIMIT && rule && rule->isException() && labeled && !identity.badfilter &&
+          !scope.limited && !scope.extended && scope.source && !scope.destination &&
+          scope.strictParty == StrictParty::ANY && rule->pattern[rule->domainBytes] == '.' &&
+          (rule->resources & EXPLICIT_RESOURCE_MASK) == 0 &&
+          (limitReason == ImportLimitReason::SCOPE_SETS || limitReason == ImportLimitReason::LABEL_NETWORK_COUNT ||
+           limitReason == ImportLimitReason::LABEL_NETWORK_STATES)) {
+        deferredScopedLabelExceptions.push_back(classified);
+      }
     }
-
     dispositions[number - 1] = static_cast<std::uint8_t>(disposition);
     if (!limitReasons.empty()) {
       limitReasons[number - 1] = limitReason;
@@ -3169,6 +3187,50 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredFinalIndexedRules) {
     admit(line, false, false, false);
   }
+
+  std::size_t lateLabelStates = 0;
+  std::size_t lateLabelMembers = 0;
+  std::size_t lateLabelHostBytes = 0;
+  for (const auto &line : deferredScopedLabelExceptions) {
+    FilterScopes scope;
+    CancellationIdentity identity;
+    auto rule = parseFilterRule(line.text, line.number, scope, &identity);
+    if (!rule || !identity.key || identity.badfilter || !scope.source)
+      continue;
+    if (const auto cancelled = cancellations.find(*identity.key); cancelled != cancellations.end()) {
+      if ((identity.atoms & cancelled->second & TYPELESS_ATOM) != 0)
+        rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
+      rule->resources &= ~(identity.atoms & cancelled->second & ~TYPELESS_ATOM);
+    }
+    if (rule->resources == 0) {
+      dispositions[line.number - 1] = static_cast<std::uint8_t>(ImportDisposition::CANCELLED);
+      if (!limitReasons.empty())
+        limitReasons[line.number - 1] = ImportLimitReason::NONE;
+      continue;
+    }
+    const auto members = scope.source->positive.size() + scope.source->negative.size();
+    std::size_t hostBytes = 0;
+    for (const auto *domains : {&scope.source->positive, &scope.source->negative})
+      for (const auto &domain : *domains)
+        hostBytes += domain.size();
+    const auto states = rule->pattern.size() + 1;
+    if (output.lateScopedLabelRules.size() >= MAX_LATE_SCOPED_LABEL_EXCEPTIONS ||
+        states > MAX_LATE_SCOPED_LABEL_STATES - lateLabelStates ||
+        members > MAX_LATE_SCOPED_LABEL_MEMBERSHIPS - lateLabelMembers ||
+        hostBytes > MAX_LATE_SCOPED_LABEL_HOST_BYTES - lateLabelHostBytes)
+      continue;
+    lateLabelStates += states;
+    lateLabelMembers += members;
+    lateLabelHostBytes += hostBytes;
+    output.lateScopedLabelIndex.add(scope.source, output.lateScopedLabelRules.size());
+    Ruleset matcher;
+    matcher.labelNetworkPatterns.push_back(compileNetworkPattern(std::move(*rule)));
+    output.lateScopedLabelRules.push_back(std::move(matcher));
+    dispositions[line.number - 1] = static_cast<std::uint8_t>(ImportDisposition::IMPORTED);
+    if (!limitReasons.empty())
+      limitReasons[line.number - 1] = ImportLimitReason::NONE;
+  }
+  output.lateScopedLabelIndex.finish();
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -4337,6 +4399,17 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
           result = combineMatch(result, rule.asMatch());
         }
       }
+    }
+  }
+
+  if (!opaque && !lateScopedLabelRules.empty()) {
+    const auto selected = lateScopedLabelIndex.select(sourceHost);
+    auto pending = selected[0];
+    while (pending != 0) {
+      const auto index = std::countr_zero(pending);
+      result = combineMatch(
+        result, lateScopedLabelRules[index].matchContextImpl(request, normalized, party, wildcardCandidates));
+      pending &= pending - 1;
     }
   }
 
