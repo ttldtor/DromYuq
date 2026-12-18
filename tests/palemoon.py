@@ -2469,6 +2469,22 @@ fetch("/result?run=" + run, {method: "POST",
             mime = "text/html; charset=utf-8"
         elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
             body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
+        elif path == "/trusted-node-text/hash":
+            script = b"window.hashRuns343=(window.hashRuns343||0)+1;window.hashValue343='D343_ORIGINAL';"
+            digest = base64.b64encode(hashlib.sha256(script).digest()).decode('ascii')
+            body = (b'<!doctype html><link rel="icon" href="data:,"><script id="hash-target">' + script +
+                    b'''</script><script nonce="dryq343">
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+  runs:window.hashRuns343 || 0, value:window.hashValue343 || null,
+  text:document.getElementById('hash-target').textContent})});
+</script>''')
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         elif path == "/trusted-node-text/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.order343=[];</script>
@@ -7428,6 +7444,43 @@ def check_trusted_node_text(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_trusted_node_text_hash_csp(args, stand, profile_root, report):
+    row = report["trusted_node_text_hash_csp"] = {"errors": []}
+    profile = create_profile(profile_root, "trusted-node-text-hash-csp")
+    rules = b"site.dromyuq.test##+js(trusted-rpnt, script, D343_ORIGINAL, D343_MODIFIED)\n"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "site.dromyuq.test");\n'
+                     f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+    warm, run = stand.new_run("trusted-hash-warm"), stand.new_run("trusted-hash")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://site.dromyuq.test:{stand.server_port}/trusted-node-text/hash?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No trusted hash CSP result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        expected = {"runs": 1, "value": "D343_ORIGINAL",
+                    "text": "window.hashRuns343=(window.hashRuns343||0)+1;window.hashValue343='D343_ORIGINAL';"}
+        if row["page"] != expected:
+            raise RuntimeError(f"Hash-authorized script changed: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Hash CSP browser did not quit gracefully")
+
+
 def check_chartbeat_resource(args, stand, profile_root, report):
     row = report["chartbeat_resource"] = {"errors": []}
     profile = create_profile(profile_root, "chartbeat-resource")
@@ -11127,6 +11180,7 @@ def main():
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.trusted_node_text_only:
             check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
@@ -11254,6 +11308,8 @@ def main():
         checks.append(report["fingerprint2_redirect"])
     if "trusted_node_text" in report:
         checks.append(report["trusted_node_text"])
+    if "trusted_node_text_hash_csp" in report:
+        checks.append(report["trusted_node_text_hash_csp"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
