@@ -13,6 +13,7 @@ let nonHttpPopupObserver = null;
 let nonHttpPopupReady = null;
 let nonHttpPopupWindow = null;
 let nonHttpPopupListener = null;
+let nonHttpPopupProgress = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -369,6 +370,26 @@ function startup() {
           writeResult({observations}, "nonhttp-popup-observations.json");
         };
         subject.addEventListener("DOMContentLoaded", nonHttpPopupListener, true);
+        const { XPCOMUtils } = Cu.import("resource://gre/modules/XPCOMUtils.jsm", {});
+        nonHttpPopupProgress = {
+          QueryInterface: XPCOMUtils.generateQI([Ci.nsIWebProgressListener, Ci.nsISupportsWeakReference]),
+          onLocationChange(browser, progress, request, location) {
+            const win = safe(() => progress.DOMWindow);
+            const name = safe(() => win.name);
+            const opener = safe(() => win.opener);
+            const openerURL = safe(() => opener.location.href);
+            const url = safe(() => location.spec);
+            if (!(name && name.startsWith("nonhttp129-")) &&
+                !(openerURL && openerURL.includes("/nonhttp129/opener?")) &&
+                !(url && url.includes("/nonhttp129/opener?"))) return;
+            if (observations.length >= 100) return;
+            observations.push({topic: "onLocationChange", url, name, openerURL,
+              openerPresent: !!opener, isTop: safe(() => win.top === win)});
+            writeResult({observations}, "nonhttp-popup-observations.json");
+          },
+          onStateChange() {}, onProgressChange() {}, onStatusChange() {}, onSecurityChange() {}
+        };
+        subject.gBrowser.addTabsProgressListener(nonHttpPopupProgress);
         function poll() {
           if (!profileFile("nonhttp-popup-stop").exists()) {
             subject.setTimeout(poll, 50);
@@ -403,6 +424,10 @@ function shutdown() {
     nonHttpPopupReady = null;
   }
   if (nonHttpPopupWindow && nonHttpPopupListener) {
+    if (nonHttpPopupProgress) {
+      nonHttpPopupWindow.gBrowser.removeTabsProgressListener(nonHttpPopupProgress);
+      nonHttpPopupProgress = null;
+    }
     nonHttpPopupWindow.removeEventListener("DOMContentLoaded", nonHttpPopupListener, true);
     nonHttpPopupWindow = null;
     nonHttpPopupListener = null;
