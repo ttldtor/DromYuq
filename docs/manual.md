@@ -520,6 +520,16 @@ as skipped.
 
 [uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
 
+### Removing selected attributes
+
+`remove-attr` (also `ra`) removes supported passive HTML attributes once.
+Separate names with vertical bars, and optionally provide a CSS selector.
+The same attribute allowlist as `set-attr` applies. Without a timing
+argument, it runs when the rule is installed in an eligible document.
+Use `complete` or `idle` to wait for the full document. Scope and
+matching exceptions apply. Persistent removal and delayed stop options
+are reported as skipped.
+
 ### Setting selected attributes
 
 `set-attr` sets an attribute on matching HTML elements in the specified

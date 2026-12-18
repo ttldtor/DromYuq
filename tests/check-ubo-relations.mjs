@@ -728,15 +728,25 @@ const refSetAttrFn = declaration(attrSource, "export function setAttrFn(", "regi
   .replace(/^export /, "");
 const refSetAttr = declaration(attrSource, "export function setAttr(", "registerScriptlet(setAttr,")
   .replace(/^export /, "");
+const refRemoveAttr = declaration(attrSource, "export function removeAttr(", "registerScriptlet(removeAttr,")
+  .replace(/^export /, "");
 const attributeParser = new AstFilterParser();
 attributeFixture.reference = { version: fixture.reference.version, decisions: attributeFixture.scenarios.map(row => {
   class Element {
     constructor(value) { this.attributes = new Map([["data-dryq-value", value]]); this.onclick = null; }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    hasAttribute(name) { return this.attributes.has(name); }
+    removeAttribute(name) { this.attributes.delete(name); }
   }
-  const initial = new Element("before");
-  const control = new Element("control");
+  const prepareRemoval = element => {
+    element.setAttribute("data-remove", "yes");
+    element.setAttribute("title", "visible");
+    element.setAttribute("aria-description", "passive");
+    return element;
+  };
+  const initial = prepareRemoval(new Element("before"));
+  const control = prepareRemoval(new Element("control"));
   const targets = [initial];
   const parent = new Element("parent");
   const child = new Element("child");
@@ -749,6 +759,12 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     if (selector === "[data-dryq-target]") {
       return [...targets];
     }
+    if (selector === "[data-dryq-target][data-remove],[data-dryq-target][title]") {
+      return targets.filter(node => node.hasAttribute("data-remove") || node.hasAttribute("title"));
+    }
+    if (selector === "[aria-description]") {
+      return [...targets, control].filter(node => node.hasAttribute("aria-description"));
+    }
     if (selector === "#nested div:not([data-mark]) > div") {
       return [parent, child].flatMap((node, index) =>
         node.getAttribute("data-mark") === null ? [[child, grandchild][index]] : []);
@@ -756,8 +772,9 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
     assert.equal(selector, "#text-only:not(:empty)");
     return hasText ? [textTarget] : [];
   } };
-  const setAttr = runInNewContext(refSetAttrFn + refSetAttr + "\nsetAttr;", {
+  const { setAttr, removeAttr } = runInNewContext(refSetAttrFn + refSetAttr + refRemoveAttr + "\n({setAttr, removeAttr});", {
     safeSelf: () => safe, runAt: action => action(), document,
+    CSS: { escape: token => { assert.match(token, /^[a-z-]+$/); return token; } },
     self: { Node: Element, requestAnimationFrame: callback => callbacks.push(callback) },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
@@ -769,27 +786,39 @@ attributeFixture.reference = { version: fixture.reference.version, decisions: at
   for (const rule of row.rules.trim().split("\n")) {
     attributeParser.parse(rule);
     assert.ok(attributeParser.isScriptletFilter() && !attributeParser.hasError(), rule);
-    const args = attributeParser.getScriptletArgs().slice(1);
+    const [token, ...args] = attributeParser.getScriptletArgs();
+    const remove = token === "ra" || token === "remove-attr";
+    if (remove && args[0] === "onmouseenter") {
+      continue;
+    }
+    const key = JSON.stringify([remove, ...args]);
     if (rule.includes("#@#")) {
-      exceptions.add(JSON.stringify(args));
+      exceptions.add(key);
     } else {
-      active.push(args);
+      active.push({ remove, args, key });
     }
   }
-  active.filter(args => !exceptions.has(JSON.stringify(args))).forEach(args => setAttr(...args));
+  for (const { remove, args, key } of active) {
+    if (!exceptions.has(key)) {
+      (remove ? removeAttr : setAttr)(...args);
+    }
+  }
   const nested = [child, grandchild].map(node => node.getAttribute("data-mark"));
   hasText = true;
   observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 3 }] }]));
   callbacks.splice(0).forEach(callback => callback());
   const afterText = textTarget.getAttribute("data-mark");
-  const late = new Element("before");
+  const late = prepareRemoval(new Element("before"));
   targets.push(late);
   observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 1 }] }]));
   callbacks.splice(0).forEach(callback => callback());
   const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
     key => [key, node.getAttribute("data-dryq-" + key)]));
   const expected = { initial: read(initial), late: read(late), control: read(control),
-    handler: initial.getAttribute("onclick"), nested, afterText };
+    handler: initial.getAttribute("onclick"), nested, afterText,
+    removed: [initial, late, control].map(node => [node.getAttribute("data-remove"), node.getAttribute("title")]),
+    mouseHandler: "return false",
+    passive: [initial, late, control].map(node => node.getAttribute("aria-description")) };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };

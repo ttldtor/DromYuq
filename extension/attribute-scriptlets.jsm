@@ -8,6 +8,7 @@ const { classes: Cc, interfaces: Ci } = Components;
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 const MAX_SELECTOR_LENGTH = 512;
 const MAX_ATTRIBUTE_LENGTH = 64;
+const MAX_REMOVED_ATTRIBUTES = 8;
 const MAX_ATTRIBUTE_INTEGER = 32767;
 const MAX_VISITED_ELEMENTS = 8192;
 const MAX_MUTATION_RECORDS = 256;
@@ -18,6 +19,7 @@ const SAFE_ATTRIBUTES = new Set([
 ]);
 
 let validationFragment = null;
+let generation = 0;
 
 function parse(args) {
   if (args.length < 2 || args.length > 3) {
@@ -25,9 +27,7 @@ function parse(args) {
   }
   const selector = args[0];
   const attr = args[1].toLowerCase();
-  if (!selector || selector.length > MAX_SELECTOR_LENGTH || /[\x00-\x1f\x7f]/.test(selector) ||
-      attr.length > MAX_ATTRIBUTE_LENGTH ||
-      (!SAFE_ATTRIBUTES.has(attr) && !/^(?:aria|data)-[a-z0-9][a-z0-9_.-]*$/.test(attr))) {
+  if (!validAttribute(attr) || !validSelector(selector)) {
     return null;
   }
   let value = args.length === 3 ? args[2] : "";
@@ -40,6 +40,18 @@ function parse(args) {
   } else if (!/^(?:true|false)?$/i.test(value)) {
     return null;
   }
+  return { selector, attr, value };
+}
+
+function validAttribute(attr) {
+  return attr.length <= MAX_ATTRIBUTE_LENGTH &&
+    (SAFE_ATTRIBUTES.has(attr) || /^(?:aria|data)-[a-z0-9][a-z0-9_.-]*$/.test(attr));
+}
+
+function validSelector(selector) {
+  if (!selector || selector.length > MAX_SELECTOR_LENGTH || /[\x00-\x1f\x7f]/.test(selector)) {
+    return false;
+  }
   try {
     if (!validationFragment) {
       const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
@@ -47,10 +59,31 @@ function parse(args) {
       validationFragment = document.createDocumentFragment();
     }
     validationFragment.querySelector(selector);
+    return true;
   } catch (_) {
+    return false;
+  }
+}
+
+function parseRemoval(args) {
+  if (!args.length || args.length > 3 || !args[0] || args[0].length > MAX_SELECTOR_LENGTH) {
     return null;
   }
-  return { selector, attr, value };
+  const attributes = args[0].split(/\s*\|\s*/).map(attr => attr.toLowerCase());
+  if (attributes.length > MAX_REMOVED_ATTRIBUTES || !attributes.every(validAttribute)) {
+    return null;
+  }
+  const behavior = args[2] || "";
+  const immediate = behavior === "" || behavior === "asap" || behavior === "loading";
+  if (!immediate && behavior !== "complete" && behavior !== "idle" && behavior !== "3") {
+    return null;
+  }
+  const base = args[1] || "";
+  const selector = attributes.map(attr => {
+    const suffix = "[" + attr.replace(/\./g, "\\.") + "]";
+    return base.includes(suffix) ? base : base + suffix;
+  }).join(",");
+  return validSelector(selector) ? { selector, attributes, immediate } : null;
 }
 
 function start(document, rules) {
@@ -63,9 +96,14 @@ function start(document, rules) {
   const matches = elementPrototype.matches || elementPrototype.mozMatchesSelector;
   const getAttribute = elementPrototype.getAttribute;
   const setAttribute = elementPrototype.setAttribute;
+  const removeAttribute = elementPrototype.removeAttribute;
   if (typeof matches !== "function") {
     return null;
   }
+  const installedGeneration = generation;
+  const initialRules = rules.filter(rule => rule.immediate);
+  const readyRules = rules.filter(rule => !rule.immediate);
+  const persistentRules = readyRules.filter(rule => !rule.attributes);
   let observer = null;
   let timer = null;
   let stopped = false;
@@ -89,12 +127,19 @@ function start(document, rules) {
     // Attribute writes belong to the page after application; cleanup only stops future writes.
   }
 
-  function scan() {
-    if (stopped) {
+  function live() {
+    return !stopped && installedGeneration === generation;
+  }
+
+  function scan(activeRules) {
+    if (!live()) {
       return;
     }
     try {
-      for (const rule of rules) {
+      for (const rule of activeRules) {
+        if (!live()) {
+          return;
+        }
         // Snapshot each rule before writing: an attribute write can change later selector matches.
         // A fresh bounded walk preserves rule order; at most MAX_VISITED_ELEMENTS references survive a pass.
         const targets = [];
@@ -113,15 +158,20 @@ function start(document, rules) {
           }
         }
         for (const element of targets) {
-          if (stopped) {
+          if (!live()) {
             return;
           }
-          if (Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
-            Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
-            // Synchronous DOM mutation listeners may reload rules and stop this pass.
-            if (stopped) {
-              return;
+          if (rule.attributes) {
+            for (const attr of rule.attributes) {
+              if (Reflect.apply(getAttribute, element, [attr]) !== null) {
+                Reflect.apply(removeAttribute, element, [attr]);
+                if (!live()) {
+                  return;
+                }
+              }
             }
+          } else if (Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
+            Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
           }
         }
       }
@@ -131,7 +181,7 @@ function start(document, rules) {
   }
 
   function mutated(records) {
-    if (stopped) {
+    if (!live()) {
       return;
     }
     if (records.length > MAX_MUTATION_RECORDS) {
@@ -165,7 +215,7 @@ function start(document, rules) {
     }
     try {
       timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      timer.initWithCallback({ notify() { timer = null; scan(); } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
+      timer.initWithCallback({ notify() { timer = null; scan(persistentRules); } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
     } catch (_) {
       stop();
     }
@@ -173,23 +223,32 @@ function start(document, rules) {
 
   function ready() {
     // The pinned default runAt=idle is document.readyState=complete.
-    if (stopped || started || document.readyState !== "complete") {
+    if (!live() || started || document.readyState !== "complete") {
       return;
     }
     started = true;
     document.removeEventListener("readystatechange", ready, true);
     try {
-      observer = new window.MutationObserver(mutated);
-      observer.observe(document, { childList: true, subtree: true });
-      scan();
+      if (persistentRules.length) {
+        observer = new window.MutationObserver(mutated);
+        observer.observe(document, { childList: true, subtree: true });
+      }
+      scan(readyRules);
     } catch (_) {
       stop();
     }
   }
 
-  document.addEventListener("readystatechange", ready, true);
-  ready();
+  scan(initialRules);
+  if (live() && readyRules.length) {
+    document.addEventListener("readystatechange", ready, true);
+    ready();
+  }
   return stop;
 }
 
-var AttributeScriptlets = { parse, start };
+function clear() {
+  generation++;
+}
+
+var AttributeScriptlets = { parse, parseRemoval, start, clear };
