@@ -39,6 +39,26 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int opaquePopupContract(void) {
+  const char source[] = "|about:blank$popup,domain=owner.test\n|blob:$popup,domain=owner.test\n";
+  uint8_t dispositions[2];
+  uint32_t lines = 0, line = 0;
+  int32_t decision = -1;
+  DromYuqRules *rules = NULL;
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 2, &rules, &lines) == DROMYUQ_OK);
+  CHECK(dromyuqMatchPopupURL(rules, "about:blank", 11, "owner.test", 10, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(dromyuqMatchPopupURL(rules, "blob:https://x/id", 17, "owner.test", 10, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 2);
+  CHECK(dromyuqMatchPopupURL(rules, "about:blank", 11, NULL, 0, &decision, &line) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(dromyuqMatchPopupURL(rules, "about:blank", 17001, "owner.test", 10, &decision, &line) == DROMYUQ_INVALID);
+  CHECK(dromyuqMatchPopupURL(rules, "about:config", 12, "owner.test", 10, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int preparseContract(void) {
   const uint8_t input[] = "\xEF\xBB\xBF! header\r\n!#if env_legacy\r\n!#include child.txt\r\n"
                           "!#if false\n!#include hidden.txt\n||hidden.test^\n!#endif\n"
@@ -1472,6 +1492,7 @@ int main(void) {
   CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(objectContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
+  CHECK(opaquePopupContract() == EXIT_SUCCESS);
   CHECK(preparseContract() == EXIT_SUCCESS);
   CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);

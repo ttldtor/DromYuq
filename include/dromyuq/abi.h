@@ -473,6 +473,22 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
   const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,
   uint32_t *line) DROMYUQ_NOEXCEPT;
 
+/** Match an opaque popup URL with an authoritative source hostname.
+ * @param rules Live borrowed ruleset.
+ * @param url Borrowed raw ASCII about:blank or nonempty blob: URL.
+ * @param urlSize URL byte count, from 1 through 17000.
+ * @param sourceHost Borrowed authoritative ASCII source hostname, without port.
+ * @param sourceHostSize Source hostname byte count, from 1 through 254.
+ * @param decision Required writable output, cleared on error.
+ * @param line Required writable source line, cleared on error.
+ * @return DROMYUQ_OK, DROMYUQ_INVALID, or DROMYUQ_INDETERMINATE.
+ * Buffers must not alias, are borrowed only during this call, and must be readable
+ * or writable for the supplied lengths. Invalid URL or source syntax does not match.
+ */
+DROMYUQ_API int32_t dromyuqMatchPopupURL(const DromYuqRules *rules, const char *url, uint32_t urlSize,
+                                         const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,
+                                         uint32_t *line) DROMYUQ_NOEXCEPT;
+
 /**
  * Release one owned handle and all appended text programs after their final
  * use, before unloading the library. All concurrent matches and additions must

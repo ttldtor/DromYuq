@@ -4298,6 +4298,36 @@ void lateIndexedOverflow() {
                 Resource::SCRIPT);
 }
 
+void opaquePopupRules() {
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("|about:blank$popup,domain=owner.test\n"
+                                   "|blob:$popup,domain=owner.test\n"
+                                   "@@$popup,domain=except.test\n"
+                                   "|blob:$popup,domain=blocked.test,to=~bad.test\n"
+                                   "|blob:$popup,domain=strict.test,strict3p\n"
+                                   "@@|about:blank$popup,domain=owner.test\n"
+                                   "@@|about:blank$popup,domain=owner.test,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 7, 8}),
+        "Opaque popup rules compile with scoped cancellation");
+  check(rules.matchOpaquePopup("about:blank", "owner.test").decision == Decision::BLOCK,
+        "About blank matches its scoped blocking rule");
+  check(rules.matchOpaquePopup("blob:https://site.test/id", "owner.test").decision == Decision::BLOCK,
+        "Blob popup matches its scoped blocking rule");
+  check(rules.matchOpaquePopup("about:blank", "except.test").decision == Decision::EXCEPTION,
+        "A source-scoped empty popup exception matches an opaque popup");
+  for (const auto source : {"blocked.test", "strict.test", "", "bad host"}) {
+    check(rules.matchOpaquePopup("blob:https://site.test/id", source).decision == Decision::NO_MATCH,
+          "Unknown destination and invalid sources exclude constrained rules");
+  }
+  for (const auto url : {"about:config", "about:blank?x", "blob:", "blob:bad url"}) {
+    check(rules.matchOpaquePopup(url, "owner.test").decision == Decision::NO_MATCH,
+          "Unsupported or malformed popup URLs do not match");
+  }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/", dromyuq::Party::THIRD, "owner.test", "site.test",
+             Resource::POPUP);
+}
+
 void popupIndexedOverflow() {
   using dromyuq::Party;
   std::string source;
@@ -5484,6 +5514,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
   otherFilters();

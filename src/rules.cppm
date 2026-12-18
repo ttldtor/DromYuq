@@ -442,6 +442,13 @@ public:
   Match matchRequestWithSite(Request request, std::string_view url, Party party,
                              std::string_view sourceHost) const noexcept;
 
+  /** Match an about:blank or blob: popup with unknown destination and party.
+   * @param url Borrowed raw ASCII popup URL.
+   * @param sourceHost Borrowed authoritative source hostname.
+   * @return Matching decision; invalid inputs return no match.
+   */
+  Match matchOpaquePopup(std::string_view url, std::string_view sourceHost) const noexcept;
+
 private:
   using ResourceMask = std::uint16_t;
 
@@ -764,7 +771,8 @@ private:
     EXTENDED_NETWORK,
     PARTIAL_HOST_LABEL,
     SHORT_SCHEME_NETWORK,
-    SCOPED_POPUP_PUNCTUATION
+    SCOPED_POPUP_PUNCTUATION,
+    OPAQUE_POPUP
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -784,11 +792,12 @@ private:
              GenericNetworkCapacity *capacity = nullptr,
              std::uint32_t patternLimit = MAX_NETWORK_PATTERNS);
 
-  Match matchImported(std::string_view host, Resource resource,
-                      Party party) const noexcept;
+  Match matchImported(std::string_view host, Resource resource, Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
+  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
+                      bool opaque) const noexcept;
   Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
@@ -1477,9 +1486,11 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     syntax.scopedPopupPunctuation =
       scopedPopup && (body == "/&*^" ||
                       (body.starts_with('^') && requiredNetworkLiteral(body).size() >= MIN_LATE_GENERIC_LITERAL_BYTES));
-    const bool safePrefix = syntax.schemeWildcard || syntax.shortSchemeWildcard || syntax.scopedPopupPunctuation ||
-                            rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('&') || dashPattern ||
-                            (pathInitial && rest.contains('/')) || (rest.starts_with('.') && rest.contains('?'));
+    const bool opaquePopup = scopedPopup && syntax.start && (rest.starts_with("about:") || rest.starts_with("blob:"));
+    const bool safePrefix = opaquePopup || syntax.schemeWildcard || syntax.shortSchemeWildcard ||
+                            syntax.scopedPopupPunctuation || rest.starts_with('/') || rest.starts_with('?') ||
+                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
+                            (rest.starts_with('.') && rest.contains('?'));
 
     if (!safePrefix) {
       return std::nullopt;
@@ -1981,6 +1992,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     if (priority && syntax->scopedPopupPunctuation) {
       *priority = ImportPriority::SCOPED_POPUP_PUNCTUATION;
     }
+    if (priority && scopedPopup && syntax->start &&
+        (syntax->body.starts_with("about:") || syntax->body.starts_with("blob:"))) {
+      *priority = ImportPriority::OPAQUE_POPUP;
+    }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
                    : syntax->schemeWildcard ? NetworkKind::SCHEME_WILDCARD
@@ -2207,7 +2222,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
   using DeferredImports =
-    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::SCOPED_POPUP_PUNCTUATION)>;
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::OPAQUE_POPUP)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2994,8 +3009,9 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
   patterns.push_back(std::move(compiled));
 }
 
-Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url,
-                                            Request request) noexcept {
+Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url, Request request) noexcept {
+  if (request.host.empty() || url.size() < request.scheme.size() + 3)
+    return {};
   const auto begin = request.scheme.size() + 3;
   const auto delimiter = url.find_first_of("/?", begin);
   const auto end = delimiter == url.npos ? url.size() : delimiter;
@@ -3689,10 +3705,26 @@ Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
   return matchRequestWithSite(request, url, party, {});
 }
 
-Match Ruleset::matchRequestWithSite(
-  Request request, std::string_view url, Party party,
-  std::string_view sourceHost) const noexcept {
-  if (!validRequest(request)) {
+Match Ruleset::matchRequestWithSite(Request request, std::string_view url, Party party,
+                                    std::string_view sourceHost) const noexcept {
+  return matchSiteImpl(request, url, party, sourceHost, false);
+}
+
+Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHost) const noexcept {
+  if ((url != "about:blank" && (!url.starts_with("blob:") || url.size() <= 5)) || url.size() > MAX_URL_BYTES ||
+      std::ranges::any_of(url, [](char c) {
+        return static_cast<unsigned char>(c) <= 0x20 || static_cast<unsigned char>(c) > 0x7e || c == '#';
+      }))
+    return {};
+  if (sourceHost.size() > MAX_HOST_BYTES || !validHost(withoutRootDot(sourceHost)))
+    return {};
+  const auto scheme = url.starts_with("blob:") ? std::string_view{"blob"} : std::string_view{"about"};
+  return matchSiteImpl({scheme, {}, {}, Resource::POPUP}, url, Party::UNKNOWN, sourceHost, true);
+}
+
+Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
+                             bool opaque) const noexcept {
+  if (!opaque && !validRequest(request)) {
     return {};
   }
 
@@ -3700,9 +3732,9 @@ Match Ruleset::matchRequestWithSite(
   std::array<char, MAX_URL_BYTES> canonical;
   std::string_view normalized;
 
-  if (!url.empty() && url.size() <= MAX_URL_BYTES &&
-      url.starts_with(request.scheme) &&
-      url.substr(request.scheme.size()).starts_with("://")) {
+  if (!url.empty() && url.size() <= MAX_URL_BYTES && url.starts_with(request.scheme) &&
+      (opaque ? url.substr(request.scheme.size()).starts_with(':')
+              : url.substr(request.scheme.size()).starts_with("://"))) {
     bool valid = true;
 
     for (std::size_t index = 0; index < url.size(); ++index) {
@@ -3768,14 +3800,13 @@ Match Ruleset::matchRequestWithSite(
   if (strictScopes) {
     const auto source = withoutRootDot(sourceHost);
     const bool known = sourceHost.size() <= MAX_HOST_BYTES && validHost(source);
-    const bool sameHost = known && std::ranges::equal(
-      source, withoutRootDot(request.host), {}, asciiLower, asciiLower);
+    const bool sameHost = known && std::ranges::equal(source, withoutRootDot(request.host), {}, asciiLower, asciiLower);
 
     for (std::size_t word = 0; word < selected.size(); ++word) {
-      if (!sameHost) {
+      if (opaque || !sameHost) {
         selected[word] &= ~strictScopes->sameHost[word];
       }
-      if (!known || sameHost) {
+      if (opaque || !known || sameHost) {
         selected[word] &= ~strictScopes->differentHost[word];
       }
     }
@@ -3807,15 +3838,15 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
   if (singletonLiteral) {
     const auto &rule = *singletonLiteral;
 
-    if (rule.appliesTo(request.resource) && rule.appliesToParty(party) &&
-        !url.empty() && url.find(rule.pattern) != url.npos) {
+    if (rule.appliesTo(request.resource) && rule.appliesToParty(party) && !url.empty() &&
+        url.find(rule.pattern) != url.npos) {
       return rule.asMatch();
     }
 
     return {};
   }
 
-  const auto hostMatch = matchRequestImpl(request, party);
+  const auto hostMatch = request.host.empty() ? Match{} : matchRequestImpl(request, party);
 
   if (url.empty()) {
     return hostMatch;
