@@ -4145,13 +4145,17 @@ void extendedNetworkCharacters() {
   expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/anchored/abc/tail", Party::THIRD);
 
   std::string saturated = "*.js?i=*&r=\n/n|*|end;\n";
+  std::string key;
   for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    saturated += "/b" + std::to_string(index) + "*/a^\n";
+    key = "/b";
+    key += static_cast<char>('a' + index / 26);
+    key += static_cast<char>('a' + index % 26);
+    saturated += key + "*/a^\n";
   }
   const auto bounded = importFilters(saturated, dispositions);
   check(dispositions[0] == 1 && dispositions[1] == 5 && dispositions.back() == 1,
         "New grammar cannot consume an earlier generic automaton budget");
-  expectContext(bounded, Decision::BLOCK, dispositions.size(), "https://site.test/b191/x/a?", Party::THIRD);
+  expectContext(bounded, Decision::BLOCK, dispositions.size(), "https://site.test" + key + "/x/a?", Party::THIRD);
 
   std::string fullGeneric;
   for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
