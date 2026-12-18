@@ -632,7 +632,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, DROMYUQ_INLINE_SCRIPT + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision,
+  CHECK(matchContext(rules, DROMYUQ_INLINE_FONT + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision,
                      &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
@@ -1477,15 +1477,16 @@ static int inlineScriptContract(void) {
   const char source[] = "$inline-script,domain=127.0.0.1\n"
                         "@@|http://127.0.0.1/allowed?$inline-script\n"
                         "|http://127.0.0.1/cancel?$inline-script\n"
-                        "|http://127.0.0.1/cancel?$inline-script,badfilter\n";
+                        "|http://127.0.0.1/cancel?$inline-script,badfilter\n"
+                        "|http://127.0.0.1/font?$inline-font\n";
   DromYuqRules *rules = NULL;
-  uint8_t dispositions[4];
+  uint8_t dispositions[5];
   int32_t decision = -1;
   uint32_t lines = 0, line = 0;
-  CHECK(dromyuqHasInlineScriptRules(NULL) == 0);
+  CHECK(dromyuqInlinePolicyTypes(NULL) == 0);
   CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, sizeof(dispositions), &rules, &lines) ==
         DROMYUQ_OK);
-  CHECK(lines == 4 && rules && dromyuqHasInlineScriptRules(rules) == 1);
+  CHECK(lines == 5 && rules && dromyuqInlinePolicyTypes(rules) == 3);
   CHECK(dispositions[0] == DROMYUQ_IMPORT_IMPORTED && dispositions[1] == DROMYUQ_IMPORT_IMPORTED &&
         dispositions[2] == DROMYUQ_IMPORT_CANCELLED && dispositions[3] == DROMYUQ_IMPORT_BADFILTER);
   CHECK(matchSite(rules, DROMYUQ_INLINE_SCRIPT, "http://127.0.0.1/denied?x", DROMYUQ_PARTY_FIRST, "127.0.0.1",
@@ -1497,6 +1498,9 @@ static int inlineScriptContract(void) {
   CHECK(matchSite(rules, DROMYUQ_SCRIPT, "http://127.0.0.1/denied?x", DROMYUQ_PARTY_FIRST, "127.0.0.1", &decision,
                   &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_INLINE_FONT, "http://127.0.0.1/font?x", DROMYUQ_PARTY_FIRST, "127.0.0.1", &decision,
+                  &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 5);
   dromyuqRelease(rules);
   return EXIT_SUCCESS;
 }

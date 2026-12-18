@@ -142,6 +142,17 @@ try {
   }));
   inlineScripts.inlineReference = { version: fixture.reference.version, decisions: inlineDecisions };
 
+  const inlineFonts = matrix.inline_font;
+  const inlineFontCases = inlineFonts.scenarios.filter(row => row.rules);
+  assert.equal(inlineFontCases.length, 2);
+  inlineFonts.reference = { version: fixture.reference.version, decisions: [] };
+  for (const row of inlineFontCases) {
+    await engine.useLists([{ name: row.scenario, raw: row.rules }]);
+    const decision = engine.matchRequest({ originURL: row.url, url: row.url, type: "inline-font" });
+    assert.equal(decision !== 1, row.page.inline, row.scenario);
+    inlineFonts.reference.decisions.push({ scenario: row.scenario, decision, loaded: row.page.inline });
+  }
+
   const regexFixture = matrix.regex_import;
   await engine.useLists([{ name: "DromYuq regular expression fixtures", raw: regexFixture.oracle.rules }]);
   const regexDecisions = regexFixture.oracle.requests.filter(request => request.name !== "unsupported")

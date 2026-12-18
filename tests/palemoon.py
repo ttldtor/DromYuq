@@ -1474,6 +1474,23 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = b"<!doctype html><meta charset=utf-8><title>Source</title>", "text/html; charset=utf-8"
         elif path == "/strict35/script.js":
             body, mime = b"window.strict35Executed = true;", "application/javascript"
+        elif path == "/inline-font-test":
+            font = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
+            embedded = "data:font/ttf;base64," + base64.b64encode(font).decode("ascii")
+            external = f"/font-resource/control?kind=inline-control&run={run}"
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const fonts = {json.dumps({"inline": embedded, "external": external})};'
+                    'const result = {};'
+                    'Promise.all(Object.entries(fonts).map(([name, url]) => {'
+                    'const style = document.createElement("style");'
+                    'style.textContent = "@font-face{font-family:" + name + "Fixture;src:url(" + url + ")}";'
+                    'document.head.appendChild(style);'
+                    'return document.fonts.load("20px " + name + "Fixture", "ABC").then('
+                    'faces => { result[name] = faces.length === 1 && faces[0].status === "loaded"; },'
+                    '() => { result[name] = false; });'
+                    '})).then(() => fetch("/result?run=" + new URLSearchParams(location.search).get("run"),'
+                    '{method:"POST",body:JSON.stringify(result)}));</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/font-resource-test":
             body, mime = FONT_RESOURCE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/font-resource/match", "/font-resource/control"):
@@ -3650,6 +3667,50 @@ def check_remote_font_switch(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_inline_font(args, stand, profile_root, report):
+    row = report["inline_font"] = {"scenarios": [], "errors": []}
+    block = "||127.0.0.1^$inline-font\n"
+    exception = "@@||127.0.0.1/inline-font-test?$inline-font\n"
+    cases = (
+        ("baseline", "", "", True, True),
+        ("static", block, "", False, True),
+        ("exception", block + exception, "", True, True),
+        ("switch", "", "no-remote-fonts: 127.0.0.1 on\n", False, False),
+    )
+    for label, rules, dynamic, inline, external in cases:
+        profile = create_profile(profile_root, "inline-font-" + label)
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("inline-font-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/inline-font-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "url": url, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No inline-font result for {label}")
+            item["page"] = case["result"]
+            if item["page"] != {"inline": inline, "external": external}:
+                raise RuntimeError(f"{label}: unexpected font load results {item['page']!r}")
+            with stand.lock:
+                requests = [event for event in case["requests"] if event["path"] == "/font-resource/control"]
+            if bool(requests) != external:
+                raise RuntimeError(f"{label}: unexpected external font transfers {requests!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_font_resource(args, stand, profile_root, probe, report):
@@ -7269,6 +7330,7 @@ def main():
         check_resource_types(args, stand, profiles, probe, report)
         check_media_resource(args, stand, profiles, probe, report)
         check_font_resource(args, stand, profiles, probe, report)
+        check_inline_font(args, stand, profiles, report)
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
@@ -7363,6 +7425,8 @@ def main():
         checks.append(report["resource_type_filter"])
     if "media_resource" in report:
         checks.append(report["media_resource"])
+    if "inline_font" in report:
+        checks.append(report["inline_font"])
     if "font_resource" in report:
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:

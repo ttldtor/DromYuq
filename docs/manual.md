@@ -315,6 +315,12 @@ being filtered. The applicable exception leaves inline scripts available under
 the website's policies. The filter keeps external, blob and data scripts eligible
 under the website's policies and the ordinary request rules.
 
+### Inline fonts
+
+A matching `$inline-font` rule blocks embedded font sources through the
+document's policy. External font requests retain their usual rules. The
+per-site `no-remote-fonts` switch also covers embedded font sources.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new

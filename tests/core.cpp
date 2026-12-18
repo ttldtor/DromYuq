@@ -4463,7 +4463,7 @@ void inlineScriptScopePriority() {
   check(dispositions.size() == dromyuq::MAX_SOURCE_SCOPES + 1 &&
           dispositions[dromyuq::MAX_SOURCE_SCOPES - 1] == 1 && dispositions.back() == 5,
         "An inline-script pattern cannot displace an existing hostname scope");
-  check(!rules.hasInlineScriptRules(), "A rejected inline-script rule does not enable response processing");
+  check(rules.inlinePolicyTypes() == 0, "A rejected inline-script rule does not enable response processing");
 }
 
 void otherFilters() {

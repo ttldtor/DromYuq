@@ -7,6 +7,9 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
 const NO_SCRIPTING_CSP = "script-src http: https:";
 const NO_INLINE_SCRIPT_CSP = "script-src 'unsafe-eval' * blob: data:";
+const NO_INLINE_FONT_CSP = "font-src *";
+const INLINE_SCRIPT_POLICY = 1;
+const INLINE_FONT_POLICY = 2;
 // Replacements are code-owned. Imported rules select a token, never a URI.
 const SCRIPT_REPLACEMENT = "data:application/javascript,void%200;";
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
@@ -75,6 +78,7 @@ const RESOURCE_PING = 13;
 const RESOURCE_WEBSOCKET = 14;
 const RESOURCE_OTHER = 15;
 const RESOURCE_INLINE_SCRIPT = 16;
+const RESOURCE_INLINE_FONT = 17;
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -271,14 +275,14 @@ function openNative(data) {
     const matchPopupURL = library.declare("dromyuqMatchPopupURL", abi, i32, pointer, chars, u32,
                                           chars, u32, i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
-    const getInlineScriptRules = library.declare("dromyuqHasInlineScriptRules", abi, u32, pointer);
+    const getInlinePolicyTypes = library.declare("dromyuqInlinePolicyTypes", abi, u32, pointer);
     const addTextRegex = library.declare("dromyuqAddTextRegex", abi, i32, pointer,
                                         ctypes.uint8_t.ptr, u32, u32, u32.ptr);
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             matchPopupURL, getCosmeticExceptions, getInlineScriptRules, addTextRegex, matchTextRegex,
-             cosmeticExceptionTypes: 0, hasInlineScriptRules: false,
+             matchPopupURL, getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
+             cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
@@ -448,7 +452,7 @@ function loadImport(state, file, persist) {
     }
 
     const cosmeticExceptionTypes = state.getCosmeticExceptions(candidate.handle);
-    const hasInlineScriptRules = state.getInlineScriptRules(candidate.handle) !== 0;
+    const inlinePolicyTypes = state.getInlinePolicyTypes(candidate.handle);
     if (persist) {
       try {
         listTools.saveList(bytes);
@@ -471,7 +475,7 @@ function loadImport(state, file, persist) {
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
-    state.hasInlineScriptRules = hasInlineScriptRules;
+    state.inlinePolicyTypes = inlinePolicyTypes;
     adopted = true;
     try {
       state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
@@ -534,7 +538,7 @@ function removeImport() {
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
-    state.hasInlineScriptRules = false;
+    state.inlinePolicyTypes = 0;
     state.importReport = null;
     try {
       state.importDetail = "Imported list removed.";
@@ -1009,8 +1013,10 @@ const responseObserver = {
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
-    const inlineScriptRules = state && state.imported && state.hasInlineScriptRules;
-    if (!state || ((!state.imported || !state.csp.length) && !inlineScriptRules && !scriptingSwitch && !headerRules)) {
+    const inlinePolicies = state && state.imported && state.inlinePolicyTypes;
+    const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
+    if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
+                   !scriptingSwitch && !remoteFontSwitch && !headerRules)) {
       return;
     }
     try {
@@ -1031,10 +1037,14 @@ const responseObserver = {
       const host = uri.asciiHost;
       const topHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : topDocumentHost(channel, true);
       const scriptingDisabled = scriptingSwitch && dynamicTools.disablesScripting(state.dynamic, topHost);
+      const fontsDisabled = remoteFontSwitch && dynamicTools.blocksRemoteFonts(state.dynamic, topHost);
       const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
+      if (fontsDisabled) {
+        policies.push(NO_INLINE_FONT_CSP);
+      }
       const path = requestPath(uri);
       const spec = filterURL(uri);
-      if (!state.imported || (!state.csp.length && !inlineScriptRules) || !spec || !host ||
+      if (!state.imported || (!state.csp.length && !inlinePolicies) || !spec || !host ||
           host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         appendCspPolicies(channel, policies, type, path);
         return;
@@ -1049,15 +1059,20 @@ const responseObserver = {
       const resource = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? RESOURCE_DOCUMENT : RESOURCE_SUBDOCUMENT;
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
-      if (inlineScriptRules && !scriptingDisabled) {
-        // Inline script filtering attributes the request to its own document, including a frame.
-        const result = state.matchWithSite(state.imported, scheme, scheme.length - 1,
-          destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
-          RESOURCE_INLINE_SCRIPT, url, url.length - 1, PARTY_FIRST, destination, destination.length - 1,
-          decision.address(), line.address());
-        if (result === 0 && decision.value === BLOCK) {
-          policies.push(NO_INLINE_SCRIPT_CSP);
-        }
+      const matchInline = (kind, initiator, sourceHost) =>
+        state.matchWithSite(state.imported, scheme, scheme.length - 1, destination, destination.length - 1,
+          requestPathBytes, requestPathBytes.length - 1, kind, url, url.length - 1,
+          requestParty(host, sourceHost), initiator, initiator ? initiator.length - 1 : 0,
+          decision.address(), line.address()) === 0 && decision.value === BLOCK;
+
+      // Inline scripts use the protected document. Inline fonts keep the normal frame initiator.
+      if ((inlinePolicies & INLINE_SCRIPT_POLICY) && !scriptingDisabled &&
+          matchInline(RESOURCE_INLINE_SCRIPT, destination, host)) {
+        policies.push(NO_INLINE_SCRIPT_CSP);
+      }
+      if ((inlinePolicies & INLINE_FONT_POLICY) && !fontsDisabled &&
+          matchInline(RESOURCE_INLINE_FONT, source, sourceHost)) {
+        policies.push(NO_INLINE_FONT_CSP);
       }
       const builtinPolicyCount = policies.length;
       for (const group of state.csp) {
@@ -1416,9 +1431,9 @@ function closeNative(state) {
     state.matchWithSite = null;
     state.matchPopupURL = null;
     state.getCosmeticExceptions = null;
-    state.getInlineScriptRules = null;
+    state.getInlinePolicyTypes = null;
     state.cosmeticExceptionTypes = 0;
-    state.hasInlineScriptRules = false;
+    state.inlinePolicyTypes = 0;
     state.match = null;
     state.release = null;
     state.library.close();
