@@ -327,8 +327,9 @@ and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `em
 Each page receives its own empty container. Fixed callables use `noopFunc`,
 `trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
 `true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
-supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
-per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
+supported scriptlets. A negative scope cancels all matches for the same scriptlet and arguments at that site.
+The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
+properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
 
 ### Query parameter removal
