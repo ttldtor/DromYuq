@@ -1500,8 +1500,7 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     syntax.scopedPopupPunctuation =
       scopedPopup && (body == "/&*^" ||
                       (body.starts_with('^') && requiredNetworkLiteral(body).size() >= MIN_LATE_GENERIC_LITERAL_BYTES));
-    const bool opaquePopup =
-      scopedPopup && syntax.start && (rest == "about:blank" || rest.starts_with("blob:"));
+    const bool opaquePopup = scopedPopup && syntax.start && (rest.starts_with("about:") || rest.starts_with("blob:"));
     const bool safePrefix = opaquePopup || syntax.schemeWildcard || syntax.shortSchemeWildcard ||
                             syntax.scopedPopupPunctuation || rest.starts_with('/') || rest.starts_with('?') ||
                             rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
