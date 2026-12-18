@@ -1887,11 +1887,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
           const bool negative = name.starts_with('~');
           if (negative)
             name.remove_prefix(1);
-          if (name.empty() || !std::ranges::all_of(name, [](char c) {
-                return c >= 'a' && c <= 'z';
-              }))
-            return std::unexpected(line);
           const auto bit = httpMethodBit(name);
+          if (!bit)
+            return std::unexpected(line);
           (negative ? scopes.methodExclude : scopes.methodInclude) |= bit;
           if (split == values.npos)
             break;

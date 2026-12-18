@@ -262,8 +262,9 @@ POST requests to URLs containing <code>/collect</code>. Separate alternatives
 with <code>|</code> and prefix exclusions with <code>~</code>. The recognized
 names are <code>connect</code>, <code>delete</code>, <code>get</code>,
 <code>head</code>, <code>options</code>, <code>patch</code>, <code>post</code>,
-and <code>put</code>. Both lower- and uppercase HTTP method names are recognized
-when the browser supplies them. A filter with this option needs a recognized
+and <code>put</code>. Rules and requests can use their lowercase or uppercase
+spellings. The importer skips a line if its method list contains an
+unrecognized name. A filter with this option needs a recognized request
 method. It can also use resource and hostname conditions.
 
 [uBlock Origin HTTP method syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#method)

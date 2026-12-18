@@ -2332,6 +2332,19 @@ void methodFilters() {
           match("/method-scope", "GET", "owner.test").decision == Decision::NO_MATCH &&
           match("/method-cancel", "GET", {}).decision == Decision::NO_MATCH,
         "Method and hostname scopes intersect without affecting canceled rules");
+  importFilters("/bad-method$method=brew\n"
+                "/bad-negative$method=~brew\n"
+                "/bad-mixed$method=get|brew\n"
+                "/bad-case$method=Get\n",
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2}),
+        "Unknown method names are reported as unsupported even when mixed with known names");
+  importFilters("/same-method$script,method=GET\n"
+                "/same-method$badfilter,script,method=get\n"
+                "/negative-method$script,method=~POST\n",
+                dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8, 1}),
+        "Uppercase and lowercase methods share cancellation identity");
 }
 
 void strictPartyFilters() {
