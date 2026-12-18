@@ -28,6 +28,7 @@ set(extension_files
   status.js
   filter-import.jsm
   cosmetic.jsm
+  scriptlets.jsm
   procedural-text.jsm
   dynamic.jsm
   document-blocking.jsm

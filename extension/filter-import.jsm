@@ -7,6 +7,7 @@ var EXPORTED_SYMBOLS = ["FilterImport"];
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { CosmeticFilters } = Cu.import("chrome://dromyuq/content/cosmetic.jsm", {});
+const { ScriptletFilters } = Cu.import("chrome://dromyuq/content/scriptlets.jsm", {});
 
 const MAX_LIST_BYTES = 8 * 1024 * 1024;
 const MAX_LIST_LINES = 250000;
@@ -822,6 +823,13 @@ function compile(engine, bytes) {
     for (const line of compiled.limitedLines) {
       dispositions[line - 1] = COSMETIC_LIMIT;
     }
+    const scriptlets = ScriptletFilters.compile(cosmeticCandidates(bytes, dispositions, lines));
+    for (const line of scriptlets.acceptedLines) {
+      dispositions[line - 1] = IMPORTED;
+    }
+    for (const line of scriptlets.limitedLines) {
+      dispositions[line - 1] = COSMETIC_LIMIT;
+    }
     csp = compileCsp(engine, bytes, dispositions, lines);
     redirects = compileRedirects(engine, bytes, dispositions, lines);
     queryRules = compileQueryRules(engine, bytes, dispositions, lines);
@@ -838,9 +846,11 @@ function compile(engine, bytes) {
       report.provenance = archive.provenance;
     }
     report.cosmeticCount = compiled.acceptedLines.length;
-    report.networkCount = report.accepted - report.cosmeticCount;
+    report.scriptletCount = scriptlets.acceptedLines.length;
+    report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount;
     report.preview = preview(report);
-    return { handle, report, cosmetics: compiled.cosmetics, csp, redirects, queryRules, headerRules };
+    return { handle, report, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
+             csp, redirects, queryRules, headerRules };
   } catch (error) {
     releaseCsp(engine, headerRules);
     releaseCsp(engine, queryRules);
