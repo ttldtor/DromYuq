@@ -85,7 +85,7 @@
     const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
     const mode = save ? Ci.nsIFilePicker.modeSave : Ci.nsIFilePicker.modeOpen;
     picker.init(window, save ? "Save import report" : "Import filter list", mode);
-    picker.appendFilter("Text files", "*.txt");
+    picker.appendFilter(save ? "Text files" : "Filter lists (text or ZIP)", save ? "*.txt" : "*.txt; *.zip");
     picker.appendFilters(Ci.nsIFilePicker.filterAll);
     if (save) {
       picker.defaultString = "dromyuq-import-report.txt";

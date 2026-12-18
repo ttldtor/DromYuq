@@ -39,13 +39,29 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int preparseContract(void) {
+  const uint8_t input[] = "\xEF\xBB\xBF! header\r\n!#if env_legacy\r\n!#include child.txt\r\n"
+                          "!#if false\n!#include hidden.txt\n||hidden.test^\n!#endif\n"
+                          "||active.test^\n!#endif\n!#include \ninvalid\xFF\n";
+  const uint8_t expected[] = {0, 3, 2, 3, 3, 3, 3, 1, 3, 3, 4};
+  uint8_t dispositions[11] = {0};
+  uint32_t lines = 99;
+  CHECK(dromyuqPreparseFilters(input, sizeof(input) - 1, dispositions, 10, &lines) == DROMYUQ_INVALID);
+  CHECK(lines == 0);
+  CHECK(dromyuqPreparseFilters(input, sizeof(input) - 1, dispositions, 11, &lines) == DROMYUQ_OK);
+  CHECK(lines == 11 && memcmp(dispositions, expected, sizeof(expected)) == 0);
+  CHECK(dromyuqPreparseFilters(NULL, 0, NULL, 0, &lines) == DROMYUQ_OK && lines == 0);
+  CHECK(dromyuqPreparseFilters(NULL, 1, dispositions, 11, &lines) == DROMYUQ_INVALID && lines == 0);
+  CHECK(dromyuqPreparseFilters(input, sizeof(input) - 1, dispositions, 11, NULL) == DROMYUQ_INVALID);
+  return EXIT_SUCCESS;
+}
+
 static int badfilterContract(void) {
-  const char source[] =
-    "||127.0.0.1^$script,image\n||127.0.0.1^$script,badfilter\n"
-    "@@/typed-exception$script\n@@/typed-exception$badfilter,script\n"
-    "/typed-exception$script\n@@/cosmetic$ehide\n"
-    "@@/cosmetic$generichide,badfilter\n/typeless\n"
-    "/typeless$script,badfilter\n/unmatched$badfilter\n";
+  const char source[] = "||127.0.0.1^$script,image\n||127.0.0.1^$script,badfilter\n"
+                        "@@/typed-exception$script\n@@/typed-exception$badfilter,script\n"
+                        "/typed-exception$script\n@@/cosmetic$ehide\n"
+                        "@@/cosmetic$generichide,badfilter\n/typeless\n"
+                        "/typeless$script,badfilter\n/unmatched$badfilter\n";
   const uint8_t expected[] = {1, 8, 7, 8, 1, 1, 8, 1, 8, 8};
   DromYuqRules *rules = NULL;
   uint8_t dispositions[10] = {99};
@@ -1456,6 +1472,7 @@ int main(void) {
   CHECK(fontContract() == EXIT_SUCCESS);
   CHECK(objectContract() == EXIT_SUCCESS);
   CHECK(cosmeticContract() == EXIT_SUCCESS);
+  CHECK(preparseContract() == EXIT_SUCCESS);
   CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);

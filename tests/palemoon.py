@@ -1156,6 +1156,35 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/header-filter-test":
+            requests = list(case["header_filter_cases"].values())
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const requests={json.dumps(requests)}; const run={json.dumps(run)};'
+                    'const result={}; Promise.all(requests.map(item => {'
+                    'if (item.type === "script") return new Promise(resolve => {'
+                    'const script=document.createElement("script");'
+                    'script.onload=() => { result[item.name]=true; resolve(); };'
+                    'script.onerror=() => { result[item.name]=false; resolve(); };'
+                    'script.src=item.url; document.head.appendChild(script); });'
+                    'return fetch(item.url).then(response => {result[item.name]=response.ok;},'
+                    '() => {result[item.name]=false;});'
+                    '})).then(() => fetch("/result?run="+run, {method:"POST",body:JSON.stringify(result)}));'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/header-filter/") and path.rsplit("/", 1)[-1] in case.get("header_filter_cases", {}):
+            item = case["header_filter_cases"][path.rsplit("/", 1)[-1]]
+            body = b"void 0;"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for header in item["headers"]:
+                self.send_header(header["name"], header["value"])
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif path == "/query-prune-test":
             cases = case["query_prune_cases"]
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -3520,6 +3549,72 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_header_filter(args, stand, profile_root, report):
+    row = report["header_filter"] = {"errors": []}
+    profile = create_profile(profile_root, "header-filter")
+    stage(profile, args.xpi)
+    run = stand.new_run("header-filter")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    url = f"{origin}/header-filter-test?run={run}"
+    prefix = f"|{origin}/header-filter/"
+
+    def rule(name, option, leader=""):
+        return f"{leader}{prefix}{name}?{option}\n"
+
+    marker = "$xhr,header=X-Dromyuq-Sample"
+    rules = (rule("present", marker) + rule("absent", marker) + rule("literal", marker + ":marker") +
+             rule("different", marker + ":marker") + rule("out-of-scope", marker + ",domain=other.test") +
+             rule("script", marker) + rule("ordinary", marker) + rule("ordinary", "$xhr", "@@") +
+             rule("exact", marker) + rule("exact", marker + ":marker", "@@") +
+             rule("broad", marker) + rule("broad", "$xhr,header", "@@") +
+             rule("dynamic-allow", marker) + rule("repeated-first", "$xhr,responseheader=X-Dromyuq-Sample:marker") +
+             rule("repeated-second", marker + ":marker") + rule("single-comma", marker + ":marker") +
+             rule("repeated-exception", marker) + rule("repeated-exception", marker + ":marker", "@@"))
+    dynamic = f"127.0.0.1 {origin}/header-filter/dynamic-allow xmlhttprequest allow\n"
+    cases = (
+        ("present", "anything", False), ("absent", None, True),
+        ("literal", "prefix-MaRkEr-suffix", False), ("different", "ordinary", True),
+        ("out-of-scope", "marker", True), ("script", "marker", True),
+        ("ordinary", "marker", True), ("exact", "marker", True), ("broad", "marker", False),
+        ("dynamic-allow", "marker", True),
+        ("repeated-first", ("marker", "ordinary"), False),
+        ("repeated-second", ("ordinary", "marker"), True),
+        ("single-comma", "ordinary, marker", False),
+        ("repeated-exception", ("ordinary", "marker"), False),
+    )
+    requests = []
+    for name, value, _ in cases:
+        values = () if value is None else (value,) if isinstance(value, str) else value
+        requests.append({"name": name, "url": f"{origin}/header-filter/{name}?run={run}",
+                         "type": "script" if name == "script" else "xmlhttprequest",
+                         "headers": [{"name": "x-DROMYUQ-sample", "value": item} for item in values]})
+    stand.runs[run]["header_filter_cases"] = {item["name"]: item for item in requests}
+    row["oracle"] = {"rules": rules, "dynamic": dynamic, "origin": url, "requests": requests}
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+    browser = Browser(args.browser, profile, url)
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No response header filtering result")
+        with stand.lock:
+            row.update({"http": list(case["requests"]), "page": case["result"]})
+        expected_page = {name: loaded for name, _, loaded in cases}
+        received = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
+                           if event["method"] == "GET" and event["path"].startswith("/header-filter/"))
+        if row["page"] != expected_page or received != Counter(expected_page.keys()):
+            raise RuntimeError(f"Unexpected response header decisions: {row['page']!r}; requests: {received!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_query_prune(args, stand, profile_root, report):
     row = report["query_prune"] = {"errors": []}
     profile = create_profile(profile_root, "query-prune")
@@ -5138,6 +5233,111 @@ def check_import(args, stand, profile_root, probe, report):
         print("Import, failure retention, restart and removal: passed", flush=True)
 
 
+def check_import_bundle(args, stand, profile_root, probe, report):
+    row = report["import_bundle"] = {"errors": [], "scenarios": [], "status": []}
+    profile = create_profile(profile_root, "import-bundle")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    stored = profile / "dromyuq-imported-filters.txt"
+
+    def zip_bytes(entries, compression=zipfile.ZIP_DEFLATED):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=compression) as archive:
+            for name, source in entries.items():
+                archive.writestr(name, source)
+        return output.getvalue()
+
+    original = zip_bytes({
+        "index.txt": ("! bundle fixture\n!#if ext_ublock\n!#include lists/one.txt\n!#endif\n"
+                      "!#if false\n!#include missing.txt\n!#endif\n"
+                      "/promo/pixel.png$image\n@@/promo/ok.js$script\n"),
+        "lists/one.txt": "\ufeff! include with CRLF\r\n/promo/ad.js$script\r\n!#include two.txt",
+        "lists/two.txt": ("!#if !false\n/control.js$script\nexample.test##+js(no-such-scriptlet)\n"
+                          "/promo/pixel.png$image,badfilter\n!#endif\n"),
+    })
+    traversal = zip_bytes({"index.txt": "!#include ../outside.txt\n/promo/ok.js$script\n"})
+    cycle = zip_bytes({"index.txt": "!#include second.txt\n", "second.txt": "!#include index.txt\n"})
+    missing = zip_bytes({"index.txt": "!#include lost.txt\n"})
+    wrong_name = bytearray(zip_bytes({"index.txt": "/promo/ok.js$script\n"}))
+    wrong_name[30] = ord("j")
+    wrong_crc = bytearray(zip_bytes({"index.txt": "/promo/ok.js$script\n"}, zipfile.ZIP_STORED))
+    wrong_crc[30 + len("index.txt")] = ord("?")
+    invalid = ((traversal, "Invalid ZIP include path."), (cycle, "ZIP include cycle: index.txt."),
+               (missing, "ZIP include not found: lost.txt."), (wrong_name, "ZIP local and central entries differ."),
+               (wrong_crc, "ZIP member failed its integrity check: index.txt."))
+    browser = None
+
+    decisions = {"ad": (1, 5), "control": (1, 8), "ok": (2, 17), "pixel": (0, 0)}
+
+    def stop():
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(str(done["error"]))
+        finally:
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+    def verify(current, label):
+        offset = len(diagnostic_lines(profile))
+        run = stand.new_run(label)
+        stand.advance(current, run)
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout, decisions)
+        return run
+
+    try:
+        initial = stand.new_run("bundle-before")
+        browser = Browser(args.browser, profile, stand.url(initial))
+        setup = read_status_probe(browser, args.timeout)
+        if setup["import"]["imported"] != "None":
+            raise RuntimeError(f"Unexpected initial bundle profile status {setup!r}")
+        for index, (content, error) in enumerate(((original, None), *invalid), 1):
+            (profile / f"import-{index}.txt").write_bytes(content)
+            (profile / f"import-{index}.go").touch()
+            status = read_status_probe(browser, args.timeout, f"import-{index}.json")
+            row["status"].append(status)
+            if status["imported"] != "3 active rules" or stored.read_bytes() != original:
+                raise RuntimeError(f"Archive command {index} did not preserve the exact valid bundle: {status!r}")
+            if index == 1:
+                exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+                row["report"] = exported
+                if "File lists/two.txt line 3: Unsupported rule syntax or options" not in exported or "no-such-scriptlet" not in exported:
+                    raise RuntimeError(f"Missing child source or line excerpt in archive report: {exported!r}")
+            else:
+                if status["detail"] != f"{error} Previous import kept.":
+                    raise RuntimeError(f"Unexpected rejection for archive command {index}: {status!r}")
+            if list(profile.glob("dromyuq-import-staging*.zip")):
+                raise RuntimeError("The import left its owned staging archive behind")
+            initial = verify(initial, f"bundle-command-{index}")
+        stop()
+        browser = None
+        for pattern in ("import-*.go", "import-*.json", "import-*.txt"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+
+        run = stand.new_run("bundle-restored")
+        offset = len(diagnostic_lines(profile))
+        browser = Browser(args.browser, profile, stand.url(run))
+        restored = read_status_probe(browser, args.timeout)["import"]
+        row["status"].append(restored)
+        if restored["imported"] != "3 active rules":
+            raise RuntimeError(f"Stored archive alone did not restore its included rules: {restored!r}")
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout, decisions)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            try:
+                stop()
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(str(error))
+
+
 SYNTAX_REPORT_OPTIONS = frozenset({
     b"all", b"badfilter", b"csp", b"denyallow", b"domain", b"from", b"header",
     b"important", b"inline-font", b"inline-script", b"ipaddress", b"match-case",
@@ -6479,6 +6679,7 @@ def main():
         check_popup_site_switch(args, stand, profiles, probe, report)
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
+        check_import_bundle(args, stand, profiles, probe, report)
         check_badfilter_import(args, stand, profiles, probe, report)
         check_regex_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
@@ -6508,6 +6709,7 @@ def main():
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
         check_query_prune(args, stand, profiles, report)
+        check_header_filter(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6567,6 +6769,10 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "import_bundle" in report:
+        checks.append(report["import_bundle"])
+    if "header_filter" in report:
+        checks.append(report["header_filter"])
     if "query_prune" in report:
         checks.append(report["query_prune"])
     if "local_replacements" in report:

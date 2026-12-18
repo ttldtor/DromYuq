@@ -174,8 +174,20 @@ int32_t dromyuqImportHosts(const char *bytes, uint32_t size,
   }
 }
 
-int32_t dromyuqImportFilters(const char *bytes, uint32_t size,
-                             uint8_t *dispositions, uint32_t capacity,
+int32_t dromyuqPreparseFilters(const uint8_t *bytes, uint32_t size, uint8_t *dispositions, uint32_t capacity,
+                               uint32_t *lines) noexcept {
+  if (lines)
+    *lines = 0;
+  if (!lines || (!bytes && size != 0) || (!dispositions && (size != 0 || capacity != 0)) ||
+      size > dromyuq::MAX_IMPORT_BYTES) {
+    return DROMYUQ_INVALID;
+  }
+  const auto *input = bytes ? reinterpret_cast<const char *>(bytes) : "";
+  return dromyuq::Ruleset::preparseFilters({input, size}, {dispositions, capacity}, *lines) ? DROMYUQ_OK
+                                                                                            : DROMYUQ_INVALID;
+}
+
+int32_t dromyuqImportFilters(const char *bytes, uint32_t size, uint8_t *dispositions, uint32_t capacity,
                              DromYuqRules **rules, uint32_t *lines) noexcept {
   if (rules) {
     *rules = nullptr;
