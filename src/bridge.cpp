@@ -277,17 +277,33 @@ int32_t dromyuqMatchWithContext(const DromYuqRules *rules, const char *scheme,
                                 const char *url, uint32_t urlSize,
                                 uint32_t party, int32_t *decision,
                                 uint32_t *line) noexcept {
-  return dromyuqMatchWithSite(rules, scheme, schemeSize, host, hostSize, path,
-                              pathSize, resource, url, urlSize, party, nullptr,
-                              0, decision, line);
+  return dromyuqMatchWithSite(rules, scheme, schemeSize, host, hostSize, path, pathSize, resource, url, urlSize, party,
+                              nullptr, 0, decision, line);
 }
 
-int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme,
-                             uint32_t schemeSize, const char *host,
-                             uint32_t hostSize, const char *path,
-                             uint32_t pathSize, uint32_t resource,
-                             const char *url, uint32_t urlSize, uint32_t party,
-                             const char *sourceHost, uint32_t sourceHostSize,
+int32_t dromyuqMatchPopupURL(const DromYuqRules *rules, const char *url, uint32_t urlSize, const char *sourceHost,
+                             uint32_t sourceHostSize, int32_t *decision, uint32_t *line) noexcept {
+  if (decision)
+    *decision = DROMYUQ_NO_MATCH;
+  if (line)
+    *line = 0;
+  if (!rules || !url || !sourceHost || !decision || !line || urlSize == 0 || urlSize > dromyuq::MAX_URL_BYTES ||
+      sourceHostSize == 0 || sourceHostSize > dromyuq::MAX_HOST_BYTES)
+    return DROMYUQ_INVALID;
+  const auto result = rules->value.matchOpaquePopup({url, urlSize}, {sourceHost, sourceHostSize});
+  if (result.decision == dromyuq::Decision::INDETERMINATE)
+    return DROMYUQ_INDETERMINATE;
+  *line = result.line;
+  if (result.decision == dromyuq::Decision::BLOCK)
+    *decision = DROMYUQ_BLOCK;
+  if (result.decision == dromyuq::Decision::EXCEPTION)
+    *decision = DROMYUQ_EXCEPTION;
+  return DROMYUQ_OK;
+}
+
+int32_t dromyuqMatchWithSite(const DromYuqRules *rules, const char *scheme, uint32_t schemeSize, const char *host,
+                             uint32_t hostSize, const char *path, uint32_t pathSize, uint32_t resource, const char *url,
+                             uint32_t urlSize, uint32_t party, const char *sourceHost, uint32_t sourceHostSize,
                              int32_t *decision, uint32_t *line) noexcept {
   if (decision) {
     *decision = DROMYUQ_NO_MATCH;
