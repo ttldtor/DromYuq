@@ -114,7 +114,8 @@ function parseFetch(args) {
   for (const token of properties.trim().split(/\s+/)) {
     const colon = token.indexOf(":");
     const property = colon < 0 ? "url" : token.slice(0, colon);
-    if ((property !== "url" && property !== "method") || predicates.has(property)) {
+    if ((property !== "url" && property !== "method") || predicates.has(property) ||
+        (colon >= 0 && token.indexOf(":", colon + 1) >= 0)) {
       return null;
     }
     // Inner quotes belong to the property value. Only the complete argument is unquoted.
@@ -399,13 +400,18 @@ function fetchMethod(options, objectPrototype) {
 }
 
 function fetchMatches(rule, url, method) {
+  let matched = false;
   for (const [property, predicate] of rule.predicates) {
     const value = property === "url" ? url : method;
-    if (value === undefined || value.includes(predicate.literal) === predicate.negated) {
+    if (value === undefined) {
+      continue;
+    }
+    if (value.includes(predicate.literal) === predicate.negated) {
       return false;
     }
+    matched = true;
   }
-  return true;
+  return matched;
 }
 
 function preventFetch(page, rules) {
@@ -425,7 +431,8 @@ function preventFetch(page, rules) {
     const [url, options] = args;
     if (typeof url === "string" && url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
       try {
-        const details = fetchMethod(options, objectPrototype);
+        const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
+        const details = ownCall ? fetchMethod(options, objectPrototype) : null;
         if (details && rules.some(rule => fetchMatches(rule, url, details.method))) {
           // Let the browser validate the URL and method before substituting the response.
           if (details.method === undefined) {

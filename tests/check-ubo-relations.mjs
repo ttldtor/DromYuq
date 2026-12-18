@@ -518,10 +518,13 @@ for (const { scenario, page } of fetchFixture.scenarios) {
   }
   installFetch(false, "method:HEAD");
   installFetch(false, "url:'/scriptlet-fetch/control'");
+  installFetch(false, "url:/scriptlet-fetch/compound method:POST");
   for (const [field, url, init] of [
     ["ad", page.raw, undefined],
     ["head", page.raw.replace("/ad", "/head"), { method: "HEAD" }],
     ["control", page.raw.replace("/ad", "/control"), undefined],
+    ["compoundImplicit", page.raw.replace("/ad", "/compound-implicit"), undefined],
+    ["compoundExplicit", page.raw.replace("/ad", "/compound-explicit"), { method: "GET" }],
   ]) {
     const callArgs = [url, init];
     const reflect = index => index >= 0

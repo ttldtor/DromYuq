@@ -401,7 +401,7 @@ status 200. Scoped exceptions use the original fetch.
 
 Request objects, complex options, regular expressions, custom bodies and response
 overrides remain outside this subset. The importer reports unsupported rule forms
-in the skipped-lines report.
+in the skipped-lines report, including property conditions with additional colons.
 
 ### Query parameter removal
 

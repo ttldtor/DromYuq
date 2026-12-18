@@ -1146,6 +1146,8 @@ class Handler(BaseHTTPRequestHandler):
     const ad = await observe(raw);
     const head = await observe(url("/scriptlet-fetch/head"), {method:"HEAD"});
     const control = await observe(url("/scriptlet-fetch/control"));
+    const compoundImplicit = await observe(url("/scriptlet-fetch/compound-implicit"));
+    const compoundExplicit = await observe(url("/scriptlet-fetch/compound-explicit"), {method:"GET"});
     const request = await observe(new Request(url("/scriptlet-fetch/ad-request")));
     let reads = 0;
     const options = {get method() { reads++; return "GET"; }};
@@ -1154,7 +1156,7 @@ class Handler(BaseHTTPRequestHandler):
     const controlOptions = {get method() { controlReads++; return "GET"; }};
     const complexControl = await observe(url("/scriptlet-fetch/options-control"), controlOptions);
     await fetch(url("/result"), {method:"POST", body:JSON.stringify({raw, ad, head, control, request, complex,
-      complexControl, reads, controlReads})});
+      complexControl, reads, controlReads, compoundImplicit, compoundExplicit})});
   } catch (error) {
     await fetch(url("/result"), {method:"POST", body:JSON.stringify({error:String(error)})});
   }
@@ -4071,7 +4073,8 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
     row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("127.0.0.1##+js(no-fetch-if, 'url:/scriptlet-fetch/ad')\n"
              "127.0.0.1##+js(no-fetch-if, url:'/scriptlet-fetch/control')\n"
-             "127.0.0.1##+js(no-fetch-if, method:HEAD)\n")
+             "127.0.0.1##+js(no-fetch-if, method:HEAD)\n"
+             "127.0.0.1##+js(no-fetch-if, url:/scriptlet-fetch/compound method:POST)\n")
     for label, excepted in (("active", False), ("url-exception", True)):
         profile = create_profile(profile_root, "fetch-scriptlet-" + label)
         stage(profile, args.xpi)
@@ -4093,26 +4096,30 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
             item.update({"page": page, "http": events})
             if "error" in page:
                 raise RuntimeError(f"{label}: page error: {page['error']}")
-            for name in ("ad", "head", "control", "request", "complex", "complexControl"):
+            for name in ("ad", "head", "control", "request", "complex", "complexControl",
+                         "compoundImplicit", "compoundExplicit"):
                 result = page[name]
                 if not result["promise"] or not result["response"] or result["status"] != 200 or result["statusText"] != "OK":
                     raise RuntimeError(f"{label}: invalid {name} response: {result!r}")
-            synthetic = ("head",) if excepted else ("ad", "head")
+            synthetic = ("head", "compoundImplicit") if excepted else ("ad", "head", "compoundImplicit")
+            synthetic_paths = {"head": "head", "compoundImplicit": "compound-implicit"}
             for name in synthetic:
                 result = page[name]
-                expected_url = page["raw"] if name == "ad" else f"/scriptlet-fetch/head?run={run}"
+                expected_url = page["raw"] if name == "ad" else f"/scriptlet-fetch/{synthetic_paths[name]}?run={run}"
                 if result["body"] != "" or result["length"] != "0" or result["url"] != expected_url:
                     raise RuntimeError(f"{label}: invalid synthetic {name}: {result!r}")
-            for name in (("ad",) if excepted else ()) + ("control", "request", "complex", "complexControl"):
+            for name in (("ad",) if excepted else ()) + ("control", "request", "complex", "complexControl",
+                                                        "compoundExplicit"):
                 if page[name]["body"] != "real response":
                     raise RuntimeError(f"{label}: {name} did not receive the real response: {page[name]!r}")
             if page["reads"] != 1 or page["controlReads"] != 1:
                 raise RuntimeError(f"{label}: wrapper caused extra getter reads: {page!r}")
             hits = [(event["method"], event["path"]) for event in events]
-            for name in ("control", "ad-request", "ad-options", "options-control"):
+            for name in ("control", "ad-request", "ad-options", "options-control", "compound-explicit"):
                 if hits.count(("GET", "/scriptlet-fetch/" + name)) != 1:
                     raise RuntimeError(f"{label}: incorrect HTTP hits: {hits!r}")
-            if hits.count(("GET", "/scriptlet-fetch/ad")) != int(excepted) or ("HEAD", "/scriptlet-fetch/head") in hits:
+            if (hits.count(("GET", "/scriptlet-fetch/ad")) != int(excepted) or
+                ("HEAD", "/scriptlet-fetch/head") in hits or ("GET", "/scriptlet-fetch/compound-implicit") in hits):
                 raise RuntimeError(f"{label}: unexpected blocked HTTP hits: {hits!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
