@@ -11,7 +11,11 @@
   const IMPORT_LIST = "dromyuq-import-filter-list";
   const REMOVE_IMPORT = "dromyuq-remove-imported-list";
   const SAVE_REPORT = "dromyuq-save-import-report";
+  const DYNAMIC_COMMAND = "dromyuq-dynamic-rules-command";
   const COUNT_REFRESH_MS = 500;
+  let dynamicSnapshot = null;
+  let dynamicEditorText = "";
+  let dynamicConflict = false;
   let listening = false;
   let countTimer = null;
 
@@ -34,6 +38,8 @@
     document.getElementById("filtering-status").value = status.active ? "Active" : "Inactive";
     document.getElementById("rules-status").value = status.rules;
     document.getElementById("reload-rules").disabled = !status.canReload;
+    document.getElementById("edit-dynamic-rules").disabled = !status.canReload;
+    updateDynamicButtons(status.canReload);
 
     const detail = document.getElementById("status-detail");
     detail.textContent = status.detail;
@@ -81,6 +87,70 @@
     Services.obs.notifyObservers(null, RELOAD_RULES, null);
   }
 
+  function updateDynamicButtons(available = !document.getElementById("edit-dynamic-rules").disabled) {
+    const draft = document.getElementById("dynamic-working-text").value;
+    const valid = available && dynamicSnapshot !== null && !dynamicConflict;
+    const edited = valid && draft !== dynamicEditorText;
+    document.getElementById("apply-dynamic-rules").disabled = !edited;
+    document.getElementById("save-dynamic-rules").disabled =
+      !valid || edited || !dynamicSnapshot.canSave || !dynamicSnapshot.dirty;
+    document.getElementById("revert-dynamic-rules").disabled = !valid;
+    document.getElementById("refresh-dynamic-editor").disabled = !available;
+  }
+
+  function runDynamicCommand(action) {
+    const draft = document.getElementById("dynamic-working-text");
+    const message = document.getElementById("dynamic-editor-message");
+    const pipe = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+    const command = { action };
+    if (action !== "get") {
+      if (!dynamicSnapshot || dynamicConflict) return;
+      command.revision = dynamicSnapshot.revision;
+      if (action === "apply") command.text = draft.value;
+    }
+
+    try {
+      pipe.data = JSON.stringify(command);
+      Services.obs.notifyObservers(pipe, DYNAMIC_COMMAND, null);
+      const response = JSON.parse(pipe.data);
+      if (!response.ok) {
+        dynamicConflict = Boolean(dynamicSnapshot && response.revision &&
+                                  response.revision !== dynamicSnapshot.revision);
+        message.textContent = response.error || "Dynamic rules are unavailable.";
+        if (dynamicConflict) message.textContent += " Use Load current rules to refresh the editor.";
+        return;
+      }
+      dynamicConflict = false;
+      dynamicSnapshot = response;
+      draft.value = response.workingText;
+      // The HTML editor normalizes line endings even when the saved file used CRLF.
+      dynamicEditorText = draft.value;
+      const savedState = response.savedExists === null ? "Saved rules are unavailable."
+                       : response.savedExists ? "Saved rules are active." : "No saved dynamic rules.";
+      const descriptions = {
+        get: response.dirty ? "Temporary rules are active." : savedState,
+        apply: response.dirty ? "Temporary rules applied for this session." : savedState,
+        save: "Active rules saved.",
+        revert: "Saved rules restored."
+      };
+      message.textContent = descriptions[action];
+    } catch (error) {
+      message.textContent = "Could not read the dynamic rules editor state.";
+    } finally {
+      updateDynamicButtons();
+    }
+  }
+
+  function toggleDynamicEditor() {
+    const editor = document.getElementById("dynamic-editor");
+    editor.hidden = !editor.hidden;
+    document.getElementById("edit-dynamic-rules").label =
+      editor.hidden ? "Edit dynamic rules…" : "Hide dynamic editor";
+    if (!editor.hidden && !dynamicSnapshot) runDynamicCommand("get");
+    if (!editor.hidden) document.getElementById("dynamic-working-text").focus();
+    window.sizeToContent();
+  }
+
   function pickFile(save) {
     const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
     const mode = save ? Ci.nsIFilePicker.modeSave : Ci.nsIFilePicker.modeOpen;
@@ -102,6 +172,12 @@
 
   function openStatus() {
     document.getElementById("reload-rules").addEventListener("command", reloadRules);
+    document.getElementById("edit-dynamic-rules").addEventListener("command", toggleDynamicEditor);
+    document.getElementById("dynamic-working-text").addEventListener("input", () => updateDynamicButtons());
+    document.getElementById("apply-dynamic-rules").addEventListener("command", () => runDynamicCommand("apply"));
+    document.getElementById("save-dynamic-rules").addEventListener("command", () => runDynamicCommand("save"));
+    document.getElementById("revert-dynamic-rules").addEventListener("command", () => runDynamicCommand("revert"));
+    document.getElementById("refresh-dynamic-editor").addEventListener("command", () => runDynamicCommand("get"));
     document.getElementById("import-list").addEventListener("command", () => pickFile(false));
     document.getElementById("save-import-report").addEventListener("command", () => pickFile(true));
     document.getElementById("remove-import").addEventListener("command",

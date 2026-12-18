@@ -965,6 +965,19 @@ The **Dynamic rules** row reports the latest attempt. When an edit is invalid,
 the previous working dynamic rules remain active. A missing or empty file
 turns dynamic filtering off. The file limit is 64 KiB.
 
+In the status window, choose **Edit dynamic rules** to edit the active
+rules. **Apply for this session** validates the entire editor and applies
+it without writing the profile. **Save applied rules** writes that active
+ruleset to the profile. **Revert to saved** reads and activates the saved
+file. Invalid rules and failed saves leave the active rules working.
+Reload rules preserves a temporary ruleset for the rest of the session.
+
+If the editor's snapshot is stale, **Load current rules** replaces its
+draft with the latest active rules. An external file change blocks a save
+based on an older snapshot. To use external edits, restore the saved
+file through **Revert to saved** or reload while the editor is clean.
+Edits made in the window use LF line endings when saved.
+
 Each network rule has four fields, `source destination type action`. The source is
 the top-level page's hostname. Hostnames also match their subdomains. A
 destination hostname rule takes a `*` type. With `*` as the destination, you

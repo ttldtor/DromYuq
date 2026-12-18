@@ -46,7 +46,8 @@ const RELOAD_RULES = "dromyuq-reload-rules";
 const IMPORT_LIST = "dromyuq-import-filter-list";
 const REMOVE_IMPORT = "dromyuq-remove-imported-list";
 const SAVE_REPORT = "dromyuq-save-import-report";
-const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT];
+const DYNAMIC_COMMAND = "dromyuq-dynamic-rules-command";
+const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT, DYNAMIC_COMMAND];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
@@ -125,6 +126,9 @@ const statusProvider = {
         break;
       case SAVE_REPORT:
         saveImportReport(subject.QueryInterface(Ci.nsIFile));
+        break;
+      case DYNAMIC_COMMAND:
+        dynamicCommand(subject.QueryInterface(Ci.nsISupportsString));
         break;
       case STATUS_REQUEST:
         subject.QueryInterface(Ci.nsISupportsString).data = serializeStatus();
@@ -290,7 +294,8 @@ function openNative(data) {
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
-             hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
+             hasImportedNetworkRules: false, dynamic: null, dynamicEditor: null,
+             dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
     library.close();
@@ -318,22 +323,67 @@ function createRules(state) {
   return { handle, rules: source.rules, prepareMs };
 }
 
-function replaceDynamicRules(state) {
+function adoptDynamicRules(state, candidate) {
   const previous = state.dynamic;
+  state.dynamic = candidate.index;
+  state.dynamicEditor = candidate.editor;
+  state.dynamicRules = candidate.status;
+  state.dynamicDetail = "";
+  if (previous !== state.dynamic && ((previous && previous.cosmeticSwitches.size) ||
+      (state.dynamic && state.dynamic.cosmeticSwitches.size))) {
+    try {
+      cosmeticTools.refresh();
+    } catch (error) {
+      state.dynamicDetail = "Rules applied. Could not refresh element hiding in open tabs.";
+    }
+  }
+}
+
+function dynamicCommand(exchange) {
+  const state = engine;
+  const tools = dynamicTools;
+  let reply;
+  let changed = false;
   try {
+    if (!state || !tools) throw new RuleLoadError("Dynamic rules are unavailable.");
+    if (!state.dynamicEditor) state.dynamicEditor = tools.createEditor();
+    if (exchange.data.length > tools.maxCommandLength) {
+      throw new tools.DynamicRuleError("Dynamic rules command exceeds its size limit.");
+    }
+    let request;
+    try { request = JSON.parse(exchange.data); }
+    catch (_) { throw new tools.DynamicRuleError("Invalid dynamic rules command JSON."); }
+    const candidate = tools.edit(state.dynamicEditor, state.dynamic, request);
+    if (request.action !== "get") {
+      adoptDynamicRules(state, candidate);
+      changed = true;
+    }
+    reply = { ok: true, ...tools.snapshot(state.dynamicEditor), error: "" };
+  } catch (error) {
+    const snapshot = tools && state && state.dynamicEditor ? tools.snapshot(state.dynamicEditor) : {};
+    const known = error instanceof RuleLoadError || (tools && error instanceof tools.DynamicRuleError);
+    reply = { ok: false, ...snapshot,
+      error: known ? error.message : "Could not update dynamic rules." };
+  }
+  exchange.data = JSON.stringify(reply);
+  // Broadcast status only, never editor text or a draft that could replace another dialog's input.
+  if (changed) publishStatus(status.rules, status.detail);
+}
+
+function replaceDynamicRules(state) {
+  try {
+    if (!state.dynamicEditor) state.dynamicEditor = dynamicTools.createEditor();
+    if (dynamicTools.isDirty(state.dynamicEditor)) {
+      state.dynamicDetail = "Temporary dynamic rules kept.";
+      return;
+    }
     const candidate = dynamicTools.load();
-    state.dynamic = candidate.index;
-    state.dynamicRules = candidate.status;
-    state.dynamicDetail = "";
+    adoptDynamicRules(state, candidate);
   } catch (error) {
     state.dynamicRules = state.dynamic ? "Previous rules kept" : "Load failed";
     state.dynamicDetail = error instanceof dynamicTools.DynamicRuleError
       ? error.message : "Could not read the dynamic rules file.";
     return;
-  }
-  if ((previous && previous.cosmeticSwitches.size) ||
-      (state.dynamic && state.dynamic.cosmeticSwitches.size)) {
-    cosmeticTools.refresh();
   }
 }
 
@@ -1486,6 +1536,7 @@ function closeNative(state) {
     state.addTextRegex = null;
     state.matchTextRegex = null;
     state.dynamic = null;
+    state.dynamicEditor = null;
     state.create = null;
     state.importFilters = null;
     state.preparseFilters = null;

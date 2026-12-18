@@ -42,7 +42,19 @@
   <description id="dynamic-detail" hidden="true"/>
   <hbox>
     <button id="reload-rules" label="Reload rules" disabled="true"/>
+    <button id="edit-dynamic-rules" label="Edit dynamic rules…" disabled="true"/>
   </hbox>
+  <vbox id="dynamic-editor" hidden="true">
+    <html:textarea id="dynamic-working-text" aria-label="Temporary dynamic rules"
+                   rows="8" cols="62" spellcheck="false" style="font-family: monospace; resize: vertical;"/>
+    <description id="dynamic-editor-message" role="status"/>
+    <hbox>
+      <button id="apply-dynamic-rules" label="Apply for this session" disabled="true"/>
+      <button id="save-dynamic-rules" label="Save applied rules" disabled="true"/>
+      <button id="revert-dynamic-rules" label="Revert to saved" disabled="true"/>
+      <button id="refresh-dynamic-editor" label="Load current rules"/>
+    </hbox>
+  </vbox>
   <hbox>
     <button id="import-list" label="Import list…" disabled="true"/>
     <button id="remove-import" label="Remove imported list" disabled="true"/>

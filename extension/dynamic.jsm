@@ -6,10 +6,12 @@ var EXPORTED_SYMBOLS = ["DynamicRules"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
-Cu.importGlobalProperties(["TextDecoder"]);
+Cu.importGlobalProperties(["TextDecoder", "TextEncoder"]);
 
 const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
+const MAX_COMMAND_LENGTH = MAX_FILE_BYTES * 6 + 1024;
+const WRITE_TRUNCATE_CREATE = 0x02 | 0x08 | 0x20;
 const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
 const URL_TYPES = new Set([
   "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket", "popup"
@@ -34,7 +36,8 @@ function rulesFile() {
   return file;
 }
 
-function readText(file) {
+function readBytes(file) {
+  if (!file.exists()) return { exists: false, bytes: new Uint8Array(0) };
   if (!file.isFile()) {
     throw new DynamicRuleError("Dynamic rules path must be a regular file.");
   }
@@ -52,14 +55,119 @@ function readText(file) {
     if (stream.available() !== 0 || bytes.length !== length) {
       throw new DynamicRuleError("Dynamic rules file changed while being read.");
     }
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
-    } catch (error) {
-      throw new DynamicRuleError("Dynamic rules file is not valid UTF-8.");
-    }
+    return { exists: true, bytes: new Uint8Array(bytes) };
   } finally {
     input.close();
   }
+}
+
+function readSaved() {
+  const saved = readBytes(rulesFile());
+  try {
+    // Keep an initial BOM in the editable snapshot; compilation alone ignores it.
+    saved.text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(saved.bytes);
+  } catch (_) {
+    throw new DynamicRuleError("Dynamic rules file is not valid UTF-8.");
+  }
+  return saved;
+}
+
+function encodeText(text) {
+  if (typeof text !== "string") throw new DynamicRuleError("Dynamic rules text must be a string.");
+  if (text.length > MAX_FILE_BYTES) throw new DynamicRuleError("Dynamic rules file exceeds 64 KiB.");
+  for (let index = 0; index < text.length; index++) {
+    const unit = text.charCodeAt(index);
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      const next = text.charCodeAt(++index);
+      if (next >= 0xDC00 && next <= 0xDFFF) continue;
+      throw new DynamicRuleError("Dynamic rules text contains an unpaired surrogate.");
+    }
+    if (unit >= 0xDC00 && unit <= 0xDFFF) {
+      throw new DynamicRuleError("Dynamic rules text contains an unpaired surrogate.");
+    }
+  }
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > MAX_FILE_BYTES) throw new DynamicRuleError("Dynamic rules file exceeds 64 KiB.");
+  return bytes;
+}
+
+function newRevision() {
+  return Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator).generateUUID().toString();
+}
+
+function createEditor() {
+  return { revision: newRevision(), workingText: "", saved: null, applied: false };
+}
+
+function isDirty(editor) {
+  return editor.saved ? editor.workingText !== editor.saved.text : editor.applied;
+}
+
+function snapshot(editor) {
+  return {
+    revision: editor.revision, workingText: editor.workingText,
+    savedText: editor.saved ? editor.saved.text : "", dirty: isDirty(editor),
+    savedExists: editor.saved ? editor.saved.exists : null, canSave: Boolean(editor.saved), maxBytes: MAX_FILE_BYTES
+  };
+}
+
+function describe(editor, index) {
+  if (isDirty(editor)) return index ? "Temporary rules" : "Temporary empty rules";
+  return editor.saved && editor.saved.exists ? (index ? "Loaded" : "Empty file") : "No rules file";
+}
+
+function sameSaved(first, second) {
+  return first.exists === second.exists && first.bytes.length === second.bytes.length &&
+    first.bytes.every((byte, index) => byte === second.bytes[index]);
+}
+
+function saveText(saved, bytes) {
+  // This is a byte comparison followed by the platform's atomic replacement, not a filesystem CAS.
+  // An external writer can still race the final check and native rename.
+  if (!sameSaved(saved, readBytes(rulesFile()))) {
+    throw new DynamicRuleError("Saved dynamic rules changed externally. Revert before saving.");
+  }
+  const stream = Cc["@mozilla.org/network/safe-file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+  stream.init(rulesFile(), WRITE_TRUNCATE_CREATE, 0o600, 0);
+  try {
+    const binary = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+    binary.setOutputStream(stream);
+    binary.writeByteArray(bytes, bytes.length);
+    stream.QueryInterface(Ci.nsISafeOutputStream).finish();
+  } catch (error) {
+    stream.close();
+    throw error;
+  }
+}
+
+// bootstrap's privileged observer passes get or revision-checked apply/text, save, and revert commands.
+// Return an unpublished editor/index candidate; only save writes, and failures leave the caller's state intact.
+function edit(editor, index, request) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    throw new DynamicRuleError("Invalid dynamic rules command.");
+  }
+  if (request.action === "get") return { editor, index, status: describe(editor, index) };
+  if (!["apply", "save", "revert"].includes(request.action)) {
+    throw new DynamicRuleError("Unknown dynamic rules command.");
+  }
+  if (request.revision !== editor.revision) {
+    throw new DynamicRuleError("The dynamic rules editor is stale. Open the latest snapshot.");
+  }
+  let candidate;
+  if (request.action === "apply") {
+    encodeText(request.text);
+    index = compile(request.text.replace(/^\uFEFF/, ""));
+    candidate = { ...editor, revision: newRevision(), workingText: request.text, applied: true };
+  } else if (request.action === "revert") {
+    return load();
+  } else {
+    if (!editor.saved) throw new DynamicRuleError("No valid saved baseline. Revert after fixing the rules file.");
+    const bytes = encodeText(editor.workingText);
+    candidate = { ...editor, revision: newRevision(), applied: false,
+      saved: { exists: true, bytes, text: editor.workingText } };
+    saveText(editor.saved, bytes);
+  }
+  return { editor: candidate, index, status: describe(candidate, index) };
 }
 
 function hostname(text) {
@@ -153,12 +261,10 @@ function isURLPrefix(text) {
 }
 
 function load() {
-  const file = rulesFile();
-  if (!file.exists()) {
-    return { index: null, status: "No rules file" };
-  }
-  const index = compile(readText(file));
-  return { index, status: index ? "Loaded" : "Empty file" };
+  const saved = readSaved();
+  const index = compile(saved.text.replace(/^\uFEFF/, ""));
+  const editor = { revision: newRevision(), workingText: saved.text, saved, applied: false };
+  return { index, editor, status: describe(editor, index) };
 }
 
 function hostsFromMostSpecific(host) {
@@ -312,5 +418,6 @@ function largeMediaThresholdKiB() {
 
 var DynamicRules = Object.freeze({
   DynamicRuleError, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking,
-  disablesCosmetics, disablesScripting, largeMediaThresholdKiB, load, match, matchPopup, rulesFile
+  disablesCosmetics, disablesScripting, largeMediaThresholdKiB, load, match, matchPopup, rulesFile,
+  createEditor, edit, isDirty, snapshot, maxCommandLength: MAX_COMMAND_LENGTH
 });
