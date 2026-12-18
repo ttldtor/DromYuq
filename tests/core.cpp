@@ -1006,6 +1006,31 @@ void punctuationLedUrlFragments() {
                 "adsrv.example.test");
 }
 
+void percentEncodedUrlFragments() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("%2Fevent.gif%3F\n%2Fo.gif&\n%2Fopen.aspx%3F\n%2Frw%2Fbeacon_\n"
+                                   "@@%2Fevent.gif%3Fallowed$domain=owner.test\n"
+                                   "%2Fcancel-target$script,image\n%2fcancel-target$image,badfilter\n"
+                                   "%ZAunsupported\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1, 1, 8, 2}),
+        "Leading percent escapes are admitted and invalid leading escapes are skipped");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/t?url=%2fevent.gif%3f", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/t?url=%2Fo.gif&x=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/t?url=%2fopen.aspx%3F", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 4, "https://site.test/t?url=%2frw%2Fbeacon_1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/event.gif?x=1", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/t?url=%252Fevent.gif%253F", Party::THIRD);
+  expectSite(rules, Decision::EXCEPTION, 5, "https://site.test/t?url=%2fevent.gif%3fallowed", Party::THIRD,
+             "owner.test", "site.test");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/t?url=%2fevent.gif%3fallowed", Party::THIRD, "other.test",
+             "site.test");
+  expectContext(rules, Decision::BLOCK, 6, "https://site.test/%2Fcancel-target", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/%2Fcancel-target", Party::THIRD, "site.test",
+                Resource::IMAGE);
+}
+
 void stylesheetAndXhrFilters() {
   using dromyuq::Party;
 
@@ -2897,11 +2922,11 @@ void anchoredNetworkBudgets() {
         "Unrelated hostnames also share the stored state budget");
 
   std::string labels;
-  for (std::size_t index = 0; index <= dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+  constexpr auto ALL_LABEL_PATTERNS = dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
+  for (std::size_t index = 0; index <= ALL_LABEL_PATTERNS; ++index) {
     labels += "||seed*/label-" + std::to_string(index) + "^$domain=~ignored" + std::to_string(index) + ".test\n";
   }
-  check(lastReason(labels, dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1) ==
-          ImportLimitReason::LABEL_NETWORK_COUNT,
+  check(lastReason(labels, ALL_LABEL_PATTERNS + 1) == ImportLimitReason::LABEL_NETWORK_COUNT,
         "First-label wildcard rule count is shared across scopes");
 
   constexpr std::string_view LABEL_START = "long.*/";
@@ -2973,9 +2998,8 @@ void firstLabelWildcards() {
     source += "||asset.edge.*/p" + std::to_string(index) + "$script,domain=" + sourceScope + "\n";
   }
   importFilters(source, dispositions);
-  auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
-  expected.front() = 5;
-  check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
+  const auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
+  check(dispositions == expected, "Spare capacity admits the partial label after existing large scoped filters");
 }
 
 void extraHostLabelWildcards() {
@@ -2999,7 +3023,7 @@ void extraHostLabelWildcards() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto extra = std::span<const std::uint8_t>(dispositions).subspan(BASE_LIMIT);
-  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 5, 1, 1, 1};
+  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 1, 1, 1, 1};
   check(std::ranges::equal(extra, expected), "Additional label capacity preserves admission, cancellations and limits");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 1, "https://asset.other.asset.edge.test:9443/promo/a.js",
@@ -3017,6 +3041,12 @@ void extraHostLabelWildcards() {
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 4, "https://asset.edge.test/promo/force.js", Party::THIRD,
                 "asset.edge.test");
   expectContext(rules, Decision::NO_MATCH, 0, "https://asset.edge.test/canceled", Party::THIRD, "asset.edge.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://sub.edgeabc.test/out-of-index", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.nearedgeabc.test/out-of-index", Party::THIRD,
+                "sub.nearedgeabc.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://edgeabc.edgeabc.test/out-of-index", Party::THIRD,
+                "edgeabc.edgeabc.test");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 8, "https://asset.edge.test/tie/item", Party::THIRD,
                 "asset.edge.test");
@@ -3024,12 +3054,41 @@ void extraHostLabelWildcards() {
   constexpr auto EXTRA_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
   const auto extraEnd = source.find("||asset.edge.*/promo/");
   source.resize(extraEnd);
+  source += "||edge*/check/$script\n"
+            "@@||edge*/check/allowed^$script,domain=owner.test\n"
+            "||edge*/check/forced^$script,important\n"
+            "@@||edge*/check/forced^$script\n"
+            "||edge*/disabled^$script\n"
+            "||edge*/disabled^$script,badfilter\n";
+  const auto scoped = importFilters(source, dispositions);
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://sub.EdGeabc.test:9443/check/file.js", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test@other.test/check/file.js", Party::THIRD,
+                "other.test");
+  expectSite(scoped, Decision::EXCEPTION, BASE_LIMIT + 2, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "owner.test", "edgeabc.test");
+  expectSite(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "other.test", "edgeabc.test");
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 3, "https://edgeabc.test/check/forced/file.js", Party::THIRD,
+                "edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test/disabled/file.js", Party::THIRD, "edgeabc.test");
+
+  source.resize(extraEnd);
   for (std::size_t index = 0; index <= EXTRA_LIMIT; ++index) {
     source += "||spare" + std::to_string(index) + ".*/a^\n";
   }
   importFilters(source, dispositions);
   check(dispositions[BASE_LIMIT + EXTRA_LIMIT - 1] == 1 && dispositions.back() == 5,
         "An indexed label cannot exceed the shared extra pattern count");
+
+  source.resize(extraEnd);
+  source += "||prefix*/shared^$script\n";
+  for (std::size_t index = 0; index < EXTRA_LIMIT; ++index) {
+    source += "||complete" + std::to_string(index) + ".*/shared^$script\n";
+  }
+  importFilters(source, dispositions);
+  check(dispositions[BASE_LIMIT] == 5 && dispositions.back() == 1,
+        "A partial label does not displace a complete label in the shared bank");
 
   source.resize(extraEnd);
   constexpr std::string_view LABEL_START = "many.*/";
@@ -3042,6 +3101,69 @@ void extraHostLabelWildcards() {
   importFilters(source, dispositions);
   check(dispositions[BASE_LIMIT + STATE_LIMIT - 1] == 1 && dispositions.back() == 5,
         "The indexed label state budget applies before the extra pattern count");
+}
+
+void lateScopedLabelExceptions() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
+       ++index)
+    source += "||fill.*/p" + std::to_string(index) + "^\n";
+  std::string sourceGroups;
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index)
+    sourceGroups += "/budget.js$domain=source" + std::to_string(index) + ".test\n";
+  source += sourceGroups;
+  const auto first = static_cast<std::uint32_t>(
+    dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS + dromyuq::MAX_SOURCE_SCOPES + 1);
+  source += "@@||gtm.idealo.*/gtm.js?$script,domain=owner.test|~blocked.owner.test\n"
+            "@@||kilimall.com*/js/sensorsdata.min.js$script,domain=shop.test\n"
+            "@@||example.*/three$script,domain=1.2.3.4\n"
+            "@@||example.*/four$script,domain=fourth.test\n"
+            "@@||example.*/five$script,domain=fifth.test\n"
+            "@@||example.*/cancel$script,domain=cancel.test\n"
+            "@@||example.*/cancel$script,domain=cancel.test,badfilter\n"
+            "||gtm.idealo.test/gtm.js?$script,important\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions[first - 1] == 1 && dispositions[first + 3 - 1] == 1 && dispositions[first + 4 - 1] == 5 &&
+          dispositions[first + 5 - 1] == 7 && dispositions[first + 6 - 1] == 8,
+        "Late scoped labels have four slots and retain badfilter cancellation");
+  expectSite(rules, Decision::EXCEPTION, first, "https://sub.gtm.idealo.example:8443/gtm.js?x=1", Party::THIRD,
+             "child.owner.test.", "sub.gtm.idealo.example");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://sub.gtm.idealo.example:8443/gtm.js?x=1", Party::THIRD,
+             "blocked.owner.test", "sub.gtm.idealo.example");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://near-gtm.idealo.example/gtm.js?x=1", Party::THIRD, "owner.test",
+             "near-gtm.idealo.example");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+                "sub.gtm.idealo.example");
+  expectSite(rules, Decision::EXCEPTION, first + 1, "https://kilimall.com.example/js/sensorsdata.min.js", Party::THIRD,
+             "shop.test", "kilimall.com.example");
+  expectSite(rules, Decision::EXCEPTION, first + 2, "https://example.test/three", Party::THIRD, "1.2.3.4.",
+             "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/three", Party::THIRD, "5.1.2.3.4", "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/five", Party::THIRD, "fifth.test", "example.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://example.test/cancel", Party::THIRD, "cancel.test", "example.test");
+  expectSite(rules, Decision::BLOCK, first + 7, "https://gtm.idealo.test/gtm.js?x=1", Party::THIRD, "owner.test",
+             "gtm.idealo.test");
+
+  sourceGroups += "@@||kilimall.com*/js/sensorsdata.min.js$script,domain=shop.test\n"
+                  "@@||gtm.idealo.*/gtm.js?$script,domain=~blocked.test\n";
+  constexpr auto SCOPE_FIRST = static_cast<std::uint32_t>(dromyuq::MAX_SOURCE_SCOPES + 1);
+  const auto scopeOnly = importFilters(sourceGroups, dispositions);
+  check(dispositions[SCOPE_FIRST - 2] == 1 && dispositions[SCOPE_FIRST - 1] == 1 && dispositions[SCOPE_FIRST] == 1,
+        "Late label exceptions also admit scope overflow when the label index has space");
+  expectSite(scopeOnly, Decision::EXCEPTION, SCOPE_FIRST, "https://kilimall.company:8443/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "kilimall.company");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://kilimall.company@other.test/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "other.test");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://other.test/kilimall.company/js/sensorsdata.min.js",
+             Party::THIRD, "shop.test", "other.test");
+  expectSite(scopeOnly, Decision::EXCEPTION, SCOPE_FIRST + 1, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+             "owner.test", "gtm.idealo.example");
+  expectSite(scopeOnly, Decision::NO_MATCH, 0, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+             "sub.blocked.test", "gtm.idealo.example");
+  expectContext(scopeOnly, Decision::NO_MATCH, 0, "https://gtm.idealo.example/gtm.js?x=1", Party::THIRD,
+                "gtm.idealo.example");
 }
 
 void shortSchemeWildcards() {
@@ -4465,6 +4587,122 @@ void lateIndexedOverflow() {
   }
 }
 
+void finalIndexedWildcards() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index)
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS; ++index)
+    source += "/" + std::to_string(100000 + 10 * index) + "-extra*tail$script\n";
+  const auto base = source;
+  constexpr std::uint32_t FIRST = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS + 1;
+  for (std::size_t index = 0; index <= dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/final-" + std::to_string(index) +
+              (index == 1   ? "*middle^"
+               : index == 2 ? "*middle*tail"
+                            : "^*tail") +
+              (index + 1 == dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS ? "$image,third-party,important\n"
+                                                                         : "$image,third-party\n");
+  }
+  source += "@@/final-7*$image,third-party\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  constexpr auto LIMIT = dromyuq::MAX_FINAL_INDEXED_OVERFLOW_PATTERNS;
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST + LIMIT - 2] == 1 && dispositions[FIRST + LIMIT - 1] == 5 &&
+          dispositions.back() == 1,
+        "Final indexed reserve admits eight complex patterns without expanding existing banks");
+  expectContext(rules, Decision::BLOCK, FIRST, "https://site.test/final-0/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0suffix/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0/path/tail", Party::FIRST, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-0/path/tail", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 1, "https://site.test/final-1/path/middle/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-1/path/middlex", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 2, "https://site.test/final-2/a/middle/b/tail", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-2/a/tail/b/middle", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 1, "https://site.test/final-1/path/middle", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/final-7/path/tail", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::EXCEPTION, FIRST + LIMIT + 1, "https://site.test/final-7/other", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/final-8/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+
+  source = base;
+  source += "/reserve-a" + std::string(120, 'a') + "^*tail$image\n";
+  source += "/reserve-b" + std::string(120, 'b') + "^*tail$image\n";
+  source += "/cancel-final^*tail$image\n/cancel-final^*tail$image,badfilter\n";
+  const auto capped = importFilters(source, dispositions);
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST] == 5,
+        "Final indexed reserve enforces its independent raw state cap");
+  check(dispositions[FIRST + 1] == 7 && dispositions[FIRST + 2] == 8,
+        "Badfilter cancels a complex original before late indexing");
+  expectContext(capped, Decision::NO_MATCH, 0, "https://site.test/cancel-final/path/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(capped, Decision::BLOCK, FIRST, "https://site.test/reserve-a" + std::string(120, 'a') + "/tail",
+                Party::THIRD, "site.test", Resource::IMAGE);
+
+  source = base;
+  source += "/repeatkey*repeatkey^*go$image\n"
+            "/orderedkey*go*tail$image\n"
+            "/samekey^*go*tail$image\n"
+            "@@/samekey*$image\n";
+  const auto ordered = importFilters(source, dispositions);
+  check(dispositions[FIRST - 1] == 1 && dispositions[FIRST] == 1 && dispositions[FIRST + 1] == 1 &&
+          dispositions[FIRST + 2] == 1,
+        "Ordered prechecks preserve final and direct indexed admissions");
+  expectContext(ordered, Decision::BLOCK, FIRST, "https://site.test/repeatkeyrepeatkey/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/repeatkey/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::BLOCK, FIRST + 1, "https://site.test/orderedkey/go/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/orderedkey/tail/go", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::NO_MATCH, 0, "https://site.test/orderedkey/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::EXCEPTION, FIRST + 3, "https://site.test/samekey/go/tail", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(ordered, Decision::EXCEPTION, FIRST + 3, "https://site.test/samekey/other", Party::THIRD, "site.test",
+                Resource::IMAGE);
+
+  source = base;
+  source += ".umusic-online.com^*/o.gif\n"
+            "/p/rp/*?mi_u=*=&sap_id=$image\n"
+            "/prod-puc-all/*/open^$image\n"
+            "/us.list-manage.com^*?e=*&c2id=$image\n"
+            "/us.list-manage.com^*?i=$image\n";
+  const auto pinned = importFilters(source, dispositions);
+  check(std::ranges::all_of(std::span<const std::uint8_t>(dispositions).subspan(FIRST - 1),
+                            [](auto outcome) {
+                              return outcome == 1;
+                            }),
+        "The five pinned EasyPrivacy patterns remain admitted");
+  expectContext(pinned, Decision::BLOCK, FIRST, "https://x.umusic-online.com/a/o.gif", Party::THIRD,
+                "x.umusic-online.com", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 1, "https://site.test/p/rp/a?mi_u=b=&sap_id=", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 2, "https://site.test/prod-puc-all/a/open/", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 3, "https://site.test/us.list-manage.com/a?e=b&c2id=", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pinned, Decision::BLOCK, FIRST + 4, "https://site.test/us.list-manage.com/a?i=b", Party::THIRD,
+                "site.test", Resource::IMAGE);
+}
+
 void directIndexedWildcards() {
   using dromyuq::Party;
   std::string source;
@@ -4572,6 +4810,52 @@ void directIndexedWildcards() {
   expectContext(separatorCapped, Decision::BLOCK, FIRST_SEPARATOR + SEPARATOR_LIMIT - 1,
                 "https://site.test/same-separator-15/a", Party::THIRD);
   expectContext(separatorCapped, Decision::NO_MATCH, 0, "https://site.test/same-separator-16/a", Party::THIRD);
+
+  const auto previousSize = source.size();
+  const auto pairStart = static_cast<std::uint32_t>(dispositions.size() + 1);
+  source += "/pair-alpha*omega$image\n"
+            "@@/pair-alpha*omega$image\n"
+            "/pair-alpha*omega$image,important\n"
+            "/pair-cancel*omega$image\n"
+            "/pair-cancel*omega$image,badfilter\n";
+  const auto pairs = importFilters(source, dispositions);
+  check(dispositions[pairStart - 1] == 1 && dispositions[pairStart] == 1 && dispositions[pairStart + 1] == 1 &&
+          dispositions[pairStart + 2] == 7 && dispositions[pairStart + 3] == 8,
+        "Late paired literals preserve priority and cancellation");
+  expectContext(pairs, Decision::BLOCK, pairStart + 2, "https://site.test/pair-alpha-middle-omega", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pairs, Decision::BLOCK, pairStart + 2, "https://site.test/pair-alphaomega", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pairs, Decision::NO_MATCH, 0, "https://site.test/omega-pair-alpha", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pairs, Decision::NO_MATCH, 0, "https://site.test/pair-alpha-middle-omega", Party::THIRD);
+
+  source.resize(previousSize);
+  source += "/overlap*lap-end\n"
+            "/o*whole-right-fragment/*\n";
+  constexpr auto PAIR_LIMIT = dromyuq::MAX_DIRECT_PAIR_PATTERNS;
+  for (std::size_t index = 0; index < PAIR_LIMIT - 1; ++index) {
+    source += "/o*pair-last-" + std::to_string(10 + index) + ".png$image\n";
+  }
+  const auto boundedPairs = importFilters(source, dispositions);
+  const auto lateDispositions = std::span<const std::uint8_t>(dispositions).subspan(pairStart - 1);
+  check(lateDispositions.size() == PAIR_LIMIT + 1 &&
+          std::ranges::all_of(lateDispositions.first(PAIR_LIMIT),
+                              [](auto outcome) {
+                                return outcome == 1;
+                              }) &&
+          lateDispositions.back() == 5,
+        "Late paired literals preserve the combined index and exact pattern cap");
+  expectContext(boundedPairs, Decision::NO_MATCH, 0, "https://site.test/overlap-end", Party::THIRD);
+  expectContext(boundedPairs, Decision::BLOCK, pairStart, "https://site.test/overlaplap-end", Party::THIRD,
+                "site.test");
+  expectContext(boundedPairs, Decision::BLOCK, pairStart + 1, "https://site.test/O-middle-WHOLE-RIGHT-FRAGMENT/path",
+                Party::THIRD, "site.test");
+  const auto lastAccepted = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 3) + ".png";
+  const auto firstRejected = "https://site.test/o-pair-last-" + std::to_string(10 + PAIR_LIMIT - 2) + ".png";
+  expectContext(boundedPairs, Decision::BLOCK, pairStart + PAIR_LIMIT - 1, lastAccepted, Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(boundedPairs, Decision::NO_MATCH, 0, firstRejected, Party::THIRD, "site.test", Resource::IMAGE);
 }
 
 void disjointWildcardIndexRanges() {
@@ -5919,6 +6203,7 @@ int main() {
   contextualFilters();
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
+  percentEncodedUrlFragments();
   conditionalImports();
   regexImportFilters();
   popupRegexFilters();
@@ -5952,6 +6237,7 @@ int main() {
   keyedNetworkPriority();
   firstLabelWildcards();
   extraHostLabelWildcards();
+  lateScopedLabelExceptions();
   schemeWildcardIndex();
   shortSchemeWildcards();
   indexedGenericOverflow();
@@ -5974,6 +6260,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  finalIndexedWildcards();
   directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();

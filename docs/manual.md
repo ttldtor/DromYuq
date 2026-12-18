@@ -290,7 +290,8 @@ first wildcard can also be the start of the first label, as in
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. A late index can add up to
-32 rules and 1,024 states when the leading hostname label is complete.
+32 rules and 1,024 states. Complete hostname labels use the reserve first.
+Any remaining capacity is available to rules with a mandatory label prefix.
 Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
@@ -308,6 +309,10 @@ These rules compare literal text directly and use no automaton states.
 A further 16 rules may use a literal body and one terminal separator.
 The separator matches one separator character or the end of the escaped URL.
 With a trailing URL anchor, a matched separator must be the last character.
+A final allocation covers up to 40 unscoped image or default-type rules
+with two literal fragments separated by one wildcard. At least one fragment
+must be six bytes or longer. The fragments must appear in order without
+overlapping. The second may be followed by a wildcard.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 
@@ -540,6 +545,16 @@ argument, it runs when the rule is installed in an eligible document.
 Use `complete` or `idle` to wait for the full document. Scope and
 matching exceptions apply. Persistent removal and delayed stop options
 are reported as skipped.
+
+### Removing selected classes
+
+`remove-class` (also `rc`) removes up to eight named CSS classes per rule.
+Separate names with vertical bars and optionally provide a CSS selector.
+The initial pass normally runs while the page is loading. Use `complete`
+to start after loading. The filter observes matching element insertions,
+removals and class changes. It stops after a scan of the complete document
+unless `stay` is set. Hostname or entity scope, matching exceptions and
+the shared document visit budget apply.
 
 ### Setting selected attributes
 
