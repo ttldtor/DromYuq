@@ -2897,11 +2897,11 @@ void anchoredNetworkBudgets() {
         "Unrelated hostnames also share the stored state budget");
 
   std::string labels;
-  for (std::size_t index = 0; index <= dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+  constexpr auto ALL_LABEL_PATTERNS = dromyuq::MAX_LABEL_NETWORK_PATTERNS + dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
+  for (std::size_t index = 0; index <= ALL_LABEL_PATTERNS; ++index) {
     labels += "||seed*/label-" + std::to_string(index) + "^$domain=~ignored" + std::to_string(index) + ".test\n";
   }
-  check(lastReason(labels, dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1) ==
-          ImportLimitReason::LABEL_NETWORK_COUNT,
+  check(lastReason(labels, ALL_LABEL_PATTERNS + 1) == ImportLimitReason::LABEL_NETWORK_COUNT,
         "First-label wildcard rule count is shared across scopes");
 
   constexpr std::string_view LABEL_START = "long.*/";
@@ -2973,9 +2973,8 @@ void firstLabelWildcards() {
     source += "||asset.edge.*/p" + std::to_string(index) + "$script,domain=" + sourceScope + "\n";
   }
   importFilters(source, dispositions);
-  auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
-  expected.front() = 5;
-  check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
+  const auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
+  check(dispositions == expected, "Spare capacity admits the partial label after existing large scoped filters");
 }
 
 void extraHostLabelWildcards() {
@@ -2999,7 +2998,7 @@ void extraHostLabelWildcards() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
   const auto extra = std::span<const std::uint8_t>(dispositions).subspan(BASE_LIMIT);
-  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 5, 1, 1, 1};
+  const std::array<std::uint8_t, 10> expected{1, 1, 1, 1, 7, 8, 1, 1, 1, 1};
   check(std::ranges::equal(extra, expected), "Additional label capacity preserves admission, cancellations and limits");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 1, "https://asset.other.asset.edge.test:9443/promo/a.js",
@@ -3017,6 +3016,12 @@ void extraHostLabelWildcards() {
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 4, "https://asset.edge.test/promo/force.js", Party::THIRD,
                 "asset.edge.test");
   expectContext(rules, Decision::NO_MATCH, 0, "https://asset.edge.test/canceled", Party::THIRD, "asset.edge.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://sub.edgeabc.test/out-of-index", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://sub.nearedgeabc.test/out-of-index", Party::THIRD,
+                "sub.nearedgeabc.test");
+  expectContext(rules, Decision::BLOCK, BASE_LIMIT + 7, "https://edgeabc.edgeabc.test/out-of-index", Party::THIRD,
+                "edgeabc.edgeabc.test");
 
   expectContext(rules, Decision::BLOCK, BASE_LIMIT + 8, "https://asset.edge.test/tie/item", Party::THIRD,
                 "asset.edge.test");
@@ -3024,12 +3029,41 @@ void extraHostLabelWildcards() {
   constexpr auto EXTRA_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
   const auto extraEnd = source.find("||asset.edge.*/promo/");
   source.resize(extraEnd);
+  source += "||edge*/check/$script\n"
+            "@@||edge*/check/allowed^$script,domain=owner.test\n"
+            "||edge*/check/forced^$script,important\n"
+            "@@||edge*/check/forced^$script\n"
+            "||edge*/disabled^$script\n"
+            "||edge*/disabled^$script,badfilter\n";
+  const auto scoped = importFilters(source, dispositions);
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://sub.EdGeabc.test:9443/check/file.js", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test@other.test/check/file.js", Party::THIRD,
+                "other.test");
+  expectSite(scoped, Decision::EXCEPTION, BASE_LIMIT + 2, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "owner.test", "edgeabc.test");
+  expectSite(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "other.test", "edgeabc.test");
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 3, "https://edgeabc.test/check/forced/file.js", Party::THIRD,
+                "edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test/disabled/file.js", Party::THIRD, "edgeabc.test");
+
+  source.resize(extraEnd);
   for (std::size_t index = 0; index <= EXTRA_LIMIT; ++index) {
     source += "||spare" + std::to_string(index) + ".*/a^\n";
   }
   importFilters(source, dispositions);
   check(dispositions[BASE_LIMIT + EXTRA_LIMIT - 1] == 1 && dispositions.back() == 5,
         "An indexed label cannot exceed the shared extra pattern count");
+
+  source.resize(extraEnd);
+  source += "||prefix*/shared^$script\n";
+  for (std::size_t index = 0; index < EXTRA_LIMIT; ++index) {
+    source += "||complete" + std::to_string(index) + ".*/shared^$script\n";
+  }
+  importFilters(source, dispositions);
+  check(dispositions[BASE_LIMIT] == 5 && dispositions.back() == 1,
+        "A partial label does not displace a complete label in the shared bank");
 
   source.resize(extraEnd);
   constexpr std::string_view LABEL_START = "many.*/";
