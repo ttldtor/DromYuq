@@ -132,7 +132,10 @@ const statusProvider = {
 };
 
 function serializeStatus() {
-  return JSON.stringify({ ...status, blockedRequests: engine ? engine.blockedRequests : 0 });
+  const digest = engine && engine.trustedImportDigest;
+  const trusted = Boolean(digest && digest === scriptletTools.configuredTrustDigest());
+  const importDetail = (status.importDetail || "") + (trusted ? " Trusted by its SHA-256." : "");
+  return JSON.stringify({ ...status, importDetail, blockedRequests: engine ? engine.blockedRequests : 0 });
 }
 
 function publishStatus(rules, detail = "") {
@@ -338,6 +341,9 @@ function replaceRules(initial) {
     return;
   }
   replaceDynamicRules(state);
+  if (!initial) {
+    loadStoredImport(state, "reload");
+  }
 
   let candidate;
   try {
@@ -437,7 +443,8 @@ function replaceCosmetics(rules) {
   }
 }
 
-function loadImport(state, file, persist) {
+function loadImport(state, file, mode) {
+  const persist = mode === "import";
   state.importReport = null;
   let candidate;
   let adopted = false;
@@ -468,6 +475,7 @@ function loadImport(state, file, persist) {
     const previousQueryRules = state.queryRules;
     const previousHeaderRules = state.headerRules;
     state.imported = candidate.handle;
+    state.trustedImportDigest = candidate.trustedDigest;
     state.csp = candidate.csp;
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
@@ -478,11 +486,12 @@ function loadImport(state, file, persist) {
     state.inlinePolicyTypes = inlinePolicyTypes;
     adopted = true;
     try {
-      state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
+      state.importDetail = persist ? "Filter list imported."
+                                  : mode === "reload" ? "Imported filter list reloaded." : "Imported list restored.";
       if (!replaceCosmetics(candidate.cosmetics)) {
         state.importDetail += " Could not update element hiding.";
       }
-      scriptletTools.replace(candidate.scriptlets);
+      scriptletTools.replace(candidate.scriptlets, candidate.trustedDigest);
     } finally {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
@@ -497,6 +506,9 @@ function loadImport(state, file, persist) {
                                                           : "Could not read the selected filter list.";
     state.importDetail = state.imported ? message + " Previous import kept." : message;
   } finally {
+    if (mode === "reload" && !adopted && (!candidate || candidate.trustedDigest !== state.trustedImportDigest)) {
+      revokeImportedTrust(state);
+    }
     if (candidate && !adopted) {
       listTools.releaseCsp(state, candidate.csp);
       listTools.releaseCsp(state, candidate.redirects);
@@ -507,9 +519,31 @@ function loadImport(state, file, persist) {
   }
 }
 
+function revokeImportedTrust(state) {
+  if (state.trustedImportDigest) {
+    state.trustedImportDigest = null;
+    scriptletTools.revokeTrust();
+  }
+}
+
+function loadStoredImport(state, mode) {
+  try {
+    const file = listTools.storedFile();
+    if (file.exists() || state.imported) {
+      loadImport(state, file, mode);
+    }
+  } catch (error) {
+    if (mode === "reload") {
+      revokeImportedTrust(state);
+    }
+    state.importDetail = state.imported ? "Could not read the stored filter list. Previous import kept."
+                                       : "Could not read the stored filter list.";
+  }
+}
+
 function importList(file) {
   if (engine) {
-    loadImport(engine, file, true);
+    loadImport(engine, file, "import");
     publishStatus(status.rules, status.detail);
   }
 }
@@ -541,7 +575,8 @@ function removeImport() {
     state.inlinePolicyTypes = 0;
     state.importReport = null;
     try {
-      state.importDetail = "Imported list removed.";
+      state.trustedImportDigest = null;
+    state.importDetail = "Imported list removed.";
       if (!replaceCosmetics(null)) {
         state.importDetail += " Could not clear element hiding.";
       }
@@ -1413,14 +1448,7 @@ function startup(data) {
   }
 
   engine = state;
-  try {
-    const file = listTools.storedFile();
-    if (file.exists()) {
-      loadImport(state, file, false);
-    }
-  } catch (error) {
-    state.importDetail = "Could not read the stored filter list.";
-  }
+  loadStoredImport(state, "startup");
   replaceRules(true);
 }
 

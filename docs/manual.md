@@ -486,6 +486,25 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion, arbitrary trusted values and automatic reload are
 reported as skipped.
 
+### Trusted filter lists
+
+Imported files are untrusted by default. To enable supported trusted actions
+for one exact input, create the string preference
+`extensions.dromyuq.trustedListSHA256` in Pale Moon's `about:config` and
+enter the 64-character SHA-256 of that file. For a ZIP bundle, use the SHA-256
+of the whole archive. Then import the file or choose **Reload rules** to
+apply the new setting to the saved list. DromYuq shows whether the hash
+matched in the status window. Any byte change requires a
+matching new digest. Clearing the preference revokes trust for actions in
+new documents, including while the previous list remains loaded.
+
+`trusted-set-local-storage-item` and `trusted-set-session-storage-item`
+accept literal values up to 128 UTF-16 code units within the storage scope
+above. Date substitutions, regex deletion and automatic reload are reported
+as skipped.
+
+[uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

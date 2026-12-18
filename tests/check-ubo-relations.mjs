@@ -631,10 +631,15 @@ function storageMock(entries) {
     removeItem: key => values.delete(key),
   };
 }
-const storageParser = new AstFilterParser();
 storageFixture.reference = { version: fixture.reference.version, decisions: storageFixture.scenarios.map(row => {
-  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"]]);
-  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"]]);
+  const storageParser = new AstFilterParser({
+    trustedSource: row.trusted,
+    trustedTokens: new Set(["trusted-set-local-storage-item", "trusted-set-session-storage-item"]),
+  });
+  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"],
+    ["dryq-trusted", "original"]]);
+  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"],
+    ["dryq-trusted", "session-original"]]);
   const apply = runInNewContext(allowedStorageValues + referenceStorage + "\nsetLocalStorageItemFn;", {
     self: { localStorage, sessionStorage }, safeSelf: () => safe,
   }, { timeout: 1000 });
@@ -642,7 +647,13 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   const exceptions = new Set();
   for (const rule of row.rules.trim().split("\n")) {
     storageParser.parse(rule);
-    assert.ok(storageParser.isScriptletFilter() && !storageParser.hasError(), rule);
+    const needsTrust = /#@?#\+js\(trusted-set-(?:local|session)-storage-item,/.test(rule);
+    assert.ok(storageParser.isScriptletFilter(), rule);
+    if (needsTrust && !row.trusted && !rule.includes("#@#")) {
+      assert.ok(storageParser.hasError(), rule);
+      continue;
+    }
+    assert.ok(!storageParser.hasError(), rule);
     if (!rule.startsWith(row.host + "#")) {
       continue;
     }
@@ -655,7 +666,7 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   }
   for (const args of active.filter(args => !exceptions.has(JSON.stringify(args)))) {
     const [token, key, value] = args;
-    apply(token === "set-session-storage-item" ? "session" : "local", false, key, value);
+    apply(token.includes("session-storage") ? "session" : "local", token.startsWith("trusted-"), key, value);
   }
   const expected = {
     local: localStorage.getItem("dryq-value"),
@@ -663,6 +674,9 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
     removed: localStorage.getItem("dryq-old"),
     neighbor: localStorage.getItem("dryq-old-other"),
     unlisted: sessionStorage.getItem("dryq-unlisted"),
+    trustedLocal: localStorage.getItem("dryq-trusted"),
+    trustedSession: sessionStorage.getItem("dryq-trusted"),
+    imageLoaded: true,
   };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };

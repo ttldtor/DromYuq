@@ -100,8 +100,8 @@ For example, these rules block scripts beneath paths containing
 ~~~
 
 After editing the file, choose **Reload rules** in the status window.
-If a rule is invalid, DromYuq shows the line number and keeps the
-previous rules active. To pause the extension, use **Disable** in the
+This also rereads the saved imported list. If the replacement fails,
+DromYuq shows the error and keeps the previous working rules active. To pause the extension, use **Disable** in the
 Add-ons Manager. To uninstall it, choose **Remove**. The rules file stays
 in the profile until you delete it.
 
