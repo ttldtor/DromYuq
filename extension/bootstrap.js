@@ -40,6 +40,168 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
+const HTML_PROOF_LIMIT = 16 * 1024;
+const HTML_PROOF_CHUNKS = 64;
+const HTML_PROOF_BEFORE = 'data-dryq-stream="before"';
+const HTML_PROOF_AFTER = 'data-dryq-stream="after!"';
+let htmlProofClaimed = false;
+let htmlProofListener = null;
+
+function htmlProofEnabled() {
+  try {
+    return diagnostics && Services.prefs.getBoolPref("extensions.dromyuq.testHtmlStreamProof", false) &&
+      Services.prefs.getCharPref("extensions.dromyuq.testHtmlStreamProofProfile", "") === "isolated-html-stream";
+  } catch (_) { return false; }
+}
+
+function htmlProofInput(bytes) {
+  const storage = Cc["@mozilla.org/storagestream;1"].createInstance(Ci.nsIStorageStream);
+  storage.init(4096, bytes.length, null);
+  const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+  output.setOutputStream(storage.getOutputStream(0));
+  try { output.writeBytes(bytes, bytes.length); } finally { output.close(); }
+  return storage.newInputStream(0);
+}
+
+function installHtmlProof(subject, topic) {
+  if (topic !== "http-on-examine-response" || htmlProofClaimed || !htmlProofEnabled()) return;
+  try {
+    const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+    const uri = channel.URI;
+    if (uri.scheme !== "http" || uri.asciiHost !== "127.0.0.1" ||
+        uri.QueryInterface(Ci.nsIURL).filePath !== "/html-stream-proof/active") return;
+    let encoding = "";
+    try { encoding = channel.getResponseHeader("Content-Encoding").trim().toLowerCase(); } catch (_) { }
+    if (channel.status !== Cr.NS_OK || channel.responseStatus !== 200 || channel.requestMethod !== "GET" ||
+        channel.contentType !== "text/html" || channel.contentCharset.toLowerCase() !== "utf-8" ||
+        (encoding !== "" && encoding !== "identity") || !Number.isSafeInteger(channel.contentLength) ||
+        channel.contentLength <= 0 || channel.contentLength > HTML_PROOF_LIMIT) return;
+    const flags = { installed: false, startForwarded: false, startOnce: false, stopOnce: false,
+      startSignature: false, dataSignature: true, stopSignature: false,
+      orderValid: true, offsetsValid: true, modified: false, declined: false, fatalRead: false,
+      fatalForward: false, stopStatusPreserved: true, stopped: false, released: false,
+      bytesRead: 0, bytesForwarded: 0, dataCalls: 0, forwardedCalls: 0 };
+    const expected = channel.contentLength;
+    let original = null, started = false, stopped = false, passthrough = false, fatal = false;
+    let offset = 0;
+    let records = [];
+    function forward(record, bytes = record.bytes) {
+      let input;
+      try { input = htmlProofInput(bytes); }
+      catch (error) { fatal = flags.fatalForward = true; throw error; }
+      // Mark the attempt before calling downstream. A throw must never cause a duplicate replay.
+      flags.forwardedCalls++;
+      flags.bytesForwarded += record.count;
+      try { original.onDataAvailable(record.request, record.context, input, record.offset, record.count); }
+      catch (error) { fatal = flags.fatalForward = true; throw error; }
+    }
+    function flush(replacement = null) {
+      const pending = records;
+      records = [];
+      let from = 0;
+      for (const record of pending) {
+        const bytes = replacement === null ? record.bytes : replacement.slice(from, from + record.count);
+        from += record.count;
+        forward(record, bytes);
+      }
+    }
+    const listener = {
+      QueryInterface(iid) {
+        if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIStreamListener) || iid.equals(Ci.nsIRequestObserver)) return this;
+        throw Cr.NS_ERROR_NO_INTERFACE;
+      },
+      decline() {
+        passthrough = true;
+        flags.declined = true;
+        if (started && !stopped && !fatal) flush();
+      },
+      onStartRequest(request, context) {
+        flags.startSignature = arguments.length === 2;
+        if (started || stopped) { flags.orderValid = false; throw Cr.NS_ERROR_UNEXPECTED; }
+        started = flags.startOnce = true;
+        // nsITraceableChannel expressly forbids delaying START, even while DATA is buffered.
+        flags.startForwarded = true;
+        try { original.onStartRequest(request, context); }
+        catch (error) { fatal = flags.fatalForward = true; throw error; }
+      },
+      onDataAvailable(request, context, input, position, count) {
+        flags.dataSignature = flags.dataSignature && arguments.length === 5;
+        flags.dataCalls++;
+        if (!started || stopped || fatal) { flags.orderValid = false; throw Cr.NS_ERROR_UNEXPECTED; }
+        if (passthrough || !htmlProofEnabled() || !Number.isSafeInteger(position) || position !== offset ||
+            !Number.isSafeInteger(count) || count <= 0 || count > expected - offset ||
+            records.length >= HTML_PROOF_CHUNKS) {
+          flags.offsetsValid = flags.offsetsValid && Number.isSafeInteger(position) && position === offset;
+          this.decline();
+          offset = position + count;
+          flags.forwardedCalls++;
+          flags.bytesForwarded += count;
+          try { original.onDataAvailable(request, context, input, position, count); }
+          catch (error) { fatal = flags.fatalForward = true; throw error; }
+          return;
+        }
+        let bytes;
+        try {
+          const reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+          reader.setInputStream(input);
+          bytes = reader.readBytes(count);
+        }
+        catch (error) {
+          // A short native read may already have consumed bytes without returning them. Never retry this input.
+          fatal = flags.fatalRead = true;
+          throw error;
+        }
+        records.push({ request, context, offset: position, count, bytes });
+        flags.bytesRead += bytes.length;
+        offset += count;
+      },
+      onStopRequest(request, context, status) {
+        flags.stopSignature = arguments.length === 3;
+        if (stopped) { flags.orderValid = false; return; }
+        stopped = flags.stopOnce = flags.stopped = true;
+        let stopStatus = status;
+        try {
+          if (!started) { flags.orderValid = false; fatal = true; }
+          if (!fatal && !passthrough && htmlProofEnabled() && status === Cr.NS_OK && offset === expected) {
+            const body = records.map(record => record.bytes).join("");
+            const at = body.indexOf(HTML_PROOF_BEFORE);
+            if (at >= 0 && body.indexOf(HTML_PROOF_BEFORE, at + 1) < 0) {
+              const changed = body.slice(0, at) + HTML_PROOF_AFTER + body.slice(at + HTML_PROOF_BEFORE.length);
+              flush(changed);
+              flags.modified = true;
+            } else { flags.declined = true; flush(); }
+          } else if (!fatal) {
+            flags.declined = true;
+            flush();
+          } else if (flags.fatalRead && !flags.fatalForward) {
+            // Only already returned prefix bytes are known. The failed read's consumed bytes are unrecoverable.
+            flush();
+          }
+        } catch (_) {
+          fatal = flags.fatalForward = true;
+        } finally {
+          if (fatal && status === Cr.NS_OK) { stopStatus = Cr.NS_ERROR_FAILURE; flags.stopStatusPreserved = false; }
+          try { original.onStopRequest(request, context, stopStatus); }
+          catch (_) { flags.fatalForward = true; }
+          finally {
+            records = [];
+            original = null;
+            if (htmlProofListener === listener) htmlProofListener = null;
+            flags.released = true;
+            writeTestLog("html-stream-proof " + JSON.stringify(flags));
+          }
+        }
+      },
+    };
+    htmlProofClaimed = true;
+    original = channel.QueryInterface(Ci.nsITraceableChannel).setNewListener(listener);
+    flags.installed = true;
+    htmlProofListener = listener;
+  } catch (_) {
+    writeTestLog('html-stream-proof {"installed":false}');
+  }
+}
+
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
 const RELOAD_RULES = "dromyuq-reload-rules";
@@ -1062,6 +1224,7 @@ function blockLargeMediaResponse(state, channel) {
 
 const responseObserver = {
   observe(subject, topic) {
+    installHtmlProof(subject, topic);
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
@@ -1502,6 +1665,9 @@ function closeNative(state) {
 }
 
 function shutdown() {
+  if (htmlProofListener) {
+    try { htmlProofListener.decline(); } catch (_) { }
+  }
   if (!statusRegistered) {
     return;
   }
