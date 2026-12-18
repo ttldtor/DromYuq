@@ -56,7 +56,7 @@ function htmlProofEnabled() {
 
 function htmlProofLifecycle(uri) {
   if (!Services.prefs.getBoolPref("extensions.dromyuq.testHtmlStreamLifecycle", false)) return "";
-  const matches = uri.QueryInterface(Ci.nsIURL).query.match(/(?:^|&)lifecycle=(reload|abort)(?:&|$)/);
+  const matches = uri.QueryInterface(Ci.nsIURL).query.match(/(?:^|&)lifecycle=(reload|abort|parser)(?:&|$)/);
   return matches ? matches[1] : "";
 }
 
@@ -88,6 +88,8 @@ function installHtmlProof(subject, topic) {
       fatalForward: false, stopStatusPreserved: true, stopped: false, released: false,
       bytesRead: 0, bytesForwarded: 0, dataCalls: 0, forwardedCalls: 0,
       lifecycleDeclined: false, aborted: false, nativeStatus: null, forwardedStatus: null };
+    flags.parserIsolated = false;
+    flags.parserChanged = false;
     const lifecycle = htmlProofLifecycle(uri);
     const expected = channel.contentLength;
     let original = null, started = false, stopped = false, passthrough = false, fatal = false;
@@ -112,6 +114,32 @@ function installHtmlProof(subject, topic) {
         from += record.count;
         forward(record, bytes);
       }
+    }
+    function parseProof(body) {
+      try {
+        Cu.importGlobalProperties(["TextDecoder", "TextEncoder"]);
+        const parser = Cc["@mozilla.org/xmlextras/domparser;1"].createInstance(Ci.nsIDOMParser);
+        const isolated = doc => doc && doc.defaultView === null && doc.nodePrincipal && doc.nodePrincipal.URI &&
+          doc.nodePrincipal.URI.scheme === "moz-nullprincipal" &&
+          !Services.scriptSecurityManager.isSystemPrincipal(doc.nodePrincipal);
+        if (!isolated(parser.parseFromString("<!doctype html>", "text/html"))) return null;
+        flags.parserIsolated = true;
+        const input = Uint8Array.from(body, byte => byte.charCodeAt(0));
+        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(input);
+        const document = parser.parseFromString(decoded, "text/html");
+        if (!isolated(document) || !document.doctype || document.doctype.name !== "html" ||
+            document.doctype.publicId || document.doctype.systemId || !document.documentElement) return null;
+        const matches = document.querySelectorAll("#dryq-parser-remove");
+        if (matches.length !== 1) return null;
+        const element = matches[0];
+        if (!element.parentNode) return null;
+        element.parentNode.removeChild(element);
+        const encoded = new TextEncoder().encode("<!DOCTYPE html>" + document.documentElement.outerHTML);
+        if (encoded.length === 0 || encoded.length >= body.length || encoded.length > HTML_PROOF_LIMIT) return null;
+        let output = "";
+        for (const byte of encoded) output += String.fromCharCode(byte);
+        return output;
+      } catch (_) { return null; }
     }
     const listener = {
       QueryInterface(iid) {
@@ -185,8 +213,14 @@ function installHtmlProof(subject, topic) {
           } else if (!fatal && !passthrough && !flags.lifecycleDeclined && htmlProofEnabled() &&
                      status === Cr.NS_OK && offset === expected) {
             const body = records.map(record => record.bytes).join("");
+            const changedParser = lifecycle === "parser" ? parseProof(body) : null;
             const at = body.indexOf(HTML_PROOF_BEFORE);
-            if (at >= 0 && body.indexOf(HTML_PROOF_BEFORE, at + 1) < 0) {
+            if (changedParser !== null) {
+              const record = records[0];
+              records = [];
+              forward({ request: record.request, context: record.context, offset: 0, count: changedParser.length }, changedParser);
+              flags.parserChanged = flags.modified = true;
+            } else if (lifecycle !== "parser" && at >= 0 && body.indexOf(HTML_PROOF_BEFORE, at + 1) < 0) {
               const changed = body.slice(0, at) + HTML_PROOF_AFTER + body.slice(at + HTML_PROOF_BEFORE.length);
               flush(changed);
               flags.modified = true;

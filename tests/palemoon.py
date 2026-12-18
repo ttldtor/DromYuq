@@ -1146,6 +1146,22 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
             mime = "text/html; charset=utf-8"
         elif path in ("/html-stream-proof/active", "/html-stream-proof/control"):
             lifecycle = parse_qs(urlsplit(self.path).query).get("lifecycle", [""])[0]
+            if path == "/html-stream-proof/active" and lifecycle == "parser":
+                body = ('''<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head><body>
+<div id="dryq-parser-remove"><img src="/html-stream-proof/removed-image?run=RUNID">
+<iframe src="/html-stream-proof/removed-frame?run=RUNID"></iframe><script>window.dryqRemoved = true;</script></div>
+<div id="multilingual">Привет · 광고 · Werbung</div><div id="tail">unaltered-tail</div><script>
+window.addEventListener('load', function() { setTimeout(function() {
+fetch('/result?run=RUNID', {method:'POST', body:JSON.stringify({
+standards: document.compatMode === 'CSS1Compat', removed: !!document.getElementById('dryq-parser-remove'),
+executed: window.dryqRemoved === true, text: document.getElementById('multilingual').textContent,
+tail: document.getElementById('tail').textContent})}); }, 300); }, {once:true});
+</script></body></html>''').replace('RUNID', run).encode('utf-8')
+                mime = "text/html; charset=utf-8"
+                with self.server.lock:
+                    self.record("GET", path, run, case, 200, len(body))
+                self.send(200, body, mime)
+                return
             if path == "/html-stream-proof/active" and lifecycle in ("reload", "abort"):
                 first = b'<!doctype html><html><body>'
                 tail = (b'<div id="marker" data-dryq-stream="before">marker</div>'
@@ -1194,6 +1210,8 @@ window.addEventListener('load', async function() {
                 self.end_headers()
                 self.wfile.write(encoded)
                 return
+        elif path in ("/html-stream-proof/removed-image", "/html-stream-proof/removed-frame"):
+            body, mime = (pixel(), "image/png") if path.endswith("removed-image") else (b"<!doctype html>", "text/html")
         elif path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/rmnt203/page":
@@ -8211,6 +8229,62 @@ def check_upgrade(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_html_stream_parser(args, stand, profile_root, report):
+    row = report["html_stream_parser"] = {"errors": []}
+    profile = create_profile(profile_root, "html-stream-parser")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("extensions.dromyuq.testHtmlStreamProof", true);\n'
+                     'user_pref("extensions.dromyuq.testHtmlStreamProofProfile", "isolated-html-stream");\n'
+                     'user_pref("extensions.dromyuq.testHtmlStreamLifecycle", true);\n')
+    stage(profile, args.xpi)
+    warm, run = stand.new_run("html-parser-warm"), stand.new_run("html-parser")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/html-stream-proof/warm?run={warm}")
+    case = stand.runs[run]
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/html-stream-proof/active?run={run}&lifecycle=parser"
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No HTML parser proof page result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        deadline = time.monotonic() + args.timeout
+        flags = None
+        while time.monotonic() < deadline and browser.process.poll() is None:
+            for line in diagnostic_lines(profile):
+                if line.startswith('html-stream-proof {'):
+                    candidate = json.loads(line[len('html-stream-proof '):])
+                    if candidate.get("stopped"):
+                        flags = candidate
+            if flags is not None:
+                break
+            time.sleep(0.1)
+        row["terminal"] = flags
+        expected = {"standards": True, "removed": False, "executed": False,
+                    "text": "Привет · 광고 · Werbung", "tail": "unaltered-tail"}
+        unwanted = [event for event in row["http"] if event["path"] in
+                    ("/html-stream-proof/removed-image", "/html-stream-proof/removed-frame")]
+        if row["page"] != expected or unwanted:
+            raise RuntimeError(f"Parser output or resource traffic differs: {row['page']!r}, {unwanted!r}")
+        if (not flags or any(flags.get(key) is not True for key in
+                             ("parserIsolated", "parserChanged", "stopOnce", "stopped", "released")) or
+                any(flags.get(key) is not False for key in ("fatalRead", "fatalForward")) or
+                not isinstance(flags.get("bytesForwarded"), int) or not isinstance(flags.get("bytesRead"), int) or
+                flags["bytesForwarded"] >= flags["bytesRead"] or
+                not isinstance(flags.get("nativeStatus"), int) or flags["nativeStatus"] != flags.get("forwardedStatus")):
+            raise RuntimeError(f"Invalid HTML parser proof diagnostics: {flags!r}")
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("HTML parser proof browser did not quit gracefully")
+
+
 def check_html_stream_lifecycle(args, stand, profile_root, probe, report):
     row = report["html_stream_lifecycle"] = {"scenarios": [], "errors": []}
     for label in ("reload", "abort"):
@@ -8460,8 +8534,10 @@ def main():
                         help="run the isolated local HTML stream proof and controls only")
     parser.add_argument("--html-stream-lifecycle-only", action="store_true",
                         help="run the isolated HTML partial stream reload and abort checks only")
+    parser.add_argument("--html-stream-parser-only", action="store_true",
+                        help="run the isolated detached HTML parser proof only")
     args = parser.parse_args()
-    if args.html_stream_proof_only and args.html_stream_lifecycle_only:
+    if sum((args.html_stream_proof_only, args.html_stream_lifecycle_only, args.html_stream_parser_only)) > 1:
         parser.error("select only one HTML stream check")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -8494,7 +8570,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.html_stream_lifecycle_only:
+        if args.html_stream_parser_only:
+            check_html_stream_parser(args, stand, profiles, report)
+        elif args.html_stream_lifecycle_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -8645,6 +8723,8 @@ def main():
         checks.append(report["html_stream_proof"])
     if "html_stream_lifecycle" in report:
         checks.append(report["html_stream_lifecycle"])
+    if "html_stream_parser" in report:
+        checks.append(report["html_stream_parser"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "opaque_popup_filter" in report:

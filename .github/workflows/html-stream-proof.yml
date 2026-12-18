@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-293 Pale Moon HTML response lifecycle
+name: DRYQ-296 Pale Moon inert HTML parser proof
 on:
   push:
     branches:
-      - task/DRYQ-293-CORE-prove-response-disable-and-abort
+      - task/DRYQ-296-CORE-prove-inert-html-parse-and-length
 permissions:
   contents: read
 jobs:
@@ -63,7 +63,7 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
-          python3 tests/palemoon.py --help | grep -- --html-stream-lifecycle-only
+          python3 tests/palemoon.py --help | grep -- --html-stream-parser-only
           xvfb-run -a bash -euo pipefail -c '
             openbox --sm-disable >/dev/null 2>&1 &
             manager=$!
@@ -78,7 +78,7 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --html-stream-lifecycle-only --timeout 45
+              --html-stream-parser-only --timeout 45
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
