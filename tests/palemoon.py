@@ -1549,9 +1549,13 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   deepFirstObject.flag = false;
   window.__dryqDeepConstant.inside = {flag: false, other: "branch"};
   const deepBranch = readDeep();
-  const deepDetached = {flag: deepFirstObject.flag, level: "level" in deepFirstObject};
+  const deepPreviousBranch = {flag: deepFirstObject.flag, level: "level" in deepFirstObject};
   window.__dryqDeepConstant = {inside: {flag: false, other: "root"}};
   const deepRoot = readDeep();
+  const deepDetached = {flag: deepFirstObject.flag, level: "level" in deepFirstObject};
+  window.__dryqMissingConstant = {};
+  window.__dryqMissingConstant.inside = {flag: false};
+  const deepMissing = window.__dryqMissingConstant.inside.flag;
   let deepAccessorReads = 0;
   let deepProxyReads = 0;
   window.__dryqDeepAccessor = Object.defineProperty({}, "inside", {
@@ -1575,6 +1579,7 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   selfReferential.branch = {flag: false};
   const self = [selfBefore, selfReferential.flag, selfReferential.branch.flag];
   const deepConstant = {first: deepFirst, branch: deepBranch, root: deepRoot, detached: deepDetached,
+                        previousBranch: deepPreviousBranch, missing: deepMissing,
                         accessorReads: deepAccessorReads, proxyReads: deepProxyReads, alias, self};
   const listeners = Object.fromEntries([["window", window], ["document", document],
     ["element", document.createElement("span")]].map(([name, target]) => {
@@ -4771,6 +4776,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.test#@#+js(set-constant, __dryqDeepConstant.inside.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqDeepAccessor.inside.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqDeepProxy.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqMissingConstant.inside.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqAliasedConstant.left.flag, 9)\n"
              "site.dromyuq.test##+js(set, __dryqAliasedConstant.right.flag, 09)\n"
              "site.dromyuq.test##+js(set, __dryqSelfConstant.flag, true)\n"
@@ -4846,10 +4852,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                             "control": {"value": "kept", "native": False}},
                         "deepConstant": {
                             "first": {"flag": constant, "level": additional, "other": "first"},
-                            "branch": {"flag": constant, "level": additional, "other": "branch"},
+                            "branch": {"flag": False, "level": False, "other": "branch"},
                             "root": {"flag": constant, "level": additional, "other": "root"},
                             "detached": {"flag": False, "level": False}, "accessorReads": 0, "proxyReads": 0,
-                            "alias": [additional] * 3, "self": [additional] * 3},
+                            "previousBranch": {"flag": constant, "level": additional}, "missing": additional,
+                            "alias": [additional, False, additional], "self": [additional, additional, False]},
                         "constantChain": {
                             "first": {"flag": constant, "level": additional, "other": "first",
                                       "accessor": additional},

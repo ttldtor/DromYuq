@@ -590,6 +590,10 @@ function clearChainLeaves(slot) {
         }
         continue;
       }
+      if (leaf.view) {
+        clearChainLeaves(leaf);
+        continue;
+      }
       if (leaf.chain) {
         clearChainLeaves(leaf);
       } else if (leaf.references) {
@@ -686,6 +690,14 @@ function attachChainLeaves(slot, page, rules) {
     try {
       const eligible = chainLeafDescriptor(slot.value, name);
       if (!eligible) {
+        continue;
+      }
+      const current = eligible.descriptor && eligible.descriptor.value;
+      if (current !== null && typeof current === "object" && !Cu.isProxy(current) &&
+          Cu.getClassName(current, true) === "Object") {
+        const view = { view: true, value: current, budget: slot.budget, leaves: [] };
+        attachChainLeaves(view, page, children);
+        slot.leaves.push(view);
         continue;
       }
       const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);

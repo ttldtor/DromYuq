@@ -386,8 +386,10 @@ A discarded all-scriptlet exception or exhausted exception tracking can withhold
 a whole family. Existing page properties and properties inherited by the page are
 left alone by simple-name rules.
 Property paths support ordinary objects and existing writable, configurable data
-properties with compatible types. Replacing the root or an intermediate object
-restores the detached object and applies the rule to an eligible replacement.
+properties with compatible types. The rule follows assignments to a watched
+root or to an intermediate property that was initially unset. If an intermediate
+object already exists when the rule reaches it, the rule applies to that object.
+Replacing the watched root restores properties on the detached objects.
 A terminal rule takes precedence when another rule uses the same
 property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a

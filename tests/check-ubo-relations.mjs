@@ -577,6 +577,7 @@ const chainDecisions = constants.scenarios.map(({ host, page }) => {
     "if (level) setConstantFn(false, '__dryqChainRoot.level', '9');",
     "if (flag) setConstantFn(false, '__dryqDeepConstant.inside.flag', 'true');",
     "if (level) setConstantFn(false, '__dryqDeepConstant.inside.level', '7');",
+    "if (level) setConstantFn(false, '__dryqMissingConstant.inside.flag', 'true');",
     "document.currentScript = null;",
     "function apply(other) { window.__dryqChainRoot = {other}; const root = window.__dryqChainRoot;",
     "return {flag: root.flag === true, level: root.level === 9, other: root.other}; }",
@@ -587,7 +588,8 @@ const chainDecisions = constants.scenarios.map(({ host, page }) => {
     "window.__dryqDeepConstant.inside = {flag: false, other: 'branch'};",
     "const branch = inspectDeep();",
     "window.__dryqDeepConstant = {inside: {flag: false, other: 'root'}};",
-    "const deep = {first, branch, root: inspectDeep()};",
+    "window.__dryqMissingConstant = {}; window.__dryqMissingConstant.inside = {flag: false};",
+    "const deep = {first, branch, root: inspectDeep(), missing: window.__dryqMissingConstant.inside.flag};",
     "JSON.stringify({first: apply('first'), replacement: apply('replacement'), deep});",
   ].join("\n");
   const reference = JSON.parse(runInNewContext(script, {
@@ -598,8 +600,8 @@ const chainDecisions = constants.scenarios.map(({ host, page }) => {
   assert.equal(accessor, reference.first.level, host);
   assert.deepEqual({ first, replacement: page.constantChain.replacement },
     { first: reference.first, replacement: reference.replacement }, host);
-  assert.deepEqual({ first: page.deepConstant.first, branch: page.deepConstant.branch, root: page.deepConstant.root },
-    reference.deep, host);
+  assert.deepEqual({ first: page.deepConstant.first, branch: page.deepConstant.branch,
+    root: page.deepConstant.root, missing: page.deepConstant.missing }, reference.deep, host);
   assert.equal(page.constantChain.accessorReads, 0, host);
   assert.equal(page.constantChain.proxyReads, 0, host);
   return { host, reference };
