@@ -658,8 +658,8 @@ private:
 
   static_assert(sizeof(NetworkWord) <= 1040);
   static_assert(sizeof(NetworkPattern) <= 96);
-  // Sum ceil(states/64) <= floor((4096 + 63*192)/64) = 253 word blocks.
-  // Live payload <= 253*1040 + 192*96 + 4096 = 285648 bytes on x64,
+  // Sum ceil(states/64) <= floor((4096 + 63*208)/64) = 268 word blocks.
+  // Live payload <= 268*1040 + 208*96 + 4096 = 302784 bytes on x64,
   // excluding allocator metadata and spare container capacity. Offline trials
   // use their separate count cap while retaining the same shared state cap.
   // Keyed storage allows at most floor((9216 + 63*256)/64) = 396 word blocks
@@ -2348,6 +2348,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool scopedTypedLimited = scopedTypedWildcard && scopedTypedCount >= MAX_SCOPED_TYPED_WILDCARDS;
       const bool lateGeneric = genericLimited && !networkTooLong && !indexedOverflow && !scopedTypedWildcard &&
                                !identity.badfilter && !scope.limited && rule->resources != 0 &&
+                               (rule->resources & COSMETIC_RESOURCE_MASK) == 0 &&
                                networkCount >= patternLimit && requiredNetworkLiteral(rule->pattern).size() >= 4;
       if (lateGeneric && !lateGenericPhase) {
         deferredLateGenericRules.push_back(classified);
