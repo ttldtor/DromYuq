@@ -397,6 +397,25 @@ const installOpenScriptlet = runInNewContext(noWindowOpenIf + "\nnoWindowOpenIf;
     intercept = implementation;
   },
 }, { timeout: 1000 });
+const abortRead = declaration(scriptletsSource, "function abortOnPropertyRead(", "builtinScriptlets.push({");
+const abortWrite = declaration(scriptletsSource, "function abortOnPropertyWrite(", "builtinScriptlets.push({");
+const abortDecisions = constants.scenarios.map(({ host, page }) => {
+  const applies = host === "site.dromyuq.test";
+  const expected = JSON.parse(runInNewContext([
+    "const window = {}; const getExceptionTokenFn = () => 'reference-abort';",
+    abortRead, abortWrite,
+    applies ? "abortOnPropertyRead('__dryqAbortRead'); abortOnPropertyWrite('__dryqAbortWrite');" : "",
+    "function result(action) { try { return {value: action(), native: false}; }",
+    "  catch (error) { return {value: error.name, native: error instanceof ReferenceError}; } }",
+    "window.__dryqAbortRead = 'readable';",
+    "JSON.stringify({read: result(() => window.__dryqAbortRead),",
+    "  write: result(() => { window.__dryqAbortWrite = 'written'; return window.__dryqAbortWrite; }),",
+    "  control: result(() => { window.__dryqAbortControl = 'kept'; return window.__dryqAbortControl; })});",
+  ].join("\n"), { safeSelf: () => safe }, { timeout: 1000 }));
+  assert.deepEqual(page.propertyAborts, expected, host);
+  return { host, applies, expected };
+});
+constants.abortReference = { version: fixture.reference.version, decisions: abortDecisions };
 const popupParser = new AstFilterParser();
 const cancellation = constants.oracleRules.trim().split("\n").find(rule => rule.includes("#@#+js(prevent-window-open"));
 assert.ok(cancellation);

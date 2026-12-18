@@ -4,7 +4,7 @@
 
 var EXPORTED_SYMBOLS = ["ScriptletFilters"];
 
-const { interfaces: Ci, utils: Cu } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
@@ -22,6 +22,10 @@ const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
+const PROPERTY_ABORTS = new Map([
+  ["abort-on-property-read", "read"], ["aopr", "read"],
+  ["abort-on-property-write", "write"], ["aopw", "write"],
+]);
 const TIMER_METHODS = new Map([
   ["prevent-setTimeout", "setTimeout"], ["no-setTimeout-if", "setTimeout"],
   ["setTimeout-defuser", "setTimeout"], ["nostif", "setTimeout"],
@@ -181,6 +185,10 @@ function parseFinitePattern(pattern) {
   return { regex: new RegExp(body, flags) };
 }
 
+function validPropertyName(name) {
+  return typeof name === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name);
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -217,9 +225,17 @@ function parseAction(body, exception) {
     }
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
   }
+  if (PROPERTY_ABORTS.has(token)) {
+    const name = args[1];
+    if (args.length !== 2 || !validPropertyName(name)) {
+      return null;
+    }
+    const operation = PROPERTY_ABORTS.get(token);
+    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
+  }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
-      !segments.every(name => /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name))) {
+      !segments.every(validPropertyName)) {
     return null;
   }
 
@@ -720,6 +736,45 @@ function preventFetch(page, rules) {
   });
 }
 
+function installPropertyAborts(page, window, rules, records) {
+  const PageReferenceError = page.ReferenceError;
+  if (typeof PageReferenceError !== "function") {
+    return;
+  }
+  const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
+  const token = generator.generateUUID().toString();
+  const fail = Cu.exportFunction(() => { throw new PageReferenceError(token); }, page);
+  const ignore = Cu.exportFunction(() => undefined, page);
+  const before = records.length;
+  for (const { name, operation } of rules) {
+    try {
+      const previous = Object.getOwnPropertyDescriptor(page, name);
+      if (previous ? !previous.configurable || !previous.writable : name in page) {
+        continue;
+      }
+      const installed = {
+        configurable: true,
+        enumerable: previous ? previous.enumerable : false,
+        get: operation === "read" ? fail : undefined,
+        set: operation === "write" ? fail : ignore,
+      };
+      Object.defineProperty(page, name, installed);
+      records.push({ name, previous, installed });
+    } catch (error) {
+      // An unavailable property does not prevent other supported traps.
+    }
+  }
+  if (records.length !== before) {
+    const suppress = event => {
+      if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", suppress, true);
+    records.push({ stop: () => window.removeEventListener("error", suppress, true) });
+  }
+}
+
 function clear() {
   for (const reference of documents) {
     const document = reference.get();
@@ -751,7 +806,8 @@ function clear() {
         if (record.installed) {
           const installed = record.installed;
           if (descriptor.value === installed.value && descriptor.writable === installed.writable &&
-              descriptor.enumerable === installed.enumerable) {
+              descriptor.enumerable === installed.enumerable && descriptor.get === installed.get &&
+              descriptor.set === installed.set) {
             if (record.previous) {
               Object.defineProperty(target, record.name, record.previous);
             } else {
@@ -857,6 +913,10 @@ const observer = {
       const listenerRules = applicable.filter(rule => rule.family === "listener");
       if (listenerRules.length) {
         records.push(...preventEventListeners(page, listenerRules));
+      }
+      const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
+      if (abortRules.length) {
+        installPropertyAborts(page, window, abortRules, records);
       }
       const chains = new Map();
       const simpleNames = new Set(applicable.filter(rule => rule.family === "constant" && !rule.root)
