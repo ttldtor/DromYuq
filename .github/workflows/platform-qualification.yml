@@ -41,6 +41,8 @@ jobs:
     name: ${{ inputs.target }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    env:
+      MACOS_DEPLOYMENT_TARGET: "15.0"
     outputs:
       evidence: ${{ steps.upload_evidence.outputs.artifact-id }}
       package: ${{ steps.upload_package.outputs.artifact-id }}
@@ -74,7 +76,11 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: |
-          cmake -S . -B build -G 'Ninja Multi-Config' -DBUILD_TESTING=ON
+          cmake_args=(-S . -B build -G 'Ninja Multi-Config' -DBUILD_TESTING=ON)
+          if [[ $RUNNER_OS == macOS ]]; then
+            cmake_args+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOS_DEPLOYMENT_TARGET")
+          fi
+          cmake "${cmake_args[@]}"
           for config in Debug Release; do
             cmake --build build --config "$config"
             ctest --test-dir build -C "$config" --output-on-failure --no-tests=error
@@ -95,6 +101,11 @@ jobs:
             library="${libraries[0]}"
             otool -L "$library" | tee "$RUNNER_TEMP/native-linkage.txt"
             otool -l "$library" >> "$RUNNER_TEMP/native-linkage.txt"
+            minimum=$(awk '$1 == "minos" { print $2 }' "$RUNNER_TEMP/native-linkage.txt")
+            if [[ "$minimum" != "$MACOS_DEPLOYMENT_TARGET" && "$minimum" != "$MACOS_DEPLOYMENT_TARGET.0" ]]; then
+              echo "Expected macOS deployment target $MACOS_DEPLOYMENT_TARGET, found $minimum" >&2
+              exit 1
+            fi
             otool -L "$library" | awk '
               NR > 2 && $1 !~ "^(/usr/lib/|/System/Library/)" { print; invalid=1 }
               END { exit invalid }
