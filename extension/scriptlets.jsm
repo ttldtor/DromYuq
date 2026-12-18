@@ -18,6 +18,12 @@ const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
+const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
+const MAX_JSON_PATHS_PER_LIST = 16;
+const MAX_JSON_PATH_DEPTH = 8;
+const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
+const MAX_JSON_DESCRIPTOR_STEPS = 8192;
+const UNSAFE_JSON_NAMES = new Set(["__proto__", "prototype", "constructor"]);
 const FETCH_INIT_KEYS = ["method", "headers", "body", "referrer", "referrerPolicy", "mode", "credentials",
                          "cache", "redirect", "integrity", "keepalive", "signal", "window", "duplex", "priority", "url"];
 const MAX_OPEN_ARGUMENTS = 16;
@@ -81,6 +87,7 @@ let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
+let jsonPruneGeneration = 0;
 
 
 function configuredTrustDigest() {
@@ -271,6 +278,42 @@ function parseTimerAdjustment(args, method) {
     key: "adjust:" + method + ":" + JSON.stringify(args.slice(1)) });
 }
 
+function jsonPaths(text) {
+  if (text === "") {
+    return [];
+  }
+  // Only ASCII spaces separate paths; wildcard and array traversal operators are not literal names.
+  const paths = text.split(/ +/);
+  if (paths.length > MAX_JSON_PATHS_PER_LIST) {
+    return null;
+  }
+  const parsed = [];
+  for (const path of paths) {
+    const segments = path.split(".");
+    if (segments.length > MAX_JSON_PATH_DEPTH || segments.some(segment =>
+        !segment || segment.length > MAX_JSON_PATH_SEGMENT_LENGTH ||
+        !/^[A-Za-z0-9_$-]+$/.test(segment) || UNSAFE_JSON_NAMES.has(segment))) {
+      return null;
+    }
+    parsed.push(segments);
+  }
+  return parsed;
+}
+
+function parseJsonPrune(args) {
+  if (args.length < 2 || args.length > 3) {
+    return null;
+  }
+  const prunePaths = jsonPaths(args[1]);
+  const requiredPaths = jsonPaths(args[2] || "");
+  if (!prunePaths || !prunePaths.length || !requiredPaths) {
+    return null;
+  }
+  const steps = prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0);
+  return { family: "jsonPrune", prunePaths, requiredPaths, steps,
+    key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
+}
+
 function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -306,6 +349,9 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
+  }
+  if (token === "json-prune") {
+    return parseJsonPrune(args);
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
@@ -843,6 +889,80 @@ function preventFetch(page, rules) {
   });
 }
 
+function jsonPathTarget(root, path) {
+  let value = root;
+  for (let index = 0; index < path.length; index++) {
+    if (value === null || typeof value !== "object" || Cu.isProxy(value)) {
+      return null;
+    }
+    const kind = Cu.getClassName(value, true);
+    if (kind !== "Object" && kind !== "Array") {
+      return null;
+    }
+    // Exported calls return Xray-wrapped page values. Inspect only guarded own data descriptors.
+    const target = Cu.waiveXrays(value);
+    const descriptor = Object.getOwnPropertyDescriptor(target, path[index]);
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+      return null;
+    }
+    if (index === path.length - 1) {
+      return { target, name: path[index], descriptor };
+    }
+    value = descriptor.value;
+  }
+  return null;
+}
+
+function pruneJSON(page, rules) {
+  const owner = Object.getOwnPropertyDescriptor(page, "JSON");
+  if (!owner || !Object.prototype.hasOwnProperty.call(owner, "value") || owner.value === null ||
+      typeof owner.value !== "object" || Cu.isProxy(owner.value)) {
+    return null;
+  }
+  const kind = Cu.getClassName(owner.value, true);
+  if (kind !== "JSON" && kind !== "Object") {
+    return null;
+  }
+  const target = Cu.waiveXrays(owner.value);
+  const method = Object.getOwnPropertyDescriptor(target, "parse");
+  if (!method || !Object.prototype.hasOwnProperty.call(method, "value") ||
+      typeof method.value !== "function" || Cu.isProxy(method.value)) {
+    return null;
+  }
+  const generation = jsonPruneGeneration;
+  return wrapPageMethod(page, "parse", (original, receiver, args) => {
+    // The original call owns argument conversion, receiver handling, reviver calls and exceptions.
+    const result = Reflect.apply(original, receiver, args);
+    if (generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
+        args[0].length > MAX_JSON_PARSE_TEXT_LENGTH || args.length > 2 || args[1] !== undefined ||
+        result === null || typeof result !== "object") {
+      return result;
+    }
+    try {
+      let remaining = MAX_JSON_DESCRIPTOR_STEPS;
+      for (const rule of rules) {
+        // Reserve the entire rule before mutating, so the step budget cannot interrupt its deletions.
+        if (rule.steps > remaining) {
+          break;
+        }
+        remaining -= rule.steps;
+        if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) {
+          continue;
+        }
+        for (const path of rule.prunePaths) {
+          const found = jsonPathTarget(result, path);
+          if (found && found.descriptor.configurable) {
+            Reflect.deleteProperty(found.target, found.name);
+          }
+        }
+      }
+    } catch (_) {
+      // Rejected traversal adds no exception and never replaces the original result.
+    }
+    return result;
+  }, target);
+}
+
 function installPropertyAborts(page, window, rules, records) {
   const PageReferenceError = page.ReferenceError;
   if (typeof PageReferenceError !== "function") {
@@ -883,6 +1003,8 @@ function installPropertyAborts(page, window, rules, records) {
 }
 
 function clear() {
+  // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
+  jsonPruneGeneration++;
   for (const reference of documents) {
     const document = reference.get();
     if (!document) {
@@ -1046,6 +1168,17 @@ const observer = {
         const fetch = preventFetch(page, fetchRules);
         if (fetch) {
           records.push(fetch);
+        }
+      }
+      const jsonRules = applicable.filter(rule => rule.family === "jsonPrune");
+      if (jsonRules.length) {
+        try {
+          const json = pruneJSON(page, jsonRules);
+          if (json) {
+            records.push(json);
+          }
+        } catch (_) {
+          // An inaccessible JSON slot does not prevent independent scriptlets from installing.
         }
       }
       const listenerRules = applicable.filter(rule => rule.family === "listener");
