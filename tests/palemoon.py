@@ -913,7 +913,8 @@ function poll() {
       const page = snapshot();
       const target = document.getElementById('changed'), style = getComputedStyle(target);
       const sample = {elapsedMs:Math.round(performance.now() - observationStart), text:target.textContent,
-        markerCount:markerCount(target), display:style.display, visibility:style.visibility};
+        markerCount:markerCount(target), originalMarkers:markerCount(document.getElementById("exact")),
+        display:style.display, visibility:style.visibility};
       let probePending = false;
       if (job.detached && detachedProbe) {
         sample.probeMarkers = markerCount(detachedProbe);
@@ -4211,6 +4212,10 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
                                                          "page": value, "samples": details})
         if value != expected:
             raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        if args.procedural_regex_only and label in ("after-import", "removed"):
+            expected_markers = 1 if label == "after-import" else 0
+            if not details or details[-1].get("originalMarkers") != expected_markers:
+                raise RuntimeError(f"{label}: expected {expected_markers} originally owned markers, got {details!r}")
         if detached is not None:
             attached = detached == "add"
             sample = details[-1] if details else {}
