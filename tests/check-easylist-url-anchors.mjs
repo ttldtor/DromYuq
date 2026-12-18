@@ -52,5 +52,5 @@ try {
   }
   await writeFile(outputPath, JSON.stringify({ reference: "uBlock Origin 1.77.4", rows }, null, 2) + "\n");
 } finally {
-  await engine.release();
+  await StaticNetFilteringEngine.release();
 }
