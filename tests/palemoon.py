@@ -2410,6 +2410,40 @@ fetch("/result?run=" + run, {method: "POST",
   body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
 </script>""").encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/fingerprint2-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run'), results = {};
+  async function callback(invoke) { let sync = true;
+    const outcome = await Promise.race([new Promise(resolve => { invoke((...args) => resolve({args, async:!sync})); sync = false; }),
+      new Promise(resolve => setTimeout(() => resolve({timeout:true}), 2000))]); return outcome; }
+  for (const label of ['facade','noop','excepted','control']) {
+    delete window.Fingerprint2; delete window.Fingerprint; window.fingerprintOriginal = false;
+    const loaded = await new Promise(resolve => { const s = document.createElement('script');
+      s.onload = () => resolve(true); s.onerror = () => resolve(false);
+      s.src = '/fingerprint2-resource/' + label + '.js?run=' + run; document.head.appendChild(s); });
+    const api = window.Fingerprint2, value = {loaded, original:window.fingerprintOriginal,
+      hasAPI:typeof api === 'function', alias:!!api && window.Fingerprint === api};
+    if (label === 'facade' && value.hasAPI) {
+      try {
+        const plain = await callback(cb => api.get(cb));
+        const options = await callback(cb => api.get({}, cb));
+        const instance = await callback(cb => new api().get(cb));
+        const promised = await api.getPromise(), another = await api.getPromise();
+        const fresh = promised !== another && promised.length === 0 && another.length === 0;
+        promised.push('fixture'); const isolated = another.length === 0;
+        let missingSafe = true; try { api.get(); new api().get(); } catch (_) { missingSafe = false; }
+        const id = api.getV18(), hash = api.x64hash128('anything');
+        value.methods = {plain, options, instance, fresh, isolated, missingSafe, id, hash};
+      } catch (e) { value.error = String(e); }
+    }
+    results[label] = value;
+  }
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(results)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
+            body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -7220,6 +7254,56 @@ def check_http_methods(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_fingerprint2_redirect(args, stand, profile_root, report):
+    rules = ("/fingerprint2-resource/facade.js$script,redirect=fingerprint2.js\n"
+             "/fingerprint2-resource/noop.js$script,redirect=noop.js\n"
+             "/fingerprint2-resource/excepted.js$script,redirect=fingerprint2.js\n"
+             "@@/fingerprint2-resource/excepted.js$script\n")
+    row = report["fingerprint2_redirect"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "fingerprint2-redirect")
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("fingerprint2-warm"), stand.new_run("fingerprint2")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/fingerprint2-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No fingerprint2 facade result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"] if e["method"] == "GET" and
+                       e["path"].startswith("/fingerprint2-resource/"))
+        for label in ("facade", "noop", "excepted", "control"):
+            item = row["page"][label]
+            original = label in ("excepted", "control")
+            if not item["loaded"] or item["original"] is not original or bool(gets[f"/fingerprint2-resource/{label}.js"]) is not original:
+                raise RuntimeError(f"Unexpected fingerprint2 resource {label}: {item!r}, GETs={gets!r}")
+            if item["hasAPI"] is not (label == "facade"):
+                raise RuntimeError(f"Unexpected fingerprint2 API for {label}: {item!r}")
+        facade = row["page"]["facade"]
+        methods = facade["methods"]
+        token = methods["id"]
+        if (not facade["alias"] or not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{32}", token) is None or
+                methods["hash"] != token or not methods["fresh"] or not methods["isolated"] or not methods["missingSafe"] or
+                methods["plain"] != {"args": [[]], "async": True} or
+                methods["options"] != {"args": [[]], "async": True} or
+                methods["instance"] != {"args": [token, []], "async": True}):
+            raise RuntimeError(f"Unexpected fingerprint2 facade: {facade!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Fingerprint2 browser did not quit gracefully")
+
+
 def check_chartbeat_resource(args, stand, profile_root, report):
     row = report["chartbeat_resource"] = {"errors": []}
     profile = create_profile(profile_root, "chartbeat-resource")
@@ -10790,6 +10874,8 @@ def main():
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
                          help="run the isolated Chartbeat resource and redirect controls only")
+    focused.add_argument("--fingerprint2-redirect-only", action="store_true",
+                         help="run the isolated fingerprint2 facade replacement check only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -10842,6 +10928,8 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.fingerprint2_redirect_only:
+            check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -10964,6 +11052,8 @@ def main():
         checks.append(report["nowebrtc"])
     if "chartbeat_resource" in report:
         checks.append(report["chartbeat_resource"])
+    if "fingerprint2_redirect" in report:
+        checks.append(report["fingerprint2_redirect"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
