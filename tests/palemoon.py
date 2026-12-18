@@ -1031,7 +1031,7 @@ class Handler(BaseHTTPRequestHandler):
         if not run and url.path.startswith("/source-domain/"):
             run = parse_qs(urlsplit(self.headers.get("Referer", "")).query).get("run", [""])[0]
         if not run:
-            match = re.match(r"^/pattern/([0-9a-f]{32})/", url.path)
+            match = re.match(r"^/(?:pattern|query-prune)/([0-9a-f]{32})/", url.path)
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
@@ -1612,7 +1612,7 @@ setTimeout(function() {
                 self.record("POST", path, run, case, 204, length)
             self.send(204)
             return
-        if case is not None and path == "/query-prune/post" and length == 1:
+        if case is not None and path == f"/query-prune/{run}/post" and length == 1:
             if self.rfile.read(length) != b"x":
                 self.send(400)
                 return
@@ -3645,7 +3645,7 @@ def check_header_filter(args, stand, profile_root, report):
     prefix = f"|{origin}/header-filter/"
 
     def rule(name, option, leader=""):
-        return f"{leader}{prefix}{name}?{option}\n"
+        return f"{leader}|{base}{name}?{option}\n"
 
     marker = "$xhr,header=X-Dromyuq-Sample"
     rules = (rule("present", marker) + rule("absent", marker) + rule("literal", marker + ":marker") +
@@ -3708,10 +3708,10 @@ def check_query_prune(args, stand, profile_root, report):
     run = stand.new_run("query-prune")
     origin = f"http://127.0.0.1:{stand.server_port}"
     url = f"{origin}/query-prune-test?run={run}"
-    prefix = f"|{origin}/query-prune/"
+    base = f"{origin}/query-prune/{run}/"
 
     def rule(name, option, leader=""):
-        return f"{leader}{prefix}{name}?{option}\n"
+        return f"{leader}|{base}{name}?{option}\n"
 
     rules = (rule("primary", "$xmlhttprequest,domain=127.0.0.1,removeparam=utm_source") +
              rule("alias", "$xhr,queryprune=track") +
@@ -3725,7 +3725,14 @@ def check_query_prune(args, stand, profile_root, report):
              rule("dynamic-allow", "$xhr,removeparam=utm_source") +
              rule("blocked", "$xhr,removeparam=utm_source") +
              rule("blocked", "$xhr") +
-             rule("post", "$xhr,removeparam=utm_source"))
+             rule("post", "$xhr,removeparam=utm_source") +
+             rule("all", "$xhr,removeparam") +
+             rule("all", "$xhr,removeparam=keep", "@@") +
+             rule("all-excepted", "$xhr,queryprune") +
+             rule("all-excepted", "$xhr,removeparam", "@@") +
+             rule("all-but-keep", "$xhr,removeparam=~keep") +
+             rule("exclude-excepted", "$xhr,removeparam=~keep") +
+             rule("exclude-excepted", "$xhr,queryprune=~keep", "@@"))
     source = f"run={run}&utm_source=first&keep=a%2Fb&utm_source=second&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty="
     stripped = f"run={run}&keep=a%2Fb&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty"
     alias = f"run={run}&track=remove&keep=2"
@@ -3739,14 +3746,18 @@ def check_query_prune(args, stand, profile_root, report):
         ("dynamic-allow", source, stripped, "GET"),
         ("blocked", source, None, "GET"),
         ("post", source, source, "POST"),
+        ("all", source, "", "GET"),
+        ("all-excepted", source, source, "GET"),
+        ("all-but-keep", source, "keep=a%2Fb&keep=2", "GET"),
+        ("exclude-excepted", source, source, "GET"),
     ]
-    requests = [{"name": name, "url": f"{origin}/query-prune/{name}?{query}", "method": method}
+    requests = [{"name": name, "url": f"{base}{name}?{query}", "method": method}
                 for name, query, _, method in cases]
     stand.runs[run]["query_prune_cases"] = requests
     row["oracle"] = {"rules": rules, "origin": url, "requests": requests}
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     (profile / "dromyuq-dynamic-rules.txt").write_text(
-        f"127.0.0.1 {origin}/query-prune/dynamic-allow xmlhttprequest allow\n", encoding="utf-8")
+        f"127.0.0.1 {base}dynamic-allow xmlhttprequest allow\n", encoding="utf-8")
     browser = Browser(args.browser, profile, url)
     try:
         case = stand.runs[run]
@@ -3757,7 +3768,7 @@ def check_query_prune(args, stand, profile_root, report):
         with stand.lock:
             row.update({"http": list(case["requests"]), "page": case["result"]})
         expected_page = {name: result for name, _, result, _ in cases}
-        expected_http = Counter((method, f"/query-prune/{name}", result)
+        expected_http = Counter((method, f"/query-prune/{run}/{name}", result)
                                 for name, _, result, method in cases if result is not None)
         actual_http = Counter((event["method"], event["path"], event["query"])
                               for event in row["http"] if event["path"].startswith("/query-prune/"))
