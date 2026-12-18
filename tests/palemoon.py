@@ -1165,6 +1165,8 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path == "/scriptlet-storage/control.png":
+            body, mime = pixel(), "image/png"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
             seed = path.endswith("/seed")
             action = (
@@ -1176,7 +1178,8 @@ sessionStorage.setItem("dryq-unlisted", "unchanged");
 localStorage.setItem("dryq-trusted", "original");
 sessionStorage.setItem("dryq-trusted", "session-original");
 location.replace("/scriptlet-storage/check" + location.search);''' if seed else
-                '''report({
+                '''const image = new Image();
+const finish = imageLoaded => report({
   local: localStorage.getItem("dryq-value"),
   session: sessionStorage.getItem("dryq-value"),
   removed: localStorage.getItem("dryq-old"),
@@ -1184,7 +1187,11 @@ location.replace("/scriptlet-storage/check" + location.search);''' if seed else
   unlisted: sessionStorage.getItem("dryq-unlisted"),
   trustedLocal: localStorage.getItem("dryq-trusted"),
   trustedSession: sessionStorage.getItem("dryq-trusted"),
-});''')
+  imageLoaded,
+});
+image.onload = () => finish(true);
+image.onerror = () => finish(false);
+image.src = "/scriptlet-storage/control.png?run=" + run;''')
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
 const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)}).then(() => {
@@ -4242,7 +4249,8 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                         "removed": None if applies else "remove-me",
                         "neighbor": "keep", "unlisted": "unchanged",
                         "trustedLocal": "local arbitrary, value" if trusted else "original",
-                        "trustedSession": "session arbitrary, value" if trusted else "session-original"}
+                        "trustedSession": "session arbitrary, value" if trusted else "session-original",
+                        "imageLoaded": True}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
             if transition:
@@ -4254,8 +4262,9 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                     replacement = profile_rules.replace("dryq-value, YeS", "dryq-value, false", 1)
                     if replacement == profile_rules:
                         raise RuntimeError("Storage reload fixture did not change the saved rule")
+                    replacement += "||127.0.0.1/scriptlet-storage/control.png$image\n"
                     stored.write_bytes(replacement.encode("utf-8"))
-                    expected["local"] = "false"
+                    expected.update(local="false", imageLoaded=False)
                     states = ("after_reload", "after_invalid_reload")
                 for index, name in enumerate(states, 1):
                     if name == "after_invalid_reload":
@@ -4273,6 +4282,10 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                         raise RuntimeError(f"No storage result for {name}")
                     with stand.lock:
                         item[name] = case["result"]
+                        image_requested = any(event["path"] == "/scriptlet-storage/control.png"
+                                              for event in case["requests"])
+                    if image_requested is not expected["imageLoaded"]:
+                        raise RuntimeError(f"{name}: unexpected request for the control image")
                     if item[name] != expected:
                         raise RuntimeError(f"{name}: expected {expected!r}, got {item[name]!r}")
         except (OSError, RuntimeError) as error:

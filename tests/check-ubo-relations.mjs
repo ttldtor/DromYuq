@@ -657,6 +657,7 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
     unlisted: sessionStorage.getItem("dryq-unlisted"),
     trustedLocal: localStorage.getItem("dryq-trusted"),
     trustedSession: sessionStorage.getItem("dryq-trusted"),
+    imageLoaded: true,
   };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
