@@ -8756,6 +8756,43 @@ def check_upgrade(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_dynamic_ui(args, stand, profile_root, report):
+    row = report["dynamic_ui"] = {"errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "dynamic-ui")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "dynamic-ui-probe").touch()
+    run = stand.new_run("dynamic-ui")
+    browser = Browser(args.browser, profile, stand.url(run))
+    try:
+        row["probe"] = read_status_probe(browser, args.timeout)
+        if "error" in row["probe"]:
+            raise RuntimeError(row["probe"]["error"])
+        editor = row["probe"]["editor"]
+        text = "127.0.0.1 127.0.0.1 * allow\n"
+        if (not editor["opened"]["visible"] or not editor["edited"]["apply"] or
+                editor["applied"]["apply"] or not editor["applied"]["save"] or
+                editor["applied"]["text"] != text or editor["saved"]["save"] or
+                editor["saved"]["text"] != text or not editor["invalid"]["message"] or
+                editor["invalid"]["message"] == editor["saved"]["message"] or
+                editor["invalid"]["text"] != "not a dynamic rule\n" or
+                editor["reverted"]["text"] != text or editor["reverted"]["apply"] or
+                (profile / "dromyuq-dynamic-rules.txt").read_text(encoding="utf-8") != text):
+            raise RuntimeError(f"Unexpected dynamic editor state: {editor!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Dynamic editor browser did not quit gracefully")
+
+
 def exercise(args, stand, profile_root, report):
     exe, xpi = args.browser, args.xpi
     both = ({"ad"}, True)
@@ -8885,6 +8922,8 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--dynamic-ui-only", action="store_true",
+                        help="run the installed XUL dynamic rules editor check only")
     focused = parser.add_mutually_exclusive_group()
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
@@ -8927,76 +8966,79 @@ def main():
         elif args.dynamic_editor_only:
             check_dynamic_editor(args, stand, profiles, report)
         else:
+            if args.dynamic_ui_only:
+            check_dynamic_ui(args, stand, profiles, report)
+        else:
             exercise(args, stand, profiles, report)
-            probe = check_status_dialogs(args, profiles, report)
-            check_reload(args, stand, profiles, probe, report)
-            check_popup_attribution(args, stand, profiles, probe, report)
-            check_navigation_owner(args, stand, profiles, report)
-            check_document_filter(args, stand, profiles, report)
-            check_strict_site_switch(args, stand, profiles, report)
-            check_dynamic_rules(args, stand, profiles, probe, report)
-            check_dynamic_editor(args, stand, profiles, report)
-            check_popup_filter(args, stand, profiles, probe, report)
-            check_popup_site_switch(args, stand, profiles, probe, report)
-            check_dynamic_url_rules(args, stand, profiles, probe, report)
-            check_import(args, stand, profiles, probe, report)
-            check_import_bundle(args, stand, profiles, probe, report)
-            check_badfilter_import(args, stand, profiles, probe, report)
-            check_regex_import(args, stand, profiles, probe, report)
-            if args.upgrade_from is not None:
-                check_upgrade(args, stand, profiles, probe, report)
-            check_party_filter(args, stand, profiles, probe, report)
-            check_party_aliases(args, stand, profiles, probe, report)
-            check_subdocument_filter(args, stand, profiles, probe, report)
-            check_stylesheet_exclusion(args, stand, profiles, probe, report)
-            check_cosmetic_entities(args, stand, profiles, probe, report)
-            check_cosmetic_filter(args, stand, profiles, probe, report)
-            check_html_rule(args, stand, profiles, report)
-            check_procedural_text(args, stand, profiles, probe, report)
-            check_anchored_alternatives(args, stand, profiles, report)
-            check_procedural_regex(args, stand, profiles, probe, report)
-            check_procedural_relations(args, stand, profiles, probe, report)
-            check_matches_path(args, stand, profiles, report)
-            check_matches_attr(args, stand, profiles, report)
-            check_matches_media(args, stand, profiles, report)
-            check_matches_pseudo(args, stand, profiles, report)
-            check_xpath_inequality(args, stand, profiles, report)
-            check_terminal_has(args, stand, profiles, report)
-            check_literal_patterns(args, stand, profiles, report)
-            check_text_removal(args, stand, profiles, report)
-            check_escaped_text_subject(args, stand, profiles, report)
-            check_large_cosmetic_scope(args, stand, profiles, probe, report)
-            check_cosmetic_site_switch(args, stand, profiles, probe, report)
-            check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
-            check_resource_types(args, stand, profiles, probe, report)
-            check_media_resource(args, stand, profiles, probe, report)
-            check_font_resource(args, stand, profiles, probe, report)
-            check_inline_font(args, stand, profiles, report)
-            check_object_resource(args, stand, profiles, report)
-            check_ping_resource(args, stand, profiles, report)
-            check_no_scripting(args, stand, profiles, report)
-            check_large_media_switch(args, stand, profiles, report)
-            check_imported_csp(args, stand, profiles, probe, report)
-            check_local_replacements(args, stand, profiles, probe, report)
-            check_opaque_popup_filter(args, stand, profiles, report)
-            check_csp_report_switch(args, stand, profiles, report)
-            check_query_prune(args, stand, profiles, report)
-            check_header_filter(args, stand, profiles, report)
-            check_fetch_scriptlet(args, stand, profiles, report)
-            check_storage_scriptlet(args, stand, profiles, probe, report)
-            check_attribute_scriptlet(args, stand, profiles, report)
-            check_json_scriptlet(args, stand, profiles, report)
-            check_current_script_abort(args, stand, profiles, report)
-            check_constant_scriptlet(args, stand, profiles, report)
-            check_rmnt_scriptlet(args, stand, profiles, report)
-            check_scoped_request_types(args, stand, profiles, report)
-            check_other_resource(args, stand, profiles, report)
-            check_websocket_resource(args, stand, profiles, report)
-            check_remote_font_switch(args, stand, profiles, probe, report)
-            check_source_domains(args, stand, profiles, probe, report)
-            check_network_patterns(args, stand, profiles, probe, report)
-            if args.filter_list is not None:
-                check_real_list(args, profiles, probe, report)
+                probe = check_status_dialogs(args, profiles, report)
+                check_reload(args, stand, profiles, probe, report)
+                check_popup_attribution(args, stand, profiles, probe, report)
+                check_navigation_owner(args, stand, profiles, report)
+                check_document_filter(args, stand, profiles, report)
+                check_strict_site_switch(args, stand, profiles, report)
+                check_dynamic_rules(args, stand, profiles, probe, report)
+                check_dynamic_editor(args, stand, profiles, report)
+                check_popup_filter(args, stand, profiles, probe, report)
+                check_popup_site_switch(args, stand, profiles, probe, report)
+                check_dynamic_url_rules(args, stand, profiles, probe, report)
+                check_import(args, stand, profiles, probe, report)
+                check_import_bundle(args, stand, profiles, probe, report)
+                check_badfilter_import(args, stand, profiles, probe, report)
+                check_regex_import(args, stand, profiles, probe, report)
+                if args.upgrade_from is not None:
+                    check_upgrade(args, stand, profiles, probe, report)
+                check_party_filter(args, stand, profiles, probe, report)
+                check_party_aliases(args, stand, profiles, probe, report)
+                check_subdocument_filter(args, stand, profiles, probe, report)
+                check_stylesheet_exclusion(args, stand, profiles, probe, report)
+                check_cosmetic_entities(args, stand, profiles, probe, report)
+                check_cosmetic_filter(args, stand, profiles, probe, report)
+                check_html_rule(args, stand, profiles, report)
+                check_procedural_text(args, stand, profiles, probe, report)
+                check_anchored_alternatives(args, stand, profiles, report)
+                check_procedural_regex(args, stand, profiles, probe, report)
+                check_procedural_relations(args, stand, profiles, probe, report)
+                check_matches_path(args, stand, profiles, report)
+                check_matches_attr(args, stand, profiles, report)
+                check_matches_media(args, stand, profiles, report)
+                check_matches_pseudo(args, stand, profiles, report)
+                check_xpath_inequality(args, stand, profiles, report)
+                check_terminal_has(args, stand, profiles, report)
+                check_literal_patterns(args, stand, profiles, report)
+                check_text_removal(args, stand, profiles, report)
+                check_escaped_text_subject(args, stand, profiles, report)
+                check_large_cosmetic_scope(args, stand, profiles, probe, report)
+                check_cosmetic_site_switch(args, stand, profiles, probe, report)
+                check_static_cosmetic_exceptions(args, stand, profiles, probe, report)
+                check_resource_types(args, stand, profiles, probe, report)
+                check_media_resource(args, stand, profiles, probe, report)
+                check_font_resource(args, stand, profiles, probe, report)
+                check_inline_font(args, stand, profiles, report)
+                check_object_resource(args, stand, profiles, report)
+                check_ping_resource(args, stand, profiles, report)
+                check_no_scripting(args, stand, profiles, report)
+                check_large_media_switch(args, stand, profiles, report)
+                check_imported_csp(args, stand, profiles, probe, report)
+                check_local_replacements(args, stand, profiles, probe, report)
+                check_opaque_popup_filter(args, stand, profiles, report)
+                check_csp_report_switch(args, stand, profiles, report)
+                check_query_prune(args, stand, profiles, report)
+                check_header_filter(args, stand, profiles, report)
+                check_fetch_scriptlet(args, stand, profiles, report)
+                check_storage_scriptlet(args, stand, profiles, probe, report)
+                check_attribute_scriptlet(args, stand, profiles, report)
+                check_json_scriptlet(args, stand, profiles, report)
+                check_current_script_abort(args, stand, profiles, report)
+                check_constant_scriptlet(args, stand, profiles, report)
+                check_rmnt_scriptlet(args, stand, profiles, report)
+                check_scoped_request_types(args, stand, profiles, report)
+                check_other_resource(args, stand, profiles, report)
+                check_websocket_resource(args, stand, profiles, report)
+                check_remote_font_switch(args, stand, profiles, probe, report)
+                check_source_domains(args, stand, profiles, probe, report)
+                check_network_patterns(args, stand, profiles, probe, report)
+                if args.filter_list is not None:
+                    check_real_list(args, profiles, probe, report)
     except Exception as error:
         report["error"] = str(error)
         print(error, flush=True)
@@ -9007,6 +9049,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "dynamic_ui" in report:
+        checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
     if "fetch_scriptlet" in report:
