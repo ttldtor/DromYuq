@@ -11,6 +11,7 @@ const MAX_ADDED_NODES = 8192;
 const MAX_DEFERRED_MUTATIONS = 256;
 const MAX_DYNAMIC_CHECK_NODES = 256;
 const MAX_ANCESTORS = 64;
+const MAX_REPLACEMENT_MATCHES = 128;
 const SCRIPT_EVENT = "beforescriptexecute";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
@@ -18,13 +19,15 @@ function matchesPredicate(predicate, text) {
   return predicate.all || (predicate.regex ? predicate.regex.test(text) : text.includes(predicate.literal));
 }
 
-function start(document, rules) {
+function start(document, rules, isTrusted) {
   const window = document.defaultView;
   if (!window || document.readyState !== "loading") {
     return null;
   }
   const filters = new Map();
-  for (const rule of rules) {
+  const replacements = rules.filter(rule => rule.family === "textReplace")
+    .map(rule => ({ rule, remaining: rule.sedCount }));
+  for (const rule of rules.filter(rule => rule.family !== "textReplace")) {
     if (!filters.has(rule.nodeName)) {
       filters.set(rule.nodeName, []);
     }
@@ -35,38 +38,106 @@ function start(document, rules) {
   let timer = null;
   let budget = MAX_ADDED_NODES;
   let textBudget = MAX_DOCUMENT_TEXT;
+  let replacementTextBudget = MAX_DOCUMENT_TEXT;
+  let replacementBudget = MAX_ADDED_NODES;
+  let replacementWork = MAX_DOCUMENT_TEXT;
   let observing = true;
   let attached = true;
   let finalDrain = false;
 
-  function matches(node) {
-    if (node.namespaceURI !== HTML_NAMESPACE || !filters.has(node.nodeName)) {
-      return false;
-    }
+  function readText(node, replacementOnly = false) {
+    if (node.namespaceURI !== HTML_NAMESPACE) return null;
     let count = 0;
     let size = 0;
     const parts = [];
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (++count > MAX_TEXT_CHILDREN) {
-        return false;
+        return null;
       }
       if (child.nodeType === window.Node.COMMENT_NODE) {
         continue;
       }
       if (child.nodeType !== window.Node.TEXT_NODE && child.nodeType !== window.Node.CDATA_SECTION_NODE) {
-        return false;
+        return null;
       }
       const length = child.length;
-      if (length > MAX_NODE_TEXT - size || length > textBudget) {
-        return false;
+      if (length > MAX_NODE_TEXT - size || length > (replacementOnly ? replacementTextBudget : textBudget)) {
+        return null;
       }
       size += length;
-      textBudget -= length;
+      if (replacementOnly) replacementTextBudget -= length;
+      else textBudget -= length;
       parts.push(child.data);
     }
-    const text = parts.join("");
-    return text.length !== 0 && filters.get(node.nodeName)
+    return parts.join("");
+  }
+
+  function removes(node, text) {
+    return text !== null && text.length !== 0 && filters.has(node.nodeName) && filters.get(node.nodeName)
       .some(rule => matchesPredicate(rule, text) && (!rule.excludes || !matchesPredicate(rule.excludes, text)));
+  }
+
+  function matches(node) {
+    return filters.has(node.nodeName) && removes(node, readText(node));
+  }
+
+  function trusted() {
+    try { return typeof isTrusted === "function" && isTrusted() && observing && attached; }
+    catch (_) { return false; }
+  }
+
+  function transform(text, rule) {
+    if (rule.pattern.regex) {
+      replacementWork -= text.length * Math.max(1, rule.pattern.regex.source.length);
+      if (replacementWork < 0) return null;
+      const match = rule.pattern.regex.exec(text);
+      if (!match) return { text, matched: false };
+      if (text.length - match[0].length + rule.replacement.length > MAX_NODE_TEXT) return null;
+      return { text: text.slice(0, match.index) + rule.replacement + text.slice(match.index + match[0].length),
+        matched: true };
+    }
+    let cursor = 0, output = "", matches = 0;
+    for (;;) {
+      replacementWork -= (text.length - cursor) * Math.max(1, rule.pattern.literal.length);
+      if (replacementWork < 0) return null;
+      const at = text.indexOf(rule.pattern.literal, cursor);
+      if (at < 0) break;
+      if (++matches > MAX_REPLACEMENT_MATCHES ||
+          output.length + at - cursor + rule.replacement.length > MAX_NODE_TEXT) return null;
+      output += text.slice(cursor, at) + rule.replacement;
+      cursor = at + rule.pattern.literal.length;
+    }
+    if (output.length + text.length - cursor > MAX_NODE_TEXT) return null;
+    return { text: output + text.slice(cursor), matched: matches !== 0 };
+  }
+
+  function replace(node, text) {
+    if (!trusted() || replacementWork <= 0) return;
+    let output = text;
+    const applied = [];
+    for (const entry of replacements) {
+      const rule = entry.rule;
+      if (!entry.remaining) continue;
+      replacementWork -= output.length;
+      for (const predicate of [rule.includes, rule.excludes]) {
+        if (predicate) replacementWork -= output.length *
+          Math.max(1, predicate.regex ? predicate.regex.source.length : predicate.literal.length);
+      }
+      if (replacementWork < 0) return;
+      if ((rule.includes && !matchesPredicate(rule.includes, output)) ||
+          (rule.excludes && matchesPredicate(rule.excludes, output))) continue;
+      const result = transform(output, rule);
+      if (!result) return;
+      output = result.text;
+      if (result.matched) applied.push(entry);
+    }
+    // Recheck the live digest after every read and transformation, immediately before the native mutation.
+    if (!applied.length || !readsAllowed() || node.ownerDocument !== document ||
+        document.currentScript || node.hasAttribute("src")) return;
+    if (!trusted()) return;
+    node.textContent = output;
+    if (!observing) return;
+    for (const entry of applied) entry.remaining--;
   }
 
   function readsAllowed() {
@@ -93,6 +164,7 @@ function start(document, rules) {
   }
 
   function apply(records) {
+    if (!filters.size) return;
     if (!readsAllowed() || records.length > budget) {
       stop();
       return;
@@ -149,14 +221,19 @@ function start(document, rules) {
         node.nodeName !== "SCRIPT" || node.hasAttribute("src")) {
       return;
     }
-    if (!budget || !textBudget) {
-      stop();
+    const removal = filters.has("SCRIPT");
+    const substitution = replacements.length && trusted();
+    if (!removal && !substitution) return;
+    if (removal ? !budget || !textBudget : !replacementBudget || !replacementTextBudget) {
+      if (removal) stop();
       return;
     }
-    --budget;
-    if (!matches(node)) {
-      return;
-    }
+    if (removal) --budget;
+    else --replacementBudget;
+    const text = readText(node, !removal);
+    if (text === null) return;
+    const remove = removes(node, text);
+    if (!remove && !substitution) return;
 
     // Dynamic inline scripts run before their insertion is delivered to the observer.
     const queued = observer.takeRecords();
@@ -173,8 +250,12 @@ function start(document, rules) {
     if (document.currentScript || couldBeDynamic(node)) {
       return;
     }
-    event.preventDefault();
-    node.textContent = "";
+    if (remove) {
+      event.preventDefault();
+      node.textContent = "";
+    } else {
+      replace(node, text);
+    }
   }
 
   function detach() {
@@ -224,11 +305,11 @@ function start(document, rules) {
     }
   });
   observer.observe(document, { childList: true, subtree: true });
-  if (filters.has("SCRIPT")) {
+  if (filters.has("SCRIPT") || replacements.length) {
     document.addEventListener(SCRIPT_EVENT, before, true);
   }
   document.addEventListener("readystatechange", ready);
-  if (document.documentElement) {
+  if (document.documentElement && filters.size) {
     const walker = document.createTreeWalker(document.documentElement, window.NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node && applyNode(node); node = walker.nextNode()) {
       // The tree walker sees nodes that were inserted before the observer started.

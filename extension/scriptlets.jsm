@@ -33,6 +33,7 @@ const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
+const MAX_NODE_TEXT_CHANGES = 128;
 // UTF-8 needs at most three bytes per UTF-16 unit, bounding this read to 48 KiB without another value copy.
 const MAX_COOKIE_TEXT_UNITS = 16 * 1024;
 const MAX_COOKIE_ENTRIES = 128;
@@ -463,6 +464,33 @@ function parseNodeText(args) {
     key: "text:" + JSON.stringify(args.slice(1)) });
 }
 
+function parseReplaceNodeText(args) {
+  if (args.length < 3 || !/^script$/i.test(args[1])) return null;
+  const pattern = parseFinitePattern(args[2]);
+  const replacement = args.length >= 4 ? args[3] : "";
+  if (!pattern || !hasPattern(pattern) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
+      replacement.includes("$")) return null;
+  const optionCount = Math.max(0, args.length - 4);
+  if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
+  const options = new Map();
+  for (let index = 4; index < args.length; index += 2) {
+    if (!["includes", "excludes", "sedCount"].includes(args[index])) return null;
+    options.set(args[index], args[index + 1]);
+  }
+  const predicates = {};
+  for (const name of ["includes", "excludes"]) {
+    if (!options.has(name)) continue;
+    const raw = options.get(name);
+    const predicate = raw && !/^\d+$/.test(raw) && parseFinitePattern(raw);
+    if (!predicate || !hasPattern(predicate)) return null;
+    predicates[name] = predicate;
+  }
+  const count = options.has("sedCount") ? options.get("sedCount") : String(MAX_NODE_TEXT_CHANGES);
+  if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > MAX_NODE_TEXT_CHANGES) return null;
+  return { family: "textReplace", nodeName: "SCRIPT", pattern, replacement, ...predicates,
+    sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
+}
+
 function parseFetch(args) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
@@ -646,6 +674,9 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "rmnt" || token === "remove-node-text") {
     return parseNodeText(args);
+  }
+  if (["trusted-rpnt", "trusted-replace-node-text", "replace-node-text", "rpnt"].includes(token)) {
+    return trustedSource || exception ? parseReplaceNodeText(args) : null;
   }
   if (token === "set-attr") {
     const attribute = AttributeScriptlets.parse(args.slice(1));
@@ -2247,9 +2278,12 @@ const observer = {
           records.push(timer);
         }
       }
-      const textRules = applicable.filter(rule => rule.family === "text");
+      const textRules = applicable.filter(rule => rule.family === "text" || rule.family === "textReplace");
       if (textRules.length) {
-        const stop = NodeTextScriptlets.start(document, textRules);
+        const generation = currentScriptGeneration;
+        const stillTrusted = () => generation === currentScriptGeneration && trustedDigest !== null &&
+          trustedDigest === configuredTrustDigest();
+        const stop = NodeTextScriptlets.start(document, textRules, stillTrusted);
         if (stop) {
           records.push({ stop });
         }
