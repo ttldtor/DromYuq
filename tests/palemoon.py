@@ -880,9 +880,18 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    setTimeout(function() {
-      post("/cosmetic-observation", {index: job.index, page: snapshot()});
-    }, 1000);
+    const observationDeadline = performance.now() + 4000;
+    function observeUpdate() {
+      const page = snapshot();
+      const stillHidden = page.changed || page["min-changed"];
+      // One delayed snapshot can precede the extension's debounced DOM pass.
+      if (job.waitForVisible && stillHidden && performance.now() < observationDeadline) {
+        setTimeout(observeUpdate, 125);
+      } else {
+        post("/cosmetic-observation", {index: job.index, page: page});
+      }
+    }
+    setTimeout(observeUpdate, 1000);
   };
   request.send();
   var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
@@ -2775,7 +2784,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -2921,7 +2930,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
