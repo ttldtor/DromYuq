@@ -32,6 +32,7 @@ set(extension_files
   procedural-text.jsm
   dynamic.jsm
   document-blocking.jsm
+  popup-policy.jsm
   blocked-document.xul
   blocked-document.js)
 set(members install.rdf ${extension_files} LICENSE "${library_name}")
