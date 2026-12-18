@@ -4572,6 +4572,24 @@ void directIndexedWildcards() {
   expectContext(separatorCapped, Decision::BLOCK, FIRST_SEPARATOR + SEPARATOR_LIMIT - 1,
                 "https://site.test/same-separator-15/a", Party::THIRD);
   expectContext(separatorCapped, Decision::NO_MATCH, 0, "https://site.test/same-separator-16/a", Party::THIRD);
+
+  const auto pairStart = static_cast<std::uint32_t>(dispositions.size() + 1);
+  source += "/pair-alpha*omega$image\n"
+            "@@/pair-alpha*omega$image\n"
+            "/pair-alpha*omega$image,important\n"
+            "/pair-cancel*omega$image\n"
+            "/pair-cancel*omega$image,badfilter\n";
+  const auto pairs = importFilters(source, dispositions);
+  check(dispositions[pairStart - 1] == 1 && dispositions[pairStart] == 1 && dispositions[pairStart + 1] == 1 &&
+          dispositions[pairStart + 2] == 7 && dispositions[pairStart + 3] == 8,
+        "Late paired literals preserve priority and cancellation");
+  expectContext(pairs, Decision::BLOCK, pairStart + 2, "https://site.test/pair-alpha-middle-omega", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(pairs, Decision::BLOCK, pairStart + 2, "https://site.test/pair-alphaomega", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pairs, Decision::NO_MATCH, 0, "https://site.test/omega-pair-alpha", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(pairs, Decision::NO_MATCH, 0, "https://site.test/pair-alpha-middle-omega", Party::THIRD);
 }
 
 void disjointWildcardIndexRanges() {
