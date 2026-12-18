@@ -17,7 +17,7 @@ const redirectEngine = {
   hasToken(token) { return known.has(token); },
   tokenToURL(context, token) { return known.has(token) ? "fixture:" + token : undefined; },
 };
-const tests = [\
+const tests = [
   ["standalone", ["||ads.test^$image,redirect-rule=1x1.gif"]],
   ["standalone-with-block", ["||ads.test^$image", "||ads.test^$image,redirect-rule=1x1.gif"]],
   ["important", ["||ads.test^$image,redirect=1x1.gif:5", "||ads.test^$image,redirect=2x2.png:-5,important"]],
