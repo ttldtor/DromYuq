@@ -4062,12 +4062,16 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
     row = report["rmnt_scriptlet"] = {"scenarios": [], "errors": []}
     script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
     style_rule = "127.0.0.1##+js(remove-node-text, style, REMOVE203)\n"
+    regex_rule = "127.0.0.1##+js(rmnt, script, /remove203|SECOND203/i)\n"
     cases = (
         ("active", script_rule + style_rule, False, False),
         ("script-exception-alias", script_rule + style_rule +
          "127.0.0.1#@#+js(remove-node-text, script, REMOVE203)\n", True, False),
         ("style-exception-canonical", script_rule + style_rule +
          "127.0.0.1#@#+js(rmnt, style, REMOVE203)\n", False, True),
+        ("finite-regex", regex_rule + style_rule, False, False),
+        ("finite-regex-exception", regex_rule + style_rule +
+         "127.0.0.1#@#+js(remove-node-text, script, /remove203|SECOND203/i)\n", True, False),
     )
     for label, rules, script_excepted, style_excepted in cases:
         profile = create_profile(profile_root, "rmnt203-" + label)

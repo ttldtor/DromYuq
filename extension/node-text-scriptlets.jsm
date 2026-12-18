@@ -20,11 +20,11 @@ function start(document, rules) {
     return null;
   }
   const filters = new Map();
-  for (const { nodeName, literal } of rules) {
-    if (!filters.has(nodeName)) {
-      filters.set(nodeName, []);
+  for (const rule of rules) {
+    if (!filters.has(rule.nodeName)) {
+      filters.set(rule.nodeName, []);
     }
-    filters.get(nodeName).push(literal);
+    filters.get(rule.nodeName).push(rule);
   }
 
   let pending = [];
@@ -61,7 +61,8 @@ function start(document, rules) {
       parts.push(child.data);
     }
     const text = parts.join("");
-    return text.length !== 0 && filters.get(node.nodeName).some(literal => text.includes(literal));
+    return text.length !== 0 && filters.get(node.nodeName)
+      .some(rule => rule.regex ? rule.regex.test(text) : text.includes(rule.literal));
   }
 
   function readsAllowed() {

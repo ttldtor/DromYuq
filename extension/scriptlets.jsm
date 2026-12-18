@@ -12,6 +12,7 @@ const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
+const MAX_NODE_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
 const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
@@ -103,6 +104,30 @@ function plainLiteral(token) {
   return value;
 }
 
+function parseNodeTextPattern(token) {
+  const pattern = unquote(token);
+  if (!pattern) {
+    return null;
+  }
+  const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
+  if (!expression) {
+    const literal = plainLiteral(token);
+    return literal ? { pattern, literal } : null;
+  }
+
+  const [, body, flags] = expression;
+  if (body.length > MAX_METHOD_PREDICATE_LENGTH || (flags && flags !== "i")) {
+    return null;
+  }
+  const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
+  const finite = /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
+  if (branches.length > MAX_NODE_REGEX_ALTERNATIVES || branches.join("|") !== body ||
+      branches.some(branch => !finite.test(branch))) {
+    return null;
+  }
+  return { pattern, regex: new RegExp(body, flags) };
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -121,12 +146,12 @@ function parseAction(body, exception) {
   }
   if (token === "rmnt" || token === "remove-node-text") {
     const nodeName = unquote(args[1] || "");
-    const literal = plainLiteral(args[2] || "");
-    if (args.length !== 3 || !nodeName || !literal || !/^(?:script|style)$/i.test(nodeName)) {
+    const text = parseNodeTextPattern(args[2] || "");
+    if (args.length !== 3 || !nodeName || !text || !/^(?:script|style)$/i.test(nodeName)) {
       return null;
     }
-    return { family: "text", nodeName: nodeName.toUpperCase(), literal,
-             key: "text:" + JSON.stringify([nodeName, literal]) };
+    return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
+      key: "text:" + JSON.stringify([nodeName, text.pattern]) });
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = plainLiteral(args[1] || "");
