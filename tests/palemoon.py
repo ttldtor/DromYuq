@@ -1288,6 +1288,33 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        elif path == "/opaque-popup-test":
+            spec = case["opaque_popup_spec"]
+            origin = f"http://127.0.0.1:{self.server.server_port}"
+            loaded = f'<img src="{origin}/opaque-popup/loaded?run={run}">'
+            completion = (f'fetch("{origin}/result?run={run}",'
+                          '{method:"POST",body:JSON.stringify({sameTab:true})})')
+            same_tab_page = loaded + f'<script>window.addEventListener("load", () => {completion});</script>'
+            blob_page = json.dumps(same_tab_page if spec["same_tab"] else loaded).replace("</script>", "<\\/script>")
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const spec = {json.dumps(spec)}, run = {json.dumps(run)};'
+                    'window.addEventListener("load", () => {'
+                    f'const blob = URL.createObjectURL(new Blob([{blob_page}], {{type:"text/html"}}));'
+                    'if (spec.same_tab) { location.href = blob; return; }'
+                    'const name = "opaque-popup-fixture";'
+                    'const former = spec.reused ? window.open("about:blank", name) : null;'
+                    'const popup = window.open(spec.about ? "about:blank" : blob, name,'
+                    'spec.separate ? "width=460,height=340" : "");'
+                    'setTimeout(() => {'
+                    'const result = {opened:!!popup, closed:!popup || popup.closed, reused:!!former && former === popup};'
+                    'fetch("/result?run="+run, {method:"POST",body:JSON.stringify(result)}).then(() => {'
+                    'if (popup && !popup.closed) { popup.close(); }'
+                    'URL.revokeObjectURL(blob);'
+                    '});'
+                    '}, 1600); });</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/opaque-popup/loaded":
+            body, mime = pixel(), "image/png"
         elif path == "/csp-report-switch-test":
             destination = f"/csp-report/submit?run={run}"
             control = f"http://report.dromyuq.test:{self.server.server_port}/csp-report/control.png?run={run}"
@@ -3940,6 +3967,75 @@ def check_header_filter(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_opaque_popup_filter(args, stand, profile_root, report):
+    row = report["opaque_popup_filter"] = {"scenarios": [], "errors": []}
+    scope = "$popup,domain=127.0.0.1\n"
+    block = "|blob:" + scope
+    site_switch = "no-popups: * on\n"
+    site_override = site_switch + "no-popups: 127.0.0.1 off\n"
+    except_blob = block + "@@|blob:" + scope
+    cases = (
+        ("baseline", "", "", False, False, False, False),
+        ("blocked", block, "", False, False, False, True),
+        ("scoped-exception", except_blob, "", False, False, False, False),
+        ("broad-exception", block + "@@" + scope, "", False, False, False, False),
+        ("separate-window", block, "", False, True, False, True),
+        ("named-reuse", block, "", False, False, True, False),
+        ("same-tab", block, "", False, False, False, False),
+        ("about-control", "", "", True, False, False, False),
+        ("about-blocked", "|about:" + scope, "", True, False, False, True),
+        ("switch-only", "", site_switch, False, False, False, True),
+        ("switch-over-exception", except_blob, site_switch, False, False, False, True),
+        ("switch-off", except_blob, site_override, False, False, False, False),
+        ("switch-about", "", site_switch, True, False, False, False),
+        ("switch-reused", "", site_switch, False, False, True, False),
+        ("switch-same-tab", "", site_switch, False, False, False, False),
+    )
+    for label, rules, dynamic, about, separate, reused, blocked in cases:
+        same_tab = label.endswith("same-tab")
+        profile = create_profile(profile_root, "opaque-popup-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("browser.link.open_newwindow", 3);\n'
+                         'user_pref("browser.link.open_newwindow.restriction", 2);\n')
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        run = stand.new_run("opaque-popup-filter-" + label)
+        case = stand.runs[run]
+        case["opaque_popup_spec"] = {"about": about, "separate": separate, "reused": reused, "same_tab": same_tab}
+        url = f"http://127.0.0.1:{stand.server_port}/opaque-popup-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "pid": browser.process.pid, "oracleRules": rules}
+        row["scenarios"].append(item)
+        try:
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No opaque popup result for {label}")
+            with stand.lock:
+                observed = [request for request in case["requests"] if request["path"] == "/opaque-popup/loaded"]
+            result = case["result"]
+            item.update({"page": result, "requests": observed, "native": diagnostic_lines(profile)})
+            if len(observed) != (0 if blocked or about else 1):
+                raise RuntimeError(f"{label}: unexpected blob document requests {observed!r}")
+            if same_tab:
+                if result != {"sameTab": True}:
+                    raise RuntimeError(f"{label}: same-tab blob did not navigate {result!r}")
+            elif (result.get("closed") is not blocked or result.get("reused") is not reused or
+                  (not blocked and not result.get("opened"))):
+                raise RuntimeError(f"{label}: unexpected popup result {result!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_csp_report_switch(args, stand, profile_root, report):
@@ -7165,6 +7261,7 @@ def main():
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
+        check_opaque_popup_filter(args, stand, profiles, report)
         check_csp_report_switch(args, stand, profiles, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
@@ -7239,6 +7336,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "opaque_popup_filter" in report:
+        checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:
         checks.append(report["csp_report_switch"])
     if "query_prune" in report:

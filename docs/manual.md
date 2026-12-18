@@ -209,6 +209,9 @@ excludes the indicated resource type. See the [Adblock Plus filter reference](ht
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
+Development builds also match scoped `|about:$popup,domain=example.test`
+and `|blob:$popup,domain=example.test` rules on verified new tabs or windows.
+These targets have an opener hostname and an unknown destination party.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
 can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.
@@ -739,6 +742,8 @@ opened by a tab on that site. The same hostname precedence and switch
 values apply. While on, the switch takes priority over imported popup
 exceptions. Setting it to off lets the imported popup rules decide.
 The browser must identify a verified opener as described under popup filtering.
+The switch also covers verified blob windows and tabs. Explicit about:blank
+targets use static popup rules.
 
 ### Strict navigation by site
 
