@@ -129,6 +129,10 @@ let htmlResponse = null;
 const activeHTMLResponses = new Set();
 let effectiveTLD = null;
 let diagnostics = false;
+let ipv6HostProof = false;
+let ipv6ProofChannels = new WeakSet();
+let ipv6ProofCount = 0;
+const MAX_IPV6_PROOF_REQUESTS = 16;
 let statusRegistered = false;
 let status = { active: false, canReload: false, rules: "Not loaded", detail: "" };
 
@@ -1324,8 +1328,42 @@ const responseObserver = {
   }
 };
 
+function logIPv6HostProof(subject) {
+  if (!ipv6HostProof || ipv6ProofCount >= MAX_IPV6_PROOF_REQUESTS) return;
+  try {
+    const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+    if (ipv6ProofChannels.has(channel)) return;
+    const uri = channel.URI;
+    const host = uri.host, asciiHost = uri.asciiHost;
+    const unbracket = value => value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+    const loopbackV6 = value => value === "::1" || /^(?:0{1,4}:){7}0{0,3}1$/.test(value);
+    if (uri.scheme !== "http" || !loopbackV6(unbracket(asciiHost)) || uri.userPass ||
+        uri.QueryInterface(Ci.nsIURL).filePath !== "/ipv6-host-proof/target") return;
+    const info = channel.loadInfo;
+    const document = info && info.loadingDocument;
+    const source = document && document.nodePrincipal.URI;
+    if (!source || source.scheme !== "http") return;
+    const sourceHost = source.host, sourceAsciiHost = source.asciiHost;
+    const sourceBare = unbracket(sourceAsciiHost);
+    if (sourceBare !== "127.0.0.1" && !loopbackV6(sourceBare)) return;
+    // Keep native spelling, but never persist query, fragment, credentials or a source document URL.
+    const spec = uri.spec.split(/[?#]/, 1)[0];
+    if (spec.length > 256) return;
+    ipv6ProofChannels.add(channel);
+    ipv6ProofCount++;
+    writeTestLog("ipv6-host-proof " + JSON.stringify({
+      spec, host, asciiHost, port: uri.port, loadingDocument: true, sourceHost, sourceAsciiHost,
+      hostBracketed: host.startsWith("[") && host.endsWith("]"),
+      asciiHostBracketed: asciiHost.startsWith("[") && asciiHost.endsWith("]")
+    }));
+  } catch (_) {
+    // Unsupported attribution does not alter or cancel a channel.
+  }
+}
+
 const observer = {
   observe(subject) {
+    logIPv6HostProof(subject);
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
     const policy = state && state.dynamic;
@@ -1582,6 +1620,9 @@ function startup(data) {
   }
   statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
+  ipv6HostProof = diagnostics && Services.prefs.getBoolPref("extensions.dromyuq.testIPv6HostProof", false);
+  ipv6ProofChannels = new WeakSet();
+  ipv6ProofCount = 0;
   let state;
   const responseTopics = [];
   let requestRegistered = false;
@@ -1687,6 +1728,9 @@ function closeNative(state) {
 }
 
 function shutdown() {
+  ipv6HostProof = false;
+  ipv6ProofChannels = new WeakSet();
+  ipv6ProofCount = 0;
   if (!statusRegistered) {
     return;
   }

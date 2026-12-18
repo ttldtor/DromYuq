@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import statistics
 import struct
 import subprocess
@@ -1045,12 +1046,13 @@ def audio_wave(frames=4000):
 
 
 class Stand(ThreadingHTTPServer):
+    bind_host = "127.0.0.1"
     def __init__(self, evidence):
         self.lock = threading.Lock()
         self.runs = {}
         self.log = (evidence / "http.jsonl").open("x", encoding="utf-8")
         try:
-            super().__init__(("127.0.0.1", 0), Handler)
+            super().__init__((self.bind_host, 0), Handler)
         except BaseException:
             self.log.close()
             raise
@@ -1077,6 +1079,14 @@ class Stand(ThreadingHTTPServer):
 
     def url(self, run):
         return f"http://127.0.0.1:{self.server_port}/test?run={run}"
+
+
+class IPv6Stand(Stand):
+    address_family = socket.AF_INET6
+    bind_host = "::1"
+
+    def url(self, run):
+        return f"http://[::1]:{self.server_port}/test?run={run}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1522,6 +1532,20 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/ipv6-host-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run'), port = location.port, result = {};
+  for (const [label, host] of [['compressed','[::1]'], ['expanded','[0:0:0:0:0:0:0:1]']]) {
+    try { const r = await fetch('http://' + host + ':' + port + '/ipv6-host-proof/target?run=' + run + '&case=' + label);
+      result[label] = {status:r.status, body:await r.text(), responseURL:r.url};
+    } catch (e) { result[label] = {error:String(e)}; }
+  }
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/ipv6-host-proof/target":
+            body, mime = b"ipv6-loopback-ok", "text/plain; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -5757,6 +5781,50 @@ def check_current_script_abort(args, stand, profile_root, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+
+def check_ipv6_host_proof(args, stand, profile_root, report):
+    row = report["ipv6_host_proof"] = {"errors": []}
+    profile = create_profile(profile_root, "ipv6-host-proof")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("extensions.dromyuq.testIPv6HostProof", true);\n')
+    stage(profile, args.xpi)
+    warm, run = stand.new_run("ipv6-host-warm"), stand.new_run("ipv6-host-proof")
+    origin = f"http://[::1]:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/ipv6-host-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No IPv6 hostname proof result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        prefix = "ipv6-host-proof "
+        row["observations"] = [json.loads(line[len(prefix):]) for line in diagnostic_lines(profile)
+                               if line.startswith(prefix)]
+        if len(row["observations"]) != 2 or any(
+                entry.get("port") != stand.server_port or not entry.get("loadingDocument") or
+                not entry.get("host") or not entry.get("asciiHost") or not entry.get("sourceAsciiHost")
+                for entry in row["observations"]):
+            raise RuntimeError(f"Incomplete native IPv6 attribution: {row['observations']!r}")
+        hits = Counter(parse_qs(e["query"]).get("case", [""])[0] for e in row["http"]
+                       if e["method"] == "GET" and e["path"] == "/ipv6-host-proof/target")
+        for label in ("compressed", "expanded"):
+            result = row["page"].get(label, {})
+            if result.get("status") != 200 or result.get("body") != "ipv6-loopback-ok" or hits[label] != 1:
+                raise RuntimeError(f"IPv6 {label} transfer failed: {result!r}, GETs={hits[label]}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("IPv6 proof browser did not quit gracefully")
 
 
 def check_xhr_abort_traffic(args, stand, profile_root, report):
@@ -10051,6 +10119,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--ipv6-host-proof-only", action="store_true",
+                         help="run isolated IPv6 loopback hostname diagnostics only")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
@@ -10079,11 +10149,13 @@ def main():
     args.evidence.mkdir(parents=True)
     profiles = args.profiles.resolve() / ("run-" + uuid.uuid4().hex)
     profiles.mkdir(parents=True)
-    stand = Stand(args.evidence)
+    stand = IPv6Stand(args.evidence) if args.ipv6_host_proof_only else Stand(args.evidence)
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.ipv6_host_proof_only:
+            check_ipv6_host_proof(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10203,6 +10275,8 @@ def main():
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
         checks.append(report["xhr_scriptlet"])
+    if "ipv6_host_proof" in report:
+        checks.append(report["ipv6_host_proof"])
     if "xhr_abort_traffic" in report:
         checks.append(report["xhr_abort_traffic"])
     if "json_scriptlet" in report:
