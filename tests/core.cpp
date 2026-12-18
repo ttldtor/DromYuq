@@ -1006,6 +1006,25 @@ void punctuationLedUrlFragments() {
                 "adsrv.example.test");
 }
 
+void queryBracketFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("?[AQB]&ndh=1&t=\n/cdn-cgi/pe/bag2?r[]=*eth-pocket.de\n"
+                                   "/bad[path]?x=1\n?x=[bad\n?x=bad]\n?x=[[bad]]\n"
+                                   "?x=[a*b]\n?cancel[]=ok\n?cancel[]=ok$badfilter\n"
+                                   "|data:text/plain,x?y=[ok]$popup\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 2, 2, 2, 2, 2, 7, 8, 2}),
+        "Only balanced literal query brackets are admitted and canceled normally");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/?[AQB]&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?%5BAQB%5D&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?[AQX]&ndh=1&t=3", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 2, "https://site.test/cdn-cgi/pe/bag2?r[]=abceth-pocket.de", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cdn-cgi/pe/bag2?r%5B%5D=abceth-pocket.de",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/?cancel[]=ok", Party::THIRD);
+}
+
 void percentEncodedUrlFragments() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -2611,6 +2630,34 @@ void literalHostPrefixes() {
                 Party::THIRD, "cancel.test", Resource::IMAGE);
   expectSite(rules, Decision::EXCEPTION, 4, "https://prefix.test/ad.png",
              Party::THIRD, "page.test", "prefix.test", Resource::IMAGE);
+}
+
+void underscoreHostnames() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||fb_servpub-a.akamaihd.net^\n"
+                                   "||_leading.test^\n||bad_.test^\n||final.test_^\n"
+                                   "||-leading.test^\n||trailing-.test^\n"
+                                   "||cancel_name.test^\n||cancel_name.test^$badfilter\n",
+                                   dispositions);
+  check(dispositions[0] == 1 && dispositions[1] == 2 && dispositions[2] == 1 && dispositions[3] == 2 &&
+          dispositions[4] == 2 && dispositions[5] == 2 && dispositions[6] == 7 && dispositions[7] == 8,
+        "Underscores are allowed only after the first character in non-final labels");
+  expectContext(rules, Decision::BLOCK, 1, "https://fb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "fb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::BLOCK, 1, "https://sub.fb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "sub.fb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://xfb_servpub-a.akamaihd.net/asset", Party::THIRD,
+                "xfb_servpub-a.akamaihd.net");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel_name.test/asset", Party::THIRD, "cancel_name.test");
+  const auto scoped = importFilters("||fb_servpub-a.akamaihd.net^$domain=~excluded.test\n"
+                                    "||scope.test^$domain=bad_host.test\n",
+                                    dispositions);
+  check(dispositions[0] == 1 && dispositions[1] == 2, "Destination underscores do not widen source scope syntax");
+  expectSite(scoped, Decision::NO_MATCH, 0, "https://fb_servpub-a.akamaihd.net/asset", Party::THIRD, "bad_host.test",
+             "fb_servpub-a.akamaihd.net");
+  expectSite(scoped, Decision::BLOCK, 1, "https://fb_servpub-a.akamaihd.net/asset", Party::THIRD, "owner.test",
+             "fb_servpub-a.akamaihd.net");
 }
 
 void fixedHostSemantics() {
@@ -6423,6 +6470,7 @@ int main() {
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
   percentEncodedUrlFragments();
+  queryBracketFilters();
   conditionalImports();
   regexImportFilters();
   popupRegexFilters();
@@ -6454,6 +6502,7 @@ int main() {
   partyLiteralPriorityAndBudget();
   literalHostPrefixes();
   fixedHostSemantics();
+  underscoreHostnames();
   keyedNetworkPriority();
   firstLabelWildcards();
   extraHostLabelWildcards();

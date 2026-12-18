@@ -21,6 +21,9 @@ const NATIVE_HANDLER_PATHS = new Map([
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
+const MAX_EXPANDED_DOMAINS = 128;
+const MAX_EXPANDED_RULES_PER_FAMILY = 16;
+const MAX_EXPANDED_MEMBERSHIPS = 4096;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
@@ -30,6 +33,13 @@ const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
+// UTF-8 needs at most three bytes per UTF-16 unit, bounding this read to 48 KiB without another value copy.
+const MAX_COOKIE_TEXT_UNITS = 16 * 1024;
+const MAX_COOKIE_ENTRIES = 128;
+const MAX_COOKIE_MATCHES = 32;
+const MAX_COOKIE_NAME_LENGTH = 128;
+const MAX_COOKIE_PASSES = 2;
+const COOKIE_NAME = /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
@@ -189,6 +199,7 @@ let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
+let cookieGeneration = 0;
 let animationFrameGeneration = 0;
 let stackSnapshots = new WeakMap();
 let stackPrototypes = new WeakMap();
@@ -589,6 +600,11 @@ function parseAction(body, exception, trustedSource) {
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
   }
+  if (token === "remove-cookie" || token === "cookie-remover") {
+    const needle = args[1];
+    return args.length === 2 && needle && needle.length <= MAX_COOKIE_NAME_LENGTH && COOKIE_NAME.test(needle) ?
+      { family: "cookie", needle, key: "cookie:" + JSON.stringify(args.slice(1)) } : null;
+  }
   if (WINDOW_OPEN_ALIASES.has(token)) {
     const predicate = methodPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
@@ -718,6 +734,10 @@ function parseAction(body, exception, trustedSource) {
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
+function limitedScope(action, exception, text) {
+  return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(text) });
+}
+
 function parse(source, trustedSource) {
   const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
   if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
@@ -734,9 +754,9 @@ function parse(source, trustedSource) {
   }
 
   const scopeText = match[1];
-  const scopes = scopeText.split(",", MAX_DOMAINS + 1);
-  if (scopes.length > MAX_DOMAINS) {
-    return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(scopeText) });
+  const scopes = scopeText.split(",", MAX_EXPANDED_DOMAINS + 1);
+  if (scopes.length > MAX_EXPANDED_DOMAINS) {
+    return limitedScope(action, exception, scopeText);
   }
   const positive = [];
   const negative = [];
@@ -748,12 +768,12 @@ function parse(source, trustedSource) {
     const name = host.endsWith(suffix) ? host.slice(0, -suffix.length) : host;
     if (name.length > 253 || !name.split(".").every(label =>
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-      return null;
+      return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
     }
     (excluded ? negative : positive).push(host);
   }
   if (exception && !positive.length) {
-    return null;
+    return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
   }
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
@@ -761,6 +781,8 @@ function parse(source, trustedSource) {
 function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
+  const expandedCounts = new Map();
+  let expandedMemberships = 0;
   const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
@@ -768,9 +790,16 @@ function compile(sources, trustedSource = false) {
     if (!rule) {
       continue;
     }
-    const count = counts.get(rule.family) || 0;
-    if (!rule.limit && count < MAX_RULES_PER_FAMILY) {
-      counts.set(rule.family, count + 1);
+    const memberships = rule.limit ? 0 : rule.positive.length + rule.negative.length;
+    const expanded = memberships > MAX_DOMAINS;
+    const pool = expanded ? expandedCounts : counts;
+    const count = pool.get(rule.family) || 0;
+    const familyLimit = expanded ? MAX_EXPANDED_RULES_PER_FAMILY : MAX_RULES_PER_FAMILY;
+    if (!rule.limit && count < familyLimit &&
+        (!expanded || expandedMemberships + memberships <= MAX_EXPANDED_MEMBERSHIPS)) {
+      pool.set(rule.family, count + 1);
+      if (expanded) expandedMemberships += memberships;
+      // Separate quotas retain input order without letting wide scopes displace the existing small-rule pool.
       candidates.push({ rule, line: source.line });
       continue;
     }
@@ -1872,7 +1901,89 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
   }
 }
 
+function removeCookies(document, window, rules) {
+  let binding = null;
+  let owner = Object.getPrototypeOf(Cu.unwaiveXrays(document));
+  for (let depth = 0; owner && depth < MAX_CHAIN_PROTOTYPES; depth++) {
+    if (Cu.isProxy(owner)) return null;
+    const descriptor = Object.getOwnPropertyDescriptor(owner, "cookie");
+    if (descriptor) {
+      if (typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
+          Cu.isProxy(descriptor.get) || Cu.isProxy(descriptor.set)) return null;
+      binding = descriptor;
+      break;
+    }
+    owner = Object.getPrototypeOf(owner);
+  }
+  if (!binding) return null;
+  const reference = Cu.getWeakReference(document);
+  const inner = handlerInner(window);
+  if (!inner) return null;
+  const generation = cookieGeneration;
+  let live = true;
+  let passes = 0;
+  function current() {
+    if (!live || generation !== cookieGeneration) return null;
+    const document = reference.get();
+    const window = document && document.defaultView;
+    if (!window || handlerInner(window) !== inner ||
+        Cu.waiveXrays(window.document) !== Cu.waiveXrays(document)) return null;
+    const uri = document.nodePrincipal.URI;
+    return uri && (uri.scheme === "http" || uri.scheme === "https") ? document : null;
+  }
+  function run() {
+    try {
+      const document = current();
+      if (!document || passes >= MAX_COOKIE_PASSES) return;
+      passes++;
+      const text = Reflect.apply(binding.get, Cu.unwaiveXrays(document), []);
+      if (typeof text !== "string" || text.length > MAX_COOKIE_TEXT_UNITS) return;
+      const entries = text.split(";");
+      if (entries.length > MAX_COOKIE_ENTRIES) return;
+      const names = new Set();
+      for (const entry of entries) {
+        const equal = entry.indexOf("=");
+        if (equal < 1) continue;
+        const name = entry.slice(0, equal).trim();
+        if (name.length <= MAX_COOKIE_NAME_LENGTH && COOKIE_NAME.test(name) &&
+            rules.some(rule => name.includes(rule.needle))) names.add(name);
+        if (names.size > MAX_COOKIE_MATCHES) return;
+      }
+      const host = document.nodePrincipal.URI.asciiHost;
+      const safeHost = host.length <= 253 && host.split(".").every(label =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+      const domains = safeHost ? ["", "; Domain=" + host, "; Domain=." + host] : [""];
+      for (const name of names) {
+        for (const domain of domains) {
+          for (const path of ["", "; Path=/"]) {
+            // A native setter can notify observers synchronously; do not write after a reentrant clear.
+            const target = current();
+            if (!target) return;
+            Reflect.apply(binding.set, Cu.unwaiveXrays(target), [name + "=" + domain + path +
+              "; Max-Age=-1000; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+          }
+        }
+      }
+    } catch (_) {
+      // Cookie policy and unavailable native bindings retain the browser's refusal without privilege changes.
+    }
+  }
+  const before = event => { if (event.isTrusted) run(); };
+  Cu.unwaiveXrays(window).addEventListener("beforeunload", before, false);
+  return { run, stop() {
+    live = false;
+    try {
+      const document = reference.get();
+      const window = document && document.defaultView;
+      if (window && handlerInner(window) === inner) {
+        Cu.unwaiveXrays(window).removeEventListener("beforeunload", before, false);
+      }
+    } catch (_) { }
+  } };
+}
+
 function clear() {
+  cookieGeneration++;
   XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
@@ -2009,6 +2120,19 @@ const observer = {
       const records = [];
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
+      const cookieRules = applicable.filter(rule => rule.family === "cookie");
+      if (cookieRules.length) {
+        try {
+          const cookies = removeCookies(document, window, cookieRules);
+          if (cookies) {
+            records.push(cookies);
+            cookies.run();
+            if (owned.get(document) !== records) return;
+          }
+        } catch (_) {
+          // A missing protected cookie binding must not prevent unrelated scriptlets from installing.
+        }
+      }
       const nativeHandlerRules = applicable.filter(rule => rule.family === "nativeHandler");
       if (nativeHandlerRules.length) installNativeHandlers(page, document, window, nativeHandlerRules, records);
       const xhrRules = applicable.filter(rule => rule.family === "xhr");

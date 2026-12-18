@@ -9,15 +9,17 @@ const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.j
 
 const MAX_SCOPES_PER_RULE = 32;
 const MAX_RULES = 256;
-const MAX_HOST_IDS = 64;
+const MAX_HOST_PREDICATES = 64;
 const SCOPED_ID_RULE = /^([^#]+?)(##\^|#@#\^)#([A-Za-z_][A-Za-z0-9_-]{0,63})$/;
+const SCOPED_SCRIPT_RULE = /^([^#]+?)(##\^|#@#\^)script:has-text\(([A-Za-z0-9_-](?:[A-Za-z0-9_ -]{0,62}[A-Za-z0-9_-])?)\)$/;
 
 function compile(lines) {
   const byHost = new Map();
   const acceptedLines = [];
   let exhausted = false;
   for (const { line, text } of lines) {
-    const match = SCOPED_ID_RULE.exec(text);
+    const idMatch = SCOPED_ID_RULE.exec(text);
+    const match = idMatch || SCOPED_SCRIPT_RULE.exec(text);
     if (!match) continue;
     const [, scope, separator, id] = match;
     const domains = HostnameScopes.parseDomains(scope, MAX_SCOPES_PER_RULE);
@@ -39,7 +41,7 @@ function compile(lines) {
         sameHost = [];
         byHost.set(host, sameHost);
       }
-      sameHost.push({ id, exception: separator === "#@#^" });
+      sameHost.push({ id, script: !idMatch, exception: separator === "#@#^" });
     }
   }
 
@@ -52,11 +54,12 @@ function select(index, host) {
   const negative = new Set();
   for (const key of HostnameScopes.keys(host, false)) {
     for (const rule of index.get(key) || []) {
-      (rule.exception ? negative : positive).add(rule.id);
+      (rule.exception ? negative : positive).add((rule.script ? "script:" : "id:") + rule.id);
     }
   }
   for (const id of negative) positive.delete(id);
-  return positive.size <= MAX_HOST_IDS ? Array.from(positive) : [];
+  return positive.size <= MAX_HOST_PREDICATES ? Array.from(positive, value => value.startsWith("id:") ? value.slice(3) :
+    { kind: "script-text", value: value.slice(7) }) : [];
 }
 
 var HTMLFilters = Object.freeze({ compile, select });

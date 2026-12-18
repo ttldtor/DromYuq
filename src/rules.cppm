@@ -1039,8 +1039,8 @@ enum class HostSyntax {
 };
 constexpr std::size_t MAX_HOST_LABEL_BYTES = 63;
 
-bool validHost(std::string_view host,
-               HostSyntax syntax = HostSyntax::COMPLETE) noexcept {
+bool validHost(std::string_view host, HostSyntax syntax = HostSyntax::COMPLETE,
+               bool targetUnderscores = false) noexcept {
   if (host.empty() || host.size() >= MAX_HOST_BYTES) {
     return false;
   }
@@ -1079,10 +1079,12 @@ bool validHost(std::string_view host,
         return false;
       }
     } else {
-      for (const char character : label) {
+      for (std::size_t index = 0; index < label.size(); ++index) {
+        const char character = label[index];
         const auto lower = asciiLower(character);
 
-        if (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '-') {
+        if (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '-' &&
+            !(targetUnderscores && lower == '_' && index != 0 && dot != host.npos)) {
           return false;
         }
       }
@@ -1094,6 +1096,10 @@ bool validHost(std::string_view host,
 
     host.remove_prefix(dot + 1);
   }
+}
+
+bool validTargetHost(std::string_view host, HostSyntax syntax = HostSyntax::COMPLETE) noexcept {
+  return validHost(host, syntax, true);
 }
 
 bool matchesHost(std::string_view host, std::string_view pattern,
@@ -1315,9 +1321,8 @@ std::optional<std::string> cancellationPattern(std::string_view pattern,
   constexpr unsigned LEFT_ANCHOR = 2;
   constexpr unsigned RIGHT_ANCHOR = 1;
   const bool wildcard = pattern.contains('*');
-  const bool hostname = pattern.starts_with("||") && pattern.ends_with('^') &&
-                        !wildcard && pattern.size() > 3 &&
-                        validHost(pattern.substr(2, pattern.size() - 3)) &&
+  const bool hostname = pattern.starts_with("||") && pattern.ends_with('^') && !wildcard && pattern.size() > 3 &&
+                        validTargetHost(pattern.substr(2, pattern.size() - 3)) &&
                         tokenCharacter(pattern[pattern.size() - 2]) &&
                         std::ranges::none_of(pattern, [](char character) {
                           return character >= 'A' && character <= 'Z';
@@ -1416,7 +1421,7 @@ bool validRequest(Request request) noexcept {
                              : request.scheme == "http" || request.scheme == "https";
 
   return validScheme && std::ranges::contains(SUPPORTED_RESOURCES, request.resource) &&
-         validHost(withoutRootDot(request.host)) && request.path.size() <= MAX_PATH_BYTES &&
+         validTargetHost(withoutRootDot(request.host)) && request.path.size() <= MAX_PATH_BYTES &&
          request.path.starts_with('/') && !request.path.contains('#') && validUtf8(request.path) &&
          !std::ranges::any_of(request.path, control);
 }
@@ -1450,6 +1455,38 @@ Match combineMatch(Match first, Match second) noexcept {
   return first.line <= second.line ? first : second;
 }
 
+bool validQueryBrackets(std::string_view pattern, bool opaque = false) noexcept {
+  const auto bracket = pattern.find_first_of("[]");
+  if (bracket == pattern.npos) {
+    return true;
+  }
+  if (opaque || pattern.find('?') >= bracket) {
+    return false;
+  }
+
+  bool open = false;
+  std::size_t contents = 0;
+  constexpr std::size_t MAX_BRACKET_CONTENT_BYTES = 64;
+  for (const char character : pattern.substr(bracket)) {
+    if (character == '[') {
+      if (open)
+        return false;
+      open = true;
+      contents = 0;
+    } else if (character == ']') {
+      if (!open)
+        return false;
+      open = false;
+    } else if (open) {
+      const auto lower = asciiLower(character);
+      if (++contents > MAX_BRACKET_CONTENT_BYTES ||
+          (!digit(lower) && (lower < 'a' || lower > 'z') && lower != '_' && lower != '-'))
+        return false;
+    }
+  }
+  return !open;
+}
+
 bool validFragment(std::string_view pattern) noexcept {
   if (pattern.size() < 3 ||
       (pattern.starts_with('/') && pattern.ends_with('/'))) {
@@ -1471,7 +1508,9 @@ bool validFragment(std::string_view pattern) noexcept {
     return false;
   }
 
-  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@";
+  if (!validQueryBrackets(pattern))
+    return false;
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@[]";
   bool alphanumeric = false;
 
   for (const char character : pattern) {
@@ -1590,7 +1629,7 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
       // A partial label can include the hyphens before its wildcard suffix.
       const auto lastNonHyphen = prefix.find_last_not_of('-');
       const auto check = partial ? prefix.substr(0, lastNonHyphen == prefix.npos ? 0 : lastNonHyphen + 1) : prefix;
-      if (!validHost(check, HostSyntax::PREFIX)) {
+      if (!validTargetHost(check, HostSyntax::PREFIX)) {
         return std::nullopt;
       }
 
@@ -1598,8 +1637,7 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
       syntax.hostLabel = true;
       syntax.partialHostLabel = partial;
     } else if (boundary == body.npos) {
-      if (!syntax.end && firstDot != host.npos &&
-          validHost(withoutRootDot(host), HostSyntax::PREFIX)) {
+      if (!syntax.end && firstDot != host.npos && validTargetHost(withoutRootDot(host), HostSyntax::PREFIX)) {
         syntax.domainBytes = static_cast<std::uint16_t>(firstDot);
         syntax.hostPrefix = true;
         return syntax;
@@ -1607,9 +1645,8 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
 
       return std::nullopt;
     } else {
-      if (!validHost(host) ||
-          (body[boundary] == ':' &&
-           (boundary + 1 == body.size() || !digit(body[boundary + 1])))) {
+      if (!validTargetHost(host) ||
+          (body[boundary] == ':' && (boundary + 1 == body.size() || !digit(body[boundary + 1])))) {
         return std::nullopt;
       }
 
@@ -1647,7 +1684,10 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
     }
   }
 
-  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|";
+  const bool opaque = syntax.opaqueGlob || (syntax.start && (body.starts_with("about:") || body.starts_with("blob:")));
+  if (!validQueryBrackets(body, opaque))
+    return std::nullopt;
+  constexpr std::string_view PUNCTUATION = "._-~:/?&=%+,;@*^!|[]";
   bool alphanumeric = false;
 
   for (const char character : body) {
@@ -1805,7 +1845,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
 
     pattern = withoutRootDot(pattern.substr(2, pattern.size() - 3));
 
-    if (!validHost(pattern)) {
+    if (!validTargetHost(pattern)) {
       return std::unexpected(line);
     }
 
@@ -1874,10 +1914,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       return character >= 'A' && character <= 'Z';
     };
     if (lastDot != host.npos && host.size() - lastDot > 2 &&
-        (exception || separator != text.npos ||
-         std::ranges::any_of(host, hasUppercase)) &&
-        validHost(host, HostSyntax::PREFIX)) {
-      if (!validHost(host)) {
+        (exception || separator != text.npos || std::ranges::any_of(host, hasUppercase)) &&
+        validTargetHost(host, HostSyntax::PREFIX)) {
+      if (!validTargetHost(host)) {
         return std::unexpected(line);
       }
 
@@ -3851,8 +3890,7 @@ Ruleset::UrlAuthority Ruleset::urlAuthority(std::string_view url, Request reques
   const auto hostEnd = colon == url.npos || colon >= end ? end : colon;
   const auto host = url.substr(hostBegin, hostEnd - hostBegin);
 
-  if (!validHost(withoutRootDot(host)) ||
-      !std::ranges::equal(host, request.host, {}, asciiLower, asciiLower)) {
+  if (!validTargetHost(withoutRootDot(host)) || !std::ranges::equal(host, request.host, {}, asciiLower, asciiLower)) {
     return {};
   }
 

@@ -12,9 +12,10 @@ const MAX_DEPTH = 32;
 const PREFIX = "<!doctype html><html><head></head><body>";
 const SUFFIX = "</body></html>";
 const ID = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const SCRIPT_TEXT = /^[A-Za-z0-9_ -]{1,64}$/;
 
 // This deliberately accepts only a small, unambiguous subset of HTML. It never parses or constructs a DOM.
-function rewrite(bytes, ids) {
+function rewrite(bytes, ids, scriptTexts) {
   try {
     Cu.importGlobalProperties(["TextDecoder"]);
     new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
@@ -31,6 +32,18 @@ function rewrite(bytes, ids) {
       continue;
     }
     const tail = bytes.slice(position, end);
+    if (tail.startsWith("<script>")) {
+      if (stack.length || ++count > MAX_ELEMENTS) return null;
+      const start = position;
+      const content = position + "<script>".length;
+      const next = bytes.indexOf("<", content);
+      if (next < 0 || next >= end || !bytes.startsWith("</script>", next)) return null;
+      const text = bytes.slice(content, next);
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
+      position = next + "</script>".length;
+      if (scriptTexts.some(needle => text.includes(needle))) ranges.push([start, position]);
+      continue;
+    }
     const close = /^<\/(div|span)>/.exec(tail);
     if (close) {
       const current = stack.pop();
@@ -75,9 +88,11 @@ function inputFor(bytes) {
 function install(channel, ids, isCurrent, onReleased) {
   try {
     if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS ||
-        ids.some(id => typeof id !== "string" || !ID.test(id)) ||
+        ids.some(id => typeof id === "string" ? !ID.test(id) : !id || id.kind !== "script-text" ||
+          typeof id.value !== "string" || !SCRIPT_TEXT.test(id.value)) ||
         typeof isCurrent !== "function" || typeof onReleased !== "function") return null;
-    const selected = new Set(ids);
+    const selected = new Set(ids.filter(id => typeof id === "string"));
+    const scriptTexts = ids.filter(id => typeof id !== "string").map(id => id.value);
     const http = channel.QueryInterface(Ci.nsIHttpChannel);
     let encoding = "";
     try { encoding = http.getResponseHeader("Content-Encoding").trim().toLowerCase(); } catch (_) { }
@@ -157,7 +172,7 @@ function install(channel, ids, isCurrent, onReleased) {
             let current = false;
             try { current = isCurrent(); } catch (_) { }
             if (started && !invalid && status === Cr.NS_OK && offset === expected && current)
-              changed = rewrite(records.map(record => record.bytes).join(""), selected);
+              changed = rewrite(records.map(record => record.bytes).join(""), selected, scriptTexts);
             if (changed !== null) {
               const record = records[0];
               records = [];

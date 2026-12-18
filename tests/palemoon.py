@@ -856,6 +856,10 @@ PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="min-changed" class="min-change">Ordinary item</div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
+var detachedProbe;
+function markerCount(target) {
+  return target.getAttributeNames().filter(name => name.startsWith("data-dromyuq-")).length;
+}
 function snapshot() {
   var result = {};
   var ids = ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"];
@@ -896,15 +900,34 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    const observationDeadline = performance.now() + 4000;
+    if (job.detached === "add") {
+      detachedProbe = document.createElement("div");
+      detachedProbe.className = "card";
+      detachedProbe.textContent = "Sponsored detached control";
+      document.body.appendChild(detachedProbe);
+    } else if (job.detached === "remove" && detachedProbe) {
+      detachedProbe.remove();
+    }
+    const observationStart = performance.now(), observationDeadline = observationStart + 4000, details = [];
     function observeUpdate() {
       const page = snapshot();
+      const target = document.getElementById('changed'), style = getComputedStyle(target);
+      const sample = {elapsedMs:Math.round(performance.now() - observationStart), text:target.textContent,
+        markerCount:markerCount(target), originalMarkers:markerCount(document.getElementById("exact")),
+        display:style.display, visibility:style.visibility};
+      let probePending = false;
+      if (job.detached && detachedProbe) {
+        sample.probeMarkers = markerCount(detachedProbe);
+        sample.probeConnected = document.contains(detachedProbe);
+        probePending = sample.probeMarkers !== (job.detached === "add" ? 1 : 0);
+      }
+      details.push(sample);
       const stillHidden = page.changed || page["min-changed"];
       // One delayed snapshot can precede the extension's debounced DOM pass.
-      if (job.waitForVisible && stillHidden && performance.now() < observationDeadline) {
+      if (((job.waitForVisible && stillHidden) || probePending) && performance.now() < observationDeadline) {
         setTimeout(observeUpdate, 125);
       } else {
-        post("/cosmetic-observation", {index: job.index, page: page});
+        post("/cosmetic-observation", {index: job.index, page: page, details: details});
       }
     }
     setTimeout(observeUpdate, 1000);
@@ -1066,7 +1089,7 @@ class Stand(ThreadingHTTPServer):
             self.runs[run] = {
                 "label": label, "requests": [], "ready": threading.Event(),
                 "result": None, "html_at": None, "result_at": None, "next": None,
-                "cosmetic_command": None, "cosmetic_observations": {},
+                "cosmetic_command": None, "cosmetic_observations": {}, "cosmetic_details": {},
                 "popup27_seen": [],
             }
         return run
@@ -1161,10 +1184,16 @@ window.addEventListener('load', function() {
   const frame = document.getElementById('sample');
   frame.addEventListener('load', function() {
     try { const doc = frame.contentDocument;
-      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({
+      const result = {
         standards: doc.compatMode === 'CSS1Compat', ad: !!doc.getElementById('ad'),
         text: doc.getElementById('content').textContent,
-        tail: doc.getElementById('tail').textContent})});
+        tail: doc.getElementById('tail').textContent};
+      if (query.get('form').startsWith('script')) {
+        result.targetExecuted = frame.contentWindow.NREUM316 === true;
+        result.benignExecuted = frame.contentWindow.dryqBenign316 === true;
+        result.scriptCount = doc.querySelectorAll('script').length;
+      }
+      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
     } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
   }, {once:true});
   frame.src = '/html-rule/sample?run=' + run + '&form=' + query.get('form');
@@ -1173,10 +1202,20 @@ window.addEventListener('load', function() {
         elif path == "/html-rule/sample":
             form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
             extra = '<p>unsupported</p>' if form == 'malformed' else ''
+            scripts = ('<script>window.NREUM316=true;</script>'
+                       '<script>window.dryqBenign316=true;</script>') if form.startswith('script') else ''
+            if form == 'script-nested':
+                scripts = '<div><script>window.NREUM316=true;</script></div><script>window.dryqBenign316=true;</script>'
+            elif form == 'script-attribute':
+                scripts = ('<script type="text/javascript">window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
+            elif form == 'script-raw-less-than':
+                scripts = ('<script>if (1 < 2) window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
             body = ('<!doctype html><html><head></head><body>'
                     '<div id="ad"><span>Advertisement</span></div>'
                     '<div id="content">Привет 광고 Werbung</div>' + extra +
-                    '<div id="tail">original-tail</div></body></html>').encode('utf-8')
+                    '<div id="tail">original-tail</div>' + scripts + '</body></html>').encode('utf-8')
             mime = "text/html; charset=utf-8"
             if form == 'gzip':
                 encoded = gzip.compress(body, mtime=0)
@@ -1522,6 +1561,37 @@ setTimeout(() => {
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/cookie-proof/seed":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+location.replace('/cookie-proof/page' + location.search);</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Set-Cookie", "dryq_target_initial=fixture; Path=/")
+            self.send_header("Set-Cookie", "dryq_target_secret=fixture; Path=/; HttpOnly")
+            self.send_header("Set-Cookie", "dryq_neighbor=fixture; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/cookie-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+function names() { return document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort(); }
+window.addEventListener('load', function() { setTimeout(function() {
+  sessionStorage.setItem('dryq-cookie-before', JSON.stringify(names()));
+  document.cookie = 'dryq_target_late=fixture; Path=/';
+  sessionStorage.setItem('dryq-cookie-after-write', JSON.stringify(names()));
+  location.replace('/cookie-proof/finish' + location.search);
+}, 500); }, {once:true});</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/cookie-proof/finish":
+            cookie_names = sorted(part.strip().split('=', 1)[0] for part in self.headers.get('Cookie', '').split(';') if part.strip())
+            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {before:JSON.parse(sessionStorage.getItem('dryq-cookie-before')),
+  afterWrite:JSON.parse(sessionStorage.getItem('dryq-cookie-after-write')), server:COOKIE_NAMES,
+  visible:document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort()};
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>''').replace('COOKIE_NAMES', json.dumps(cookie_names)).encode('utf-8')
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -1833,6 +1903,17 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   frame.src = 'http://other.test:' + location.port + '/constant-handlers/page?run=' + run + '&child=1';
   document.documentElement.appendChild(frame);
 })();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-wide/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {late: window.__dryqWideLate319 === true,
+  exception: window.__dryqWideExcept319 === true,
+  overflow: window.__dryqWideOverflow319 === true,
+  small: window.__dryqWideSmall319 === true};
+try { window.__dryqWideGuard319 = 'page'; result.guardWrite = window.__dryqWideGuard319 === 'page'; }
+catch (error) { result.guardWrite = false; }
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
@@ -2924,6 +3005,8 @@ setTimeout(function() {
                 return
             if path == "/cosmetic-observation":
                 case["cosmetic_observations"][result["index"]] = result["page"]
+                if "details" in result:
+                    case["cosmetic_details"][result["index"]] = result["details"]
                 self.send(200)
                 return
             if case["result"] is not None:
@@ -3564,12 +3647,21 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
 
 def check_html_rule(args, stand, profile_root, report):
     rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
-    row = report["html_rule"] = {"rules": rules, "scenarios": [], "errors": []}
+    script_rules = ("site.dromyuq.test##^script:has-text(NREUM)\n"
+                    "except.site.dromyuq.test#@#^script:has-text(NREUM)\n")
+    row = report["html_rule"] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
     scenarios = (("active", "site.dromyuq.test", "valid", False),
                  ("exception", "except.site.dromyuq.test", "valid", True),
                  ("out-of-scope", "other.test", "valid", True),
                  ("gzip", "site.dromyuq.test", "gzip", True),
-                 ("malformed", "site.dromyuq.test", "malformed", True))
+                 ("malformed", "site.dromyuq.test", "malformed", True),
+                 ("script-active", "site.dromyuq.test", "script", True),
+                 ("script-exception", "except.site.dromyuq.test", "script", True),
+                 ("script-out-of-scope", "other.test", "script", True),
+                 ("script-nested", "site.dromyuq.test", "script-nested", True),
+                 ("script-attribute", "site.dromyuq.test", "script-attribute", True),
+                 ("script-raw-less-than", "site.dromyuq.test", "script-raw-less-than", True),
+                 ("script-mixed", "site.dromyuq.test", "script-mixed", False))
     for label, host, form, ad_present in scenarios:
         profile = create_profile(profile_root, "html-rule-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3577,7 +3669,10 @@ def check_html_rule(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        selected_rules = script_rules if form.startswith("script") else rules
+        if form == "script-mixed":
+            selected_rules = rules + script_rules
+        (profile / "dromyuq-imported-filters.txt").write_text(selected_rules, encoding="utf-8")
         warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
         browser = Browser(args.browser, profile, stand.url(warm))
         item = {"scenario": label, "host": host, "form": form}
@@ -3593,6 +3688,9 @@ def check_html_rule(args, stand, profile_root, report):
                 item["page"] = case["result"]
                 item["http"] = list(case["requests"])
             expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
+            if form.startswith("script"):
+                target_kept = host != "site.dromyuq.test" or form not in ("script", "script-mixed")
+                expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
             samples = [event for event in item["http"]
                        if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
@@ -4120,13 +4218,15 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
                                  "run": run, "page": value})
 
-    def observe(browser, run, label, expected, index, text=None, large=None):
+    def observe(browser, run, label, expected, index, text=None, large=None, detached=None):
         case = stand.runs[run]
         command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
             command["large"] = large
+        if detached is not None:
+            command["detached"] = detached
         with stand.lock:
             case["cosmetic_command"] = command
         deadline = time.monotonic() + args.timeout
@@ -4137,10 +4237,24 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             if value is not None:
                 break
             time.sleep(0.1)
+        with stand.lock:
+            details = case["cosmetic_details"].get(index, [])
+        row.setdefault("observation_details", []).append({"scenario": label, "run": run,
+                                                         "page": value, "samples": details})
         if value != expected:
             raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
-        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
-                                 "run": run, "page": value})
+        if args.procedural_regex_only and label in ("after-import", "removed"):
+            expected_markers = 1 if label == "after-import" else 0
+            if not details or details[-1].get("originalMarkers") != expected_markers:
+                raise RuntimeError(f"{label}: expected {expected_markers} originally owned markers, got {details!r}")
+        if detached is not None:
+            attached = detached == "add"
+            sample = details[-1] if details else {}
+            if sample.get("probeConnected") is not attached or sample.get("probeMarkers") != int(attached):
+                raise RuntimeError(f"{label}: unexpected owned marker on detachable control: {sample!r}")
+        else:
+            row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                     "run": run, "page": value})
 
     def navigate(browser, current, host, label, active):
         following = stand.new_run(label)
@@ -4161,6 +4275,18 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append("Browser did not exit normally")
 
+    def force_marker_gc(browser, key):
+        trigger = profile / "procedural-marker-gc.go"
+        receipt = profile / "procedural-marker-gc.json"
+        trigger.touch()
+        try:
+            row[key] = read_status_probe(browser, args.timeout, receipt.name)
+            if row[key] != {"forceGC": True}:
+                raise RuntimeError(f"Marker GC control failed: {row[key]!r}")
+        finally:
+            trigger.unlink(missing_ok=True)
+            receipt.unlink(missing_ok=True)
+
     browser = None
     try:
         initial = stand.new_run("procedural-baseline")
@@ -4178,8 +4304,13 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        if args.procedural_marker_gc:
+            force_marker_gc(browser, "marker_gc")
         observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
         observe(browser, initial, "anchor-control", wanted(True), 4, "Prefix Sponsored item")
+        if args.procedural_regex_only:
+            observe(browser, initial, "attach-marked-control", wanted(True), 5, detached="add")
+            observe(browser, initial, "release-detached-control", wanted(True), 6, detached="remove")
         current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
         current = navigate(browser, current, "other.test", "other-domain", False)
         close(browser)
@@ -4197,6 +4328,8 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         if "error" in status or status["import"]["imported"] != "5 active rules":
             raise RuntimeError(f"Unexpected procedural restore: {status!r}")
         wait_page(browser, restored, "restored", wanted(True))
+        if args.procedural_marker_gc:
+            force_marker_gc(browser, "marker_gc_teardown")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
         removed = read_status_probe(browser, args.timeout, "import-1.json")
@@ -5669,6 +5802,51 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_cookie_remover(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(remove-cookie, dryq_target)\n"
+             "except.site.dromyuq.test#@#+js(cookie-remover, dryq_target)\n")
+    row = report["cookie_remover"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "cookie-remover-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("cookie-proof-warm"), stand.new_run("cookie-proof")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/cookie-proof/seed?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No cookie proof result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            active = host == "site.dromyuq.test"
+            before = ["dryq_neighbor"] + ([] if active else ["dryq_target_initial"])
+            after = sorted(before + ["dryq_target_late"])
+            server = sorted((["dryq_neighbor", "dryq_target_secret"] if active else
+                             ["dryq_neighbor", "dryq_target_initial", "dryq_target_late", "dryq_target_secret"]))
+            expected = {"before": before, "afterWrite": after, "server": server,
+                        "visible": ["dryq_neighbor"] if active else after}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected cookie behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_nowebrtc(args, stand, profile_root, probe, report):
     row = report["nowebrtc"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(nowebrtc)\n"
@@ -6236,6 +6414,54 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_scriptlet_wide_scope(args, stand, profile_root, report):
+    scope = ",".join(f"late{index}.test" for index in range(128))
+    overflow = scope + ",overflow.test"
+    malformed_scope = ",".join(["late113.test", "_invalid.test"] + [f"malformed{index}.test" for index in range(15)])
+    rules = (f"{scope}##+js(set, __dryqWideLate319, true)\n"
+             f"{scope}##+js(set, __dryqWideExcept319, true)\n"
+             "late113.test#@#+js(set-constant, __dryqWideExcept319, true)\n"
+             "late113.test##+js(set, __dryqWideOverflow319, true)\n"
+             f"{overflow}#@#+js(set, __dryqWideOverflow319, true)\n"
+             "late113.test##+js(aopw, __dryqWideGuard319)\n"
+             f"{malformed_scope}#@#+js(aopw, __dryqWideGuard319)\n"
+             "late57.test,late113.test##+js(set, __dryqWideSmall319, true)\n")
+    row = report["scriptlet_wide_scope"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("late57.test", "late113.test", "other.test"):
+        profile = create_profile(profile_root, "scriptlet-wide-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("scriptlet-wide-warm"), stand.new_run("scriptlet-wide")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/scriptlet-wide/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No wide scriptlet result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"late": host != "other.test", "exception": host == "late57.test",
+                        "overflow": False, "small": host != "other.test", "guardWrite": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected wide scriptlet behavior for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -6297,7 +6523,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-write, __dryqAbortWrite)\n")
-    wide_scope = ",".join(f"wide-{index}.test" for index in range(16))
+    wide_scope = ",".join(f"wide-{index}.test" for index in range(128))
     rules += (f"{wide_scope},site.dromyuq.test##+js(set, __dryqLimitPositive, true)\n"
               "site.dromyuq.test##+js(set, __dryqLimitExempt, true)\n"
               f"{wide_scope},site.dromyuq.test#@#+js(set-constant, __dryqLimitExempt, true)\n"
@@ -7838,6 +8064,102 @@ def check_party_aliases(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_hostname_underscore(args, stand, profile_root, report):
+    row = report["hostname_underscore"] = {"errors": []}
+    target = "fb_servpub-a.akamaihd.net"
+    subdomain = f"sub.{target}"
+    lookalike = "fb-servpub-a.akamaihd.net"
+    control_path = "/dromyuq-underscore-control.js"
+    profile = create_profile(profile_root, "hostname-underscore")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{target},{subdomain},{lookalike}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(f"||{target}^\n@@{control_path}\n", encoding="utf-8")
+    warm, run = stand.new_run("hostname-underscore-warm"), stand.new_run("hostname-underscore")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    specs = [("blocked", target, "/asset.js", False), ("subdomain", subdomain, "/asset.js", False),
+             ("exception", target, control_path, True), ("subdomain-exception", subdomain, control_path, True),
+             ("lookalike", lookalike, "/asset.js", True)]
+    stand.runs[run]["pattern_cases"] = [
+        {"name": name, "url": f"http://{host}:{stand.server_port}{path}?run={run}&pattern={name}",
+         "image": False, "trackScriptExecutions": True}
+        for name, host, path, _ in specs
+    ]
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No underscore hostname browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter((e["host"].split(":")[0], e["path"]) for e in row["http"] if e["method"] == "GET")
+        for name, host, path, allowed in specs:
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(gets[host, path]) != allowed:
+                raise RuntimeError(f"{name}: unexpected result={row['page'].get(name)!r}, GETs={gets[host, path]}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Underscore hostname browser did not quit gracefully")
+
+
+def check_query_brackets(args, stand, profile_root, report):
+    rules = "?[AQB]&ndh=1&t=\n/cdn-cgi/pe/bag2?r[]=*eth-pocket.de\n"
+    row = report["query_brackets"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "query-brackets")
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("query-brackets-warm"), stand.new_run("query-brackets")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    specs = (("aqb-raw", "/asset.js?[AQB]&ndh=1&t=x", False),
+             ("aqb-encoded", "/asset.js?%5BAQB%5D&ndh=1&t=x", True),
+             ("aqb-near", "/asset.js?[AQC]&ndh=1&t=x", True),
+             ("bag-raw", "/cdn-cgi/pe/bag2?r[]=xeth-pocket.de", False),
+             ("bag-encoded", "/cdn-cgi/pe/bag2?r%5B%5D=xeth-pocket.de", True),
+             ("bag-near", "/cdn-cgi/pe/bag2?r[]=xeth-pocketXde", True),
+             ("bag-wrong-key", "/cdn-cgi/pe/bag2?s[]=xeth-pocket.de", True))
+    requests = [{"name": name, "url": origin + path + f"&run={run}&pattern={name}",
+                 "image": False, "trackScriptExecutions": True} for name, path, _ in specs]
+    stand.runs[run]["pattern_cases"] = requests
+    row["oracle"] = {"rules": rules, "origin": f"{origin}/pattern-test?run={run}", "requests": requests}
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No query bracket browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        for (name, _, allowed), request in zip(specs, requests):
+            parsed = urlsplit(request["url"])
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    e["path"] == parsed.path and e["query"] == parsed.query]
+            expected = {"loaded": allowed, "executed": allowed, "executions": int(allowed)}
+            if row["page"].get(name) != expected or bool(hits) is not allowed:
+                raise RuntimeError(f"{name}: expected {expected!r}, got {row['page'].get(name)!r}; GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Query bracket browser did not quit gracefully")
 
 
 def check_network_patterns(args, stand, profile_root, probe, report):
@@ -10051,7 +10373,21 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
+    focused.add_argument("--hostname-underscore-only", action="store_true",
+                        help="run the loopback underscore hostname filtering check only")
+    focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
+                         help="run the scoped scriptlet membership boundary check only")
+    focused.add_argument("--query-brackets-only", action="store_true",
+                         help="run the loopback literal bracket query checks only")
+    focused.add_argument("--cookie-remover-only", action="store_true",
+                         help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--procedural-regex-only", action="store_true",
+                         help="run the procedural regex fixture and observation diagnostics only")
+    parser.add_argument("--procedural-marker-gc", action="store_true",
+                        help="force a test-only garbage collection before procedural text removal")
     args = parser.parse_args()
+    if args.procedural_marker_gc and not args.procedural_regex_only:
+        parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):
@@ -10083,7 +10419,23 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.xhr_events_only:
+        if args.procedural_regex_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_procedural_regex(args, stand, profiles, probe, report)
+        elif args.hostname_underscore_only:
+            check_hostname_underscore(args, stand, profiles, report)
+        elif args.scriptlet_wide_scope_only:
+            check_scriptlet_wide_scope(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+        elif args.query_brackets_only:
+            check_query_brackets(args, stand, profiles, report)
+        elif args.cookie_remover_only:
+            check_cookie_remover(args, stand, profiles, report)
+        elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
@@ -10195,6 +10547,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "cookie_remover" in report:
+        checks.append(report["cookie_remover"])
     if "raf_scriptlet" in report:
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
@@ -10275,6 +10629,8 @@ def main():
         checks.append(report["import_bundle"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
+    if "scriptlet_wide_scope" in report:
+        checks.append(report["scriptlet_wide_scope"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
@@ -10305,6 +10661,10 @@ def main():
         checks.append(report["source_domain_filter"])
     if "network_patterns" in report:
         checks.append(report["network_patterns"])
+    if "hostname_underscore" in report:
+        checks.append(report["hostname_underscore"])
+    if "query_brackets" in report:
+        checks.append(report["query_brackets"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

@@ -117,7 +117,13 @@ and `=336x280,` matches that substring in a resource URL. A fragment such
 as `://adsrv.` matches anywhere in an HTTP or HTTPS resource URL. Matching
 uses the escaped URL, including its query string, and is ASCII
 case-insensitive. Patterns enclosed in slashes are interpreted as regular
-expressions during list import.
+expressions during list import. A destination hostname may contain an underscore
+after the first character of an interior label, as in
+`||fb_servpub-a.akamaihd.net^`. Source-domain conditions use their existing hostname syntax.
+After the HTTP query delimiter, balanced brackets with up to 64 ASCII letters,
+digits, underscores or hyphens inside each pair are literal characters. For
+example, `?r[]=value` can match brackets as written. Spell out `%5B` and `%5D`
+in the pattern to match the encoded form.
 Both forms can use the exception prefix `@@`, a party condition,
 and the resource options `script`, `image`, `subdocument`, `stylesheet`,
 `xmlhttprequest`, `media`, `font`, and `object`. The aliases `frame`, `css`,
@@ -406,9 +412,11 @@ Each page receives its own empty container. Fixed callables use `noopFunc`,
 supported scriptlets. Omit the hostname to exempt every site. A named exception without a hostname
 cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
 for that scriptlet and arguments at the specified site.
-The importer supports up to 128 rules per family and up to 16 included or excluded
-scopes per rule. An oversized inclusion is skipped. When the importer cannot retain
-an exception or exclusion, it also withholds the matching scriptlet and arguments.
+Each family can include up to 128 rules with at most 16 scopes each. Rules with 17
+to 128 scopes draw from a separate quota of 16 rules per family and 4,096 scope
+entries across all families. Included and excluded scopes both count toward the
+limits. An oversized inclusion is skipped. When the importer cannot retain an
+exception or exclusion, it also withholds the matching scriptlet and arguments.
 A discarded all-scriptlet exception or exhausted exception tracking can withhold
 a whole family. Existing page properties and properties inherited by the page are
 left alone by simple-name rules.
@@ -569,6 +577,26 @@ The action runs when an eligible document opens. Local storage changes persist
 under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion and automatic reload are reported as skipped.
 The trusted-list rules below accept a wider range of literal values.
+
+### Removing site cookies
+
+DromYuq supports the two names remove-cookie and cookie-remover for the same
+site-scoped action. Provide a nonempty literal of up to 128 ASCII cookie-name
+characters. The match is a case-sensitive substring of a script-readable
+cookie's name. Hostname, entity and scriptlet exceptions apply.
+
+For example, the following rule removes script-readable cookies with
+dns_cookie in their name on example.test.
+
+    example.test##+js(remove-cookie, dns_cookie)
+
+DromYuq checks the cookie names when the eligible top-level HTTP(S) document
+opens and on its first browser beforeunload event. It expires matching cookies
+with the default path or slash path, using host-only and exact hostname
+variants subject to the browser's cookie policy. Parent-domain overrides,
+regular expressions and additional event options are outside this subset.
+A pass processes up to 16 Ki UTF-16 code units, 128 cookie entries and 32
+distinct matching names. A list exceeding the pass budget is left untouched.
 
 ### Trusted filter lists
 
@@ -1180,10 +1208,16 @@ with the literal ID `ad` before the browser parses the response.
 Use `except.example.test#@#^#ad` to keep the element on that host.
 The destination hostname determines scope for pages and frames.
 
+A scoped rule such as `example.test##^script:has-text(NREUM)` removes a
+matching top-level inline script from an eligible response. The needle
+is a case-sensitive ASCII literal up to 64 characters. Use the same
+literal in an exact HTML exception. Script attributes, nested scripts,
+and raw text containing `<` cause the original response to pass through.
+
 This subset applies to successful UTF-8 HTML responses of up to 16 KiB
 with a known length and identity encoding. The document must use an
 explicit standards-mode HTML, head, and body. The body can contain text
-and balanced div and span elements with optional unique ASCII IDs.
+and balanced div and span elements with optional unique ASCII IDs, plus the inline scripts described above.
 Other markup, cached responses and compressed responses retain their
 original bytes. Reloading the rules cancels any pending rewrite.
 
