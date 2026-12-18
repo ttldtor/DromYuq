@@ -486,6 +486,21 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion, arbitrary trusted values and automatic reload are
 reported as skipped.
 
+### Pruning parsed JSON fields
+
+`json-prune` removes named fields from the result of `JSON.parse()` on
+matching top-level pages. Separate literal dotted paths with spaces. An
+optional second argument names the paths that must all exist before any
+field is removed. An own property with a value of `null` or `false`
+still exists for this check. Each list may contain up to 16 paths with up to
+eight segments per path. The filter examines string inputs up to one million
+UTF-16 code units.
+
+Wildcard path segments, special array selectors, prototype names, stack
+conditions and additional options are outside this subset. Calls that
+supply a reviver keep their ordinary browser path. Scope and scriptlet
+exceptions apply.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

@@ -668,6 +668,44 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   return { scenario: row.scenario, expected };
 }) };
 
+const jsonFixture = matrix.json_scriptlet;
+assert.ok(jsonFixture && !jsonFixture.errors.length, "Missing successful JSON scriptlet fixture");
+const [pruneSource, objectPruneSource] = await Promise.all([
+  readFile(join(root, "js/resources/json-prune.js"), "utf8"),
+  readFile(join(root, "js/resources/object-prune.js"), "utf8"),
+]);
+const referenceFindOwner = declaration(objectPruneSource, "function objectFindOwnerFn(",
+  "registerScriptlet(objectFindOwnerFn,");
+const referenceObjectPrune = declaration(objectPruneSource, "export function objectPruneFn(",
+  "registerScriptlet(objectPruneFn,").replace(/^export /, "");
+const referenceJsonPrune = declaration(pruneSource, "function jsonPrune(", "registerScriptlet(jsonPrune,");
+const initPattern = declaration(safeSource, "        initPattern(", "        testPattern(");
+const jsonSafe = {
+  ...safe,
+  ...runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }),
+  Object_hasOwn: (object, key) => Object.prototype.hasOwnProperty.call(object, key),
+  String_split: String.prototype.split,
+};
+jsonFixture.reference = { version: fixture.reference.version, decisions: jsonFixture.scenarios.map(row => {
+  let intercept;
+  const install = runInNewContext(referenceFindOwner + referenceObjectPrune + referenceJsonPrune + "\njsonPrune;", {
+    safeSelf: () => jsonSafe,
+    proxyApplyFn: (method, implementation) => {
+      assert.equal(method, "JSON.parse");
+      intercept = implementation;
+    },
+  }, { timeout: 1000 });
+  if (row.scenario === "active") {
+    install("ads.banner impression", "meta.enabled meta.flags");
+  }
+  const parse = text => intercept ? intercept({ reflect: () => JSON.parse(text) }) : JSON.parse(text);
+  const matching = parse('{"ads":{"banner":"ad","keep":"content"},"impression":4,"meta":{"enabled":false,"flags":null}}');
+  const missingNeedle = parse('{"impression":4,"ads":{"banner":"ad","keep":"content"},"meta":{"enabled":false}}');
+  assert.deepEqual(row.page.matching, matching, row.scenario);
+  assert.deepEqual(row.page.missingNeedle, missingNeedle, row.scenario);
+  return { scenario: row.scenario, matching, missingNeedle };
+}) };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

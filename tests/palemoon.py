@@ -1165,6 +1165,29 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path == "/scriptlet-json/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const base = {ads: {banner: "ad", keep: "content"}, impression: 4, meta: {enabled: false, flags: null}};
+const matching = JSON.parse(JSON.stringify(base));
+const missingNeedle = JSON.parse('{"impression":4,"ads":{"banner":"ad","keep":"content"},"meta":{"enabled":false}}');
+let proxyReads = 0;
+const revived = JSON.parse(JSON.stringify(base), (key, value) => key === "" ? new Proxy(value, {
+  get(target, property) { proxyReads++; return target[property]; },
+}) : value);
+let nativeSyntaxError = false;
+try { JSON.parse("{"); } catch (error) { nativeSyntaxError = error instanceof SyntaxError; }
+const proto = JSON.parse('{"__proto__":{"dryqDoesNotPollute":true}}');
+fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
+  matching, missingNeedle, proxyReads, nativeSyntaxError,
+  revived: Object.getOwnPropertyDescriptor(revived, "impression").value,
+  primitive: JSON.parse("43"),
+  prototypeClean: !("dryqDoesNotPollute" in Object.prototype),
+  ownPrototypeField: Object.prototype.hasOwnProperty.call(proto, "__proto__"),
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
             seed = path.endswith("/seed")
             action = (
@@ -4261,6 +4284,50 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_json_scriptlet(args, stand, profile_root, report):
+    row = report["json_scriptlet"] = {"scenarios": [], "errors": []}
+    filter_text = "127.0.0.1##+js(json-prune, ads.banner impression, meta.enabled meta.flags)\n"
+    prototype_rule = "127.0.0.1##+js(json-prune, __proto__.dryqDoesNotPollute)\n"
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "json-scriptlet-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text + prototype_rule
+        if excepted:
+            rules += filter_text.replace("##", "#@#", 1)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("json-scriptlet-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-json/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No JSON scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            matching = {"ads": {"keep": "content"}, "meta": {"enabled": False, "flags": None}}
+            if excepted:
+                matching["ads"]["banner"] = "ad"
+                matching["impression"] = 4
+            expected = {"matching": matching,
+                        "missingNeedle": {"impression": 4, "ads": {"banner": "ad", "keep": "content"},
+                                          "meta": {"enabled": False}},
+                        "proxyReads": 0, "nativeSyntaxError": True, "revived": 4, "primitive": 43,
+                        "prototypeClean": True, "ownPrototypeField": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_storage_scriptlet(args, stand, profile_root, report):
@@ -7960,6 +8027,7 @@ def main():
         check_header_filter(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
         check_storage_scriptlet(args, stand, profiles, report)
+        check_json_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -7986,6 +8054,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "json_scriptlet" in report:
+        checks.append(report["json_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:
