@@ -880,9 +880,18 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    setTimeout(function() {
-      post("/cosmetic-observation", {index: job.index, page: snapshot()});
-    }, 1000);
+    const observationDeadline = performance.now() + 4000;
+    function observeUpdate() {
+      const page = snapshot();
+      const stillHidden = page.changed || page["min-changed"];
+      // One delayed snapshot can precede the extension's debounced DOM pass.
+      if (job.waitForVisible && stillHidden && performance.now() < observationDeadline) {
+        setTimeout(observeUpdate, 125);
+      } else {
+        post("/cosmetic-observation", {index: job.index, page: page});
+      }
+    }
+    setTimeout(observeUpdate, 1000);
   };
   request.send();
   var next = new XMLHttpRequest(); next.open("GET", "/next?run=" + run);
@@ -1226,6 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
   const lower = window.__dryqLower === -32767;
   const upper = window.__dryqUpper === 32767;
   const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
+  const entity = window.__dryqEntity === true;
+  const entityException = window.__dryqEntityException === true;
   const array = window.__dryqArray;
   const object = window.__dryqObject;
   const containers = Array.isArray(array) && array.length === 0 &&
@@ -1236,6 +1247,20 @@ class Handler(BaseHTTPRequestHandler):
     object.changedByPage = true;
     referenceStays = window.__dryqArray === array && window.__dryqObject === object &&
       window.__dryqArray[0] === "page" && window.__dryqObject.changedByPage;
+  }
+  const noop = window.__dryqNoop;
+  const on = window.__dryqTrueFunction;
+  const off = window.__dryqFalseFunction;
+  const throws = window.__dryqThrowFunction;
+  const callableResult = {
+    noop: typeof noop === "function" && Object.getPrototypeOf(noop) === Function.prototype &&
+      noop() === undefined && noop === window.__dryqNoop,
+    true: typeof on === "function" && on() === true,
+    false: typeof off === "function" && off() === false,
+    throw: false
+  };
+  if (typeof throws === "function") {
+    try { throws(); } catch (error) { callableResult.throw = error === ""; }
   }
   let strictError = false;
   let remained = false;
@@ -1254,9 +1279,17 @@ class Handler(BaseHTTPRequestHandler):
   } catch (error) {
     strictError = true;
   }
+  const windowOpen = Object.fromEntries(["_blank", "dryq-keep", "dryq-control"].map(name => {
+    const popup = window.open("about:blank", name);
+    if (popup) {
+      popup.close();
+    }
+    return [name, popup === null];
+  }));
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
-                          lower, upper, rejectedInteger, containers, referenceStays})});
+                          lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
+                          entityException, windowOpen})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -2775,7 +2808,7 @@ def check_procedural_text(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -2921,7 +2954,7 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
 
     def observe(browser, run, label, expected, index, text=None, large=None):
         case = stand.runs[run]
-        command = {"index": index}
+        command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
@@ -3877,14 +3910,34 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqOutOfRange, 32768)\n"
              "site.dromyuq.test##+js(set, __dryqArray, emptyArr)\n"
              "site.dromyuq.test##+js(set, __dryqObject, {})\n"
-             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n")
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n"
+             "site.dromyuq.test##+js(set, __dryqNoop, noopFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqTrueFunction, trueFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqFalseFunction, falseFunc)\n"
+             "site.dromyuq.test##+js(set, __dryqThrowFunction, throwFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqNoop, noopFunc)\n"
+             "dromyuq.*,~except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "except.site.dromyuq.*##+js(set, __dryqEntity, true)\n"
+             "dromyuq.*##+js(set, __dryqEntityException, true)\n"
+             "except.site.dromyuq.*,~except.site.dromyuq.test#@#+js(set, __dryqEntityException, true)\n"
+             "site.dromyuq.test##+js(nowoif, _blank)\n"
+             "except.site.dromyuq.test#@#+js(prevent-window-open, '_blank')\n"
+             "dromyuq.co.uk##+js(window.open-defuser, !keep)\n"
+             "notdromyuq.co.uk##+js(no-window-open-if)\n")
     row["oracleRules"] = rules
-    cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
-             ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
-    for host, constant, additional in cases:
+    cases = (
+        ("site.dromyuq.test", True, True, True),
+        ("except.site.dromyuq.test", False, True, False),
+        ("broad.site.dromyuq.test", False, False, False),
+        ("other.test", False, False, False),
+        ("site.dromyuq.co.uk", False, False, True),
+        ("site.notdromyuq.co.uk", False, False, False),
+    )
+    for host, constant, additional, entity in cases:
         profile = create_profile(profile_root, "constant-scriptlet-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("dom.disable_open_during_load", false);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
@@ -3900,10 +3953,18 @@ def check_constant_scriptlet(args, stand, profile_root, report):
             while not case["ready"].wait(0.2):
                 if browser.process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"No constant scriptlet result for {host}")
+            blocked_names = {
+                "site.dromyuq.test": {"_blank"},
+                "site.dromyuq.co.uk": {"_blank", "dryq-control"},
+                "site.notdromyuq.co.uk": {"_blank", "dryq-keep", "dryq-control"},
+            }.get(host, set())
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
-                        "rejectedInteger": True, "containers": additional, "referenceStays": additional}
+                        "rejectedInteger": True, "containers": additional, "referenceStays": additional,
+                        "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
+                        "entity": entity, "entityException": entity,
+                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
@@ -6596,6 +6657,10 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     port = stand.server_port
     base = f"||127.0.0.1:{port}/popup27-target"
     imported_rules = base + "^$popup\n@@" + base + "?case=exception^$popup\n"
+    prefix = f"http://127.0.0.1:{port}/popup27-target"
+    row["oracleRules"] = imported_rules
+    normal_targets = ("direct", "blank", "exception", "reused", "noopener", "same-tab")
+    static_targets = ("exception", "reused", "noopener", "same-tab")
 
     def profile_for(name, dynamic, imported=False, reload=False):
         profile = create_profile(profile_root, name)
@@ -6614,12 +6679,19 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
     for label, dynamic, imported, names in (
             ("switch-only", "no-popups: * on\n", False, ("noopener", "same-tab")),
             ("switch-over-exception", "no-popups: * true\n", True, ("noopener", "same-tab")),
-            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True,
-             ("exception", "reused", "noopener", "same-tab"))):
+            ("exact-off", "no-popups: * on\nno-popups: 127.0.0.1 off\n", True, static_targets),
+            ("popup-url-block", f"* {prefix} popup block\n", False,
+             ("reused", "noopener", "same-tab")),
+            ("generic-url-block", f"* {prefix} * block\n", False, normal_targets),
+            ("generic-url-allow", f"* {prefix} * allow\n", True, normal_targets),
+            ("host-allow", "* 127.0.0.1 * allow\n", True, normal_targets),
+            ("popup-noop", f"* {prefix} * allow\n* {prefix} popup noop\n", True, static_targets)):
         profile = profile_for("popup-switch-" + label, dynamic, imported)
         run = stand.new_run(label)
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/popup27-test?run={run}")
-        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": []}
+        item = {"scenario": label, "pid": browser.process.pid, "imported": imported, "errors": [],
+                "dynamic": dynamic, "origin": f"http://127.0.0.1:{port}/popup27-test?run={run}",
+                "target": f"{prefix}?case=direct&run={run}", "expectedDirectBlocked": "direct" not in names}
         row["scenarios"].append(item)
         try:
             status = read_status_probe(browser, args.timeout)

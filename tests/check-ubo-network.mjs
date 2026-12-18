@@ -130,6 +130,28 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
+  const dynamicPopups = matrix.popup_site_switch;
+  const popupDynamicCases = dynamicPopups.scenarios.filter(row =>
+    ["popup-url-block", "generic-url-block", "generic-url-allow", "host-allow", "popup-noop"].includes(row.scenario));
+  assert.equal(popupDynamicCases.length, 5);
+  dynamicPopups.reference = { version: fixture.reference.version, decisions: [] };
+  for (const row of popupDynamicCases) {
+    await engine.useLists([{ name: row.scenario, raw: row.imported ? dynamicPopups.oracleRules : "" }]);
+    const url = new URLRules();
+    const hosts = new HostRules();
+    url.fromString(row.dynamic);
+    hosts.fromString(row.dynamic);
+    const source = new URL(row.origin).hostname;
+    const target = new URL(row.target).hostname;
+    const urlDecision = url.evaluateZ(source, row.target, "popup");
+    const hostDecision = hosts.evaluateCellZY(source, target, "popup");
+    const allowed = urlDecision === 2 || hostDecision === 2;
+    const blocked = urlDecision === 1 && url.type === "popup" || !allowed &&
+      engine.matchRequest({ originURL: row.origin, url: row.target, type: "popup" }) === 1;
+    assert.equal(blocked, row.expectedDirectBlocked, row.scenario);
+    dynamicPopups.reference.decisions.push({ name: row.scenario, blocked, urlDecision, hostDecision });
+  }
+
   const regexFixture = matrix.regex_import;
   await engine.useLists([{ name: "DromYuq regular expression fixtures", raw: regexFixture.oracle.rules }]);
   const regexDecisions = regexFixture.oracle.requests.filter(request => request.name !== "unsupported")

@@ -319,13 +319,31 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use an explicit hostname and a simple property name. Supported values
+The `set` alias is also accepted. Use a simple property name and an explicit hostname or entity, such as
+`example.*`. Entity matching uses the registrable domain, so the example also matches
+`www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
 and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
-Each page receives its own empty container. A scoped `#@#+js()` exempts the site from all
-supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
-per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
+Each page receives its own empty container. Fixed callables use `noopFunc`,
+`trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
+`true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
+supported scriptlets. A negative scope cancels all matches for the same scriptlet and arguments at that site.
+The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
+properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
+
+### Preventing scripted window opens
+
+`prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)
+can return `null` before a new top-level HTTP(S) page's script calls `window.open()`.
+Use no argument to match all calls, a case-sensitive substring such as `_blank` to match
+the joined call arguments, or prefix the substring with `!` to invert the match.
+Ordinary hostname and entity scopes and scriptlet exceptions apply.
+
+Literal matching accepts up to 16 arguments and 4,096 characters per string. For literal
+rules, calls with object arguments use the browser's original conversion and behavior. Regular expressions,
+timed decoys and debug forms are reported as skipped. This family has a separate 128-line
+limit from constant scriptlets.
 
 ### Query parameter removal
 
@@ -748,6 +766,12 @@ exceptions. Setting it to off lets the imported popup rules decide.
 The browser must identify a verified opener as described under popup filtering.
 The switch also covers verified blob windows and tabs. Explicit about:blank
 targets use static popup rules.
+
+Verified HTTP(S) popups can also use dynamic URL-prefix rules with type
+`popup`. A popup-specific URL block or allow and a generic URL allow take
+precedence over the static popup list. A generic block uses the usual static
+popup decision. A matching hostname allow can also permit the popup. The
+per-site switch has the first decision.
 
 ### Strict navigation by site
 
