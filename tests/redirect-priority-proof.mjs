@@ -28,6 +28,17 @@ const tests = [
   ["path-forward", ["||ads.test^$image,redirect=1x1.gif", "||ads.test/path^$image,redirect=2x2.png"]],
   ["path-reverse", ["||ads.test/path^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
   ["host-forward", ["||ads.test^$image,redirect=1x1.gif", "||sub.ads.test^$image,redirect=2x2.png"]],
+  ["host-child-only", ["||sub.ads.test^$image,redirect=2x2.png"]],
+  ["host-long-label-child", ["||ads.test^$image,redirect=1x1.gif", "||subdomain.ads.test^$image,redirect=2x2.png"],
+    "https://subdomain.ads.test/path?x=1"],
+  ["host-child-parent-priority", ["||sub.ads.test^$image,redirect=2x2.png:5", "||ads.test^$image,redirect=1x1.gif:1"]],
+  ["host-child-path", ["||sub.ads.test/path^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
+  ["host-child-domain", ["||sub.ads.test^$image,redirect=2x2.png,domain=page.test", "||ads.test^$image,redirect=1x1.gif"]],
+  ["host-child-party", ["||sub.ads.test^$image,redirect=2x2.png,3p", "||ads.test^$image,redirect=1x1.gif"]],
+  ["host-grandchild", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"],
+    "https://nest.sub.ads.test/path?x=1"],
+  ["host-port", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"],
+    "https://sub.ads.test:8443/path?x=1"],
   ["host-reverse", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
   ["exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image"]],
   ["directive-exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image,redirect-rule"]],
@@ -36,16 +47,16 @@ const tests = [
 ];
 const results = [];
 try {
-  for (const [name, rules] of tests) {
+  for (const [name, rules, url = "https://sub.ads.test/path?x=1"] of tests) {
     await engine.useLists([{ name, raw: rules.join("\n") + "\n" }]);
     const context = new FilteringContext();
-    context.setURL("https://sub.ads.test/path?x=1");
+    context.setURL(url);
     context.setType("image");
     context.setDocOriginFromURL("https://page.test/");
     const decision = staticEngine.matchRequest(context);
     const directives = staticEngine.redirectRequest(redirectEngine, context);
-    results.push({ name, rules, decision, redirectURL: context.redirectURL || null,
-      directives: directives ? directives.map(d => ({ value: d.value, bits: d.bits })) : [] });
+    results.push({ name, url, rules, decision, redirectURL: context.redirectURL || null,
+      directives: directives ? directives.map(d => ({ value: d.value, bits: d.bits, raw: d.logData().raw })) : [] });
   }
   process.stdout.write(JSON.stringify({ reference: "uBlock Origin 1.77.4", results }, null, 2) + "\n");
 } finally {

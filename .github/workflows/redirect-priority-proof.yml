@@ -34,7 +34,7 @@ jobs:
         run: |
           node tests/redirect-priority-proof.mjs "$RUNNER_TEMP/dromyuq-ubo-reference/index.js" \
             > "$RUNNER_TEMP/redirect-priority-proof.json"
-          jq -e '.results | length == 15' "$RUNNER_TEMP/redirect-priority-proof.json"
+          jq -e '.results | length == 23' "$RUNNER_TEMP/redirect-priority-proof.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: redirect-priority-proof
