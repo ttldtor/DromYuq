@@ -3250,7 +3250,6 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     admit(line, false, false, false);
   }
 
-  std::vector<ImportLine> deferredPrefixLabelRules;
   directPairPhase = true;
   for (const auto &line : deferredDirectPairRules) {
     admit(line, false, false, false);
