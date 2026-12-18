@@ -524,16 +524,16 @@ private:
   struct Rule {
     std::string pattern;
     std::uint32_t line;
-    RuleAction action;
-    bool host;
-    bool exactHost;
-    bool regex = false;
     ResourceMask resources;
+    std::uint16_t domainBytes = 0;
+    RuleAction action;
     PartyRestriction party = PartyRestriction::ANY;
     NetworkKind network = NetworkKind::NONE;
-    bool startAnchor = false;
-    bool endAnchor = false;
-    std::uint16_t domainBytes = 0;
+    bool host : 1 = false;
+    bool exactHost : 1 = false;
+    bool regex : 1 = false;
+    bool startAnchor : 1 = false;
+    bool endAnchor : 1 = false;
 
     bool isNetwork() const noexcept { return network != NetworkKind::NONE; }
     bool isHostPrefix() const noexcept { return network == NetworkKind::HOST_PREFIX; }
@@ -1688,8 +1688,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
                                             : LEGACY_DEFAULT_RESOURCES;
 
   const auto action = exception ? RuleAction::EXCEPTION : RuleAction::BLOCK;
-  Rule rule{
-    std::string(pattern), line, action, host, exactHost, false, resources};
+  Rule rule{.pattern = std::string(pattern),
+            .line = line,
+            .resources = resources,
+            .action = action,
+            .host = host,
+            .exactHost = exactHost};
 
   if (host) {
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
@@ -1965,14 +1969,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     if (matchCase) {
       *matchCase = caseSensitive;
     }
-    Rule rule{std::string(pattern.substr(1, regexEnd - 1)),
-              line,
-              action,
-              false,
-              false,
-              true,
-              resources,
-              party};
+    Rule rule{.pattern = std::string(pattern.substr(1, regexEnd - 1)),
+              .line = line,
+              .resources = resources,
+              .action = action,
+              .party = party,
+              .regex = true};
     return rule;
   }
 
@@ -1999,14 +2001,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     return std::unexpected(line);
   }
 
-  Rule rule{std::string(literal ? pattern : syntax->body),
-            line,
-            action,
-            false,
-            false,
-            false,
-            resources,
-            party};
+  Rule rule{.pattern = std::string(literal ? pattern : syntax->body),
+            .line = line,
+            .resources = resources,
+            .action = action,
+            .party = party};
 
   if (syntax) {
     const auto firstNonWildcard = syntax->body.find_first_not_of('*');
