@@ -3559,7 +3559,7 @@ def check_header_filter(args, stand, profile_root, report):
     prefix = f"|{origin}/header-filter/"
 
     def rule(name, option, leader=""):
-        return f"{leader}|{base}{name}?{option}\n"
+        return f"{leader}{prefix}{name}?{option}\n"
 
     marker = "$xhr,header=X-Dromyuq-Sample"
     rules = (rule("present", marker) + rule("absent", marker) + rule("literal", marker + ":marker") +
