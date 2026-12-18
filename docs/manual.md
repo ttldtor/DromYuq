@@ -425,10 +425,16 @@ rules accept an explicit hostname or entity scope, and scriptlet exceptions
 apply before installing a property trap.
 
 DromYuq installs a trap on a new property or an existing writable configurable
-data property. Nested names, inherited properties and accessors are outside
+data property. Inherited properties and accessors are outside
 this scope. If multiple traps target the same available property, the first
 applicable trap claims it. Replacing or removing the imported list restores the
 previous definition while the installed descriptor is still in place.
+
+A scoped read filter can address two or three segments, such as aopr with
+pageState.adReady. Each ancestor must be an ordinary object from the same
+page. The trap keeps writes to the final property and releases it after a
+page-owned ancestor replacement or a rules reload. Functions, native console
+properties, and nested write filters fall outside this scope.
 
 ### Preventing scripted window opens
 

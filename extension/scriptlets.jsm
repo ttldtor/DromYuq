@@ -633,11 +633,16 @@ function parseAction(body, exception, trustedSource) {
   }
   if (PROPERTY_ABORTS.has(token)) {
     const name = args[1];
-    if (args.length !== 2 || !validPropertyName(name)) {
+    const operation = PROPERTY_ABORTS.get(token);
+    const segments = (name || "").split(".");
+    if (args.length !== 2 || !segments.every(validPropertyName) || segments.length > 3 ||
+        (segments.length > 1 && (operation !== "read" || segments[0] === "console"))) {
       return null;
     }
-    const operation = PROPERTY_ABORTS.get(token);
-    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
+    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name,
+      root: segments.length > 1 ? segments[0] : null,
+      leaf: segments.length > 1 ? segments[segments.length - 1] : null,
+      intermediate: segments.length === 3 ? segments[1] : null };
   }
   if (["set-constant", "set"].includes(token) && args.length === 3 &&
       NATIVE_HANDLER_PATHS.has(args[1]) && args[2] === "undefined") {
@@ -777,7 +782,13 @@ function constantForPage(rule, page) {
 
 const MAX_CHAIN_PROTOTYPES = 8;
 
-function chainLeafDescriptor(target, name) {
+function samePageChainObject(target, page) {
+  return target !== null && typeof target === "object" && !Cu.isProxy(target) &&
+    Cu.getClassName(target, true) === "Object" && typeof Cu.getGlobalForObject === "function" &&
+    Cu.waiveXrays(Cu.getGlobalForObject(target)) === Cu.waiveXrays(Cu.getGlobalForObject(page));
+}
+
+function chainLeafDescriptor(target, name, page) {
   if (target === null || typeof target !== "object") {
     return null;
   }
@@ -788,6 +799,7 @@ function chainLeafDescriptor(target, name) {
     if (depth >= MAX_CHAIN_PROTOTYPES || Cu.isProxy(current) || Cu.getClassName(current, true) !== "Object") {
       return null;
     }
+    if (page && !samePageChainObject(current, page)) return null;
     // Exported setter arguments arrive through Xrays. Reflect only after the native guards pass.
     current = Cu.waiveXrays(current);
     const ownDescriptor = Object.getOwnPropertyDescriptor(current, name);
@@ -853,6 +865,7 @@ function clearChainLeaves(slot) {
     try {
       if (leaf.shared) {
         const shared = leaf.shared;
+        if (shared.owners) shared.owners.delete(slot);
         if (--shared.references === 0) {
           restoreChainProperty(shared);
           slot.budget.leaves.delete(shared);
@@ -866,6 +879,7 @@ function clearChainLeaves(slot) {
       if (leaf.chain) {
         clearChainLeaves(leaf);
       } else if (leaf.references) {
+        if (leaf.owners) leaf.owners.delete(slot);
         if (--leaf.references !== 0) {
           continue;
         }
@@ -877,6 +891,25 @@ function clearChainLeaves(slot) {
     }
   }
   slot.leaves.length = 0;
+}
+
+function readAncestorsOwned(leaf) {
+  let live = false;
+  // There are at most two parent slots per path and one owner per admitted rule.
+  for (const owner of Array.from(leaf.owners)) {
+    let slot = owner;
+    let owned = true;
+    for (let depth = 0; slot && depth < 2; depth++) {
+      refreshChainOwnership(slot);
+      if (!ownedAccessor(slot)) {
+        owned = false;
+        break;
+      }
+      slot = slot.parent;
+    }
+    if (owned && !slot && leaf.owners.has(owner)) live = true;
+  }
+  return live;
 }
 
 function attachChainLeaves(slot, page, rules) {
@@ -899,30 +932,38 @@ function attachChainLeaves(slot, page, rules) {
       const shared = target && Array.from(slot.budget.leaves).find(record =>
         record.target === target && record.name === rule.leaf && ownedAccessor(record));
       if (shared) {
-        // Different constants cannot both own the same property. Keep the
+        // Different traps cannot both own the same property. Keep the
         // earlier installation and do not claim the conflicting chain.
-        if (shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
+        if (shared.rule.family !== rule.family ||
+            shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
             !Object.is(shared.rule.value, rule.value)) {
           continue;
         }
         shared.references++;
+        if (shared.owners) shared.owners.add(slot);
         slot.leaves.push({ shared });
         continue;
       }
-      const eligible = chainLeafDescriptor(slot.value, rule.leaf);
+      const readAbort = rule.family === "propertyAbort";
+      const eligible = chainLeafDescriptor(slot.value, rule.leaf, readAbort ? page : null);
       if (!eligible || slot.leaves.some(record => record.name === rule.leaf)) {
         continue;
       }
       const previous = eligible.descriptor;
-      const value = constantForPage(rule, page);
-      if (previous && previous.value !== null && previous.value !== undefined && value !== null &&
+      const value = readAbort ? undefined : constantForPage(rule, page);
+      if (!readAbort && previous && previous.value !== null && previous.value !== undefined && value !== null &&
           value !== undefined && typeof previous.value !== typeof value) {
         continue;
       }
       const leaf = { target: eligible.target, name: rule.leaf, value: previous ? previous.value : undefined,
         previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null, assigned: false };
+      if (readAbort) leaf.owners = new Set([slot]);
       const getter = Cu.exportFunction(() => {
         refreshChainOwnership(leaf);
+        if (readAbort) {
+          if (slot.budget.active !== false && readAncestorsOwned(leaf) && ownedAccessor(leaf)) rule.signal.throwError();
+          return leaf.value;
+        }
         return leaf.surrendered ? leaf.value : value;
       }, page);
       const setter = Cu.exportFunction(assigned => {
@@ -934,7 +975,7 @@ function attachChainLeaves(slot, page, rules) {
         if (leaf.surrendered) {
           return;
         }
-        if (value !== null && value !== undefined && assigned !== null && assigned !== undefined &&
+        if (!readAbort && value !== null && value !== undefined && assigned !== null && assigned !== undefined &&
             typeof assigned !== typeof value) {
           restoreChainProperty(leaf);
           leaf.target = null;
@@ -957,12 +998,13 @@ function attachChainLeaves(slot, page, rules) {
   }
   for (const [name, children] of branches) {
     try {
-      const eligible = chainLeafDescriptor(slot.value, name);
+      const readAbort = children.some(rule => rule.family === "propertyAbort");
+      const eligible = chainLeafDescriptor(slot.value, name, readAbort ? page : null);
       if (!eligible) {
         continue;
       }
       const current = eligible.descriptor && eligible.descriptor.value;
-      if (current !== null && typeof current === "object" && !Cu.isProxy(current) &&
+      if (!readAbort && current !== null && typeof current === "object" && !Cu.isProxy(current) &&
           Cu.getClassName(current, true) === "Object") {
         const view = { view: true, value: current, budget: slot.budget, leaves: [] };
         attachChainLeaves(view, page, children);
@@ -971,6 +1013,7 @@ function attachChainLeaves(slot, page, rules) {
       }
       const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
       if (child) {
+        if (readAbort) child.parent = slot;
         slot.leaves.push(child);
       }
     } catch (error) {
@@ -1010,10 +1053,14 @@ function installConstantChain(page, name, rules, target = page, budget = { assig
     clearChainLeaves(slot);
     slot.value = assigned;
     slot.assigned = true;
-    if (slot.surrendered) {
+    if (slot.surrendered || budget.active === false) {
       return;
     }
     if (++budget.assignments >= MAX_CHAIN_ASSIGNMENTS) {
+      if (budget.retire) {
+        budget.retire();
+        return;
+      }
       // Keep the latest page value when the bounded root watcher retires.
       restoreChainProperty(slot);
       slot.value = undefined;
@@ -1603,6 +1650,35 @@ function installPropertyAborts(page, signal, rules, records) {
   }
 }
 
+function installNestedReadAborts(page, signal, rules, records, conflictingRoots) {
+  const groups = new Map();
+  for (const rule of rules) {
+    if (!rule.root || conflictingRoots.has(rule.root)) continue;
+    if (!groups.has(rule.root)) groups.set(rule.root, []);
+    groups.get(rule.root).push({ ...rule, signal });
+  }
+  for (const [name, group] of groups) {
+    try {
+      const previous = Object.getOwnPropertyDescriptor(page, name);
+      if (previous && Object.prototype.hasOwnProperty.call(previous, "value") &&
+          previous.value !== null && typeof previous.value === "object" &&
+          !samePageChainObject(previous.value, page)) continue;
+      const budget = { assignments: 0, leaves: new Set(), active: true };
+      const slot = installConstantChain(page, name, group, page, budget);
+      if (slot) {
+        slot.stop = budget.retire = () => {
+          budget.active = false;
+          clearChainLeaves(slot);
+          restoreChainProperty(slot);
+        };
+        records.push(slot);
+      }
+    } catch (_) {
+      // Rejected realm, accessor and exotic slots do not prevent independent read traps.
+    }
+  }
+}
+
 function currentScriptText(document, work) {
   const script = document.currentScript;
   if (!script || script.ownerDocument !== document || script.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
@@ -1925,6 +2001,9 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
+      const nestedAbortRules = abortRules.filter(rule => rule.root);
+      let nestedAbortSignal = null;
+      let hasAbortListener = false;
       const stackRules = applicable.filter(rule => rule.family === "stackAbort");
       if (stackRules.length) {
         installStackAborts(page, document, window, stackRules, records);
@@ -1935,14 +2014,16 @@ const observer = {
         if (signal) {
           const before = records.length;
           if (abortRules.length) {
-            installPropertyAborts(page, signal, abortRules, records);
+            installPropertyAborts(page, signal, abortRules.filter(rule => !rule.root), records);
           }
           if (currentScriptRules.length) {
             installCurrentScriptAborts(page, document, signal, currentScriptRules, records);
           }
           if (records.length !== before) {
             records.push(signal.listen());
+            hasAbortListener = true;
           }
+          if (nestedAbortRules.length) nestedAbortSignal = signal;
         }
       }
       const chains = new Map();
@@ -1992,6 +2073,15 @@ const observer = {
         ownedGetter = descriptor.get;
         ownedSetter = descriptor.set;
         records.push({ name: rule.name, get: descriptor.get, set: descriptor.set });
+      }
+      if (nestedAbortSignal) {
+        // Existing simple aborts, current-script traps and constants retain their earlier ownership.
+        const conflictingRoots = new Set(applicable.filter(rule => rule.family === "constant" ||
+          (rule.family === "propertyAbort" && !rule.root) ||
+          (rule.family === "currentScriptAbort" && !rule.documentProperty)).map(rule => rule.root || rule.name));
+        const before = records.length;
+        installNestedReadAborts(page, nestedAbortSignal, nestedAbortRules, records, conflictingRoots);
+        if (!hasAbortListener && records.length !== before) records.push(nestedAbortSignal.listen());
       }
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.

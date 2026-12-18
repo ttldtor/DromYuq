@@ -1241,6 +1241,51 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/aopr-chain/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  function read(fn) { try { return {value: fn(), native: false}; }
+    catch (e) { return {value: e.name, native: e instanceof ReferenceError}; } }
+  window.dryqAd294 = {ready: 'initial', sibling: 'sibling'};
+  window.dryqPlayer294 = {utils: {Timer: 'initial', other: 'other'}};
+  window.dryqCleanup294 = {leaf: 'initial'};
+  window.dryqCleanup294.leaf = 'latest';
+  let getterCalls = 0;
+  const guarded = {};
+  Object.defineProperty(guarded, 'branch', {configurable: true, get() { getterCalls++; return {value: 'ordinary'}; }});
+  window.dryqAccessor294 = guarded;
+  const getterBefore = getterCalls;
+  const getterValue = window.dryqAccessor294.branch.value;
+  window.dryqAd294.ready = 'updated'; window.dryqPlayer294.utils.Timer = 'updated';
+  const result = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+    sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other,
+    getterBefore, getterAfter: getterCalls, getterValue};
+  window.dryqAd294 = {ready: 'replacement', sibling: 'new-sibling'};
+  window.dryqPlayer294.utils = {Timer: 'replacement', other: 'new-other'};
+  result.replacedTwo = read(() => window.dryqAd294.ready);
+  result.replacedThree = read(() => window.dryqPlayer294.utils.Timer);
+  result.replacedSibling = window.dryqAd294.sibling;
+  result.replacedOther = window.dryqPlayer294.utils.other;
+  const oldRoot = window.dryqAd294, oldMiddle = window.dryqPlayer294.utils;
+  Object.defineProperty(window, 'dryqAd294', {value: {ready: 'takeover', sibling: 'taken-sibling'},
+    configurable: true, enumerable: true, writable: true});
+  Object.defineProperty(window.dryqPlayer294, 'utils', {value: {Timer: 'takeover', other: 'taken-other'},
+    configurable: true, enumerable: true, writable: true});
+  result.oldRoot = read(() => oldRoot.ready); result.oldMiddle = read(() => oldMiddle.Timer);
+  result.takenRoot = read(() => window.dryqAd294.ready);
+  result.takenMiddle = read(() => window.dryqPlayer294.utils.Timer);
+  result.liveBeforeReload = read(() => window.dryqCleanup294.leaf);
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+  let seen = false;
+  setInterval(function() { fetch('/cosmetic-command' + location.search).then(r => r.status === 200 ? r.json() : null)
+    .then(job => { if (!job || seen) return; seen = true;
+      const restored = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
+        liveAfterReload: read(() => window.dryqCleanup294.leaf),
+        sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other};
+      fetch('/cosmetic-observation' + location.search, {method:'POST', body:JSON.stringify({index:job.index,page:restored})});
+    }); }, 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4826,6 +4871,88 @@ def check_stack_abort(args, stand, profile_root, report):
             item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_aopr_chain(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(aopr, dryqAd294.ready)\n"
+             "site.dromyuq.test##+js(abort-on-property-read, dryqPlayer294.utils.Timer)\n"
+             "site.dromyuq.test##+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAccessor294.branch.value)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, dryqAd294.ready)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqPlayer294.utils.Timer)\n"
+             "except.site.dromyuq.test#@#+js(aopr, dryqCleanup294.leaf)\n"
+             "site.dromyuq.test##+js(aopr, dryqAd294.__proto__.bad)\n")
+    row = report["aopr_chain"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "aopr-chain-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("aopr-chain-warm"), stand.new_run("aopr-chain")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/aopr-chain/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No aopr chain result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            def value(text):
+                return {"value": "ReferenceError" if active else text, "native": active}
+            expected = {"two": value("updated"), "three": value("updated"), "sibling": "sibling", "other": "other",
+                        "getterBefore": 0, "getterAfter": 1, "getterValue": "ordinary",
+                        "replacedTwo": value("replacement"), "replacedThree": value("replacement"),
+                        "replacedSibling": "new-sibling", "replacedOther": "new-other",
+                        "oldRoot": {"value": "replacement", "native": False},
+                        "oldMiddle": {"value": "replacement", "native": False},
+                        "takenRoot": {"value": "takeover", "native": False},
+                        "takenMiddle": {"value": "takeover", "native": False}, "liveBeforeReload": value("latest")}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected aopr chains for {host}: {item['page']!r}")
+            if active:
+                stored.write_text("||unused-aopr-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"aopr reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No aopr cleanup observation")
+                item["after"] = observation
+                expected_after = {"two": {"value": "takeover", "native": False},
+                                  "three": {"value": "takeover", "native": False},
+                                  "liveAfterReload": {"value": "latest", "native": False},
+                                  "sibling": "taken-sibling", "other": "taken-other"}
+                if observation != expected_after:
+                    raise RuntimeError(f"Unexpected aopr cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_current_script_abort(args, stand, profile_root, report):
@@ -8876,6 +9003,7 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
@@ -8906,6 +9034,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "aopr_chain" in report:
+        checks.append(report["aopr_chain"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
