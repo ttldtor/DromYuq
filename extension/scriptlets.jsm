@@ -381,7 +381,7 @@ function parseAction(body, exception, trustedSource) {
     return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
   }
   const segments = (args[1] || "").split(".");
-  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
+  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
       !segments.every(validPropertyName)) {
     return null;
   }
@@ -402,8 +402,9 @@ function parseAction(body, exception, trustedSource) {
   } else {
     return null;
   }
-  return { family: "constant", name: args[1], root: segments.length === 2 ? segments[0] : null,
-           leaf: segments.length === 2 ? segments[1] : null,
+  return { family: "constant", name: args[1], root: segments.length > 1 ? segments[0] : null,
+           leaf: segments.length > 1 ? segments[segments.length - 1] : null,
+           intermediate: segments.length === 3 ? segments[1] : null,
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
@@ -550,6 +551,10 @@ function ownedAccessor(record) {
 
 function refreshChainOwnership(record) {
   const descriptor = matchingAccessor(record);
+  if (!descriptor && record.chain && !record.surrendered) {
+    record.surrendered = true;
+    clearChainLeaves(record);
+  }
   if (descriptor && (!descriptor.configurable || descriptor.enumerable !== record.enumerable)) {
     record.surrendered = true;
     if (record.chain) {
@@ -577,6 +582,22 @@ function restoreChainProperty(record) {
 function clearChainLeaves(slot) {
   for (const leaf of slot.leaves) {
     try {
+      if (leaf.shared) {
+        const shared = leaf.shared;
+        if (--shared.references === 0) {
+          restoreChainProperty(shared);
+          slot.budget.leaves.delete(shared);
+        }
+        continue;
+      }
+      if (leaf.chain) {
+        clearChainLeaves(leaf);
+      } else if (leaf.references) {
+        if (--leaf.references !== 0) {
+          continue;
+        }
+        slot.budget.leaves.delete(leaf);
+      }
       restoreChainProperty(leaf);
     } catch (error) {
       // Page-owned changes to a leaf do not prevent cleaning its siblings.
@@ -586,8 +607,43 @@ function clearChainLeaves(slot) {
 }
 
 function attachChainLeaves(slot, page, rules) {
+  const terminals = new Set(rules.filter(rule => !rule.intermediate).map(rule => rule.leaf));
+  const branches = new Map();
   for (const rule of rules) {
+    if (rule.intermediate && !terminals.has(rule.intermediate)) {
+      if (!branches.has(rule.intermediate)) {
+        branches.set(rule.intermediate, []);
+      }
+      branches.get(rule.intermediate).push({ ...rule, intermediate: null });
+    }
+  }
+  for (const [name, children] of branches) {
     try {
+      const eligible = chainLeafDescriptor(slot.value, name);
+      if (!eligible) {
+        continue;
+      }
+      const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
+      if (child) {
+        slot.leaves.push(child);
+      }
+    } catch (error) {
+      // Inaccessible intermediate objects do not affect sibling chains.
+    }
+  }
+  for (const rule of rules) {
+    if (rule.intermediate) {
+      continue;
+    }
+    try {
+      const target = slot.value && !Cu.isProxy(slot.value) ? Cu.waiveXrays(slot.value) : null;
+      const shared = target && Array.from(slot.budget.leaves).find(record =>
+        record.target === target && record.name === rule.leaf && ownedAccessor(record));
+      if (shared) {
+        shared.references++;
+        slot.leaves.push({ shared });
+        continue;
+      }
       const eligible = chainLeafDescriptor(slot.value, rule.leaf);
       if (!eligible || slot.leaves.some(record => record.name === rule.leaf)) {
         continue;
@@ -626,6 +682,8 @@ function attachChainLeaves(slot, page, rules) {
       leaf.get = installed.get;
       leaf.set = installed.set;
       leaf.enumerable = installed.enumerable;
+      leaf.references = 1;
+      slot.budget.leaves.add(leaf);
       slot.leaves.push(leaf);
     } catch (error) {
       // Inaccessible, exotic and Proxy targets keep their original properties.
@@ -644,15 +702,15 @@ function inheritedChainName(page, name) {
   return false;
 }
 
-function installConstantChain(page, name, rules) {
-  const previous = Object.getOwnPropertyDescriptor(page, name);
-  if ((!previous && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
+function installConstantChain(page, name, rules, target = page, budget = { assignments: 0, leaves: new Set() }, ownPrevious) {
+  const previous = target === page ? Object.getOwnPropertyDescriptor(page, name) : ownPrevious;
+  if ((!previous && target === page && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
       !Object.prototype.hasOwnProperty.call(previous, "value") || typeof previous.value === "function"))) {
     return null;
   }
-  const slot = { chain: true, target: page, name, value: previous ? previous.value : undefined,
+  const slot = { chain: true, target, name, value: previous ? previous.value : undefined,
     previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null,
-    assigned: false, assignments: 0, leaves: [] };
+    assigned: false, budget, leaves: [] };
   const getter = Cu.exportFunction(() => {
     refreshChainOwnership(slot);
     return slot.value;
@@ -667,7 +725,7 @@ function installConstantChain(page, name, rules) {
     if (slot.surrendered) {
       return;
     }
-    if (++slot.assignments >= MAX_CHAIN_ASSIGNMENTS) {
+    if (++budget.assignments >= MAX_CHAIN_ASSIGNMENTS) {
       // Keep the latest page value when the bounded root watcher retires.
       restoreChainProperty(slot);
       slot.value = undefined;
@@ -675,9 +733,9 @@ function installConstantChain(page, name, rules) {
     }
     attachChainLeaves(slot, page, rules);
   }, page);
-  Object.defineProperty(page, name, { configurable: true,
+  Object.defineProperty(target, name, { configurable: true,
     enumerable: previous ? previous.enumerable : true, get: getter, set: setter });
-  const installed = Object.getOwnPropertyDescriptor(page, name);
+  const installed = Object.getOwnPropertyDescriptor(target, name);
   slot.get = installed.get;
   slot.set = installed.set;
   slot.enumerable = installed.enumerable;

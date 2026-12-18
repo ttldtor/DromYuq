@@ -367,8 +367,8 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use a simple property name or a two-segment
-path such as `settings.exampleFlag` and an explicit hostname or entity, such as
+The `set` alias is also accepted. Use a simple property name or up to three
+segments, such as `settings.player.exampleFlag`, and an explicit hostname or entity, such as
 `example.*`. Entity matching uses the registrable domain, so the example also matches
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
@@ -385,11 +385,13 @@ an exception or exclusion, it also withholds the matching scriptlet and argument
 A discarded all-scriptlet exception or exhausted exception tracking can withhold
 a whole family. Existing page properties and properties inherited by the page are
 left alone by simple-name rules.
-Two-segment paths support ordinary objects, existing writable configurable data
-properties with compatible types, and later assignments to the first property.
-Proxy objects, inherited and accessor properties, and longer paths are outside
-this scope. Root tracking ends at the 64th assignment. New rules apply on the next
-navigation.
+Property paths support ordinary objects and existing writable, configurable data
+properties with compatible types. Replacing the root or an intermediate object
+restores the detached object and applies the rule to an eligible replacement.
+A terminal rule takes precedence when another rule uses the same
+property as an intermediate segment. Proxy objects, inherited properties and
+accessors are outside this scope. Root and intermediate assignments share a
+budget of 64. New rules apply on the next navigation.
 
 ### Aborting reads or writes to page properties
 
