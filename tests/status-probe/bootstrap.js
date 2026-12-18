@@ -14,6 +14,9 @@ let nonHttpPopupReady = null;
 let nonHttpPopupWindow = null;
 let nonHttpPopupListener = null;
 let nonHttpPopupProgress = null;
+let preloadPolicyFactory = null;
+const PRELOAD_POLICY_CLASS = Components.ID("{488dd9df-3f24-43b0-a132-a04638813900}");
+const PRELOAD_POLICY_CONTRACT = "@ttldtor/dromyuq-preload-probe;1";
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -329,6 +332,52 @@ function startup() {
   if (profileFile("nonhttp-popup-probe").exists()) {
     const observations = [];
     const safe = read => { try { return read(); } catch (_) { return null; } };
+    const policyEvents = [];
+    const { XPCOMUtils: PolicyXPCOMUtils } = Cu.import("resource://gre/modules/XPCOMUtils.jsm", {});
+    const policy = {
+      QueryInterface: PolicyXPCOMUtils.generateQI([Ci.nsIContentPolicy]),
+      shouldLoad(type, location, origin, context, mime, extra, principal) {
+        try {
+          const url = safe(() => location.spec);
+          const originURL = safe(() => origin.spec);
+          const principalURL = safe(() => principal.URI.spec);
+          const win = safe(() => context.ownerDocument.defaultView) || safe(() => context.defaultView);
+          const windowURL = safe(() => win.location.href);
+          const openerURL = safe(() => win.opener.location.href);
+          const name = safe(() => win.name);
+          const knownSource = [originURL, principalURL, windowURL, openerURL]
+            .some(value => value && value.includes("/nonhttp129/opener?"));
+          const knownTarget = url && (url.startsWith("blob:http://127.0.0.1:") ||
+            url === "data:text/html,<title>data</title>" ||
+            url === "data:text/html,<title>reused</title>");
+          if (policyEvents.length < 100 && (knownSource || knownTarget)) {
+            policyEvents.push({type, url, originURL, principalURL, windowURL, openerURL, name,
+              contextTag: safe(() => context.localName), contextType: safe(() => context.constructor.name),
+              openerPresent: !!safe(() => win.opener), isTop: safe(() => win.top === win), mime});
+            writeResult({policyEvents}, "nonhttp-popup-policy.json");
+          }
+        } catch (_) {}
+        return Ci.nsIContentPolicy.ACCEPT;
+      },
+      shouldProcess() { return Ci.nsIContentPolicy.ACCEPT; }
+    };
+    preloadPolicyFactory = {
+      createInstance(outer, iid) {
+        if (outer) throw Components.results.NS_ERROR_NO_AGGREGATION;
+        return policy.QueryInterface(iid);
+      }
+    };
+    const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+    registrar.registerFactory(PRELOAD_POLICY_CLASS, "DromYuq preload probe", PRELOAD_POLICY_CONTRACT,
+      preloadPolicyFactory);
+    try {
+      Services.catMan.addCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, PRELOAD_POLICY_CONTRACT, false, true);
+    } catch (error) {
+      registrar.unregisterFactory(PRELOAD_POLICY_CLASS, preloadPolicyFactory);
+      preloadPolicyFactory = null;
+      throw error;
+    }
+    writeResult({policyEvents}, "nonhttp-popup-policy.json");
     nonHttpPopupObserver = {
       observe(subject, topic) {
         const win = safe(() => subject.QueryInterface(Ci.nsIDOMWindow));
@@ -421,6 +470,15 @@ function startup() {
 }
 
 function shutdown() {
+  if (preloadPolicyFactory) {
+    try {
+      Services.catMan.deleteCategoryEntry("content-policy", PRELOAD_POLICY_CONTRACT, false);
+    } finally {
+      Components.manager.QueryInterface(Ci.nsIComponentRegistrar).unregisterFactory(
+        PRELOAD_POLICY_CLASS, preloadPolicyFactory);
+      preloadPolicyFactory = null;
+    }
+  }
   if (nonHttpPopupReady) {
     Services.obs.removeObserver(nonHttpPopupReady, BROWSER_READY);
     nonHttpPopupReady = null;

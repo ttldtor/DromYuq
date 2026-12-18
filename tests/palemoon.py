@@ -5177,6 +5177,7 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
             if browser.process.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("No non-HTTP popup page result")
         observed = read_status_probe(browser, args.timeout, "nonhttp-popup-observations.json")
+        policy = read_status_probe(browser, args.timeout, "nonhttp-popup-policy.json")
         observation_deadline = time.monotonic() + min(args.timeout, 10)
         while time.monotonic() < observation_deadline:
             committed = [event for event in observed["observations"] if event.get("topic") == "DOMContentLoaded"]
@@ -5190,6 +5191,9 @@ def check_nonhttp_popup_attribution(args, stand, profile_root, probe, report):
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         row.update(observed)
+        row.update(policy)
+        row["policy_schemes"] = sorted({event["url"].split(":", 1)[0] for event in policy["policyEvents"]
+                                        if event.get("url") and ":" in event["url"]})
         for name in ("nonhttp129-blank", "nonhttp129-data", "nonhttp129-blob", "nonhttp129-reused"):
             if not case["result"].get(name, {}).get("returned"):
                 raise RuntimeError(f"Popup control {name} did not open: {case['result']!r}")
