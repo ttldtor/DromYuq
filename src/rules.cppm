@@ -2633,11 +2633,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     for (const auto &line : deferredSlashCancellations) {
       cancel(line, false, false);
     }
-    dotCancellationPhase = true;
-    for (const auto &line : deferredDotCancellations) {
+    for (const auto &line : deferredCancellations.back()) {
       cancel(line, false, false);
     }
-    for (const auto &line : deferredCancellations.back()) {
+    dotCancellationPhase = true;
+    for (const auto &line : deferredDotCancellations) {
       cancel(line, false, false);
     }
   }
@@ -3600,11 +3600,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredSlashSuffixRules) {
     admit(line, false, false, false);
   }
-  dotSuffixPhase = true;
-  for (const auto &line : deferredDotSuffixRules) {
+  for (const auto &line : deferredRules.back()) {
     admit(line, false, false, false);
   }
-  for (const auto &line : deferredRules.back()) {
+  dotSuffixPhase = true;
+  for (const auto &line : deferredDotSuffixRules) {
     admit(line, false, false, false);
   }
 

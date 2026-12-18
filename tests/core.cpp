@@ -5290,6 +5290,16 @@ void pingWildcardFilters() {
           dispositions[LIMIT + 1] == 7 && dispositions.back() == 5,
         "An unscoped ping control cannot displace method or slash suffix cancellations");
   expectContext(lateControls, Decision::NO_MATCH, 0, "https://site.test/slash/late/", Party::THIRD);
+
+  source.clear();
+  for (std::size_t index = 1; index < LIMIT; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += ".late.js^$script,badfilter\n*$ping,badfilter\n*$ping\n.late.js^$script\n";
+  const auto dotControls = importFilters(source, dispositions);
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions[LIMIT + 2] == 5,
+        "A dot separator control cannot displace an existing ping wildcard cancellation");
+  expectContext(dotControls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
 }
 
 void pingFilters() {
