@@ -347,6 +347,11 @@ function parseAction(body, exception, trustedSource) {
     return attribute ? Object.assign(attribute, { family: "attribute",
       key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
+  if (token === "remove-attr" || token === "ra") {
+    const attribute = AttributeScriptlets.parseRemoval(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute",
+      key: "remove-attribute:" + JSON.stringify(args.slice(1)) }) : null;
+  }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
   }
@@ -1005,6 +1010,7 @@ function installPropertyAborts(page, window, rules, records) {
 function clear() {
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
+  AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
     if (!document) {
