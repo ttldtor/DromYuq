@@ -394,6 +394,26 @@ function styleDeclarations(source, declaration) {
 function parseAction(selector, position, operator, marker, domains, fragment, declaration) {
   const subject = selector.slice(0, position).trim();
   const end = operator === "{" ? "}" : ")";
+  const value = selector.slice(position + operator.length, -1).trim();
+  const removal = (operator === REMOVE_OPERATOR && !value) ||
+    (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value));
+  const alias = ":-abp-contains(";
+  const aliasAt = subject.includes(alias) ? selectorTokenAt(subject, alias, true) : -1;
+  const normalized = aliasAt < 0 ? subject : subject.slice(0, aliasAt) + TEXT_OPERATOR +
+    subject.slice(aliasAt + alias.length);
+  const textAt = normalized.includes(TEXT_OPERATOR) ? selectorTokenAt(normalized, TEXT_OPERATOR, true) : -1;
+  if (removal && selector.endsWith(end) && textAt > 0 && !marker.includes("$") &&
+      (domains.limit || domains.positive.length)) {
+    const bytes = selectorBytes(selector);
+    if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
+      return { limit: true };
+    }
+    const procedural = parseTextSelector(normalized, fragment, TEXT_OPERATOR, textAt);
+    if (!procedural || procedural.relation || procedural.sibling) {
+      return null;
+    }
+    return { domains, selector: { ...procedural, remove: true }, bytes, exception: marker.includes("@") };
+  }
   if (marker.includes("?") || !selector.endsWith(end) ||
       (marker.includes("$") && operator !== "{") ||
       (!domains.limit && !domains.positive.length) ||
@@ -404,7 +424,6 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
   if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
     return { limit: true };
   }
-  const value = selector.slice(position + operator.length, -1).trim();
   const exception = marker.includes("@");
   if (operator === REMOVE_OPERATOR) {
     return value ? null : { domains, selector: { subject, remove: true }, bytes, exception };

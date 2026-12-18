@@ -39,6 +39,10 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
+  if (/^head\s*>\s*style$/.test(selector)) {
+    return descendants(this).filter(node => node.tag === "head")
+      .flatMap(node => node.children.filter(child => child.tag === "style"));
+  }
   if (/^\.video-holder\s*>\s*center\s*>\s*\*$/.test(selector)) {
     return descendants(this).filter(node => node.classes.includes("video-holder"))
       .flatMap(node => node.children.filter(child => child.tag === "center").flatMap(child => child.children));
@@ -207,6 +211,41 @@ const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
 assert.equal(terminalDecisions.length, 3);
 terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions };
 assert.deepEqual(terminalDecisions.filter(row => !row.agrees), [], "Terminal has behavior differs from upstream");
+const removal = matrix.text_removal;
+assert.ok(removal && !removal.errors.length, "Missing successful text removal fixture");
+const removalParser = new AstFilterParser();
+const removalRules = removal.oracleRules.trim().split("\n").map(rule => {
+  removalParser.parse(rule);
+  assert.ok(removalParser.isCosmeticFilter() && !removalParser.hasError());
+  const compiled = JSON.parse(removalParser.result.compiled);
+  assert.match(compiled.selector, /^head\s*>\s*style$/);
+  assert.deepEqual(compiled.tasks, [["has-text", "page-shell"]]);
+  assert.deepEqual(compiled.action, ["remove", ""]);
+  const domains = Array.from(removalParser.getExtFilterDomainIterator(), domain => ({ ...domain }));
+  return { compiled, domains, exception: removalParser.result.exception,
+    key: JSON.stringify([compiled.selector, compiled.tasks, compiled.action]) };
+});
+removalParser.finish();
+assert.equal(removalRules.length, 2);
+assert.equal(removalRules.filter(rule => rule.exception).length, 1);
+assert.equal(removalRules[0].key, removalRules[1].key, "Exception must cancel the compiled removal action");
+
+documentNode.children = [element({ tag: "head", classes: [], children: [
+  { id: "target", tag: "style", classes: [], text: "/* page-shell */" },
+  { id: "control", tag: "style", classes: [], text: "/* ordinary */" },
+] }, "")];
+const removalDecisions = removal.scenarios.map(({ host, page }) => {
+  const active = removalRules.filter(rule => applies(rule, host));
+  const exceptions = new Set(active.filter(rule => rule.exception).map(rule => rule.key));
+  const removed = new Set(active.filter(rule => !rule.exception && !exceptions.has(rule.key))
+    .flatMap(rule => new Selector(rule.compiled).exec(documentNode)).map(node => node.id));
+  const reference = { target: !removed.has("target"), control: !removed.has("control") };
+  return { host, observed: page, reference, agrees: Object.keys(reference).length === Object.keys(page).length &&
+    Object.entries(reference).every(([name, value]) => page[name] === value) };
+});
+assert.equal(removalDecisions.length, 3);
+removal.reference = { version: fixture.reference.version, decisions: removalDecisions };
+assert.deepEqual(removalDecisions.filter(row => !row.agrees), [], "Text removal behavior differs from upstream selection");
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);
