@@ -2770,7 +2770,8 @@ void fixedHostCoverageAndBudgets() {
 
   source.clear();
 
-  for (std::size_t index = 0; index <= dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+  constexpr auto combined = dromyuq::MAX_FIXED_HOST_RULES + dromyuq::MAX_LATE_SCOPED_FIXED_HOST_RULES;
+  for (std::size_t index = 0; index <= combined; ++index) {
     source += "||host" + std::to_string(index) + ".test/path^$domain=" +
               (index % 2 == 0 ? "first.test\n" : "second.test\n");
   }
@@ -2778,13 +2779,12 @@ void fixedHostCoverageAndBudgets() {
   {
     const auto rules = importFilters(source, dispositions);
 
-    check(dispositions.size() == 4097 && dispositions[4095] == 1 &&
-            dispositions[4096] == 5,
-          "Fixed rule-count budget is global across source scopes");
+    check(dispositions.size() == combined + 1 && dispositions[combined - 1] == 1 && dispositions[combined] == 5,
+          "The fixed rule-count budgets are global across source scopes");
     expectSite(rules, Decision::BLOCK, 4096, "https://host4095.test/path?x",
                Party::UNKNOWN, "second.test", "host4095.test");
-    expectSite(rules, Decision::NO_MATCH, 0, "https://host4096.test/path?x",
-               Party::UNKNOWN, "first.test", "host4096.test");
+    expectSite(rules, Decision::BLOCK, 4097, "https://host4096.test/path?x", Party::UNKNOWN, "first.test",
+               "host4096.test");
   }
 
   source.clear();
@@ -2834,6 +2834,7 @@ void anchoredNetworkBudgets() {
   using dromyuq::ImportLimitReason;
   using dromyuq::MAX_KEYED_NETWORK_PATTERNS;
   using dromyuq::MAX_KEYED_REQUEST_PATTERNS;
+  using dromyuq::MAX_LATE_KEYED_NETWORK_PATTERNS;
 
   const auto lastReason = [](const std::string &source, std::size_t count) {
     std::vector<std::uint8_t> dispositions(count);
@@ -2858,13 +2859,22 @@ void anchoredNetworkBudgets() {
                    MAX_KEYED_REQUEST_PATTERNS + 1) == ImportLimitReason::KEYED_REQUEST_WORK,
         "A new descendant includes the selected work of its ancestors");
 
+  constexpr auto STORED_PATTERNS = MAX_KEYED_NETWORK_PATTERNS + MAX_LATE_KEYED_NETWORK_PATTERNS;
   std::string distinct;
-  for (std::size_t index = 0; index <= MAX_KEYED_NETWORK_PATTERNS; ++index) {
+  for (std::size_t index = 0; index <= STORED_PATTERNS; ++index) {
     distinct += "||ad" + std::to_string(index) + ".test/*late^\n";
   }
-  check(lastReason(distinct, MAX_KEYED_NETWORK_PATTERNS + 1) ==
-          ImportLimitReason::KEYED_NETWORK_COUNT,
+  check(lastReason(distinct, STORED_PATTERNS + 1) == ImportLimitReason::KEYED_NETWORK_COUNT,
         "Unrelated hostnames share the stored automaton count budget");
+
+  std::string late = descendants;
+  for (std::size_t index = MAX_KEYED_REQUEST_PATTERNS; index < MAX_KEYED_NETWORK_PATTERNS; ++index) {
+    late += "||spare" + std::to_string(index) + ".test/*late^\n";
+  }
+  late += "||spare.test/*late^\n";
+  check(lastReason(late + "||ads.test/*late^\n", MAX_KEYED_NETWORK_PATTERNS + 2) ==
+          ImportLimitReason::KEYED_REQUEST_WORK,
+        "Late storage cannot overcommit simultaneously selected descendants and scopes");
 
   const auto longTail = "/" + std::string(230, 'p') + "*tail^\n";
   std::string shared;
@@ -2877,7 +2887,8 @@ void anchoredNetworkBudgets() {
   std::string stored;
   std::size_t charged = 0;
   std::size_t count = 0;
-  while (charged <= dromyuq::MAX_KEYED_NETWORK_STATES) {
+  constexpr auto STORED_STATES = dromyuq::MAX_KEYED_NETWORK_STATES + dromyuq::MAX_LATE_KEYED_NETWORK_STATES;
+  while (charged <= STORED_STATES) {
     const auto body = "ad" + std::to_string(count++) + ".test" + longTail;
     charged += body.size(); // The newline takes the place of the accepting state.
     stored += "||" + body;
@@ -3095,7 +3106,7 @@ void indexedGenericOverflow() {
   for (std::size_t index = 0; index <= FITTING; ++index) {
     auto pattern = "/extra-" + std::to_string(index) + "*";
     pattern.resize(STATES_PER_RULE - 1, 'a');
-    source += pattern + "\n";
+    source += pattern + "$document\n";
   }
   std::vector<std::uint8_t> states(LEGACY + FITTING + 1);
   std::vector<dromyuq::ImportLimitReason> reasons(states.size());
@@ -3143,9 +3154,12 @@ void sampleKeyedNetworkCost() {
   const auto url = "https://" + std::string(HOST) + "/" +
                    std::string(PATH_BYTES, 'x') + "tailx";
 
-  for (const bool sharedHost : {false, true}) {
-    const auto limit = sharedHost ? dromyuq::MAX_KEYED_REQUEST_PATTERNS
-                                  : dromyuq::MAX_KEYED_NETWORK_PATTERNS;
+  const std::array scenarios{
+    std::pair{false, dromyuq::MAX_KEYED_NETWORK_PATTERNS},
+    std::pair{false, dromyuq::MAX_KEYED_NETWORK_PATTERNS + dromyuq::MAX_LATE_KEYED_NETWORK_PATTERNS},
+    std::pair{true, dromyuq::MAX_KEYED_REQUEST_PATTERNS},
+  };
+  for (const auto &[sharedHost, limit] : scenarios) {
     std::string source;
     for (std::size_t index = 0; index < limit; ++index) {
       const auto key = sharedHost ? std::string(HOST)
@@ -3268,6 +3282,55 @@ void sampleFixedHostCost() {
                 << " url_bytes=" << url.size() << " match_calls=" << MATCHES
                 << " match_ns=" << elapsed.count() / MATCHES << '\n';
     }
+  }
+}
+
+void scopedFixedHostReserve() {
+  using dromyuq::Party;
+  std::string source = "@@||scoped0.test/late?allow|$script,domain=allowed.test\n";
+  for (std::size_t index = 1; index < dromyuq::MAX_FIXED_HOST_RULES; ++index) {
+    source += "||baseline" + std::to_string(index) + ".test/path^\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto baseline = importFilters(source, dispositions);
+  check(dispositions == std::vector<std::uint8_t>(dromyuq::MAX_FIXED_HOST_RULES, 1),
+        "The scoped fixed-host fixture fills the original index");
+  for (std::size_t index = 0; index <= dromyuq::MAX_LATE_SCOPED_FIXED_HOST_RULES; ++index) {
+    source += "||scoped" + std::to_string(index) + ".test/late^$script,domain=allowed.test|~blocked.allowed.test";
+    if (index == 0) {
+      source += ",to=scoped0.test|~blocked.scoped0.test";
+    }
+    source += '\n';
+  }
+  source += "||scoped0.test/unscoped^$script\n";
+  const auto rules = importFilters(source, dispositions);
+  constexpr auto first = dromyuq::MAX_FIXED_HOST_RULES + 1;
+  check(dispositions[first - 1] == 1 && dispositions[first + dromyuq::MAX_LATE_SCOPED_FIXED_HOST_RULES - 2] == 1 &&
+          dispositions[first + dromyuq::MAX_LATE_SCOPED_FIXED_HOST_RULES - 1] == 5 && dispositions.back() == 1,
+        "Scoped fixed-host rules have a separate count limit");
+  expectSite(rules, Decision::BLOCK, first, "https://scoped0.test/late?q", Party::THIRD, "allowed.test",
+             "scoped0.test");
+  expectSite(rules, Decision::EXCEPTION, 1, "https://scoped0.test/late?allow", Party::THIRD, "allowed.test",
+             "scoped0.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://scoped0.test/late?q", Party::THIRD, "blocked.allowed.test",
+             "scoped0.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://scoped0.test/late?q", Party::THIRD, "other.test", "scoped0.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://blocked.scoped0.test/late?q", Party::THIRD, "allowed.test",
+             "blocked.scoped0.test");
+  expectSite(rules, Decision::BLOCK, static_cast<std::uint32_t>(dispositions.size()), "https://scoped0.test/unscoped?q",
+             Party::THIRD, "other.test", "scoped0.test");
+
+  constexpr int MATCHES = 100;
+  const std::string url = "https://scoped0.test/absent?" + std::string(16000, 'a');
+  for (const auto *matcher : {&baseline, &rules}) {
+    const auto begin = std::chrono::steady_clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectSite(*matcher, Decision::NO_MATCH, 0, url, Party::THIRD, "allowed.test", "scoped0.test");
+    }
+    const std::chrono::duration<double, std::nano> elapsed = std::chrono::steady_clock::now() - begin;
+    std::cout << "scoped_fixed_reserve=" << (matcher == &rules) << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
   }
 }
 
@@ -4293,7 +4356,7 @@ void lateIndexedOverflow() {
   const auto popupLine = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
   source += "/popup-reserved*tail$popup\n";
   for (std::size_t index = 0; index <= dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
-    source += "/late-ordinary" + std::to_string(index) + "*tail$script\n";
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
   }
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters(source, dispositions);
@@ -4301,10 +4364,73 @@ void lateIndexedOverflow() {
         "Late ordinary index preserves the popup reserve and has a separate eight-rule limit");
   expectContext(rules, Decision::BLOCK, popupLine, "https://site.test/popup-reserved/x/tail", Party::THIRD, "site.test",
                 Resource::POPUP);
-  expectContext(rules, Decision::BLOCK, popupLine + 8, "https://site.test/late-ordinary7/x/tail", Party::THIRD,
-                "site.test", Resource::SCRIPT);
-  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/late-ordinary8/x/tail", Party::THIRD, "site.test",
+  expectContext(rules, Decision::BLOCK, popupLine + 8, "https://site.test/ord-7/x/tail", Party::THIRD, "site.test",
                 Resource::SCRIPT);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/ord-8/x/tail", Party::THIRD, "site.test",
+                Resource::SCRIPT);
+
+  for (int index = 0; index < 5; ++index) {
+    source += "/shared-key-" + std::to_string(index) + "*tail$script\n";
+  }
+  const auto cardinality = dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS - 4;
+  for (std::size_t index = 0; index <= cardinality; ++index) {
+    source += "/" + std::to_string(100000 + 10 * index) + "-extra*tail$script\n";
+  }
+  const auto expanded = importFilters(source, dispositions);
+  const auto firstExtra = popupLine + dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS + 2;
+  check(dispositions[firstExtra - 1] == 1 && dispositions[firstExtra + 3] == 5 && dispositions.back() == 5,
+        "Late indexed storage has independent four-per-key and aggregate limits");
+  expectContext(expanded, Decision::BLOCK, firstExtra, "https://site.test/shared-key-0/asset/tail", Party::THIRD,
+                "site.test", Resource::SCRIPT);
+  expectContext(expanded, Decision::NO_MATCH, 0, "https://site.test/shared-key-4/asset/tail", Party::THIRD, "site.test",
+                Resource::SCRIPT);
+  expectContext(expanded, Decision::BLOCK, popupLine, "https://site.test/popup-reserved/x/tail", Party::THIRD,
+                "site.test", Resource::POPUP);
+
+  constexpr int MATCHES = 20;
+  const auto miss = "https://site.test/shared-key-4/" + std::string(16000, 'x');
+  for (const auto *matcher : {&rules, &expanded}) {
+    const auto begin = std::chrono::steady_clock::now();
+    for (int index = 0; index < MATCHES; ++index) {
+      expectContext(*matcher, Decision::NO_MATCH, 0, miss, Party::THIRD, "site.test", Resource::SCRIPT);
+    }
+    const std::chrono::duration<double, std::nano> elapsed = std::chrono::steady_clock::now() - begin;
+    std::cout << "extra_indexed=" << (matcher == &expanded) << " match_calls=" << MATCHES
+              << " match_ns=" << elapsed.count() / MATCHES << '\n';
+  }
+}
+
+void disjointWildcardIndexRanges() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  constexpr auto POPUP_LINE = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS + 1;
+  source += "/pop-reserved-a*tail$popup\n/pop-reserved-b*tail$popup\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+    source += "://s" + std::to_string(index) + ".*/tail$inline-script\n";
+  }
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(std::ranges::all_of(dispositions,
+                            [](auto state) {
+                              return state == 1;
+                            }),
+        "The wildcard range fixture fills every earlier allocation");
+  for (std::size_t index = 0; index < dromyuq::MAX_SCHEME_WILDCARD_PATTERNS; ++index) {
+    const auto url = "https://site.test/pop-reserved-b/path/tail?value=://s" + std::to_string(index) + ".test/tail";
+    expectContext(rules, Decision::BLOCK, POPUP_LINE + 1, url, Party::THIRD, "site.test", Resource::POPUP);
+  }
+  expectContext(rules, Decision::BLOCK, POPUP_LINE, "https://site.test/pop-reserved-a/path/tail", Party::THIRD,
+                "site.test", Resource::POPUP);
 }
 
 void opaquePopupRules() {
@@ -5632,6 +5758,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  disjointWildcardIndexRanges();
   opaquePopupRules();
   popupIndexedOverflow();
   pingFilters();
@@ -5656,6 +5783,7 @@ int main() {
   sampleLateGenericCost();
   sampleSourceCost();
   sampleFixedHostCost();
+  scopedFixedHostReserve();
   sampleHostPrefixCost();
   sampleKeyedNetworkCost();
   samplePopupCost();

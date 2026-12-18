@@ -29,6 +29,7 @@ set(extension_files
   filter-import.jsm
   cosmetic.jsm
   scriptlets.jsm
+  node-text-scriptlets.jsm
   hostname-scopes.jsm
   procedural-text.jsm
   procedural-xpath.jsm
