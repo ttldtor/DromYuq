@@ -84,6 +84,10 @@ inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES = 1024;
 inline constexpr std::size_t MAX_LATE_FIXED_HOST_BYTES = 64 * 1024;
 /// Maximum late candidates tested for any one fixed hostname anchor.
 inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES_PER_KEY = 8;
+/// Additional late fixed-host rules with hostname scopes or strict party conditions.
+inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_RULES = 320;
+/// Total pattern bytes in the scoped late fixed-host capacity.
+inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_BYTES = 32 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
@@ -2408,9 +2412,31 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
-  std::size_t lateFixedCount = 0;
-  std::size_t lateFixedBytes = 0;
-  std::map<std::string, std::size_t, std::less<>> lateFixedKeys;
+
+  struct LateFixedHostBudget {
+    std::size_t maxRules;
+    std::size_t maxBytes;
+    std::size_t rules = 0;
+    std::size_t bytes = 0;
+    std::map<std::string, std::size_t, std::less<>> keys{};
+
+    bool fits(std::string_view key, std::size_t size) const {
+      if (rules >= maxRules || size > maxBytes - bytes) {
+        return false;
+      }
+      const auto count = keys.find(key);
+      return count == keys.end() || count->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
+    }
+
+    void add(std::string_view key, std::size_t size) {
+      ++rules;
+      bytes += size;
+      ++keys[std::string(key)];
+    }
+  };
+
+  LateFixedHostBudget unscopedFixed{MAX_LATE_FIXED_HOST_RULES, MAX_LATE_FIXED_HOST_BYTES};
+  LateFixedHostBudget scopedFixed{MAX_LATE_SCOPED_FIXED_HOST_RULES, MAX_LATE_SCOPED_FIXED_HOST_BYTES};
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
@@ -2579,19 +2605,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
-      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.active() && !scope.limited &&
-                             !identity.badfilter && rule->resources != 0 &&
-                             (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
+      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.limited && !identity.badfilter &&
+                             rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
       if (lateFixed && !lateFixedPhase) {
         deferredLateFixedRules.push_back(classified);
         return;
       }
-      bool lateFixedAdmitted = false;
-      if (lateFixed && lateFixedCount < MAX_LATE_FIXED_HOST_RULES &&
-          rule->pattern.size() <= MAX_LATE_FIXED_HOST_BYTES - lateFixedBytes) {
-        const auto key = lateFixedKeys.find(fixedHostKey(*rule));
-        lateFixedAdmitted = key == lateFixedKeys.end() || key->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
-      }
+      auto &lateFixedBudget = scope.active() ? scopedFixed : unscopedFixed;
+      const bool lateFixedAdmitted = lateFixed && lateFixedBudget.fits(fixedHostKey(*rule), rule->pattern.size());
       const bool fixedLimited =
         fixed && !lateFixedAdmitted &&
         (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
@@ -2747,9 +2768,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           disposition = ImportDisposition::IMPORTED;
         } else if (fixed) {
           if (lateFixedAdmitted) {
-            ++lateFixedCount;
-            lateFixedBytes += rule->pattern.size();
-            ++lateFixedKeys[std::string(fixedHostKey(*rule))];
+            lateFixedBudget.add(fixedHostKey(*rule), rule->pattern.size());
           } else {
             ++fixedCount;
             fixedBytes += rule->pattern.size();
