@@ -642,11 +642,12 @@ as skipped.
 
 `remove-attr` (also `ra`) removes supported passive HTML attributes once.
 Separate names with vertical bars, and optionally provide a CSS selector.
-The same attribute allowlist as `set-attr` applies. Without a timing
-argument, it runs when the rule is installed in an eligible document.
-Use `complete` or `idle` to wait for the full document. Scope and
-matching exceptions apply. Persistent removal and delayed stop options
-are reported as skipped.
+Use any passive attribute accepted for setting, or the style attribute.
+The default action runs when the rule is installed in an eligible document.
+Use complete or idle to run once after loading. The stay option removes
+the selected attributes when matching elements are added or when page changes
+make the selector apply again. Hostname or entity scope, matching exceptions
+and the existing per-document work budget apply.
 
 ### Removing selected classes
 

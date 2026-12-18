@@ -70,11 +70,12 @@ function parseRemoval(args) {
     return null;
   }
   const attributes = args[0].split(/\s*\|\s*/).map(attr => attr.toLowerCase());
-  if (attributes.length > MAX_REMOVED_ATTRIBUTES || !attributes.every(validAttribute)) {
+  if (attributes.length > MAX_REMOVED_ATTRIBUTES ||
+      !attributes.every(attr => attr === "style" || validAttribute(attr))) {
     return null;
   }
   const behavior = args[2] || "";
-  const immediate = behavior === "" || behavior === "asap" || behavior === "loading";
+  const immediate = behavior === "" || behavior === "asap" || behavior === "loading" || behavior === "stay";
   if (!immediate && behavior !== "complete" && behavior !== "idle" && behavior !== "3") {
     return null;
   }
@@ -83,7 +84,7 @@ function parseRemoval(args) {
     const suffix = "[" + attr.replace(/\./g, "\\.") + "]";
     return base.includes(suffix) ? base : base + suffix;
   }).join(",");
-  return validSelector(selector) ? { selector, attributes, immediate } : null;
+  return validSelector(selector) ? { selector, attributes, immediate, stay: behavior === "stay" } : null;
 }
 
 function parseClassRemoval(args) {
@@ -126,10 +127,13 @@ function start(document, rules) {
   const readyRules = rules.filter(rule => !rule.immediate);
   const persistentRules = readyRules.filter(rule => !rule.attributes);
   const persistentAttributes = persistentRules.filter(rule => !rule.classes);
+  const stayRemovals = rules.filter(rule => rule.attributes && rule.stay);
   const classActive = new Set();
   const classPending = new Set();
   let observer = null;
   let timer = null;
+  let pendingStay = false;
+  let pendingChildren = false;
   let classObserver = null;
   let classTimer = null;
   let stopped = false;
@@ -228,13 +232,15 @@ function start(document, rules) {
       stop();
       return;
     }
-    if (timer) {
-      return;
-    }
     // Text-only additions do not trigger the pinned scriptlet's rescan or consume its scan budget.
     let remaining = MAX_ADDED_NODE_CHECKS;
+    let attributesChanged = false;
     let addedElement = false;
     for (const record of records) {
+      if (record.type === "attributes" && stayRemovals.length) {
+        attributesChanged = true;
+        continue;
+      }
       for (let index = 0; index < record.addedNodes.length; index++) {
         if (remaining === 0) {
           stop();
@@ -246,16 +252,22 @@ function start(document, rules) {
           break;
         }
       }
-      if (addedElement) {
-        break;
-      }
     }
-    if (!addedElement) {
+    pendingStay = pendingStay || attributesChanged || (addedElement && stayRemovals.length !== 0);
+    pendingChildren = pendingChildren || addedElement;
+    if ((!pendingStay && !pendingChildren) || timer) {
       return;
     }
     try {
       timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
-      timer.initWithCallback({ notify() { timer = null; scan(persistentAttributes); } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
+      timer.initWithCallback({ notify() {
+        timer = null;
+        const scanStay = pendingStay;
+        const scanChildren = pendingChildren;
+        pendingStay = pendingChildren = false;
+        scan(rules.filter(rule => (scanStay && rule.attributes && rule.stay) ||
+          (scanChildren && started && persistentAttributes.includes(rule))));
+      } }, 0, Ci.nsITimer.TYPE_ONE_SHOT);
     } catch (_) {
       stop();
     }
@@ -347,9 +359,9 @@ function start(document, rules) {
     started = true;
     document.removeEventListener("readystatechange", ready, true);
     try {
-      if (persistentAttributes.length) {
+      if (persistentAttributes.length && !observer) {
         observer = new window.MutationObserver(mutated);
-        observer.observe(document, { childList: true, subtree: true });
+        observer.observe(document, { childList: true, subtree: true, attributes: stayRemovals.length !== 0 });
       }
       startRules(readyRules);
     } catch (_) {
@@ -358,6 +370,10 @@ function start(document, rules) {
   }
 
   try {
+    if (stayRemovals.length) {
+      observer = new window.MutationObserver(mutated);
+      observer.observe(document, { childList: true, subtree: true, attributes: true });
+    }
     startRules(initialRules);
   } catch (_) {
     stop();
