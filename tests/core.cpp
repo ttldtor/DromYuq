@@ -2968,6 +2968,24 @@ void firstLabelWildcards() {
   check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
 }
 
+void shortSchemeWildcards() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("://r.*/s1/$other,subdocument,third-party\n"
+                                   "://t.*/s1/$other,subdocument,third-party\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1}), "Both short typed scheme wildcards compile");
+  for (const auto type : {Resource::OTHER, Resource::SUBDOCUMENT}) {
+    expectContext(rules, Decision::BLOCK, 1, "https://r.asset.test/s1/item", Party::THIRD, "r.asset.test", type);
+    expectContext(rules, Decision::BLOCK, 2, "https://t.asset.test/s1/item", Party::THIRD, "t.asset.test", type);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://t.asset.test/s1/item", Party::FIRST, "t.asset.test", type);
+    expectContext(rules, Decision::NO_MATCH, 0, "https://near-r.asset.test/s1/item", Party::THIRD, "near-r.asset.test",
+                  type);
+  }
+  expectContext(rules, Decision::NO_MATCH, 0, "https://r.asset.test/s1/item", Party::THIRD, "r.asset.test",
+                Resource::SCRIPT);
+}
+
 void schemeWildcardIndex() {
   using dromyuq::Party;
 
@@ -5426,6 +5444,7 @@ int main() {
   keyedNetworkPriority();
   firstLabelWildcards();
   schemeWildcardIndex();
+  shortSchemeWildcards();
   indexedGenericOverflow();
   anchoredNetworkBudgets();
   fixedHostPriorityAndScope();
