@@ -2945,6 +2945,23 @@ void firstLabelWildcards() {
   expectContext(rules, Decision::BLOCK, 3,
                 "https://cas.test/path/.asset.test/a.js", Party::THIRD,
                 "cas.test");
+
+  std::string sourceScope;
+  constexpr std::size_t EXTENDED_SCOPE_SIZE = 65;
+  for (std::size_t index = 0; index < EXTENDED_SCOPE_SIZE; ++index) {
+    if (!sourceScope.empty()) {
+      sourceScope += '|';
+    }
+    sourceScope += "owner" + std::to_string(index) + ".test";
+  }
+  std::string source = "||foo*/x$script,domain=" + sourceScope + "\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LABEL_NETWORK_PATTERNS; ++index) {
+    source += "||asset.edge.*/p" + std::to_string(index) + "$script,domain=" + sourceScope + "\n";
+  }
+  importFilters(source, dispositions);
+  auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
+  expected.front() = 5;
+  check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
 }
 
 void schemeWildcardIndex() {

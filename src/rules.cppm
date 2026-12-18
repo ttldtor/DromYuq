@@ -2174,7 +2174,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (!identity.badfilter) {
         return;
       }
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeCancellations.push_back(line);
         return;
       }
@@ -2226,12 +2226,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     while (!remaining.empty()) {
       cancel(nextImportLine(remaining, controlLine, controlDepth), true, true);
     }
-    for (const auto &group : deferredCancellations) {
+    for (const auto &group : std::span(deferredCancellations).first(deferredCancellations.size() - 1)) {
       for (const auto &line : group) {
         cancel(line, false, false);
       }
     }
     for (const auto &line : deferredLargeCancellations) {
+      cancel(line, false, false);
+    }
+    for (const auto &line : deferredCancellations.back()) {
       cancel(line, false, false);
     }
   }
@@ -2286,7 +2289,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeRules.push_back(classified);
         return;
       }
