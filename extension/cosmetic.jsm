@@ -435,6 +435,34 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
   return style ? { domains, selector: { subject, style }, bytes, exception } : null;
 }
 
+function flattenNestedTextHas(selector, fragment) {
+  if (!selector.endsWith(")))")) {
+    return null;
+  }
+  const outer = selectorTokenAt(selector, HAS_OPERATOR, true);
+  if (outer < 0) {
+    return null;
+  }
+  const offset = outer + HAS_OPERATOR.length;
+  const outerBody = selector.slice(offset).trimStart();
+  const inner = selectorTokenAt(outerBody, HAS_OPERATOR, true);
+  if (!outerBody.startsWith(">") || inner < 0) {
+    return null;
+  }
+  const direct = outerBody.slice(1, inner).trim();
+  const innerBody = outerBody.slice(inner + HAS_OPERATOR.length);
+  const text = selectorTokenAt(innerBody, TEXT_OPERATOR, true);
+  if (text < 0) {
+    return null;
+  }
+  const descendant = innerBody.slice(0, text).trim();
+  if (!isTextSubject(fragment, direct, true) || !isTextSubject(fragment, descendant, true)) {
+    return null;
+  }
+  // Existing relation evaluation can traverse the same two bounded steps.
+  return selector.slice(0, offset) + ">" + direct + " " + descendant + innerBody.slice(text, -1);
+}
+
 function parseCosmetic(text, fragment, declaration) {
   const separator = /^([^#]*)(#@?[?$]?#)/.exec(text);
   if (!separator) {
@@ -445,7 +473,9 @@ function parseCosmetic(text, fragment, declaration) {
   if (!domains) {
     return null;
   }
-  const selector = text.slice(separator[0].length).trim();
+  const original = text.slice(separator[0].length).trim();
+  const flattened = flattenNestedTextHas(original, fragment);
+  const selector = flattened || original;
   for (const operator of ["{", STYLE_OPERATOR, REMOVE_OPERATOR]) {
     if (selector.includes(operator)) {
       const position = selectorTokenAt(selector, operator, true);
@@ -468,7 +498,7 @@ function parseCosmetic(text, fragment, declaration) {
       (!domains.limit && !domains.positive.length))) {
     return null;
   }
-  const bytes = selectorBytes(selector);
+  const bytes = selectorBytes(original);
   if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
     return { limit: true };
   }
@@ -481,6 +511,10 @@ function parseCosmetic(text, fragment, declaration) {
   }
   const procedural = hasCandidate ? parseNestedHas(selector, fragment) :
     parseTextSelector(selector, fragment, useLength ? MIN_LENGTH_OPERATOR : TEXT_OPERATOR, position);
+  if (procedural && flattened) {
+    // Keep exception identity distinct from a single has() with a flat relative selector.
+    procedural.nestedHas = true;
+  }
   return procedural ? { domains, selector: procedural, bytes, exception } : null;
 }
 
