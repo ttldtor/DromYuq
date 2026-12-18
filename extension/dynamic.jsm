@@ -11,13 +11,16 @@ Cu.importGlobalProperties(["TextDecoder"]);
 const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
 const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
-const URL_TYPES = new Set(["*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font"]);
+const URL_TYPES = new Set([
+  "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket"
+]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
 const POPUP_SWITCH = "no-popups:";
 const STRICT_SWITCH = "no-strict-blocking:";
 const REMOTE_FONT_SWITCH = "no-remote-fonts:";
 const SCRIPTING_SWITCH = "no-scripting:";
+const CSP_REPORT_SWITCH = "no-csp-reports:";
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -81,12 +84,14 @@ function compile(text) {
   const strictSwitches = new Map();
   const remoteFontSwitches = new Map();
   const scriptingSwitches = new Map();
+  const cspReportSwitches = new Map();
   const siteSwitches = new Map([
     [COSMETIC_SWITCH, cosmeticSwitches],
     [POPUP_SWITCH, popupSwitches],
     [STRICT_SWITCH, strictSwitches],
     [REMOTE_FONT_SWITCH, remoteFontSwitches],
-    [SCRIPTING_SWITCH, scriptingSwitches]
+    [SCRIPTING_SWITCH, scriptingSwitches],
+    [CSP_REPORT_SWITCH, cspReportSwitches]
   ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
@@ -126,12 +131,13 @@ function compile(text) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
   return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size ||
-    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches, scriptingSwitches } : null;
+    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size || cspReportSwitches.size
+    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches,
+        scriptingSwitches, cspReportSwitches } : null;
 }
 
 function isURLPrefix(text) {
-  if (!/^https?:\/\/[\x21-\x7e]+$/.test(text) || text.includes("#")) {
+  if (!/^(?:https?|wss?):\/\/[\x21-\x7e]+$/.test(text) || text.includes("#")) {
     return false;
   }
   try {
@@ -266,7 +272,11 @@ function disablesScripting(index, topHost) {
   return switchEnabled(index.scriptingSwitches, topHost);
 }
 
+function blocksCspReports(index, destinationHost) {
+  return switchEnabled(index.cspReportSwitches, destinationHost);
+}
+
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
+  DynamicRuleError, blocksCspReports, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
   disablesScripting, load, match, rulesFile
 });

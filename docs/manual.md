@@ -306,14 +306,16 @@ requests are blocked compared with uBlock Origin.
 
 ### Constant scriptlets
 
-Imported filters can define a new page global with a fixed primitive before scripts run in new
+Imported filters can define a new page global with a fixed value before scripts run in new
 top-level HTTP(S) documents. For example, an imported filter can contain:
 
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
 The `set` alias is also accepted. Use an explicit hostname and a simple property name. Supported values
-are `true`, `false`, `null`, `undefined`, and the empty string. A scoped `#@#+js()` exempts the site from all
+include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
+and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
+Each page receives its own empty container. A scoped `#@#+js()` exempts the site from all
 supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
 per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
@@ -516,6 +518,18 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### XPath attribute comparison
+
+Development builds accept scoped `:xpath(self::*[left != right])` filters with a relative attribute
+path on the left and a document-root attribute path on the right. Paths support named child and
+descendant steps, attribute presence and equality, attribute prefixes, and the first character after
+XPath whitespace normalization. A match requires at least one pair of unequal attribute values.
+
+    example.test#?#.card:xpath(self::*[.//img/@src != //div[@data-index]//img/@src])
+
+Document-root paths are evaluated once per rule in a scan. The shared DOM and text budgets apply
+to the whole comparison, including the relative paths and strings used by predicates.
+
 ### Nested `:has()`
 
 `example.test##.card:has(> .header:has(.sponsored))` hides a card
@@ -669,7 +683,7 @@ rules. The browser must associate the request with an HTTP(S) top-level page.
 This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media, and remote fonts.
 [uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
 
-An absolute HTTP(S) URL in the destination field is a case-sensitive prefix
+An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
 `stylesheet`, `xmlhttprequest`, `media`, or `font` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific

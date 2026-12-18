@@ -1100,6 +1100,34 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/xpath-inequality-test":
+            fixture = case["xpath_inequality_fixture"]
+            setup = ('var img = document.createElement("img"); img.alt = "Promoted";'
+                     'img.setAttributeNS("urn:dromyuq-fixture", "src", "/xpath-inequality/a");'
+                     'document.getElementById("subject").appendChild(img);') if fixture["namespaced"] else ""
+            subject_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["subject"])
+            reference_imgs = "".join(f'<img alt="Promoted" src="{value}">' for value in fixture["reference"])
+            expression = ('self::*[.//img[@alt="Promoted"]/@src != '
+                          '//div[starts-with(@data-test,"homepage-section-")]/section[@data-container]'
+                          '[substring(normalize-space(.),1,1) != ""]'
+                          '[contains("0123456789", substring(normalize-space(.),1,1))]'
+                          '//img[@alt="Promoted"]/@src]')
+            body = (f'<!doctype html><link rel="icon" href="data:,">'
+                    f'<div data-test="homepage-section-subject"><section id="subject" data-container>'
+                    f'alpha{subject_imgs}</section></div>'
+                    f'<div data-test="homepage-section-reference"><section data-container>'
+                    f'{fixture["reference_text"]}{reference_imgs}</section></div>'
+                    f'<script>{setup}'
+                    'setTimeout(function() {'
+                    'const subject = document.getElementById("subject");'
+                    f'const oracle = document.evaluate({json.dumps(expression)}, subject, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue !== null;'
+                    'const style = getComputedStyle(subject);'
+                    f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify({{'
+                    'oracle, hidden: style.display === "none" || style.visibility === "hidden"'
+                    '})}); }, 1500);</script>').encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/xpath-inequality/"):
+            body, mime = pixel(), "image/png"
         elif path in ("/no-scripting/top", "/no-scripting/frame"):
             role = path.rsplit("/", 1)[-1]
             asset = f"/no-scripting/asset?run={run}&amp;role={role}&amp;kind="
@@ -1177,6 +1205,20 @@ class Handler(BaseHTTPRequestHandler):
   const first = window.__dryqConstant === true;
   const empty = window.__dryqEmpty === "";
   const undef = Object.prototype.hasOwnProperty.call(window, "__dryqUndefined") && window.__dryqUndefined === undefined;
+  const lower = window.__dryqLower === -32767;
+  const upper = window.__dryqUpper === 32767;
+  const rejectedInteger = !Object.prototype.hasOwnProperty.call(window, "__dryqOutOfRange");
+  const array = window.__dryqArray;
+  const object = window.__dryqObject;
+  const containers = Array.isArray(array) && array.length === 0 &&
+    Object.getPrototypeOf(object) === Object.prototype && Object.keys(object).length === 0;
+  let referenceStays = false;
+  if (containers) {
+    array.push("page");
+    object.changedByPage = true;
+    referenceStays = window.__dryqArray === array && window.__dryqObject === object &&
+      window.__dryqArray[0] === "page" && window.__dryqObject.changedByPage;
+  }
   let strictError = false;
   let remained = false;
   let ignoredNull = false;
@@ -1195,7 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
     strictError = true;
   }
   fetch("/result?run=" + run, {method: "POST",
-    body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError})});
+    body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
+                          lower, upper, rejectedInteger, containers, referenceStays})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -1227,6 +1270,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        elif path == "/csp-report-switch-test":
+            destination = f"/csp-report/submit?run={run}"
+            control = f"http://report.dromyuq.test:{self.server.server_port}/csp-report/control.png?run={run}"
+            body = ('<!doctype html><link rel="icon" href="data:,">'
+                    f'<img src="{control}"><script>window.cspReportInlineRan = true;</script>'
+                    f'<script src="/csp-report/control.js?run={run}"></script>').encode("ascii")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "script-src 'self'; report-uri " + destination)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/csp-report/control.js":
+            body = ('setTimeout(function() { fetch("/result?run=" + new URLSearchParams(location.search).get("run"), '
+                    '{method:"POST", body:JSON.stringify(Boolean(window.cspReportInlineRan))}); }, 1800);').encode("ascii")
+            mime = "application/javascript"
+        elif path == "/csp-report/control.png":
+            body, mime = pixel(), "image/png"
         elif path == "/query-prune-test":
             cases = case["query_prune_cases"]
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -1550,11 +1612,15 @@ setTimeout(function() {
 <div id="has-text-only" class="has-pair"><b class="label">Sponsored</b></div>
 <div id="has-structure-only" class="has-pair"><i class="marker"></i><b class="label">Ordinary</b></div>
 <div id="has-reverse" class="has-reverse"><i class="marker"></i><b class="label">Sponsored</b></div>
+<div id="padded-text-split" class="padded-text"><a>Prefix Spon<span>sorisé</span>&#x200B;<span>&#xFEFF;</span></a></div>
+<div id="padded-text-plain" class="padded-text"><a>Ad</a></div>
+<div id="padded-text-tail" class="padded-text"><a>Sponsorisé&#x200B;<span> more</span></a></div>
+<div id="padded-text-middle" class="padded-text"><a>Spon&#x200B;sorisé</a></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+  ["padded-text-split", "padded-text-plain", "padded-text-tail", "padded-text-middle", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -1621,6 +1687,15 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
+            report = json.loads(self.rfile.read(length))
+            if not isinstance(report.get("csp-report"), dict):
+                self.send(400)
+                return
+            with self.server.lock:
+                self.record("POST", path, run, case, 204, length)
+            self.send(204)
+            return
         if case is not None and path == "/ping-resource/asset" and 0 < length <= 4096:
             self.rfile.read(length)
             with self.server.lock:
@@ -3014,7 +3089,9 @@ def check_terminal_has(args, stand, profile_root, report):
              "site.dromyuq.test#?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
              "site.dromyuq.test#@?#.has-pair:has(.label:has-text(/^Sponsored$/)):has(> .marker)\n"
              "except.site.dromyuq.test#@?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
-             "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n")
+             "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n"
+             "site.dromyuq.test#?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
+             "except.site.dromyuq.test#@?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
@@ -3041,7 +3118,8 @@ def check_terminal_has(args, stand, profile_root, report):
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
                         "self-yes": active, "self-child": active, "self-no": False,
                         "has-both": implicit_active, "has-text-only": False, "has-structure-only": False,
-                        "has-reverse": active,
+                        "has-reverse": active, "padded-text-split": implicit_active,
+                        "padded-text-plain": implicit_active, "padded-text-tail": False, "padded-text-middle": False,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
                         "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,
@@ -3056,6 +3134,64 @@ def check_terminal_has(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_xpath_inequality(args, stand, profile_root, report):
+    row = report["xpath_inequality"] = {"scenarios": [], "errors": []}
+    selector = ('[data-test^="homepage-section-"] > section[data-container]'
+                ':xpath(self::*[.//img[@alt="Promoted"]/@src != '
+                '//div[starts-with(@data-test,"homepage-section-")]/section[@data-container]'
+                '[substring(normalize-space(.),1,1) != ""]'
+                '[contains("0123456789", substring(normalize-space(.),1,1))]'
+                '//img[@alt="Promoted"]/@src])')
+    rules = (f'site.dromyuq.test#?#{selector}\n'
+             f'except.site.dromyuq.test#@?#{selector}\n')
+    cases = (
+        ("empty-left", [], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
+        ("namespaced-src", [], ["/xpath-inequality/b"], "1", False, "site.dromyuq.test"),
+        ("empty-right", ["/xpath-inequality/a"], [], "1", False, "site.dromyuq.test"),
+        ("equal-singletons", ["/xpath-inequality/a"], ["/xpath-inequality/a"], "1", False, "site.dromyuq.test"),
+        ("different", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True, "site.dromyuq.test"),
+        ("existential", ["/xpath-inequality/a", "/xpath-inequality/b"], ["/xpath-inequality/a"],
+         "1", True, "site.dromyuq.test"),
+        ("whitespace-digit", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "  &#9; 7", True, "site.dromyuq.test"),
+        ("whitespace-only", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "  &#9; ", False, "site.dromyuq.test"),
+        ("nondigit", ["/xpath-inequality/a"], ["/xpath-inequality/b"], " X", False, "site.dromyuq.test"),
+        ("domain-control", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True, "other.test"),
+        ("exact-exception", ["/xpath-inequality/a"], ["/xpath-inequality/b"], "1", True,
+         "except.site.dromyuq.test"),
+    )
+    for label, subject, reference, reference_text, expected, host in cases:
+        profile = create_profile(profile_root, "xpath-inequality-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("network.dns.localDomains", "site.dromyuq.test,except.site.dromyuq.test,other.test");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("xpath-inequality-" + label)
+        case = stand.runs[run]
+        case["xpath_inequality_fixture"] = {"subject": subject, "reference": reference, "reference_text": reference_text,
+                                            "namespaced": label == "namespaced-src"}
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/xpath-inequality-test?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "expectedXPath": expected}
+        row["scenarios"].append(item)
+        try:
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XPath fixture result for {label}")
+            item["page"] = case["result"]
+            expected_hidden = expected and host == "site.dromyuq.test"
+            if case["result"] != {"oracle": expected, "hidden": expected_hidden}:
+                raise RuntimeError(f"{label}: expected oracle={expected}, hidden={expected_hidden}, got {case['result']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_procedural_relations(args, stand, profile_root, probe, report):
@@ -3618,7 +3754,13 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set-constant, __dryqEmpty, '')\n"
              "site.dromyuq.test##+js(set-constant, __dryqUndefined, undefined)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqConstant, true)\n"
-             "broad.site.dromyuq.test#@#+js()\n")
+             "broad.site.dromyuq.test#@#+js()\n"
+             "site.dromyuq.test##+js(set-constant, __dryqLower, -32767)\n"
+             "site.dromyuq.test##+js(set, __dryqUpper, 32767)\n"
+             "site.dromyuq.test##+js(set, __dryqOutOfRange, 32768)\n"
+             "site.dromyuq.test##+js(set, __dryqArray, emptyArr)\n"
+             "site.dromyuq.test##+js(set, __dryqObject, {})\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqLower, -32767)\n")
     row["oracleRules"] = rules
     cases = (("site.dromyuq.test", True, True), ("except.site.dromyuq.test", False, True),
              ("broad.site.dromyuq.test", False, False), ("other.test", False, False))
@@ -3643,7 +3785,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                     raise RuntimeError(f"No constant scriptlet result for {host}")
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
-                        "ordinary": True, "strictError": False}
+                        "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
+                        "rejectedInteger": True, "containers": additional, "referenceStays": additional}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
@@ -3720,6 +3863,58 @@ def check_header_filter(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_csp_report_switch(args, stand, profile_root, report):
+    row = report["csp_report_switch"] = {"scenarios": [], "errors": []}
+    target = "report.dromyuq.test"
+    override = "allowed." + target
+    block = f"no-csp-reports: {target} true\n"
+    cases = (
+        ("baseline", target, "", {target}),
+        ("destination-block", target, block, set()),
+        ("child-override", override, block + f"no-csp-reports: {override} false\n", {override}),
+    )
+    for label, report_host, rules, expected in cases:
+        profile = create_profile(profile_root, "csp-report-switch-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("security.csp.reporting.enabled", true);\n'
+                         f'user_pref("network.dns.localDomains", "{target},{override}");\n')
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("csp-report-switch-" + label)
+        url = f"http://{report_host}:{stand.server_port}/csp-report-switch-test?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "pid": browser.process.pid, "oracleRules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No CSP report switch result for {label}")
+            with stand.lock:
+                events = list(case["requests"])
+            reports = {event["host"].split(":", 1)[0] for event in events
+                       if event["method"] == "POST" and event["path"] == "/csp-report/submit"
+                       and event["status"] == 204}
+            control = any(event["method"] == "GET" and event["path"] == "/csp-report/control.png"
+                          and event["host"].split(":", 1)[0] == target for event in events)
+            item.update({"report_hosts": sorted(reports), "control": control, "inline_ran": case["result"],
+                         "http": events})
+            if reports != expected or not control or case["result"] is not False:
+                raise RuntimeError(f"{label}: expected reports from {sorted(expected)}, found {sorted(reports)}. "
+                                   f"Control requested: {control}, inline script ran: {case['result']}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_query_prune(args, stand, profile_root, report):
@@ -3984,23 +4179,31 @@ def check_other_resource(args, stand, profile_root, report):
 
 def check_websocket_resource(args, stand, profile_root, report):
     row = report["websocket_resource"] = {"scenarios": [], "errors": []}
-    for label in ("baseline", "anchored-block", "patternless-block", "scoped-exception"):
+    for label in ("baseline", "anchored-block", "patternless-block", "scoped-exception", "dynamic-block", "dynamic-allow"):
         profile = create_profile(profile_root, "websocket-" + label)
         stage(profile, args.xpi)
         run = stand.new_run("websocket-" + label)
         origin = f"http://127.0.0.1:{stand.server_port}/websocket-resource-test?run={run}"
         asset = f"127.0.0.1:{stand.server_port}/websocket-resource/asset?run={run}&kind="
+        static_block = f"|ws://127.0.0.1:{stand.server_port}/websocket-resource/asset?*$websocket\n"
         rules = {
             "baseline": "",
-            "anchored-block": f"|ws://127.0.0.1:{stand.server_port}/websocket-resource/asset?*$websocket\n",
+            "anchored-block": static_block,
             "patternless-block": "$websocket,domain=127.0.0.1\n",
             "scoped-exception": "$websocket,domain=127.0.0.1\n@@$websocket,domain=127.0.0.1\n",
+            "dynamic-block": "",
+            "dynamic-allow": static_block,
         }[label]
+        dynamic = ""
+        if label in ("dynamic-block", "dynamic-allow"):
+            action = label.removeprefix("dynamic-")
+            dynamic = f"127.0.0.1 ws://{asset} websocket {action}\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
         if rules:
             (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         browser = Browser(args.browser, profile, origin)
         item = {"scenario": label, "pid": browser.process.pid, "oracle": {
-            "rules": rules, "origin": origin, "requests": [
+            "rules": rules, "dynamic": dynamic, "origin": origin, "requests": [
                 {"name": "socket", "url": "ws://" + asset + "socket", "type": "websocket"},
                 {"name": "fetch", "url": "http://" + asset + "fetch", "type": "xmlhttprequest"},
             ]}}
@@ -4015,7 +4218,7 @@ def check_websocket_resource(args, stand, profile_root, report):
                 events = list(case["requests"])
             actual = {parse_qs(event["query"])["kind"][0] for event in events
                       if event["method"] == "GET" and event["path"] == "/websocket-resource/asset"}
-            expected = {"fetch"} if label in ("anchored-block", "patternless-block") else {"socket", "fetch"}
+            expected = {"fetch"} if label in ("anchored-block", "patternless-block", "dynamic-block") else {"socket", "fetch"}
             item.update({"http": events, "native_log": diagnostic_lines(profile),
                          "page": case["result"], "requested": sorted(actual)})
             if actual != expected:
@@ -6858,6 +7061,7 @@ def main():
         check_procedural_text(args, stand, profiles, probe, report)
         check_procedural_regex(args, stand, profiles, probe, report)
         check_procedural_relations(args, stand, profiles, probe, report)
+        check_xpath_inequality(args, stand, profiles, report)
         check_terminal_has(args, stand, profiles, report)
         check_literal_patterns(args, stand, profiles, report)
         check_text_removal(args, stand, profiles, report)
@@ -6873,6 +7077,7 @@ def main():
         check_no_scripting(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
+        check_csp_report_switch(args, stand, profiles, report)
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
@@ -6896,6 +7101,8 @@ def main():
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
     if "other_resource" in report:
         checks.append(report["other_resource"])
+    if "xpath_inequality" in report:
+        checks.append(report["xpath_inequality"])
     if "websocket_resource" in report:
         checks.append(report["websocket_resource"])
     if "ping_resource" in report:
@@ -6944,6 +7151,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "csp_report_switch" in report:
+        checks.append(report["csp_report_switch"])
     if "query_prune" in report:
         checks.append(report["query_prune"])
     if "local_replacements" in report:

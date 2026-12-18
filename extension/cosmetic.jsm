@@ -7,6 +7,7 @@ var EXPORTED_SYMBOLS = ["CosmeticFilters"];
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { ProceduralText } = Cu.import("chrome://dromyuq/content/procedural-text.jsm", {});
+const { ProceduralXPath } = Cu.import("chrome://dromyuq/content/procedural-xpath.jsm", {});
 
 const MAX_RULES = 32768;
 const MAX_SELECTOR_BYTES = 4096;
@@ -16,6 +17,7 @@ const MAX_HAS_LEVELS = 4;
 const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
+const XPATH_OPERATOR = ":xpath(";
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
 const STYLE_FUNCTIONS = new Set([
@@ -177,15 +179,17 @@ function parseTextRegex(argument) {
 }
 
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
-  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(pattern)) {
+  const padded = /^\((?:\?:)?(.+)\)\[\\u200b-\\u200d\\ufeff\]\*\$$/i.exec(pattern);
+  const choices = padded ? padded[1] : pattern;
+  if (ignoreCase || /[\\^$.*+?()[\]{}]/.test(choices)) {
     return null;
   }
-  const values = pattern.split("|");
+  const values = choices.split("|");
   if (values.some(value => !value)) {
     return null;
   }
   const longest = Math.max(...values.map(value => value.length));
-  return { alternatives: { values, longest } };
+  return { alternatives: { values, longest, padded: Boolean(padded) } };
 }
 
 function selectorTokenAt(selector, operator, topLevel = false, minimumIndex = 0) {
@@ -315,7 +319,8 @@ function parseTextSelector(selector, fragment, operator, separator) {
     if (!regex) {
       return null;
     }
-    const predicate = /[^\x00-\x7F]/.test(regex.pattern) ? parseUnicodeAlternatives(regex) : { regex };
+    const unicode = /[^\x00-\x7F]|\\u200b/i.test(regex.pattern);
+    const predicate = unicode ? parseUnicodeAlternatives(regex) : { regex };
     return predicate ? { ...rule, ...predicate } : null;
   }
   return { ...rule, needle };
@@ -514,6 +519,21 @@ function parseCosmetic(text, fragment, declaration) {
   if (marker.includes("$")) {
     return null;
   }
+  const xpathAt = selector.includes(XPATH_OPERATOR) ? selectorTokenAt(selector, XPATH_OPERATOR, true) : -1;
+  if (xpathAt >= 0) {
+    const subject = selector.slice(0, xpathAt);
+    if ((!domains.limit && !domains.positive.length) || !selector.endsWith(")") ||
+        !isTextSubject(fragment, subject)) {
+      return null;
+    }
+    const bytes = selectorBytes(original);
+    if (bytes > MAX_SELECTOR_BYTES || domains.limit) {
+      return { limit: true };
+    }
+    const xpath = ProceduralXPath.compile(selector.slice(xpathAt + XPATH_OPERATOR.length, -1));
+    return xpath ? { domains, selector: { subject, xpath }, bytes, exception: marker.includes("@") } : null;
+  }
+
   const textAt = selector.includes(TEXT_OPERATOR) ? selectorTokenAt(selector, TEXT_OPERATOR) : -1;
   const lengthAt = selector.includes(MIN_LENGTH_OPERATOR) ?
     selectorTokenAt(selector, MIN_LENGTH_OPERATOR) : -1;
@@ -756,6 +776,9 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (rule.xpath) {
+        sum += rule.xpath.source.length;
+      }
       if (rule.alternatives) {
         sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }

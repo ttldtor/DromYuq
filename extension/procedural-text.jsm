@@ -4,7 +4,8 @@
 
 var EXPORTED_SYMBOLS = ["ProceduralText"];
 
-const { classes: Cc, interfaces: Ci } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { ProceduralXPath } = Cu.import("chrome://dromyuq/content/procedural-xpath.jsm", {});
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -29,7 +30,9 @@ function matchesText(document, element, rule, budget) {
   const walker = document.createTreeWalker(element, SHOW_ALL, null, false);
   let remaining = minimum;
   let tail = "";
-  const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - 1;
+  let beforePadding = "";
+  const padded = alternatives && alternatives.padded;
+  const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
       return null;
@@ -57,7 +60,20 @@ function matchesText(document, element, rule, budget) {
       continue;
     }
     const text = tail + node.data;
-    if (alternatives) {
+    if (padded) {
+      // Retain a possible match before final zero-width code units while preserving interior padding.
+      let end = text.length;
+      while (end > tail.length) {
+        const unit = text.charCodeAt(end - 1);
+        if ((unit < 0x200B || unit > 0x200D) && unit !== 0xFEFF) {
+          break;
+        }
+        --end;
+      }
+      if (end > tail.length) {
+        beforePadding = text.slice(Math.max(0, end - tailLength), end);
+      }
+    } else if (alternatives) {
       // Charge for each literal search, including the carried boundary text.
       budget.text -= (alternatives.values.length - 1) * text.length + tail.length;
       if (budget.text < 0) {
@@ -72,10 +88,17 @@ function matchesText(document, element, rule, budget) {
     // Preserve matches spanning adjacent text nodes without retaining the subtree.
     tail = tailLength > 0 ? text.slice(-tailLength) : "";
   }
+  if (padded) {
+    budget.text -= tailLength * alternatives.values.length;
+    return budget.text < 0 ? null : alternatives.values.some(value => beforePadding.endsWith(value));
+  }
   return match ? match(tail, budget) : false;
 }
 
 function matchesRule(document, element, rule, budget) {
+  if (rule.xpath) {
+    return ProceduralXPath.matches(document, element, rule.xpath, budget);
+  }
   if (rule.requiredRelation) {
     const required = matchesRelation(document, element, rule.requiredRelation, null, budget);
     if (required !== true) {
@@ -116,7 +139,7 @@ function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
-                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS };
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {

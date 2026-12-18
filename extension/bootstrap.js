@@ -47,6 +47,7 @@ const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
 const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
+const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const MAX_RULE_BYTES = 64 * 1024;
@@ -79,7 +80,8 @@ const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_STYLESHEET]: "stylesheet",
   [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest",
   [RESOURCE_MEDIA]: "media",
-  [RESOURCE_FONT]: "font"
+  [RESOURCE_FONT]: "font",
+  [RESOURCE_WEBSOCKET]: "websocket"
 };
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
@@ -1003,7 +1005,9 @@ const observer = {
     const popupSwitch = policy && policy.popupSwitches.size;
     const remoteFontSwitch = policy && policy.remoteFontSwitches.size;
     const scriptingSwitch = policy && policy.scriptingSwitches.size;
-    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch && !remoteFontSwitch && !scriptingSwitch)) {
+    const cspReportSwitch = policy && policy.cspReportSwitches.size;
+    if (!state || (!state.handle && !imported && !dynamic && !popupSwitch &&
+                   !remoteFontSwitch && !scriptingSwitch && !cspReportSwitch)) {
       return;
     }
     try {
@@ -1026,6 +1030,11 @@ const observer = {
       }
       if (type === Ci.nsIContentPolicy.TYPE_FONT && remoteFontSwitch &&
           dynamicTools.blocksRemoteFonts(policy, topDocumentHost(channel))) {
+        blockRequest(state, channel);
+        return;
+      }
+      if (type === Ci.nsIContentPolicy.TYPE_CSP_REPORT && cspReportSwitch &&
+          dynamicTools.blocksCspReports(policy, uri.asciiHost)) {
         blockRequest(state, channel);
         return;
       }
@@ -1077,7 +1086,7 @@ const observer = {
         resource = RESOURCE_PING;
       } else if (imported && type === Ci.nsIContentPolicy.TYPE_OTHER && loadingHost(info)) {
         resource = RESOURCE_OTHER;
-      } else if (imported && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
+      } else if (contextual && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
         // The channel exposes the HTTP upgrade URL. Filter the logical WebSocket URL.
         resource = RESOURCE_WEBSOCKET;
         filterScheme = scheme === "https" ? "wss" : "ws";
@@ -1373,6 +1382,7 @@ function shutdown() {
           cosmeticTools = null;
           Cu.unload(COSMETIC_MODULE);
           Cu.unload(PROCEDURAL_TEXT_MODULE);
+          Cu.unload(PROCEDURAL_XPATH_MODULE);
         }
       }
     } finally {
