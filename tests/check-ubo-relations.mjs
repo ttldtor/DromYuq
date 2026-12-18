@@ -421,7 +421,42 @@ const windowOpenDecisions = constants.scenarios.flatMap(({ host, page }) => {
     return { host, name, block };
   });
 });
-constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions };
+const timerSource = await readFile(join(root, "js/resources/prevent-settimeout.js"), "utf8");
+const rangeParser = declaration(timerSource, "class RangeParser {", "registerScriptlet(RangeParser,");
+const timeout = declaration(timerSource, "export function preventSetTimeout(", "registerScriptlet(preventSetTimeout,")
+  .replace(/^export /, "");
+const interval = declaration(timerSource, "export function preventSetInterval(", "registerScriptlet(preventSetInterval,")
+  .replace(/^export /, "");
+safe.String = String;
+safe.Function_toString = callback => Function.prototype.toString.call(callback);
+const timerInterceptors = new Map();
+const timerFunctions = runInNewContext(rangeParser + timeout + interval + "\n[preventSetTimeout, preventSetInterval];", {
+  safeSelf: () => safe,
+  proxyApplyFn: (method, implementation) => timerInterceptors.set(method, implementation),
+}, { timeout: 1000 });
+const timerCases = [
+  ["timeoutMatch", "setTimeout", "function dryqBlocked() {}", 8],
+  ["delayControl", "setTimeout", "function dryqBlocked() {}", 32],
+  ["argumentControl", "setTimeout", "function control(value) {}", 24],
+  ["intervalMatch", "setInterval", "function dryqRepeated() {}", 16],
+  ["intervalControl", "setInterval", "function dryqRepeatControl() {}", 16],
+];
+const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  timerInterceptors.clear();
+  if (host === "site.dromyuq.test") {
+    timerFunctions[0]("dryqBlocked", "8");
+    timerFunctions[1]("!dryqRepeatControl", "10-20");
+  }
+  return timerCases.map(([field, method, source, delay]) => {
+    const callArgs = [source, delay];
+    const callback = timerInterceptors.get(method)?.({ callArgs, reflect: () => callArgs[0] }) ?? source;
+    const runs = callback === source;
+    assert.equal(page.timers[field], runs, host + " " + field);
+    assert.ok(page.timers.nativeIds && !page.timers.canceled, host);
+    return { host, field, runs };
+  });
+});
+constants.reference = { version: fixture.reference.version, callableDecisions, windowOpenDecisions, timerDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

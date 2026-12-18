@@ -368,6 +368,19 @@ rules, calls with object arguments use the browser's original conversion and beh
 timed decoys and debug forms are reported as skipped. This family has a separate 128-line
 limit from constant scriptlets.
 
+### Preventing scripted timer callbacks
+
+`prevent-setTimeout` (`nostif`) and `prevent-setInterval` (`nosiif`)
+can suppress callbacks from supported scoped pages before page scripts run.
+Use a case-sensitive substring of the function source or string callback,
+with an optional leading `!` to invert the match. The delay condition
+accepts an exact nonnegative number, a range such as `10-20`, either
+open end, and optional negation. A rule with neither condition leaves timer
+execution unchanged. The browser still assigns the timer ID and manages
+cancellation. Callback or delay objects requiring custom conversion use the
+original browser path. Regular expressions and additional arguments are
+reported as skipped. Timer rules have a separate 128-line capacity.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

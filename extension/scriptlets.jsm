@@ -10,10 +10,17 @@ const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.j
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
-const MAX_OPEN_PATTERN_LENGTH = 128;
+const MAX_METHOD_PREDICATE_LENGTH = 128;
+const MAX_TIMER_CALLBACK_LENGTH = 16 * 1024;
 const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
+const TIMER_METHODS = new Map([
+  ["prevent-setTimeout", "setTimeout"], ["no-setTimeout-if", "setTimeout"],
+  ["setTimeout-defuser", "setTimeout"], ["nostif", "setTimeout"],
+  ["prevent-setInterval", "setInterval"], ["no-setInterval-if", "setInterval"],
+  ["setInterval-defuser", "setInterval"], ["nosiif", "setInterval"],
+]);
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const RESERVED = new Set(("await break case catch class const continue debugger default delete do else enum export " +
@@ -36,6 +43,56 @@ let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 
+function unquote(token) {
+  const quote = token[0];
+  if (quote !== "'" && quote !== '"' && quote !== "\u0060") {
+    return token;
+  }
+  if (token.length < 2 || !token.endsWith(quote)) {
+    return null;
+  }
+  const value = token.slice(1, -1);
+  return value.includes(quote) || value.includes("\\") ? null : value;
+}
+
+function literalPredicate(token) {
+  const pattern = unquote(token);
+  if (pattern === null) {
+    return null;
+  }
+  const negated = pattern.startsWith("!");
+  const literal = negated ? pattern.slice(1) : pattern;
+  if (literal.length > MAX_METHOD_PREDICATE_LENGTH || (negated && !literal) ||
+      /^\/.+\/[gimsu]*$/.test(literal)) {
+    return null;
+  }
+  return { pattern, literal, negated };
+}
+
+function parseTimer(args, method) {
+  const predicate = literalPredicate(args[1] || "");
+  const delay = unquote(args[2] || "");
+  if (args.length > 3 || !predicate || delay === null) {
+    return null;
+  }
+  const key = method + ":" + JSON.stringify([predicate.pattern, delay]);
+  if (!delay) {
+    return Object.assign(predicate, { family: "timer", method, key });
+  }
+  const delayNegated = delay.startsWith("!");
+  const range = delayNegated ? delay.slice(1) : delay;
+  if (!/^(?:\d+|\d+-\d*|-\d+)$/.test(range)) {
+    return null;
+  }
+  const [minText, maxText] = range.split("-");
+  const min = Number(minText);
+  const max = maxText === undefined ? min : Number(maxText) || Number.MAX_SAFE_INTEGER;
+  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max)) {
+    return null;
+  }
+  return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -43,24 +100,14 @@ function parseAction(body, exception) {
   const args = body.split(",").map(value => value.trim());
   const token = args[0].replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    let pattern = args[1] || "";
-    const quote = pattern[0];
-    if (quote === "'" || quote === '"' || quote === "\u0060") {
-      if (pattern.length < 2 || !pattern.endsWith(quote)) {
-        return null;
-      }
-      pattern = pattern.slice(1, -1);
-      if (pattern.includes(quote) || pattern.includes("\\")) {
-        return null;
-      }
-    }
-    const negated = pattern.startsWith("!");
-    const literal = negated ? pattern.slice(1) : pattern;
-    if (args.length > 2 || literal.length > MAX_OPEN_PATTERN_LENGTH ||
-        (negated && !literal) || /^\/.+\/[gimsu]*$/.test(literal) || literal === "debug") {
+    const predicate = literalPredicate(args[1] || "");
+    if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }
-    return { family: "popup", literal, negated, key: "open:" + pattern };
+    return Object.assign(predicate, { family: "popup", key: "open:" + predicate.pattern });
+  }
+  if (TIMER_METHODS.has(token)) {
+    return parseTimer(args, TIMER_METHODS.get(token));
   }
   if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
       !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) || RESERVED.has(args[1])) {
@@ -168,8 +215,7 @@ function constantForPage(rule, page) {
   return rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
 }
 
-function preventWindowOpen(page, rules) {
-  const name = "open";
+function wrapPageMethod(page, name, apply) {
   const previous = Object.getOwnPropertyDescriptor(page, name);
   if (previous && (!previous.configurable || !Object.prototype.hasOwnProperty.call(previous, "value"))) {
     return null;
@@ -179,8 +225,19 @@ function preventWindowOpen(page, rules) {
     return null;
   }
 
-  const blockAll = rules.some(rule => !rule.literal);
   const wrapped = Cu.exportFunction(function (...args) {
+    return apply(original, this, args);
+  }, page);
+  Object.defineProperty(page, name, {
+    configurable: true, enumerable: previous ? previous.enumerable : true,
+    writable: previous ? previous.writable : true, value: wrapped
+  });
+  return { name, previous, installed: Object.getOwnPropertyDescriptor(page, name) };
+}
+
+function preventWindowOpen(page, rules) {
+  const blockAll = rules.some(rule => !rule.literal);
+  return wrapPageMethod(page, "open", (original, receiver, args) => {
     if (blockAll) {
       return null;
     }
@@ -193,13 +250,41 @@ function preventWindowOpen(page, rules) {
         return null;
       }
     }
-    return Reflect.apply(original, this, args);
-  }, page);
-  Object.defineProperty(page, name, {
-    configurable: true, enumerable: previous ? previous.enumerable : true,
-    writable: previous ? previous.writable : true, value: wrapped
+    return Reflect.apply(original, receiver, args);
   });
-  return { name, previous, installed: Object.getOwnPropertyDescriptor(page, name) };
+}
+
+function preventTimer(page, method, rules) {
+  const active = rules.filter(rule => rule.literal || rule.min !== undefined);
+  if (!active.length) {
+    return null;
+  }
+  const needsSource = active.some(rule => rule.literal);
+  const noop = Cu.exportFunction(() => undefined, page);
+  return wrapPageMethod(page, method, (original, receiver, args) => {
+    const callback = args[0];
+    const rawDelay = args[1];
+    // Objects keep the browser's own coercion and may have observable conversion.
+    if ((typeof callback === "function" || typeof callback === "string") &&
+        (rawDelay === null || rawDelay === undefined || typeof rawDelay === "string" ||
+         typeof rawDelay === "number" || typeof rawDelay === "boolean")) {
+      let source = "";
+      if (needsSource) {
+        try {
+          source = typeof callback === "string" ? callback : Function.prototype.toString.call(callback);
+        } catch (error) {
+          return Reflect.apply(original, receiver, args);
+        }
+      }
+      const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
+      if (active.some(rule =>
+        (!rule.literal || (source.length <= MAX_TIMER_CALLBACK_LENGTH && source.includes(rule.literal) !== rule.negated)) &&
+        (rule.min === undefined || (delay >= rule.min && delay <= rule.max) !== rule.delayNegated))) {
+        args[0] = noop;
+      }
+    }
+    return Reflect.apply(original, receiver, args);
+  });
 }
 
 function clear() {
@@ -296,6 +381,15 @@ const observer = {
         const popup = preventWindowOpen(page, popupRules);
         if (popup) {
           records.push(popup);
+        }
+      }
+      for (const method of ["setTimeout", "setInterval"]) {
+        const timerRules = applicable.filter(rule => rule.family === "timer" && rule.method === method);
+        if (timerRules.length) {
+          const timer = preventTimer(page, method, timerRules);
+          if (timer) {
+            records.push(timer);
+          }
         }
       }
       for (const rule of applicable) {

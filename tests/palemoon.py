@@ -1225,7 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         elif path == "/scriptlet-constant/app.js":
-            body = ('''(function() {
+            body = ('''(async function() {
   "use strict";
   const run = new URLSearchParams(location.search).get("run");
   const present = Object.prototype.hasOwnProperty.call(window, "__dryqConstant");
@@ -1288,10 +1288,23 @@ class Handler(BaseHTTPRequestHandler):
     }
     return [name, popup === null];
   }));
+  const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
+                  intervalMatch: false, intervalControl: false, canceled: false};
+  const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
+  const mismatch = setTimeout(function dryqBlocked() { timers.delayControl = true; }, 32);
+  const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
+  const interval = setInterval(function dryqRepeated() { timers.intervalMatch = true; }, 16);
+  const repeatControl = setInterval(function dryqRepeatControl() { timers.intervalControl = true; }, 16);
+  const canceled = setTimeout(() => { timers.canceled = true; }, 30);
+  clearTimeout(canceled);
+  timers.nativeIds = [match, mismatch, control, interval, repeatControl, canceled].every(Number.isInteger);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  clearInterval(interval);
+  clearInterval(repeatControl);
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen, globalConstant, globalActivation})});
+                          entityException, windowOpen, globalConstant, globalActivation, timers})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4002,7 +4015,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "notdromyuq.co.uk##+js(no-window-open-if)\n"
              "site.dromyuq.test##+js(set, __dryqGlobalConstant, true)\n"
              "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
-             "##+js(set, __dryqGlobalActivation, true)\n")
+             "##+js(set, __dryqGlobalActivation, true)\n"
+             "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
+             "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4047,7 +4064,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "callableResult": {"noop": constant, "true": additional, "false": additional, "throw": additional},
                         "entity": entity, "entityException": entity,
                         "globalConstant": False, "globalActivation": False,
-                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")}}
+                        "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")},
+                        "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
+                                   "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
+                                   "intervalControl": True, "canceled": False, "nativeIds": True}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
