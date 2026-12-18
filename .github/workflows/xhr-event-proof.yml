@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-263 Pale Moon XHR event trust
+name: DRYQ-268 Pale Moon scheduled XHR event trust
 on:
   push:
     branches:
-      - task/DRYQ-263-CORE-verify-xhr-event-trust
+      - task/DRYQ-268-CORE-prove-page-scheduled-xhr-events
 permissions:
   contents: read
 jobs:

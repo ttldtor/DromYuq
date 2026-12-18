@@ -1062,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
-    def send(self, code, body=b"", mime="text/plain", referrer_policy=None):
+    def send(self, code, body=b"", mime="text/plain", referrer_policy=None, csp=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         if mime == "font/ttf":
@@ -1070,6 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if referrer_policy:
             self.send_header("Referrer-Policy", referrer_policy)
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -1093,8 +1095,9 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None and path == "/xhr-event-proof/unsent":
             with self.server.lock:
-                if len(self.server.runs) == 1:
-                    run, case = next(iter(self.server.runs.items()))
+                active = [(key, value) for key, value in self.server.runs.items() if value.get("xhr_event_active")]
+                if len(active) == 1:
+                    run, case = active[0]
         if case is None:
             self.send(404)
             return
@@ -1803,9 +1806,11 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
             mime = "text/html; charset=utf-8"
         elif path.startswith("/query-prune/"):
             body, mime = urlsplit(self.path).query.encode("ascii"), "text/plain"
-        elif path == "/xhr-event-proof/page":
+        elif path in ("/xhr-event-proof/page", "/xhr-event-proof/csp-page"):
             body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
 const run = new URLSearchParams(location.search).get("run");
+const csp = location.pathname === "/xhr-event-proof/csp-page";
 const NativeEvent = window.Event;
 const nativeDispatch = window.EventTarget.prototype.dispatchEvent;
 const helpers = {
@@ -1821,9 +1826,24 @@ for (const name of Object.keys(helpers)) {
 }
 let proof = null;
 let failed = false;
+let policyBlocked = !csp;
+if (csp) {
+  policyBlocked = await new Promise(resolve => {
+    const image = new Image();
+    const done = blocked => { image.onload = image.onerror = null; resolve(blocked); };
+    image.onload = () => done(false);
+    image.onerror = () => done(true);
+    image.src = "/xhr-event-proof/csp-forbidden?run=" + run;
+  });
+}
 try {
   document.dispatchEvent(new NativeEvent("dromyuq-xhr-event-proof"));
-  proof = window.__dryqXhrEventProofResult || null;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    proof = window.__dryqXhrEventProofResult || null;
+    if (proof) break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (!proof) failed = true;
 } catch (error) {
   failed = true;
 } finally {
@@ -1835,12 +1855,15 @@ try {
 const helpersGone = Object.keys(helpers).every(name => !Object.getOwnPropertyDescriptor(window, name));
 const resultGetterGone = !Object.getOwnPropertyDescriptor(window, "__dryqXhrEventProofResult");
 fetch("/result?run=" + run, {
-  method: "POST", body: JSON.stringify({proof, failed, helpersGone, resultGetterGone}),
+  method: "POST", body: JSON.stringify({proof, failed, helpersGone, resultGetterGone, csp, policyBlocked}),
 });
+})();
 </script>"""
             mime = "text/html; charset=utf-8"
         elif path == "/xhr-event-proof/unsent":
             body, mime = b"unexpected native send", "text/plain"
+        elif path == "/xhr-event-proof/csp-forbidden":
+            body, mime = pixel(), "image/png"
         elif path == "/replacement-test":
             encoded = case["replacement_media_base64"]
             body = (f'<!doctype html><link rel="icon" href="data:,"><body>'
@@ -2271,7 +2294,9 @@ setTimeout(function() {
             if path in ("/test", "/party-test", "/frame-test", "/page-ad-manager/view", "/cosmetic-test") and case["html_at"] is None:
                 case["html_at"] = time.perf_counter()
             self.record("GET", path, run, case, 200, len(body))
-        self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None)
+        csp = ("default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'none'; "
+               "connect-src 'self'; object-src 'none'; base-uri 'none'") if path == "/xhr-event-proof/csp-page" else None
+        self.send(200, body, mime, "unsafe-url" if path == "/source-domain-test" else None, csp)
 
     def do_HEAD(self):
         path, run, case = self.route()
@@ -8293,15 +8318,24 @@ def exercise(args, stand, profile_root, report):
 
 
 def check_xhr_event_proof(args, stand, profile_root, report):
-    row = report["xhr_event_proof"] = {"errors": []}
-    profile = create_profile(profile_root, "xhr-event-proof")
+    result = report["xhr_event_proof"] = {"cases": [], "errors": []}
+    for label, path in (("ordinary", "/xhr-event-proof/page"), ("csp", "/xhr-event-proof/csp-page")):
+        row = {"scenario": label, "errors": []}
+        result["cases"].append(row)
+        check_xhr_event_proof_case(args, stand, profile_root, row, label, path)
+        result["errors"].extend(row["errors"])
+
+
+def check_xhr_event_proof_case(args, stand, profile_root, row, label, path):
+    profile = create_profile(profile_root, "xhr-event-proof-" + label)
     with (profile / "user.js").open("a", encoding="utf-8") as preferences:
-        preferences.write('\nuser_pref("extensions.dromyuq.testXhrEventProof", true);\n'
-                          'user_pref("extensions.dromyuq.testXhrEventProofProfile", "isolated-native-event");\n')
+        preferences.write('\nuser_pref("extensions.dromyuq.testScheduledXhrEventProof", true);\n'
+                          'user_pref("extensions.dromyuq.testScheduledXhrEventProofProfile", "isolated-scheduled-event");\n')
     stage(profile, args.xpi)
     run = stand.new_run("xhr-event-proof")
-    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-event-proof/page?run={run}")
     case = stand.runs[run]
+    case["xhr_event_active"] = True
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}{path}?run={run}")
     try:
         deadline = time.monotonic() + args.timeout
         while not case["ready"].wait(0.2):
@@ -8310,18 +8344,18 @@ def check_xhr_event_proof(args, stand, profile_root, report):
         with stand.lock:
             row["page"] = case["result"]
             row["http"] = list(case["requests"])
-        if any(event["path"] == "/xhr-event-proof/unsent" for event in row["http"]):
+        if any(event["path"] in ("/xhr-event-proof/unsent", "/xhr-event-proof/csp-forbidden") for event in row["http"]):
             raise RuntimeError("The XHR event control received a real send")
         page = row["page"]
         if page.get("failed") or not page.get("helpersGone") or not page.get("resultGetterGone"):
             raise RuntimeError("The XHR event test did not restore its diagnostic surface")
+        if page.get("csp") is not (label == "csp") or page.get("policyBlocked") is not True:
+            raise RuntimeError("The CSP control did not match its server policy")
         proof = page.get("proof")
-        main_fields = {"installed", "helpersData", "helpersNotProxy", "invocationFailed", "sandboxSupported",
-                       "sandboxFailed", "cleanupComplete", "pageFunctionCaptured", "pageFunctionPolicyKnown",
-                       "pageFunctionPolicyAbsent", "pageFunctionSupported", "pageFunctionFailed"}
+        main_fields = {"installed", "helpersData", "helpersNotProxy", "invocationFailed", "cleanupComplete"}
         positive = {"installed", "helpersData", "helpersNotProxy", "cleanupComplete"}
         if (not isinstance(proof, dict) or
-                set(proof) != main_fields | {"opened", "cells", "redispatch", "cleanup"} or
+                set(proof) != main_fields | {"opened", "cells", "redispatch", "cleanup", "scheduled"} or
                 any(type(proof[key]) is not bool for key in main_fields) or
                 not all(proof[key] for key in positive) or proof["invocationFailed"]):
             raise RuntimeError("The XHR event proof lacks its Boolean controls")
@@ -8334,7 +8368,7 @@ def check_xhr_event_proof(args, stand, profile_root, report):
                           "deleteReturned", "descriptorGone"}
         if set(proof["cleanup"]) != cleanup_fields or not all(proof["cleanup"][key] is True for key in cleanup_fields):
             raise RuntimeError(f"The addon did not remove the owned result accessor: {proof['cleanup']!r}")
-        expected_cells = {"pagePage", "chromePage", "pageChrome", "chromeChrome", "sandbox", "pageFunction"}
+        expected_cells = {"pagePage", "chromePage", "pageChrome", "chromeChrome"}
         cell_fields = {"ran", "failed", "beforeChrome", "beforePage", "observedChrome", "observedPage",
                        "afterChrome", "afterPage", "brandChrome", "brandPage", "targetChrome", "targetPage",
                        "unsentChrome", "unsentPage", "once"}
@@ -8346,14 +8380,26 @@ def check_xhr_event_proof(args, stand, profile_root, report):
         for name, cell in cells.items():
             if set(cell) != cell_fields or any(type(value) is not bool for value in cell.values()):
                 raise RuntimeError(f"Malformed XHR event observation for {name}")
-            optional = (name == "sandbox" and (not proof["sandboxSupported"] or proof["sandboxFailed"]) or
-                        name == "pageFunction" and (not proof["pageFunctionSupported"] or proof["pageFunctionFailed"]))
-            if not optional and (cell["failed"] or not all(cell[key] for key in cell_controls)):
+            if cell["failed"] or not all(cell[key] for key in cell_controls):
                 raise RuntimeError(f"Inconclusive XHR event controls for {name}: {cell!r}")
+            trusted = name in ("pageChrome", "chromeChrome")
+            if any(cell[key] is not trusted for key in ("observedChrome", "observedPage", "afterChrome", "afterPage")):
+                raise RuntimeError(f"The original principal control changed for {name}")
+        scheduled = proof["scheduled"]
+        scheduled_controls = {"captured", "unchanged", "submitted", "ran", "afterSignal", "ordered", "once",
+                              "brand", "target", "unsent", "beforeUntrusted", "timersCleared"}
+        if (set(scheduled) != scheduled_controls | {"failed", "observedTrusted", "observedUntrusted",
+                                                   "afterTrusted", "afterUntrusted"} or
+                any(type(value) is not bool for value in scheduled.values()) or scheduled["failed"] or
+                not all(scheduled[key] for key in scheduled_controls)):
+            raise RuntimeError(f"The bound callback controls were inconclusive: {scheduled!r}")
+        # A trusted result completes the experiment but does not qualify this path for production.
+        row["candidate_qualified"] = scheduled["observedUntrusted"] and scheduled["afterUntrusted"]
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
         browser.close()
+        case["xhr_event_active"] = False
         row["graceful_exit"] = browser.graceful
         row["native_log"] = [line for line in diagnostic_lines(profile) if line.startswith("xhr-event-proof ")]
         if not browser.graceful:
@@ -8382,7 +8428,7 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     parser.add_argument("--xhr-event-proof-only", action="store_true",
-                        help="record synthetic event trust and the native OPENED event in a disposable test profile")
+                        help="record bound-timer and native XHR event trust in disposable ordinary and CSP profiles")
     args = parser.parse_args()
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")

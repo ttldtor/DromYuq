@@ -107,8 +107,8 @@ let xhrEventProofCount = 0;
 function xhrEventProofEnabled() {
   try {
     return Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics") &&
-      Services.prefs.getBoolPref("extensions.dromyuq.testXhrEventProof") &&
-      Services.prefs.getCharPref("extensions.dromyuq.testXhrEventProofProfile") === "isolated-native-event";
+      Services.prefs.getBoolPref("extensions.dromyuq.testScheduledXhrEventProof") &&
+      Services.prefs.getCharPref("extensions.dromyuq.testScheduledXhrEventProofProfile") === "isolated-scheduled-event";
   } catch (_) {
     return false;
   }
@@ -147,7 +147,7 @@ function installXhrEventProof(subject) {
   let window = document.defaultView;
   const uri = document.nodePrincipal.URI;
   if (!window || window.top !== window || !uri || uri.scheme !== "http" || uri.asciiHost !== "127.0.0.1" ||
-      uri.QueryInterface(Ci.nsIURL).filePath !== "/xhr-event-proof/page" ||
+      !["/xhr-event-proof/page", "/xhr-event-proof/csp-page"].includes(uri.QueryInterface(Ci.nsIURL).filePath) ||
       xhrEventProofRecords.has(documentKey)) {
     return;
   }
@@ -156,17 +156,18 @@ function installXhrEventProof(subject) {
     return;
   }
   const flags = { installed: false, helpersData: false, helpersNotProxy: false, invocationFailed: false,
-    sandboxSupported: false, sandboxFailed: false, cleanupComplete: false,
-    pageFunctionCaptured: false, pageFunctionPolicyKnown: false, pageFunctionPolicyAbsent: false,
-    pageFunctionSupported: false, pageFunctionFailed: false,
+    cleanupComplete: false,
+    scheduled: { captured: false, unchanged: false, submitted: false, ran: false, failed: false,
+      afterSignal: false, ordered: false, once: false, brand: false, target: false, unsent: false,
+      beforeUntrusted: false, observedTrusted: false, observedUntrusted: false,
+      afterTrusted: false, afterUntrusted: false, timersCleared: false },
     cleanup: { descriptorPresent: false, identityMatches: false, flagsMatch: false,
       deleteAttempted: false, deleteReturned: false, descriptorGone: false },
     opened: { ran: false, failed: false, once: false, trustedChrome: false, trustedPage: false,
       brandChrome: false, brandPage: false, targetChrome: false, targetPage: false,
       stateOneChrome: false, stateOnePage: false },
     cells: { pagePage: xhrEventProofCell(), chromePage: xhrEventProofCell(),
-      pageChrome: xhrEventProofCell(), chromeChrome: xhrEventProofCell(), sandbox: xhrEventProofCell(),
-      pageFunction: xhrEventProofCell() },
+      pageChrome: xhrEventProofCell(), chromeChrome: xhrEventProofCell() },
     redispatch: xhrEventProofCell() };
   let NativeXHR = window.XMLHttpRequest;
   let NativeEvent = window.Event;
@@ -176,15 +177,17 @@ function installXhrEventProof(subject) {
   let open = NativeXHR.prototype.open;
   let abort = NativeXHR.prototype.abort;
   let createPage = null, dispatchPage = null, inspectPage = null;
-  let sandbox = null;
   let resultGetter = null;
   let installedResultGetter = null;
   let functionSlot = null, functionPrototype = null, dispatchOwner = null, dispatchSlot = null;
-  let applyOwner = null, applySlot = null;
+  let bindSlot = null, timerSlot = null, clearTimerSlot = null;
   let ready = false;
   let live = true;
+  let inSignal = false;
+  let pending = false;
   const instances = [];
   const listeners = [];
+  const timerHandles = [];
   const inspectFields = ["trusted", "brand", "target", "unsent", "opened"];
 
   function dataDescriptor(owner, name) {
@@ -213,14 +216,13 @@ function installXhrEventProof(subject) {
     functionPrototype = functionSlot && dataDescriptor(functionSlot.value, "prototype");
     dispatchOwner = Cu.waiveXrays(window.EventTarget.prototype);
     dispatchSlot = dataDescriptor(dispatchOwner, "dispatchEvent");
-    const reflectSlot = Object.getOwnPropertyDescriptor(page, "Reflect");
-    if (reflectSlot && reflectSlot.value && typeof reflectSlot.value === "object" && !Cu.isProxy(reflectSlot.value)) {
-      applyOwner = Cu.waiveXrays(reflectSlot.value);
-      applySlot = dataDescriptor(applyOwner, "apply");
-    }
-    flags.pageFunctionCaptured = Boolean(functionSlot && functionPrototype && dispatchSlot && applySlot);
+    bindSlot = functionPrototype && dataDescriptor(functionPrototype.value, "bind");
+    timerSlot = dataDescriptor(page, "setTimeout");
+    clearTimerSlot = dataDescriptor(page, "clearTimeout");
+    flags.scheduled.captured = Boolean(functionSlot && functionPrototype && dispatchSlot &&
+      bindSlot && timerSlot && clearTimerSlot);
   } catch (_) {
-    flags.pageFunctionCaptured = false;
+    flags.scheduled.captured = false;
   }
 
   function pageFunction(name) {
@@ -263,15 +265,15 @@ function installXhrEventProof(subject) {
       unsent: nativeXHR.readyState === 0, opened: nativeXHR.readyState === 1 };
   }
 
-  function listen(xhr, handler) {
-    Reflect.apply(add, xhr, ["readystatechange", handler, false]);
-    const record = { xhr, handler };
+  function listen(xhr, handler, type = "readystatechange") {
+    Reflect.apply(add, xhr, [type, handler, false]);
+    const record = { xhr, handler, type };
     listeners.push(record);
     return record;
   }
 
   function unlisten(record) {
-    Reflect.apply(remove, record.xhr, ["readystatechange", record.handler, false]);
+    Reflect.apply(remove, record.xhr, [record.type, record.handler, false]);
     const index = listeners.indexOf(record);
     if (index !== -1) {
       listeners.splice(index, 1);
@@ -349,6 +351,13 @@ function installXhrEventProof(subject) {
 
   function releaseResources() {
     let complete = true;
+    let timersCleared = true;
+    for (const handle of timerHandles) {
+      try { Reflect.apply(clearTimerSlot.value, page, [handle]); } catch (_) { timersCleared = false; }
+    }
+    timerHandles.length = 0;
+    flags.scheduled.timersCleared = timersCleared;
+    complete = complete && timersCleared;
     for (const record of listeners.slice()) {
       try { unlisten(record); } catch (_) { complete = false; }
     }
@@ -356,11 +365,83 @@ function installXhrEventProof(subject) {
       try { Reflect.apply(abort, xhr, []); } catch (_) { complete = false; }
     }
     instances.length = 0;
-    if (sandbox) {
-      try { Cu.nukeSandbox(sandbox); } catch (_) { complete = false; }
-      sandbox = null;
-    }
     return complete;
+  }
+
+  function finish() {
+    pending = false;
+    flags.cleanupComplete = releaseResources();
+    createPage = dispatchPage = inspectPage = null;
+    ready = true;
+  }
+
+  function scheduleBoundDispatch() {
+    const result = flags.scheduled;
+    result.unchanged = Boolean(result.captured &&
+      sameDataDescriptor(page, "Function", functionSlot) &&
+      sameDataDescriptor(functionSlot.value, "prototype", functionPrototype) &&
+      sameDataDescriptor(functionPrototype.value, "bind", bindSlot) &&
+      sameDataDescriptor(dispatchOwner, "dispatchEvent", dispatchSlot) &&
+      sameDataDescriptor(page, "setTimeout", timerSlot) &&
+      sameDataDescriptor(page, "clearTimeout", clearTimerSlot));
+    if (!result.unchanged) {
+      result.failed = true;
+      return;
+    }
+    const xhr = new NativeXHR();
+    instances.push(xhr);
+    const types = ["readystatechange", "load", "loadend"];
+    const events = types.map(type => new NativeEvent(type));
+    const counts = [0, 0, 0];
+    let next = 0;
+    let ordered = true;
+    result.beforeUntrusted = events.every(event => inspectChrome(event, xhr).trusted === false);
+    result.afterSignal = result.brand = result.target = result.unsent = true;
+    result.observedTrusted = result.observedUntrusted = true;
+    for (let index = 0; index < types.length; index++) {
+      listen(xhr, event => {
+        // This observer never calls a Page helper. The scheduled callback itself is a native bound function.
+        try {
+          const observed = inspectChrome(event, xhr);
+          counts[index]++;
+          ordered = ordered && index === next++;
+          result.afterSignal = result.afterSignal && !inSignal;
+          result.brand = result.brand && observed.brand;
+          result.target = result.target && observed.target;
+          result.unsent = result.unsent && observed.unsent;
+          result.observedTrusted = result.observedTrusted && observed.trusted;
+          result.observedUntrusted = result.observedUntrusted && !observed.trusted;
+        } catch (_) {
+          result.failed = true;
+        }
+      }, types[index]);
+      const callback = Reflect.apply(bindSlot.value, dispatchSlot.value, [Cu.waiveXrays(xhr),
+        Cu.waiveXrays(events[index])]);
+      if (typeof callback !== "function" || Cu.isProxy(callback)) {
+        throw null;
+      }
+      // No source compilation, wrapper callback or privileged dispatcher runs in this measured path.
+      timerHandles.push(Reflect.apply(timerSlot.value, page, [Cu.waiveXrays(callback), 0]));
+    }
+    pending = true;
+    timerHandles.push(Reflect.apply(timerSlot.value, page, [() => {
+      if (!live) {
+        return;
+      }
+      try {
+        result.ran = counts.every(count => count > 0);
+        result.once = counts.every(count => count === 1);
+        result.ordered = ordered && next === types.length;
+        result.afterTrusted = events.every(event => inspectChrome(event, xhr).trusted);
+        result.afterUntrusted = events.every(event => !inspectChrome(event, xhr).trusted);
+        result.failed = result.failed || !result.ran || !result.once || !result.ordered;
+      } catch (_) {
+        result.failed = true;
+      } finally {
+        finish();
+      }
+    }, 0]));
+    result.submitted = true;
   }
 
   function signal() {
@@ -368,6 +449,7 @@ function installXhrEventProof(subject) {
     if (!live || !xhrEventProofEnabled()) {
       return;
     }
+    inSignal = true;
     try {
       flags.helpersData = true;
       flags.helpersNotProxy = true;
@@ -393,58 +475,19 @@ function installXhrEventProof(subject) {
         }
       }
       try {
-        // The source is fixed and receives only captured natives and an unsent native XHR, never page source.
-        sandbox = Cu.Sandbox(document.nodePrincipal, { wantComponents: false, wantXrays: true });
-        sandbox.dryqEvent = NativeEvent;
-        sandbox.dryqDispatch = dispatch;
-        const xhr = new NativeXHR();
-        instances.push(xhr);
-        sandbox.dryqTarget = xhr;
-        const event = Cu.evalInSandbox("new dryqEvent('readystatechange')", sandbox);
-        sandbox.dryqEventValue = event;
-        flags.sandboxSupported = true;
-        cell(flags.cells.sandbox, xhr, event, () => Cu.evalInSandbox(
-          "Reflect.apply(dryqDispatch, dryqTarget, [dryqEventValue])", sandbox));
-        flags.sandboxFailed = flags.cells.sandbox.failed;
+        scheduleBoundDispatch();
       } catch (_) {
-        flags.sandboxFailed = true;
-      }
-      try {
-        const csp = document.nodePrincipal.csp;
-        flags.pageFunctionPolicyKnown = csp === null || (csp !== undefined && typeof csp === "object");
-        flags.pageFunctionPolicyAbsent = csp === null;
-        if (!flags.pageFunctionCaptured || !flags.pageFunctionPolicyKnown || !flags.pageFunctionPolicyAbsent ||
-            !sameDataDescriptor(page, "Function", functionSlot) ||
-            !sameDataDescriptor(functionSlot.value, "prototype", functionPrototype) ||
-            !sameDataDescriptor(dispatchOwner, "dispatchEvent", dispatchSlot) ||
-            !sameDataDescriptor(applyOwner, "apply", applySlot)) {
-          throw null;
-        }
-        // A privileged constructor call must not become a CSP bypass: any present/unknown policy skips it.
-        const callback = Reflect.apply(functionSlot.value, undefined,
-          ["target", "event", "send", "invoke", "return invoke(send, target, [event]);"]);
-        if (typeof callback !== "function" || Cu.isProxy(callback) ||
-            Cu.waiveXrays(Cu.getGlobalForObject(callback)) !==
-              Cu.waiveXrays(Cu.getGlobalForObject(functionSlot.value))) {
-          throw null;
-        }
-        flags.pageFunctionSupported = true;
-        const xhr = new NativeXHR();
-        instances.push(xhr);
-        cell(flags.cells.pageFunction, xhr, new NativeEvent("readystatechange"), (target, event) =>
-          Reflect.apply(Cu.waiveXrays(callback), page,
-            [Cu.waiveXrays(target), Cu.waiveXrays(event), dispatchSlot.value, applySlot.value]));
-        flags.pageFunctionFailed = flags.cells.pageFunction.failed;
-      } catch (_) {
-        flags.pageFunctionFailed = true;
+        flags.scheduled.failed = true;
+        pending = false;
       }
       opened();
     } catch (_) {
       flags.invocationFailed = true;
     } finally {
-      flags.cleanupComplete = releaseResources();
-      createPage = dispatchPage = inspectPage = null;
-      ready = true;
+      inSignal = false;
+      if (!pending) {
+        finish();
+      }
     }
   }
 
@@ -475,7 +518,7 @@ function installXhrEventProof(subject) {
     NativeXHR = NativeEvent = dispatch = add = remove = open = abort = null;
     createPage = dispatchPage = inspectPage = resultGetter = installedResultGetter = null;
     functionSlot = functionPrototype = dispatchOwner = dispatchSlot = null;
-    applyOwner = applySlot = null;
+    bindSlot = timerSlot = clearTimerSlot = null;
     document = documentKey = window = page = null;
   }
 
