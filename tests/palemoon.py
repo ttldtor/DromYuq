@@ -5795,7 +5795,8 @@ def check_ipv6_host_proof(args, stand, profile_root, report):
     profile = create_profile(profile_root, "ipv6-host-proof")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
         output.write('\nuser_pref("network.proxy.type", 0);\n'
-                     'user_pref("extensions.dromyuq.testIPv6HostProof", true);\n')
+                     'user_pref("extensions.dromyuq.testIPv6HostProof", true);\n'
+                     f'user_pref("extensions.dromyuq.testIPv6HostProofPort", {stand.server_port});\n')
     stage(profile, args.xpi)
     warm, run = stand.new_run("ipv6-host-warm"), stand.new_run("ipv6-host-proof")
     origin = f"http://[::1]:{stand.server_port}"
@@ -5815,9 +5816,9 @@ def check_ipv6_host_proof(args, stand, profile_root, report):
                                if line.startswith(prefix)]
         if len(row["observations"]) != 2 or any(
                 entry.get("port") != stand.server_port or not entry.get("host") or
-                not entry.get("asciiHost") or not entry.get("sourceAsciiHost")
+                not entry.get("asciiHost") or not entry.get("address")
                 for entry in row["observations"]):
-            raise RuntimeError(f"Incomplete native IPv6 attribution: {row['observations']!r}")
+            raise RuntimeError(f"Incomplete native IPv6 URI fields: {row['observations']!r}")
         hits = Counter(parse_qs(e["query"]).get("case", [""])[0] for e in row["http"]
                        if e["method"] == "GET" and e["path"] == "/ipv6-host-proof/target")
         for label in ("compressed", "expanded"):

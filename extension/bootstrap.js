@@ -129,10 +129,6 @@ let htmlResponse = null;
 const activeHTMLResponses = new Set();
 let effectiveTLD = null;
 let diagnostics = false;
-let ipv6HostProof = false;
-let ipv6ProofChannels = new WeakSet();
-let ipv6ProofCount = 0;
-const MAX_IPV6_PROOF_REQUESTS = 16;
 let statusRegistered = false;
 let status = { active: false, canReload: false, rules: "Not loaded", detail: "" };
 
@@ -1328,41 +1324,22 @@ const responseObserver = {
   }
 };
 
-function logIPv6HostProof(subject) {
-  if (!ipv6HostProof || ipv6ProofCount >= MAX_IPV6_PROOF_REQUESTS) return;
-  try {
-    const channel = subject.QueryInterface(Ci.nsIHttpChannel);
-    if (ipv6ProofChannels.has(channel)) return;
-    const uri = channel.URI;
-    // Match the exact loopback lab address and path before reading optional native properties.
-    const spec = uri.spec.split(/[?#]/, 1)[0];
-    const target = /^http:\/\/\[(?:::1|(?:0{1,4}:){7}0{0,3}1)\]:[0-9]{1,5}\/ipv6-host-proof\/target$/;
-    if (!target.test(spec)) return;
-    const host = uri.host, asciiHost = uri.asciiHost;
-    const info = channel.loadInfo;
-    const principal = info && info.loadingPrincipal;
-    const source = principal && principal.URI;
-    if (!source || source.scheme !== "http") return;
-    const sourceHost = source.host, sourceAsciiHost = source.asciiHost;
-    const bare = sourceAsciiHost.startsWith("[") && sourceAsciiHost.endsWith("]")
-      ? sourceAsciiHost.slice(1, -1)
-      : sourceAsciiHost;
-    if (bare !== "::1" && bare !== "127.0.0.1" && !/^(?:0{1,4}:){7}0{0,3}1$/.test(bare)) return;
-    ipv6ProofChannels.add(channel);
-    ipv6ProofCount++;
+function logIPv6HostProof() {
+  if (!diagnostics || !Services.prefs.getBoolPref("extensions.dromyuq.testIPv6HostProof", false)) return;
+  const port = Services.prefs.getIntPref("extensions.dromyuq.testIPv6HostProofPort", 0);
+  if (port < 1 || port > 65535) return;
+  for (const address of ["[::1]", "[0:0:0:0:0:0:0:1]"]) {
+    const uri = Services.io.newURI("http://" + address + ":" + port + "/ipv6-host-proof/target", null, null);
     writeTestLog("ipv6-host-proof " + JSON.stringify({
-      spec, host, asciiHost, port: uri.port, loadingDocument: !!info.loadingDocument, sourceHost, sourceAsciiHost,
-      hostBracketed: host.startsWith("[") && host.endsWith("]"),
-      asciiHostBracketed: asciiHost.startsWith("[") && asciiHost.endsWith("]")
+      address, spec: uri.spec, host: uri.host, asciiHost: uri.asciiHost, port: uri.port,
+      hostBracketed: uri.host.startsWith("[") && uri.host.endsWith("]"),
+      asciiHostBracketed: uri.asciiHost.startsWith("[") && uri.asciiHost.endsWith("]")
     }));
-  } catch (_) {
-    // Unsupported attribution does not alter or cancel a channel.
   }
 }
 
 const observer = {
   observe(subject) {
-    logIPv6HostProof(subject);
     const state = engine;
     const imported = state && state.hasImportedNetworkRules ? state.imported : null;
     const policy = state && state.dynamic;
@@ -1619,9 +1596,7 @@ function startup(data) {
   }
   statusRegistered = true;
   diagnostics = Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics", false);
-  ipv6HostProof = diagnostics && Services.prefs.getBoolPref("extensions.dromyuq.testIPv6HostProof", false);
-  ipv6ProofChannels = new WeakSet();
-  ipv6ProofCount = 0;
+  logIPv6HostProof();
   let state;
   const responseTopics = [];
   let requestRegistered = false;
@@ -1727,9 +1702,6 @@ function closeNative(state) {
 }
 
 function shutdown() {
-  ipv6HostProof = false;
-  ipv6ProofChannels = new WeakSet();
-  ipv6ProofCount = 0;
   if (!statusRegistered) {
     return;
   }
