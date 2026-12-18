@@ -2433,11 +2433,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
+  auto methodCancellationLimit = ImportLimitReason::NONE;
   using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::ALL_TYPES)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
     std::vector<ImportLine> deferredLargeCancellations;
+    std::vector<ImportLine> deferredMethodCancellations;
+    bool methodCancellationPhase = false;
     const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
@@ -2448,6 +2451,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      if (rule && scope.methodPresent && !methodCancellationPhase) {
+        deferredMethodCancellations.push_back(line);
         return;
       }
       if (rule && scope.extended && deferLarge && priority < ImportPriority::PARTIAL_HOST_LABEL) {
@@ -2490,6 +2497,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       }
 
+      if (scope.methodPresent &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES)) {
+        methodCancellationLimit = limitReason;
+      }
+
       dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
       if (!limitReasons.empty()) {
         limitReasons[line.number - 1] = limitReason;
@@ -2516,6 +2528,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       for (const auto &line : group) {
         cancel(line, false, false);
       }
+    }
+    methodCancellationPhase = true;
+    for (const auto &line : deferredMethodCancellations) {
+      cancel(line, false, false);
     }
   }
 
@@ -2633,6 +2649,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      if (rule && scope.methodPresent && !identity.badfilter && methodCancellationLimit != ImportLimitReason::NONE) {
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty())
+          limitReasons[number - 1] = methodCancellationLimit;
+        return;
+      }
       if (rule && scope.methodPresent && !identity.badfilter && !methodPhase) {
         deferredMethodRules.push_back(classified);
         return;

@@ -5833,6 +5833,24 @@ void badfilterBudgets() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
   std::string source;
+  for (std::size_t index = 0; index + 1 < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "/earlier-" + std::to_string(index) + "$script,badfilter\n";
+  source += "/method-late$method=get,script,badfilter\n"
+            "/ordinary-last$script,badfilter\n"
+            "/ordinary-last$script\n"
+            "/method-late$method=get,script\n";
+  const auto protectedOrdinary = importFilters(source, dispositions);
+  const auto start = dromyuq::MAX_BADFILTER_IDENTITIES - 1;
+  check(dispositions[start] == 5 && dispositions[start + 1] == 8 && dispositions[start + 2] == 7 &&
+          dispositions[start + 3] == 5,
+        "Method controls cannot displace ordinary cancellations");
+  expectContext(protectedOrdinary, Decision::NO_MATCH, 0, "https://site.test/ordinary-last", Party::THIRD);
+  check(protectedOrdinary
+            .matchRequestWithSite({"https", "site.test", "/method-late", Resource::SCRIPT, "GET"},
+                                  "https://site.test/method-late", Party::THIRD, "owner.test")
+            .decision == Decision::NO_MATCH,
+        "A missing method control withholds method rules");
+  source.clear();
   for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES;
        ++index) {
     source += "/cancel-" + std::to_string(index) + "$script,badfilter\n";
