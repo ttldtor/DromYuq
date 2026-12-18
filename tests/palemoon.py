@@ -1182,7 +1182,7 @@ window.addEventListener("load", () => setTimeout(() => {
   try {
     const raw = url("/scriptlet-fetch/ad");
     const ad = await observe(raw);
-    const head = await observe(url("/scriptlet-fetch/head"), {method:"HEAD"});
+    const head = await observe(url("/scriptlet-fetch/head"), {method:"head"});
     const control = await observe(url("/scriptlet-fetch/control"));
     const compoundImplicit = await observe(url("/scriptlet-fetch/compound-implicit"));
     const compoundExplicit = await observe(url("/scriptlet-fetch/compound-explicit"), {method:"GET"});
@@ -4151,7 +4151,7 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
     row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("127.0.0.1##+js(no-fetch-if, 'url:/scriptlet-fetch/ad')\n"
              "127.0.0.1##+js(no-fetch-if, url:'/scriptlet-fetch/control')\n"
-             "127.0.0.1##+js(no-fetch-if, method:HEAD)\n"
+             "127.0.0.1##+js(no-fetch-if, method:/^HEAD$/i)\n"
              "127.0.0.1##+js(no-fetch-if, url:/scriptlet-fetch/compound method:POST)\n")
     for label, excepted in (("active", False), ("url-exception", True)):
         profile = create_profile(profile_root, "fetch-scriptlet-" + label)
@@ -4292,14 +4292,14 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "#@#+js(set-constant, __dryqGlobalConstant, true)\n"
              "##+js(set, __dryqGlobalActivation, true)\n"
              "site.dromyuq.test##+js(nostif, dryqBlocked(left\\, right), 8)\n"
-             "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
+             "site.dromyuq.test##+js(nosiif, !/DRYQREPEATCONTROL|unused212/i, 10-20)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, 'dryqBlocked(left, right)', 8)\n"
-             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n"
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !/DRYQREPEATCONTROL|unused212/i, 10-20)\n"
              "site.dromyuq.test##+js(nostif, dryqNoDelay)\n"
              "site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay,,)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay)\n"
-             "site.dromyuq.test##+js(aeld, dryq-event, \"dryqScopedHit()\")\n"
-             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit())\n"
+             "site.dromyuq.test##+js(aeld, /^dryq-event$/, \"dryqScopedHit()\")\n"
+             "except.site.dromyuq.test#@#+js(prevent-addEventListener, /^dryq-event$/, dryqScopedHit())\n"
              "site.dromyuq.test##+js(set, __dryqChainRoot.flag, true)\n"
              "site.dromyuq.test##+js(set-constant, __dryqChainRoot.level, 9)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"

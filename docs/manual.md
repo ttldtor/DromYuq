@@ -352,6 +352,13 @@ Parentheses are allowed in arguments. Each action still checks its own
 supported arguments. DromYuq accepts up to 4,096 characters between the
 outer parentheses of a scriptlet rule.
 
+A timer, listener, fetch or node-text predicate can also use a slash-delimited
+expression. For example, `/^head$/i` matches a method named HEAD without
+regard to case. The expression supports up to 16 literal alternatives, optional
+start and end anchors, and the optional `i` flag. Its body can contain up to
+128 characters. Quantifiers, groups, other regex constructs and flags are
+reported as skipped.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new
@@ -407,17 +414,18 @@ accepts an exact nonnegative number, a range such as `10-20`, either
 open end, and optional negation. A rule with neither condition leaves timer
 execution unchanged. The browser still assigns the timer ID and manages
 cancellation. Callback or delay objects requiring custom conversion use the
-original browser path. Regular expressions and additional arguments are
-reported as skipped. Timer rules have a separate 128-line capacity.
+original browser path. Additional arguments are reported as skipped.
+Timer rules have a separate 128-line capacity.
 
 ### Preventing event listener registration
 
 `prevent-addEventListener` (`aeld`, `addEventListener-defuser`)
 can suppress registration of a function listener by exact event type and a
-case-sensitive substring of its source. Omit either argument to match any value
-in that field. A rule with neither argument leaves registration unchanged.
-Host and entity scopes and scriptlet exceptions apply. Regular expressions,
-element selectors and method protection are reported as skipped. Listeners
+case-sensitive substring of its source. Either field can also use a supported
+regular expression. Omit either argument to match any value in that field.
+A rule with neither argument leaves registration unchanged. Host and entity
+scopes and scriptlet exceptions apply. Element selectors and method protection
+are reported as skipped. Listeners
 provided as objects use the browser's regular registration path.
 
 ### Removing matching text while a page loads
@@ -428,10 +436,8 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Supported element names are `script` and `style`. A text predicate can be a
-nonempty literal or a slash-delimited expression with up to 16 literal alternatives,
-optional anchors and the optional `i` flag. Quantifiers, groups, other regex constructs
-and extra options are reported as skipped. Observation ends
+Supported element names are `script` and `style`. The text predicate must
+be nonempty. Extra options are reported as skipped. Observation ends
 when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
 code units per node and 4 Mi code units per document, with a bound on inspected
 nodes and children.
@@ -439,12 +445,13 @@ nodes and children.
 ### Preventing matching fetch calls
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
-`method:` values in page fetch calls. A leading `!` negates a literal predicate.
+`method:` values in page fetch calls. Either field can also use a supported regular expression.
+A leading `!` negates the predicate.
 Supported options are a string URL and an optional plain options object with an
 explicit method. A match resolves to a browser Response with an empty body and
 status 200. Scoped exceptions use the original fetch.
 
-Request objects, complex options, regular expressions, custom bodies and response
+Request objects, complex options, custom bodies and response
 overrides remain outside this subset. The importer reports unsupported rule forms
 in the skipped-lines report, including property conditions with additional colons.
 

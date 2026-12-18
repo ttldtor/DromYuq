@@ -13,7 +13,7 @@ const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
-const MAX_NODE_REGEX_ALTERNATIVES = 16;
+const MAX_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const FETCH_INIT_KEYS = ["method", "headers", "body", "referrer", "referrerPolicy", "mode", "credentials",
@@ -94,18 +94,29 @@ function scriptletArguments(body) {
   return args;
 }
 
-function literalPredicate(pattern) {
+function methodPredicate(pattern, allowRegex = true) {
   const negated = pattern.startsWith("!");
-  const literal = negated ? pattern.slice(1) : pattern;
-  if (literal.length > MAX_METHOD_PREDICATE_LENGTH || (negated && !literal) ||
-      /^\/.+\/[gimsu]*$/.test(literal)) {
+  const value = negated ? pattern.slice(1) : pattern;
+  const parsed = parseFinitePattern(value);
+  if (!parsed || (negated && !value) || (!allowRegex && parsed.regex)) {
     return null;
   }
-  return { pattern, literal, negated };
+  return Object.assign(parsed, { negated });
+}
+
+function hasPattern(pattern) {
+  return pattern.regex !== undefined || pattern.literal !== "";
+}
+
+function patternMatches(pattern, value, exact = false) {
+  if (pattern.regex) {
+    return pattern.regex.test(value);
+  }
+  return exact ? pattern.literal === value : value.includes(pattern.literal);
 }
 
 function parseTimer(args, method) {
-  const predicate = literalPredicate(args[1] || "");
+  const predicate = methodPredicate(args[1] || "");
   const delay = args[2] || "";
   if (args.length > 3 || !predicate) {
     return null;
@@ -128,13 +139,6 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
-function plainLiteral(value) {
-  if (value.length > MAX_METHOD_PREDICATE_LENGTH || /^\/.+\/[gimsu]*$/.test(value)) {
-    return null;
-  }
-  return value;
-}
-
 function parseFetch(args) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
@@ -149,8 +153,8 @@ function parseFetch(args) {
       return null;
     }
     // Inner quotes belong to the property value. Only the complete argument is unquoted.
-    const predicate = literalPredicate(colon < 0 ? token : token.slice(colon + 1));
-    if (!predicate || !predicate.literal) {
+    const predicate = methodPredicate(colon < 0 ? token : token.slice(colon + 1));
+    if (!predicate || !hasPattern(predicate)) {
       return null;
     }
     predicates.set(property, predicate);
@@ -158,14 +162,10 @@ function parseFetch(args) {
   return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
-function parseNodeTextPattern(pattern) {
-  if (!pattern) {
-    return null;
-  }
+function parseFinitePattern(pattern) {
   const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
   if (!expression) {
-    const literal = plainLiteral(pattern);
-    return literal ? { pattern, literal } : null;
+    return pattern.length <= MAX_METHOD_PREDICATE_LENGTH ? { literal: pattern } : null;
   }
 
   const [, body, flags] = expression;
@@ -174,11 +174,11 @@ function parseNodeTextPattern(pattern) {
   }
   const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
   const finite = /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
-  if (branches.length > MAX_NODE_REGEX_ALTERNATIVES || branches.join("|") !== body ||
+  if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body ||
       branches.some(branch => !finite.test(branch))) {
     return null;
   }
-  return { pattern, regex: new RegExp(body, flags) };
+  return { regex: new RegExp(body, flags) };
 }
 
 function parseAction(body, exception) {
@@ -188,7 +188,7 @@ function parseAction(body, exception) {
   const args = scriptletArguments(body);
   const token = (args[0] || "").replace(/\.js$/, "");
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    const predicate = literalPredicate(args[1] || "");
+    const predicate = methodPredicate(args[1] || "", false);
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }
@@ -199,20 +199,20 @@ function parseAction(body, exception) {
   }
   if (token === "rmnt" || token === "remove-node-text") {
     const nodeName = args[1] || "";
-    const text = parseNodeTextPattern(args[2] || "");
-    if (args.length !== 3 || !nodeName || !text || !/^(?:script|style)$/i.test(nodeName)) {
+    const text = parseFinitePattern(args[2] || "");
+    if (args.length !== 3 || !text || !hasPattern(text) || !/^(?:script|style)$/i.test(nodeName)) {
       return null;
     }
     return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
-      key: "text:" + JSON.stringify([nodeName, text.pattern]) });
+      key: "text:" + JSON.stringify(args.slice(1)) });
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
   }
   if (LISTENER_ALIASES.has(token)) {
-    const eventType = plainLiteral(args[1] || "");
-    const handler = plainLiteral(args[2] || "");
-    if (args.length > 3 || eventType === null || handler === null) {
+    const eventType = parseFinitePattern(args[1] || "");
+    const handler = parseFinitePattern(args[2] || "");
+    if (args.length > 3 || !eventType || !handler) {
       return null;
     }
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
@@ -562,11 +562,11 @@ function preventWindowOpen(page, rules) {
 }
 
 function preventTimer(page, method, rules) {
-  const active = rules.filter(rule => rule.literal || rule.min !== undefined);
+  const active = rules.filter(rule => hasPattern(rule) || rule.min !== undefined);
   if (!active.length) {
     return null;
   }
-  const needsSource = active.some(rule => rule.literal);
+  const needsSource = active.some(hasPattern);
   const noop = Cu.exportFunction(() => undefined, page);
   return wrapPageMethod(page, method, (original, receiver, args) => {
     const callback = args[0];
@@ -585,7 +585,7 @@ function preventTimer(page, method, rules) {
       }
       const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
       if (active.some(rule =>
-        (!rule.literal || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && source.includes(rule.literal) !== rule.negated)) &&
+        (!hasPattern(rule) || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && patternMatches(rule, source) !== rule.negated)) &&
         (rule.min === undefined || (delay >= rule.min && delay <= rule.max) !== rule.delayNegated))) {
         args[0] = noop;
       }
@@ -595,7 +595,7 @@ function preventTimer(page, method, rules) {
 }
 
 function preventEventListeners(page, rules) {
-  const active = rules.filter(rule => rule.eventType || rule.handler);
+  const active = rules.filter(rule => hasPattern(rule.eventType) || hasPattern(rule.handler));
   const eventTarget = page.EventTarget && page.EventTarget.prototype;
   const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
   if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
@@ -604,12 +604,13 @@ function preventEventListeners(page, rules) {
   const block = (original, receiver, args) => {
     const [type, handler] = args;
     if (typeof type === "string" && typeof handler === "function") {
-      const matching = active.filter(rule => !rule.eventType || rule.eventType === type);
-      let suppress = matching.some(rule => !rule.handler);
+      const matching = active.filter(({ eventType }) => !hasPattern(eventType) ||
+        ((!eventType.regex || type.length <= MAX_CALLBACK_SOURCE_LENGTH) && patternMatches(eventType, type, true)));
+      let suppress = matching.some(rule => !hasPattern(rule.handler));
       try {
         if (!suppress && matching.length) {
           const source = Function.prototype.toString.call(handler);
-          suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => source.includes(rule.handler));
+          suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => patternMatches(rule.handler, source));
         }
         if (suppress) {
           // A null removal checks the native receiver without examining page-defined prototypes.
@@ -667,7 +668,8 @@ function fetchMatches(rule, url, method) {
     if (value === undefined) {
       continue;
     }
-    if (value.includes(predicate.literal) === predicate.negated) {
+    if ((predicate.regex && value.length > MAX_FETCH_URL_LENGTH) ||
+        patternMatches(predicate, value) === predicate.negated) {
       return false;
     }
     matched = true;

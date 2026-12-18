@@ -444,6 +444,7 @@ const timerCases = [
 const scriptletArguments = new AstFilterParser();
 const expectedTimerPattern = "dryqBlocked(left, right)";
 const expectedListenerPattern = "dryqScopedHit()";
+const expectedEventType = "/^dryq-event$/";
 for (const rule of constants.oracleRules.trim().split("\n")) {
   let expected;
   if (rule.includes("dryqNoDelay")) {
@@ -451,7 +452,7 @@ for (const rule of constants.oracleRules.trim().split("\n")) {
   } else if (rule.includes("js(nostif,") || rule.includes("js(prevent-setTimeout,")) {
     expected = [expectedTimerPattern, "8"];
   } else if (rule.includes("js(aeld,") || rule.includes("js(prevent-addEventListener,")) {
-    expected = ["dryq-event", expectedListenerPattern];
+    expected = [expectedEventType, expectedListenerPattern];
   } else {
     continue;
   }
@@ -464,7 +465,7 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
   timerInterceptors.clear();
   if (host === "site.dromyuq.test") {
     timerFunctions[0](expectedTimerPattern, "8");
-    timerFunctions[1]("!dryqRepeatControl", "10-20");
+    timerFunctions[1]("!/DRYQREPEATCONTROL|unused212/i", "10-20");
   }
   return timerCases.map(([field, method, source, delay]) => {
     const callArgs = [source, delay];
@@ -485,7 +486,7 @@ const eventFunction = runInNewContext(preventEvent + "\npreventAddEventListener;
   Window: class {}, Document: class {}, Element: class {},
   proxyApplyFn: (method, implementation) => eventInterceptors.set(method, implementation),
 }, { timeout: 1000 });
-eventFunction("dryq-event", expectedListenerPattern);
+eventFunction(expectedEventType, expectedListenerPattern);
 const eventIntercept = eventInterceptors.get("EventTarget.prototype.addEventListener");
 assert.equal(typeof eventIntercept, "function");
 function dryqScopedHit() {}
@@ -546,7 +547,7 @@ const fetchFunctions = ["collateFetchArgumentsFn", "parsePropertiesToMatchFn", "
 const fetchImplementation = declaration(fetchSource, "function preventFetchFn(", "registerScriptlet(preventFetchFn,");
 const initPattern = declaration(safeSource, "        initPattern(", "        patternToRegex(");
 Object.assign(safe, runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }), {
-  String_split: String.prototype.split, String_includes: String.prototype.includes,
+  RegExp, String_split: String.prototype.split, String_includes: String.prototype.includes,
   JSON_stringify: JSON.stringify, Object_defineProperties: Object.defineProperties,
 });
 const fetchInterceptors = [];
@@ -563,12 +564,12 @@ for (const { scenario, page } of fetchFixture.scenarios) {
   if (scenario === "active") {
     installFetch(false, "url:/scriptlet-fetch/ad");
   }
-  installFetch(false, "method:HEAD");
+  installFetch(false, "method:/^HEAD$/i");
   installFetch(false, "url:'/scriptlet-fetch/control'");
   installFetch(false, "url:/scriptlet-fetch/compound method:POST");
   for (const [field, url, init] of [
     ["ad", page.raw, undefined],
-    ["head", page.raw.replace("/ad", "/head"), { method: "HEAD" }],
+    ["head", page.raw.replace("/ad", "/head"), { method: "head" }],
     ["control", page.raw.replace("/ad", "/control"), undefined],
     ["compoundImplicit", page.raw.replace("/ad", "/compound-implicit"), undefined],
     ["compoundExplicit", page.raw.replace("/ad", "/compound-explicit"), { method: "GET" }],
