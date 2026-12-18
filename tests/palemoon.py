@@ -925,11 +925,20 @@ PROCEDURAL_RELATIONS_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="exception" class="except"><span class="label">Sponsored item</span></div>
 <div id="changed" class="outer"><span id="changed-label" class="label">Ordinary item</span></div>
 <div id="control" class="control"><span class="label">Sponsored item</span></div>
+<div id="up-nearest" class="up-parent"><div id="up-nearest-inner" class="up-parent"><span class="up-css">Ad</span></div></div>
+<div id="up-self" class="up-self"><span class="up-self">Ad</span></div>
+<div id="up-number"><div><span class="up-numeric">Ad</span></div></div>
+<div id="up-missing"><span class="up-no-ancestor">Ad</span></div>
+<div id="up-text"><span class="up-text">Ordinary</span></div>
+<div id="up-text-positive"><span class="up-text">Sponsored</span></div>
+<div id="up-except" class="up-except-parent"><span class="up-except">Ad</span></div>
+<div id="up-min"><span class="up-min">Sponsored</span></div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
 function snapshot() {
   var result = {};
-  ["outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control"].forEach(function(id) {
+  ["outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control",
+   "up-nearest", "up-nearest-inner", "up-self", "up-number", "up-missing", "up-text", "up-text-positive", "up-except", "up-min"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -3835,7 +3844,15 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
     rules = ("site.dromyuq.test#?#.outer:has(.label:has-text(Sponsored))\n"
              "site.dromyuq.test#?#.direct:has(> .label:has-text(/^Sponsored/i))\n"
              "site.dromyuq.test#?#.except:has(.label:has-text(Sponsored))\n"
-             "site.dromyuq.test#@?#.except:has(.label:has-text(Sponsored))\n")
+             "site.dromyuq.test#@?#.except:has(.label:has-text(Sponsored))\n"
+             "site.dromyuq.test#?#.up-css:upward(.up-parent)\n"
+             "site.dromyuq.test#?#span.up-self:upward(.up-self)\n"
+             "site.dromyuq.test#?#.up-numeric:upward(2)\n"
+             "site.dromyuq.test#?#.up-no-ancestor:upward(.absent-parent)\n"
+             "site.dromyuq.test#?#.up-text:has-text(Sponsored):upward(1)\n"
+             "site.dromyuq.test#?#.up-except:upward(.up-except-parent)\n"
+             "site.dromyuq.test#@?#.up-except:upward(.up-except-parent)\n"
+             "site.dromyuq.test#?#.up-min:min-text-length(5):upward(1)\n")
     (profile / "import-1.txt").write_text(rules, encoding="utf-8")
     imported_count = f"{len(rules.splitlines())} active rules"
     row = {"scenario": "procedural-relations", "snapshots": [], "sessions": [],
@@ -3855,12 +3872,15 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
                {"id": "control", "classes": ["control"], "children": [
                    {"classes": ["label"], "text": "Sponsored item"}]}]}, "errors": []}
     report["procedural_relations"] = row
-    keys = ("outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control")
+    keys = ("outer", "outer-near", "direct", "direct-deep", "exception", "changed", "control",
+            "up-nearest", "up-nearest-inner", "up-self", "up-number", "up-missing", "up-text", "up-text-positive", "up-except", "up-min")
 
     def wanted(active, changed=False):
         result = dict.fromkeys(keys, False)
         result["outer"] = result["direct"] = active
         result["changed"] = active and changed
+        for key in ("up-nearest-inner", "up-self", "up-number", "up-text-positive", "up-min"):
+            result[key] = active
         return result
 
     def wait_page(browser, run, label, expected):

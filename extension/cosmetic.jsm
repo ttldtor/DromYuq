@@ -20,6 +20,8 @@ const HAS_OPERATOR = ":has(";
 const TEXT_OPERATOR = ":has-text(";
 const MIN_LENGTH_OPERATOR = ":min-text-length(";
 const XPATH_OPERATOR = ":xpath(";
+const UPWARD_OPERATOR = ":upward(";
+const MAX_UPWARD_DISTANCE = 255;
 const STYLE_OPERATOR = ":style(";
 const REMOVE_OPERATOR = ":remove(";
 const REMOVE_ATTR_OPERATOR = ":remove-attr(";
@@ -571,6 +573,32 @@ function flattenNestedTextHas(selector, fragment) {
   return selector.slice(0, offset) + ">" + direct + " " + descendant + innerBody.slice(text, -1);
 }
 
+function parseUpward(selector, position, fragment) {
+  if (!selector.endsWith(")")) {
+    return null;
+  }
+  const subject = selector.slice(0, position).trimEnd();
+  const argument = selector.slice(position + UPWARD_OPERATOR.length, -1).trim();
+  let upward;
+  if (/^\d+$/.test(argument)) {
+    upward = Number(argument);
+    if (upward < 1 || upward > MAX_UPWARD_DISTANCE) {
+      return null;
+    }
+  } else {
+    if (!isTextSubject(fragment, argument)) {
+      return null;
+    }
+    upward = argument;
+  }
+  const textAt = selectorTokenAt(subject, TEXT_OPERATOR, true);
+  const lengthAt = selectorTokenAt(subject, MIN_LENGTH_OPERATOR, true);
+  const predicate = textAt >= 0 ? parseTextSelector(subject, fragment, TEXT_OPERATOR, textAt) :
+    lengthAt >= 0 ? parseTextSelector(subject, fragment, MIN_LENGTH_OPERATOR, lengthAt) :
+    isTextSubject(fragment, subject) ? { subject } : null;
+  return predicate && !predicate.sibling ? { ...predicate, upward } : null;
+}
+
 function parseCosmetic(text, fragment, declaration) {
   const separator = /^([^#]*)(#@?[?$]?#)/.exec(text);
   if (!separator) {
@@ -594,6 +622,18 @@ function parseCosmetic(text, fragment, declaration) {
   }
   if (marker.includes("$")) {
     return null;
+  }
+  const upwardAt = selector.includes(UPWARD_OPERATOR) ? selectorTokenAt(selector, UPWARD_OPERATOR, true) : -1;
+  if (upwardAt >= 0) {
+    if (!domains.limit && !domains.positive.length) {
+      return null;
+    }
+    const bytes = selectorBytes(original);
+    if (domains.limit || bytes > MAX_SELECTOR_BYTES) {
+      return { limit: true };
+    }
+    const rule = parseUpward(selector, upwardAt, fragment);
+    return rule ? { domains, selector: rule, bytes, exception: marker.includes("@") } : null;
   }
   const xpathAt = selector.includes(XPATH_OPERATOR) ? selectorTokenAt(selector, XPATH_OPERATOR, true) : -1;
   if (xpathAt >= 0) {
@@ -817,6 +857,9 @@ function effectsForHost(host, modes) {
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
+      if (typeof rule.upward === "string") {
+        sum += rule.upward.length;
+      }
       if (rule.edit) {
         sum += rule.edit.name.length + rule.edit.source.length;
       }

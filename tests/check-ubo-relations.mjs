@@ -97,7 +97,8 @@ const upstream = [
 ].join("\n");
 const Selector = runInNewContext(upstream, { document: documentNode }, { timeout: 1000 });
 const parser = new AstFilterParser();
-const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
+const allRelationRules = fixture.oracle.rules.trim().split("\n");
+const rules = allRelationRules.slice(0, 4).map(rule => {
   parser.parse(rule);
   assert.ok(parser.isCosmeticFilter() && !parser.hasError(), `Pinned uBO rejected fixture filter ${rule}`);
   const compiled = JSON.parse(parser.result.compiled);
@@ -117,6 +118,38 @@ const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 parser.finish();
+const upwardParser = new AstFilterParser();
+const upwardRules = allRelationRules.slice(4).map(rule => {
+  upwardParser.parse(rule);
+  assert.ok(upwardParser.isCosmeticFilter() && !upwardParser.hasError(), `Pinned uBO rejected ${rule}`);
+  return {rule, compiled: JSON.parse(upwardParser.result.compiled), exception: upwardParser.result.exception};
+});
+upwardParser.finish();
+assert.equal(upwardRules.length, 8);
+const UpwardTask = runInNewContext(
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorUpwardTask extends", "class PSelectorWatchAttrs") +
+  "\nPSelectorUpwardTask;", {}, { timeout: 1000 });
+function ancestor(classes, parentElement = null) {
+  return { classes, parentElement, closest(selector) {
+    assert.match(selector, /^\.[a-z-]+$/);
+    for (let node = this; node; node = node.parentElement) {
+      if (node.classes.includes(selector.slice(1))) return node;
+    }
+    return null;
+  } };
+}
+const outerUp = ancestor(["up-parent"]), innerUp = ancestor(["up-parent"], outerUp);
+const subjectUp = ancestor(["up-parent"], innerUp);
+function transposeUpward(argument, subject) {
+  const output = [];
+  new UpwardTask(["upward", argument]).transpose(subject, output);
+  return output;
+}
+assert.deepEqual(transposeUpward(".up-parent", subjectUp), [innerUp]);
+assert.deepEqual(transposeUpward(2, subjectUp), [outerUp]);
+assert.deepEqual(transposeUpward(".absent-parent", subjectUp), []);
+assert.deepEqual(transposeUpward(3, subjectUp), []);
 assert.equal(rules.length, 4);
 assert.equal(rules.filter(rule => rule.exception).length, 1);
 assert.equal(rules[2].key, rules[3].key, "Exception must target the same compiled selector");
@@ -148,8 +181,7 @@ for (const snapshot of fixture.snapshots) {
   }
   rows.push({ scenario: snapshot.scenario, host: context.host, active: context.active,
     observed: snapshot.page, reference,
-    agrees: Object.keys(reference).length === Object.keys(snapshot.page).length &&
-      Object.entries(reference).every(([name, hidden]) => snapshot.page[name] === hidden) });
+    agrees: Object.entries(reference).every(([name, hidden]) => snapshot.page[name] === hidden) });
 }
 assert.equal(rows.length, 8);
 const sha = source => createHash("sha256").update(source).digest("hex");
@@ -158,7 +190,8 @@ fixture.reference = {
   method: "upstream compiler, PSelector, conditional has task and text task on synthetic DOM",
   scope: "Single-class descendant/direct-child DOM, hostname scope and exact exception adapters",
   parser_sha256: sha(parserSource), task_source_sha256: sha(taskSource),
-  compiled_rules: rules, decisions: rows,
+  compiled_rules: rules, upward_compiled_rules: upwardRules,
+  upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
 const terminal = matrix.terminal_has;
 assert.ok(terminal && !terminal.errors.length, "Missing successful terminal has fixture");

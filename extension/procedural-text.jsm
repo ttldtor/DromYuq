@@ -165,6 +165,20 @@ function matchesRelation(document, element, relation, rule, budget) {
   return false;
 }
 
+function selectAncestor(node, upward, budget) {
+  const selector = typeof upward === "string" ? upward : null;
+  let distance = 0;
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (--budget.nodes < 0 || (selector && --budget.selectors < 0)) {
+      return null;
+    }
+    if (selector ? parent.matches(selector) : ++distance === upward) {
+      return parent;
+    }
+  }
+  return undefined;
+}
+
 function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
@@ -196,7 +210,7 @@ function collect(document, session) {
       if (rule.remove) {
         removed.add(node);
         hidden.delete(node);
-        if (!session.hasSiblings) {
+        if (!session.hasRetargeting) {
           break;
         }
         continue;
@@ -206,7 +220,15 @@ function collect(document, session) {
         continue;
       }
       let target = node;
-      if (rule.sibling) {
+      if (rule.upward !== undefined) {
+        target = selectAncestor(node, rule.upward, budget);
+        if (target === null) {
+          return null;
+        }
+        if (!target) {
+          continue;
+        }
+      } else if (rule.sibling) {
         target = node.nextElementSibling;
         if (!target) {
           continue;
@@ -221,7 +243,7 @@ function collect(document, session) {
       if (!removed.has(target)) {
         hidden.add(target);
       }
-      if (!session.hasRemoval && !session.hasSiblings && !session.hasEdits) {
+      if (!session.hasRemoval && !session.hasRetargeting && !session.hasEdits) {
         break;
       }
     }
@@ -326,7 +348,7 @@ function start(document, rules) {
     const session = {
       rules, attribute, marked: new Set(), pending: false,
       hasRemoval: rules.some(rule => rule.remove),
-      hasSiblings: rules.some(rule => rule.sibling),
+      hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };

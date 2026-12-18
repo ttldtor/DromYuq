@@ -817,6 +817,21 @@ document's procedural hiding effects.
 
 [Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjecthas-textneedle)
 
+### Selecting an ancestor with upward
+
+A scoped rule such as `example.test##.label:has-text(Sponsored):upward(li)`
+hides the nearest matching ancestor, starting at the label's parent.
+Use a distance from 1 to 255 for an exact number of parent elements, for
+example `example.test##.label:upward(2)`. A missing ancestor leaves the
+document unchanged.
+
+This subset supports a terminal `:upward()` after a CSS selector,
+`:has-text()`, or `:min-text-length()`. Lookup shares the existing
+procedural node and selector budgets. The same scoped exception syntax
+applies.
+
+[Procedural syntax in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectupwardarg)
+
 ### XPath attribute comparison
 
 Development builds accept scoped `:xpath(self::*[left != right])` filters with a relative attribute
