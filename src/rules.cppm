@@ -70,6 +70,8 @@ inline constexpr std::size_t MAX_INDEXED_OVERFLOW_PATTERNS = 64;
 inline constexpr std::size_t MAX_INDEXED_OVERFLOW_STATES = 2048;
 /// Popup-only indexed overflow slots within the shared raw-state budget.
 inline constexpr std::size_t MAX_POPUP_INDEXED_OVERFLOW_PATTERNS = 16;
+/// Additional late ordinary indexed patterns sharing the existing state budget.
+inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -601,8 +603,8 @@ private:
     std::uint16_t wildcardIndex = 0;
   };
 
-  using WildcardCandidates =
-    std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS>;
+  using WildcardCandidates = std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                                         MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -674,8 +676,8 @@ private:
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
-  // The generic and popup overflow banks share 2048 states. Up to 80 automata use 110 word blocks,
-  // 80 six-byte keys with IDs, and at most 125408 live payload bytes.
+  // The generic and popup overflow banks share 2048 states. Up to 88 automata use 118 word blocks,
+  // 88 six-byte keys with IDs, and at most 134624 live payload bytes.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
@@ -779,14 +781,13 @@ private:
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
-  Match matchFragments(std::string_view url, Resource resource,
-                       Party party) const noexcept;
+  Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
   void sortNetworkRules();
   Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
-  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex);
+  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex);
   WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
   static UrlAuthority urlAuthority(std::string_view url, Request request) noexcept;
   static bool matchesNetwork(const NetworkPattern &pattern,
@@ -812,6 +813,8 @@ private:
   /// Popup-only automata selected through their separate literal-key index.
   std::vector<NetworkPattern> popupIndexedWildcards;
   std::vector<WildcardLiteralKey> wildcardLiteralKeys;
+  /// Number of ordinary late-bank keys, whose candidate IDs follow popup IDs.
+  std::size_t lateWildcardKeyCount = 0;
   std::bitset<256> wildcardKeyEndBytes;
   /// Popup-only keys and their terminal-byte prefilter.
   std::vector<WildcardLiteralKey> popupWildcardLiteralKeys;
@@ -2259,6 +2262,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t indexedOverflowCount = 0;
   std::size_t indexedOverflowStates = 0;
   std::size_t popupIndexedOverflowCount = 0;
+  std::size_t lateIndexedOverflowCount = 0;
   std::size_t networkCount = 0;
   std::size_t scopedTypedCount = 0;
   GenericNetworkCapacity observations;
@@ -2271,7 +2275,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredScopedWebsocketRules;
   std::vector<ImportLine> deferredLargeRules;
   std::vector<ImportLine> deferredPopupOverflowRules;
+  std::vector<ImportLine> deferredLateOverflowRules;
   bool popupOverflowPhase = false;
+  bool lateOverflowPhase = false;
   std::size_t extraScopeMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
@@ -2397,6 +2403,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
       const bool popupIndex = popupOverflow && popupOverflowPhase && indexedOverflowLimit != ImportLimitReason::NONE;
       if (popupIndex && popupIndexedOverflowCount < MAX_POPUP_INDEXED_OVERFLOW_PATTERNS &&
+          rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
+        indexedOverflowLimit = ImportLimitReason::NONE;
+      }
+      const bool lateOverflow = indexedOverflow && !identity.badfilter && rule->resources != 0 &&
+                                !rule->appliesTo(Resource::POPUP) &&
+                                indexedOverflowLimit == ImportLimitReason::INDEXED_OVERFLOW_COUNT;
+      if (lateOverflow && !lateOverflowPhase) {
+        deferredLateOverflowRules.push_back(classified);
+        return;
+      }
+      const bool lateIndex = lateOverflow && lateOverflowPhase;
+      if (lateIndex && lateIndexedOverflowCount < MAX_LATE_INDEXED_OVERFLOW_PATTERNS &&
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
@@ -2550,13 +2568,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             indexedOverflowStates += cost;
             if (popupIndex)
               ++popupIndexedOverflowCount;
+            else if (lateIndex)
+              ++lateIndexedOverflowCount;
             else
               ++indexedOverflowCount;
           } else {
             networkStates += cost;
             ++networkCount;
           }
-          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex);
+          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex, lateIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -2599,6 +2619,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     admit(line, false, false, false);
   }
   for (const auto &line : deferredRules.back()) {
+    admit(line, false, false, false);
+  }
+  lateOverflowPhase = true;
+  for (const auto &line : deferredLateOverflowRules) {
     admit(line, false, false, false);
   }
 
@@ -2838,7 +2862,7 @@ void Ruleset::sortNetworkRules() {
   std::ranges::sort(regexRules, {}, sourceLine);
 }
 
-void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex) {
+void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex) {
   std::size_t written = 0;
 
   for (const char character : rule.pattern) {
@@ -2880,8 +2904,11 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     }
     auto &keys = popupIndex ? indexOwner.popupWildcardLiteralKeys : indexOwner.wildcardLiteralKeys;
     auto &endBytes = popupIndex ? indexOwner.popupWildcardKeyEndBytes : indexOwner.wildcardKeyEndBytes;
-    const auto offset = popupIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS : 0;
-    compiled.wildcardIndex = static_cast<std::uint16_t>(offset + keys.size());
+    const auto index = popupIndex  ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + keys.size()
+                       : lateIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                                       MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + indexOwner.lateWildcardKeyCount++
+                                   : keys.size();
+    compiled.wildcardIndex = static_cast<std::uint16_t>(index);
     keys.push_back({prefix, compiled.wildcardIndex});
     endBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
     (popupIndex ? popupIndexedWildcards : indexedWildcards).push_back(std::move(compiled));
