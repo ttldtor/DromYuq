@@ -468,7 +468,7 @@ function parseQueryRule(source) {
   const exception = source.startsWith("@@");
   const separator = modifiers[0].indexOf("=");
   const key = separator < 0 ? "" : modifiers[0].slice(separator + 1);
-  if ((!key && !exception) || (key && !/^[a-zA-Z0-9_.%+:-]{1,128}$/.test(key))) {
+  if (separator >= 0 && !/^~?[a-zA-Z0-9_.%+:-]{1,128}$/.test(key)) {
     return null;
   }
   const conditions = options.filter(option => option !== modifiers[0]);
@@ -493,7 +493,7 @@ function compileQueryRules(engine, bytes, dispositions, lines) {
     const parsed = parseQueryRule(source.text);
     if (parsed) {
       candidates.push({ ...parsed, line: source.line });
-      if (parsed.key) {
+      if (parsed.key || !parsed.exception) {
         keys.add(parsed.key);
       }
     }

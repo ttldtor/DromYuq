@@ -62,13 +62,13 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-The development build imported 82,307 rules from EasyList snapshot
-`202612171406` and reported 95 skipped lines in the
-[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50172340584).
+A development audit imported 82,378 rules from EasyList snapshot
+`202612171406` and reported 24 skipped lines in the
+[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50201466848).
 
 | Rule family | Implemented behavior |
 | --- | --- |
-| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, source hostname restrictions with `from=` or `domain=`, and destination hostname restrictions with `to=`. `$important` gives matching static blocks priority over static exceptions. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, remote fonts, and embedded objects. Development builds also cover HTTP link pings and Beacon requests with `$ping` or `$beacon`, and WebSocket handshakes with `$websocket`. Imported `$badfilter` directives cancel matching supported network rules. Imported HTTP rules accept a bounded subset of ASCII regular expressions. Regex patterns also accept `$match-case`. |
+| Static network blocking and exceptions | Literal rules, URL and hostname anchors, separators and wildcards within the guide's limits, `@@` exceptions, first- and third-party conditions, source hostname restrictions with `from=` or `domain=`, and destination hostname restrictions with `to=`. `$important` gives matching static blocks priority over static exceptions. Combined positive and negative resource options cover scripts, images, frames, stylesheets, XHR/Fetch, audio or video, remote fonts, and embedded objects. Development builds also cover HTTP link pings and Beacon requests with `$ping` or `$beacon`, WebSocket handshakes with `$websocket`, and prefetch requests classified by Pale Moon as `$other`. Imported `$badfilter` directives cancel matching supported network rules. Imported HTTP rules accept a bounded subset of ASCII regular expressions. Regex patterns also accept `$match-case`. |
 | Popup filtering | Explicit `$popup` rules and exceptions for an initial blank window or tab with a verified HTTP(S) opener. |
 | Document filtering | Explicit `$document` and `$doc` rules for top-level HTTP(S) tabs, with a block page and a one-time proceed action. |
 | CSS element hiding and exceptions | Generic, hostname-scoped and entity-scoped `##` and `#@#` with selectors that Pale Moon understands. The parser accepts punctuation in quoted values and escaped identifiers. URL exceptions `$generichide`, `$specifichide`, and `$elemhide` control hiding for each document. |
@@ -76,8 +76,9 @@ The development build imported 82,307 rules from EasyList snapshot
 | Cosmetic DOM removal | Development builds support scoped `:remove()`, equivalent `{ remove: true; }` blocks, and matching action exceptions for native CSS selectors. See [removing page elements](docs/manual.md#removing-page-elements). |
 | Procedural cosmetics | Scoped `:has-text()` and `:min-text-length(n)`. Development builds add literal Unicode alternatives, nested `:has()`, direct-child text relations, and hiding of the adjacent sibling of a text match. See the [procedural rule guide](docs/manual.md#procedural-text-hiding) for syntax and limits. |
 | Scriptlets | Development builds support scoped fixed-primitive `set-constant` (`set`) and matching exceptions. See the [scriptlet guide](docs/manual.md#constant-scriptlets). |
-| Extended static filtering | Coverage is planned for additional network syntax and resource types, modifiers, procedural cosmetics, scriptlets, and list directives. |
-| Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Inline-script rules and other site switches are planned. |
+| Request and response modifiers | Development builds support selected local JS and MP4 replacements, document CSP injection, [query parameter removal](docs/manual.md#query-parameter-removal), and [response header conditions](docs/manual.md#response-headers). |
+| Filter list directives | Development builds evaluate conditional directives and resolve active relative includes from [ZIP filter list bundles](docs/manual.md#filter-list-bundles). |
+| Dynamic filtering | Optional local hostname, resource-type, and HTTP(S) URL-prefix rules with `block`, `allow`, and `noop` for supported network requests. The `no-cosmetic-filtering` switch applies to the whole tab. The `no-popups` switch covers popups with a verified opener. The `no-strict-blocking` switch allows explicit document navigations by destination hostname. The `no-remote-fonts` switch blocks HTTP(S) font requests by site. Development builds support `no-scripting` for inline and external scripts. |
 
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.

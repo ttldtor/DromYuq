@@ -216,7 +216,7 @@ try {
     const query = blocked ? null : new URL(context.redirectURL || request.url).search.slice(1);
     return { name: request.name, query, agrees: query === pruning.page[request.name] };
   });
-  assert.equal(pruningDecisions.length, 8);
+  assert.equal(pruningDecisions.length, 12);
   pruning.reference = { version: fixture.reference.version, decisions: pruningDecisions };
 
   const literals = matrix.literal_patterns;

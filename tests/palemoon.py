@@ -1031,7 +1031,7 @@ class Handler(BaseHTTPRequestHandler):
         if not run and url.path.startswith("/source-domain/"):
             run = parse_qs(urlsplit(self.headers.get("Referer", "")).query).get("run", [""])[0]
         if not run:
-            match = re.match(r"^/pattern/([0-9a-f]{32})/", url.path)
+            match = re.match(r"^/(?:pattern|query-prune)/([0-9a-f]{32})/", url.path)
             run = match.group(1) if match else ""
         return url.path, run, self.server.runs.get(run)
 
@@ -1301,6 +1301,17 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             mime = "text/html; charset=utf-8"
         elif path == "/scope-only/asset":
             body, mime = b"control", "text/plain"
+        elif path == "/other-resource-test":
+            asset = f"/other-resource/asset?run={run}&kind="
+            body = ('<!DOCTYPE html><title>Other resource type</title>'
+                    f'<link rel="prefetch" href="{asset.replace("&", "&amp;")}prefetch">'
+                    '<script>window.addEventListener("load", () => {'
+                    f'fetch("{asset}fetch").then(() => setTimeout(() => '
+                    f'fetch("/result?run={run}", {{method: "POST", body: "true"}}), 2500));'
+                    '});</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/other-resource/asset":
+            body, mime = b"control", "text/plain"
         elif path == "/websocket-resource-test":
             asset = f"127.0.0.1:{self.server.server_port}/websocket-resource/asset?run={run}&kind="
             body = ('<!DOCTYPE html><title>WebSocket resource</title><script>'
@@ -1535,11 +1546,15 @@ setTimeout(function() {
 <div id="mixed-deep" class="item"><div><div class="goods"><span class="label">AD</span></div></div></div>
 <div id="mixed-wrong" class="item"><div class="goods"><span class="label">Other</span></div></div></div>
 <div id="mixed-boundary" class="crossing"><div class="goods container"><span class="label">AD</span></div></div>
+<div id="has-both" class="has-pair"><i class="marker"></i><b class="label">Sponsored</b></div>
+<div id="has-text-only" class="has-pair"><b class="label">Sponsored</b></div>
+<div id="has-structure-only" class="has-pair"><i class="marker"></i><b class="label">Ordinary</b></div>
+<div id="has-reverse" class="has-reverse"><i class="marker"></i><b class="label">Sponsored</b></div>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
-  ["has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+  ["has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -1612,7 +1627,7 @@ setTimeout(function() {
                 self.record("POST", path, run, case, 204, length)
             self.send(204)
             return
-        if case is not None and path == "/query-prune/post" and length == 1:
+        if case is not None and path == f"/query-prune/{run}/post" and length == 1:
             if self.rfile.read(length) != b"x":
                 self.send(400)
                 return
@@ -2995,7 +3010,11 @@ def check_terminal_has(args, stand, profile_root, report):
              "except.site.dromyuq.test#@?#div[class^=\"css-\"]:has(>a:has(span:has-text(Sponsored)))\n"
              "site.dromyuq.test#?#.video-holder > center > :has-text(/^Advertisement$/)\n"
              "except.site.dromyuq.test#@?#.video-holder > center > :has-text(/^Advertisement$/)\n"
-             "site.dromyuq.test#?#.mixed .item:has(> .goods .label:has-text(/^AD$/))\n")
+             "site.dromyuq.test#?#.mixed .item:has(> .goods .label:has-text(/^AD$/))\n"
+             "site.dromyuq.test#?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
+             "site.dromyuq.test#@?#.has-pair:has(.label:has-text(/^Sponsored$/)):has(> .marker)\n"
+             "except.site.dromyuq.test#@?#.has-pair:has(> .marker):has(.label:has-text(/^Sponsored$/))\n"
+             "site.dromyuq.test#?#.has-reverse:has(.label:has-text(Sponsored)):has(> .marker)\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
@@ -3021,6 +3040,8 @@ def check_terminal_has(args, stand, profile_root, report):
             implicit_active = host == "site.dromyuq.test"
             expected = {"has-yes": active, "has-no": False, "last-yes": active, "last-no": False,
                         "self-yes": active, "self-child": active, "self-no": False,
+                        "has-both": implicit_active, "has-text-only": False, "has-structure-only": False,
+                        "has-reverse": active,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
                         "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,
@@ -3708,10 +3729,10 @@ def check_query_prune(args, stand, profile_root, report):
     run = stand.new_run("query-prune")
     origin = f"http://127.0.0.1:{stand.server_port}"
     url = f"{origin}/query-prune-test?run={run}"
-    prefix = f"|{origin}/query-prune/"
+    base = f"{origin}/query-prune/{run}/"
 
     def rule(name, option, leader=""):
-        return f"{leader}{prefix}{name}?{option}\n"
+        return f"{leader}|{base}{name}?{option}\n"
 
     rules = (rule("primary", "$xmlhttprequest,domain=127.0.0.1,removeparam=utm_source") +
              rule("alias", "$xhr,queryprune=track") +
@@ -3725,7 +3746,14 @@ def check_query_prune(args, stand, profile_root, report):
              rule("dynamic-allow", "$xhr,removeparam=utm_source") +
              rule("blocked", "$xhr,removeparam=utm_source") +
              rule("blocked", "$xhr") +
-             rule("post", "$xhr,removeparam=utm_source"))
+             rule("post", "$xhr,removeparam=utm_source") +
+             rule("all", "$xhr,removeparam") +
+             rule("all", "$xhr,removeparam=keep", "@@") +
+             rule("all-excepted", "$xhr,queryprune") +
+             rule("all-excepted", "$xhr,removeparam", "@@") +
+             rule("all-but-keep", "$xhr,removeparam=~keep") +
+             rule("exclude-excepted", "$xhr,removeparam=~keep") +
+             rule("exclude-excepted", "$xhr,queryprune=~keep", "@@"))
     source = f"run={run}&utm_source=first&keep=a%2Fb&utm_source=second&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty="
     stripped = f"run={run}&keep=a%2Fb&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty"
     alias = f"run={run}&track=remove&keep=2"
@@ -3739,14 +3767,18 @@ def check_query_prune(args, stand, profile_root, report):
         ("dynamic-allow", source, stripped, "GET"),
         ("blocked", source, None, "GET"),
         ("post", source, source, "POST"),
+        ("all", source, "", "GET"),
+        ("all-excepted", source, source, "GET"),
+        ("all-but-keep", source, "keep=a%2Fb&keep=2", "GET"),
+        ("exclude-excepted", source, source, "GET"),
     ]
-    requests = [{"name": name, "url": f"{origin}/query-prune/{name}?{query}", "method": method}
+    requests = [{"name": name, "url": f"{base}{name}?{query}", "method": method}
                 for name, query, _, method in cases]
     stand.runs[run]["query_prune_cases"] = requests
     row["oracle"] = {"rules": rules, "origin": url, "requests": requests}
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     (profile / "dromyuq-dynamic-rules.txt").write_text(
-        f"127.0.0.1 {origin}/query-prune/dynamic-allow xmlhttprequest allow\n", encoding="utf-8")
+        f"127.0.0.1 {base}dynamic-allow xmlhttprequest allow\n", encoding="utf-8")
     browser = Browser(args.browser, profile, url)
     try:
         case = stand.runs[run]
@@ -3757,7 +3789,7 @@ def check_query_prune(args, stand, profile_root, report):
         with stand.lock:
             row.update({"http": list(case["requests"]), "page": case["result"]})
         expected_page = {name: result for name, _, result, _ in cases}
-        expected_http = Counter((method, f"/query-prune/{name}", result)
+        expected_http = Counter((method, f"/query-prune/{run}/{name}", result)
                                 for name, _, result, method in cases if result is not None)
         actual_http = Counter((event["method"], event["path"], event["query"])
                               for event in row["http"] if event["path"].startswith("/query-prune/"))
@@ -3901,6 +3933,53 @@ def check_scoped_request_types(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_other_resource(args, stand, profile_root, report):
+    row = report["other_resource"] = {"scenarios": [], "errors": []}
+    pattern = "/other-resource/asset?"
+    block = pattern + "*$other\n"
+    cases = (
+        ("baseline", "", {"fetch", "prefetch"}),
+        ("other-block", block, {"fetch"}),
+        ("other-exception", block + "@@" + pattern + "*kind=prefetch$other\n", {"fetch", "prefetch"}),
+    )
+    for label, rules, expected in cases:
+        profile = create_profile(profile_root, "other-resource-" + label)
+        stage(profile, args.xpi)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.prefetch-next", true);\n')
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("other-resource-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}/other-resource-test?run={run}"
+        browser = Browser(args.browser, profile, origin)
+        item = {"scenario": label, "pid": browser.process.pid}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No other resource page result for {label}")
+            with stand.lock:
+                observed = {parse_qs(event["query"])["kind"][0] for event in case["requests"]
+                            if event["method"] == "GET" and event["path"] == "/other-resource/asset"}
+            item.update({"requested": sorted(observed), "native_log": diagnostic_lines(profile)})
+            if observed != expected:
+                raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(observed)}")
+            if rules:
+                decision = 1 if label == "other-block" else 2
+                expected_trace = f"match type=1 status=0 decision={decision} line={decision}"
+                if expected_trace not in item["native_log"]:
+                    raise RuntimeError(f"{label}: missing TYPE_OTHER trace {expected_trace}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_websocket_resource(args, stand, profile_root, report):
@@ -6798,6 +6877,7 @@ def main():
         check_header_filter(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
+        check_other_resource(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
         check_source_domains(args, stand, profiles, probe, report)
@@ -6814,6 +6894,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "other_resource" in report:
+        checks.append(report["other_resource"])
     if "websocket_resource" in report:
         checks.append(report["websocket_resource"])
     if "ping_resource" in report:

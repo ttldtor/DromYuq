@@ -272,7 +272,9 @@ and 256 KiB of pattern text per list. Automata with a complete hostname key
 use a separate limit of 256 patterns and 9,216 states. At most 16 such patterns
 and 768 states may apply across the destination's hostname suffixes and all
 scopes. A hostname wildcard such as `||example.*/promo/` starts only at a
-complete matching label in the actual request hostname. After that start,
+matching label boundary in the actual request hostname. The text before the
+first wildcard can also be the start of the first label, as in
+`||filemoon-*/js/baf.js`. From that boundary,
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. Unkeyed automata retain the
@@ -292,7 +294,7 @@ Literal patterns take 3–4,096 ASCII bytes each. The URL pattern index accepts
 up to 256 KiB of literal pattern text per list, in source order. The matcher
 checks literal patterns against escaped URLs up to 17,000 bytes. It can still
 apply domain-anchored rules when the full escaped URL is unavailable.
-Unimplemented options, regex constructs, cosmetic syntax, scriptlets and includes are skipped.
+Unimplemented options, regex constructs, cosmetic syntax, scriptlets and list directives are reported as skipped.
 The importer evaluates nested `!#if`, `!#else` and `!#endif` directives in its Pale Moon desktop environment.
 It enables `env_legacy` and `ext_ublock` for list compatibility and leaves other environment and capability
 tokens disabled. Unknown tokens can leave both branches eligible, following the uBlock Origin 1.77.4
@@ -315,6 +317,16 @@ are `true`, `false`, `null`, `undefined`, and the empty string. A scoped `#@#+js
 supported scriptlets. The importer supports up to 128 rules with up to 16 included or excluded hostnames
 per rule. Existing page properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
+
+### Query parameter removal
+
+Imported rules can remove URL query parameters from explicit XHR and Fetch GET
+requests. The `removeparam` and `queryprune` names are equivalent. A literal
+value removes every matching raw parameter name. A value beginning with `~`
+removes all names except the named literal. Omitting the value removes the entire
+query. A literal exception targets the same modifier value. An exception without
+a value covers matching query removals. Parameters that remain keep their order
+and existing escaping.
 
 ### Response headers
 

@@ -44,6 +44,8 @@ inline constexpr std::size_t MAX_FRAGMENT_INDEX_BYTES = 256 * 1024;
 inline constexpr std::size_t MAX_NETWORK_PATTERN_BYTES = 256;
 /// Maximum number of patterns in the bounded network automaton layer.
 inline constexpr std::size_t MAX_NETWORK_PATTERNS = 192;
+/// Reservation for late generic rules within the shared state budget.
+inline constexpr std::size_t MAX_LATE_GENERIC_PATTERNS = 16;
 /// Maximum source-scoped typed wildcard rules outside the automaton.
 inline constexpr std::size_t MAX_SCOPED_TYPED_WILDCARDS = 256;
 /// Sum of network token and accepting states, independent of literal indexing.
@@ -70,6 +72,8 @@ inline constexpr std::size_t MAX_INDEXED_OVERFLOW_PATTERNS = 64;
 inline constexpr std::size_t MAX_INDEXED_OVERFLOW_STATES = 2048;
 /// Popup-only indexed overflow slots within the shared raw-state budget.
 inline constexpr std::size_t MAX_POPUP_INDEXED_OVERFLOW_PATTERNS = 16;
+/// Additional late ordinary indexed patterns sharing the existing state budget.
+inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -111,19 +115,21 @@ enum class Resource {
   SPECIFICHIDE,
   OBJECT,
   PING,
-  WEBSOCKET
+  WEBSOCKET,
+  OTHER
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
-inline constexpr std::array ALL_HTTP_RESOURCES{
-  Resource::SCRIPT, Resource::IMAGE, Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::MEDIA,  Resource::FONT,  Resource::OBJECT,      Resource::PING,       Resource::WEBSOCKET};
+inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::IMAGE,          Resource::SUBDOCUMENT,
+                                               Resource::STYLESHEET, Resource::XMLHTTPREQUEST, Resource::MEDIA,
+                                               Resource::FONT,       Resource::OBJECT,         Resource::PING,
+                                               Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
   Resource::SCRIPT,       Resource::IMAGE,  Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
   Resource::POPUP,        Resource::MEDIA,  Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET};
+  Resource::SPECIFICHIDE, Resource::OBJECT, Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -445,7 +451,8 @@ private:
   static constexpr ResourceMask IMPORT_DEFAULT_RESOURCES =
     LEGACY_DEFAULT_RESOURCES | (1u << static_cast<unsigned>(Resource::MEDIA)) |
     (1u << static_cast<unsigned>(Resource::FONT)) | (1u << static_cast<unsigned>(Resource::OBJECT)) |
-    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET));
+    (1u << static_cast<unsigned>(Resource::PING)) | (1u << static_cast<unsigned>(Resource::WEBSOCKET)) |
+    (1u << static_cast<unsigned>(Resource::OTHER));
   static constexpr ResourceMask ALL_HTTP_RESOURCE_MASK = [] {
     ResourceMask mask = 0;
     for (const auto resource : ALL_HTTP_RESOURCES) {
@@ -571,7 +578,7 @@ private:
   static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 45 MiB plus 172 bytes per possible root, including both party indexes in
+  // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -579,7 +586,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
   // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 172);
+  static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
@@ -601,8 +608,8 @@ private:
     std::uint16_t wildcardIndex = 0;
   };
 
-  using WildcardCandidates =
-    std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS>;
+  using WildcardCandidates = std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                                         MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -664,8 +671,8 @@ private:
 
   static_assert(sizeof(NetworkWord) <= 1040);
   static_assert(sizeof(NetworkPattern) <= 96);
-  // Sum ceil(states/64) <= floor((4096 + 63*192)/64) = 253 word blocks.
-  // Live payload <= 253*1040 + 192*96 + 4096 = 285648 bytes on x64,
+  // Sum ceil(states/64) <= floor((4096 + 63*208)/64) = 268 word blocks.
+  // Live payload <= 268*1040 + 208*96 + 4096 = 302784 bytes on x64,
   // excluding allocator metadata and spare container capacity. Offline trials
   // use their separate count cap while retaining the same shared state cap.
   // Keyed storage allows at most floor((9216 + 63*256)/64) = 396 word blocks
@@ -674,8 +681,8 @@ private:
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
-  // The generic and popup overflow banks share 2048 states. Up to 80 automata use 110 word blocks,
-  // 80 six-byte keys with IDs, and at most 125408 live payload bytes.
+  // The generic and popup overflow banks share 2048 states. Up to 88 automata use 118 word blocks,
+  // 88 six-byte keys with IDs, and at most 134624 live payload bytes.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
@@ -754,7 +761,8 @@ private:
     WEBSOCKET,
     TYPED_EMPTY,
     POPUP_REGEX,
-    EXTENDED_NETWORK
+    EXTENDED_NETWORK,
+    PARTIAL_HOST_LABEL
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -779,14 +787,13 @@ private:
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
-  Match matchFragments(std::string_view url, Resource resource,
-                       Party party) const noexcept;
+  Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
   static std::string_view fixedHostKey(const Rule &rule) noexcept;
   void sortNetworkRules();
   Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
-  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex);
+  void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex);
   WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
   static UrlAuthority urlAuthority(std::string_view url, Request request) noexcept;
   static bool matchesNetwork(const NetworkPattern &pattern,
@@ -812,6 +819,8 @@ private:
   /// Popup-only automata selected through their separate literal-key index.
   std::vector<NetworkPattern> popupIndexedWildcards;
   std::vector<WildcardLiteralKey> wildcardLiteralKeys;
+  /// Number of ordinary late-bank keys, whose candidate IDs follow popup IDs.
+  std::size_t lateWildcardKeyCount = 0;
   std::bitset<256> wildcardKeyEndBytes;
   /// Popup-only keys and their terminal-byte prefilter.
   std::vector<WildcardLiteralKey> popupWildcardLiteralKeys;
@@ -892,7 +901,11 @@ std::string_view withoutRootDot(std::string_view host) noexcept {
 
 bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
 
-enum class HostSyntax { COMPLETE, PREFIX };
+enum class HostSyntax {
+  COMPLETE,
+  PREFIX
+};
+constexpr std::size_t MAX_HOST_LABEL_BYTES = 63;
 
 bool validHost(std::string_view host,
                HostSyntax syntax = HostSyntax::COMPLETE) noexcept {
@@ -900,7 +913,6 @@ bool validHost(std::string_view host,
     return false;
   }
 
-  constexpr std::size_t MAX_LABEL_BYTES = 63;
   constexpr std::size_t IPV4_LABELS = 4;
   constexpr unsigned int MAX_OCTET = 255;
 
@@ -915,7 +927,7 @@ bool validHost(std::string_view host,
     const auto dot = host.find('.');
     const auto label = host.substr(0, dot);
 
-    if (label.empty() || label.size() > MAX_LABEL_BYTES ||
+    if (label.empty() || label.size() > MAX_HOST_LABEL_BYTES ||
         label.front() == '-' || label.back() == '-') {
       return false;
     }
@@ -1347,6 +1359,7 @@ struct NetworkSyntax {
   bool end = false;
   bool hostPrefix = false;
   bool hostLabel = false;
+  bool partialHostLabel = false;
   bool schemeWildcard = false;
 };
 
@@ -1404,13 +1417,23 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const auto firstDot = host.find('.');
 
     if (wildcard != host.npos) {
-      if (firstDot == host.npos || firstDot >= wildcard ||
-          !validHost(host.substr(0, firstDot), HostSyntax::PREFIX)) {
+      const bool partial = wildcard < firstDot;
+      const auto bytes = partial ? wildcard : firstDot;
+      const auto prefix = host.substr(0, bytes);
+      if (prefix.empty() || prefix.size() > MAX_HOST_LABEL_BYTES) {
         return std::nullopt;
       }
 
-      syntax.domainBytes = static_cast<std::uint16_t>(firstDot);
+      // A partial label can include the hyphens before its wildcard suffix.
+      const auto lastNonHyphen = prefix.find_last_not_of('-');
+      const auto check = partial ? prefix.substr(0, lastNonHyphen == prefix.npos ? 0 : lastNonHyphen + 1) : prefix;
+      if (!validHost(check, HostSyntax::PREFIX)) {
+        return std::nullopt;
+      }
+
+      syntax.domainBytes = static_cast<std::uint16_t>(bytes);
       syntax.hostLabel = true;
+      syntax.partialHostLabel = partial;
     } else if (boundary == body.npos) {
       if (!syntax.end && firstDot != host.npos &&
           validHost(withoutRootDot(host), HostSyntax::PREFIX)) {
@@ -1502,6 +1525,7 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"ping", Resource::PING},
                                Option{"beacon", Resource::PING},
                                Option{"websocket", Resource::WEBSOCKET},
+                               Option{"other", Resource::OTHER},
                                Option{"ghide", Resource::GENERICHIDE},
                                Option{"generichide", Resource::GENERICHIDE},
                                Option{"shide", Resource::SPECIFICHIDE},
@@ -1937,6 +1961,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                      (unstarred.starts_with('.') && unstarred.contains('?') && !unstarred.contains('/')))) {
       *priority = ImportPriority::EXTENDED_NETWORK;
     }
+    if (priority && syntax->partialHostLabel) {
+      *priority = ImportPriority::PARTIAL_HOST_LABEL;
+    }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
                    : syntax->schemeWildcard ? NetworkKind::SCHEME_WILDCARD
@@ -2163,7 +2190,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
   using DeferredImports =
-    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::EXTENDED_NETWORK)>;
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PARTIAL_HOST_LABEL)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2180,7 +2207,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (!identity.badfilter) {
         return;
       }
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeCancellations.push_back(line);
         return;
       }
@@ -2232,12 +2259,15 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     while (!remaining.empty()) {
       cancel(nextImportLine(remaining, controlLine, controlDepth), true, true);
     }
-    for (const auto &group : deferredCancellations) {
+    for (const auto &group : std::span(deferredCancellations).first(deferredCancellations.size() - 1)) {
       for (const auto &line : group) {
         cancel(line, false, false);
       }
     }
     for (const auto &line : deferredLargeCancellations) {
+      cancel(line, false, false);
+    }
+    for (const auto &line : deferredCancellations.back()) {
       cancel(line, false, false);
     }
   }
@@ -2259,7 +2289,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t indexedOverflowCount = 0;
   std::size_t indexedOverflowStates = 0;
   std::size_t popupIndexedOverflowCount = 0;
+  std::size_t lateIndexedOverflowCount = 0;
   std::size_t networkCount = 0;
+  std::size_t lateGenericCount = 0;
   std::size_t scopedTypedCount = 0;
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
@@ -2271,7 +2303,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredScopedWebsocketRules;
   std::vector<ImportLine> deferredLargeRules;
   std::vector<ImportLine> deferredPopupOverflowRules;
+  std::vector<ImportLine> deferredLateOverflowRules;
+  std::vector<ImportLine> deferredLateGenericRules;
   bool popupOverflowPhase = false;
+  bool lateOverflowPhase = false;
+  bool lateGenericPhase = false;
   std::size_t extraScopeMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
@@ -2289,7 +2325,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
-      if (rule && scope.extended && deferLarge) {
+      if (rule && scope.extended && deferLarge && priority != ImportPriority::PARTIAL_HOST_LABEL) {
         deferredLargeRules.push_back(classified);
         return;
       }
@@ -2362,11 +2398,22 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
 
       const bool scopedTypedLimited = scopedTypedWildcard && scopedTypedCount >= MAX_SCOPED_TYPED_WILDCARDS;
-      const bool networkLimited = networkTooLong || (genericLimited && !indexedOverflow && !scopedTypedWildcard);
+      const bool lateGeneric = genericLimited && !networkTooLong && !indexedOverflow && !scopedTypedWildcard &&
+                               !identity.badfilter && !scope.limited && rule->resources != 0 &&
+                               (rule->resources & COSMETIC_RESOURCE_MASK) == 0 &&
+                               networkCount >= patternLimit && requiredNetworkLiteral(rule->pattern).size() >= 4;
+      if (lateGeneric && !lateGenericPhase) {
+        deferredLateGenericRules.push_back(classified);
+        return;
+      }
+      const bool lateGenericAdmitted = lateGeneric && lateGenericPhase &&
+                                       lateGenericCount < MAX_LATE_GENERIC_PATTERNS &&
+                                       rule->pattern.size() + 1 <= MAX_NETWORK_STATES - networkStates;
+      const bool networkLimited =
+        networkTooLong || (genericLimited && !indexedOverflow && !scopedTypedWildcard && !lateGenericAdmitted);
       const auto keyedLimit = keyed && !networkLimited
-        ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost,
-                             rule->pattern.size() + 1)
-        : ImportLimitReason::NONE;
+                                ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost, rule->pattern.size() + 1)
+                                : ImportLimitReason::NONE;
       const auto labelLimit = !labeled || networkLimited ? ImportLimitReason::NONE
                             : labelNetworkCount >= MAX_LABEL_NETWORK_PATTERNS
                               ? ImportLimitReason::LABEL_NETWORK_COUNT
@@ -2397,6 +2444,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       }
       const bool popupIndex = popupOverflow && popupOverflowPhase && indexedOverflowLimit != ImportLimitReason::NONE;
       if (popupIndex && popupIndexedOverflowCount < MAX_POPUP_INDEXED_OVERFLOW_PATTERNS &&
+          rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
+        indexedOverflowLimit = ImportLimitReason::NONE;
+      }
+      const bool lateOverflow = indexedOverflow && !identity.badfilter && rule->resources != 0 &&
+                                !rule->appliesTo(Resource::POPUP) &&
+                                indexedOverflowLimit == ImportLimitReason::INDEXED_OVERFLOW_COUNT;
+      if (lateOverflow && !lateOverflowPhase) {
+        deferredLateOverflowRules.push_back(classified);
+        return;
+      }
+      const bool lateIndex = lateOverflow && lateOverflowPhase;
+      if (lateIndex && lateIndexedOverflowCount < MAX_LATE_INDEXED_OVERFLOW_PATTERNS &&
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
@@ -2550,13 +2609,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             indexedOverflowStates += cost;
             if (popupIndex)
               ++popupIndexedOverflowCount;
+            else if (lateIndex)
+              ++lateIndexedOverflowCount;
             else
               ++indexedOverflowCount;
           } else {
             networkStates += cost;
             ++networkCount;
+            if (lateGenericAdmitted) ++lateGenericCount;
           }
-          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex);
+          matcher->addNetworkPattern(std::move(*rule), schemeWildcard || indexedOverflow, output, popupIndex, lateIndex);
           disposition = ImportDisposition::IMPORTED;
         } else {
           fragmentBytes += rule->pattern.size();
@@ -2596,6 +2658,17 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
   popupOverflowPhase = true;
   for (const auto &line : deferredPopupOverflowRules) {
+    admit(line, false, false, false);
+  }
+  for (const auto &line : deferredRules[static_cast<std::size_t>(ImportPriority::EXTENDED_NETWORK) - 1]) {
+    admit(line, false, false, false);
+  }
+  lateOverflowPhase = true;
+  for (const auto &line : deferredLateOverflowRules) {
+    admit(line, false, false, false);
+  }
+  lateGenericPhase = true;
+  for (const auto &line : deferredLateGenericRules) {
     admit(line, false, false, false);
   }
   for (const auto &line : deferredRules.back()) {
@@ -2838,7 +2911,7 @@ void Ruleset::sortNetworkRules() {
   std::ranges::sort(regexRules, {}, sourceLine);
 }
 
-void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex) {
+void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex) {
   std::size_t written = 0;
 
   for (const char character : rule.pattern) {
@@ -2880,8 +2953,11 @@ void Ruleset::addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexO
     }
     auto &keys = popupIndex ? indexOwner.popupWildcardLiteralKeys : indexOwner.wildcardLiteralKeys;
     auto &endBytes = popupIndex ? indexOwner.popupWildcardKeyEndBytes : indexOwner.wildcardKeyEndBytes;
-    const auto offset = popupIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS : 0;
-    compiled.wildcardIndex = static_cast<std::uint16_t>(offset + keys.size());
+    const auto index = popupIndex  ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + keys.size()
+                       : lateIndex ? MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                                       MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + indexOwner.lateWildcardKeyCount++
+                                   : keys.size();
+    compiled.wildcardIndex = static_cast<std::uint16_t>(index);
     keys.push_back({prefix, compiled.wildcardIndex});
     endBytes.set(static_cast<unsigned char>(literal[WILDCARD_KEY_BYTES - 1]));
     (popupIndex ? popupIndexedWildcards : indexedWildcards).push_back(std::move(compiled));
@@ -3021,7 +3097,8 @@ bool Ruleset::matchesNetwork(const NetworkPattern &compiled,
       return false;
     }
 
-    label = std::string_view(rule.pattern).substr(0, rule.domainBytes + 1);
+    const auto boundary = rule.pattern[rule.domainBytes];
+    label = std::string_view(rule.pattern).substr(0, rule.domainBytes + (boundary == '.'));
     const auto host = url.substr(authority.hostBegin, authority.hostEnd - authority.hostBegin);
     auto first = host.find(label);
     while (first != host.npos && first != 0 && host[first - 1] != '.') {

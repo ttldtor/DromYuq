@@ -39,6 +39,11 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 function querySelectorAll(selector) {
+  const markerCondition = /^(\.has-(?:pair|reverse)):has\(\s*>\s*\.marker\s*\)$/.exec(selector);
+  if (markerCondition) {
+    return this.querySelectorAll(markerCondition[1])
+      .filter(node => node.children.some(child => child.classes.includes("marker")));
+  }
   if (/^(?::scope\s*)?>\s*a\s+span$/.test(selector)) {
     return this.children.filter(node => node.tag === "a")
       .flatMap(node => descendants(node).filter(child => child.tag === "span"));
@@ -167,13 +172,28 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 9);
-assert.equal(terminalRules.filter(rule => rule.exception).length, 3);
+assert.equal(terminalRules.length, 13);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 5);
 assert.notEqual(terminalRules[3].key, terminalRules[4].key, "A flat exception must not cancel an explicit nested relation");
 assert.equal(terminalRules[3].key, terminalRules[5].key, "A matching nested exception must cancel the explicit relation");
 assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target the same compiled child selector");
 
+assert.notEqual(terminalRules[9].key, terminalRules[10].key, "Clause order is part of the compiled exception identity");
+assert.equal(terminalRules[9].key, terminalRules[11].key, "A matching exception targets both required clauses");
+
 const terminalElements = [
+  { id: "has-both", classes: ["has-pair"], children: [
+    { tag: "i", classes: ["marker"] }, { tag: "b", classes: ["label"], text: "Sponsored" },
+  ] },
+  { id: "has-text-only", classes: ["has-pair"], children: [
+    { tag: "b", classes: ["label"], text: "Sponsored" },
+  ] },
+  { id: "has-structure-only", classes: ["has-pair"], children: [
+    { tag: "i", classes: ["marker"] }, { tag: "b", classes: ["label"], text: "Ordinary" },
+  ] },
+  { id: "has-reverse", classes: ["has-reverse"], children: [
+    { tag: "i", classes: ["marker"] }, { tag: "b", classes: ["label"], text: "Sponsored" },
+  ] },
   { id: "has-yes", classes: ["terminal"], children: [{ tag: "ul", classes: ["product"] }] },
   { id: "has-no", classes: ["terminal"], children: [{ tag: "ul", classes: ["other"] }] },
   { id: "last-yes", tag: "a", classes: ["structural"], children: [{ classes: [], text: "Other" }, { classes: [], text: "Hide" }] },
