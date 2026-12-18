@@ -806,9 +806,24 @@ function poll() {
         } else if (job.removalBudget === false) {
           document.getElementById("removal-budget").remove();
         }
-        setTimeout(function () {
-          post("/cosmetic-observation", {index: job.index, page: snapshot()}, function () {});
-        }, 250);
+        if (typeof job.removalBudget === "boolean") {
+          var deadline = Date.now() + 5000;
+          var observeBudget = function () {
+            var page = snapshot();
+            var recovered = !job.removalBudget;
+            if ((page["nested-target"] === recovered && page["remove-dynamic"] === recovered) ||
+                Date.now() >= deadline) {
+              post("/cosmetic-observation", {index: job.index, page: page}, function () {});
+            } else {
+              setTimeout(observeBudget, 100);
+            }
+          };
+          setTimeout(observeBudget, 250);
+        } else {
+          setTimeout(function () {
+            post("/cosmetic-observation", {index: job.index, page: snapshot()}, function () {});
+          }, 250);
+        }
       }
     }
   };
