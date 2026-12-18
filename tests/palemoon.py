@@ -5233,6 +5233,109 @@ def check_import(args, stand, profile_root, probe, report):
         print("Import, failure retention, restart and removal: passed", flush=True)
 
 
+def check_import_bundle(args, stand, profile_root, probe, report):
+    row = report["import_bundle"] = {"errors": [], "scenarios": [], "status": []}
+    profile = create_profile(profile_root, "import-bundle")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    stored = profile / "dromyuq-imported-filters.txt"
+
+    def zip_bytes(entries, compression=zipfile.ZIP_DEFLATED):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=compression) as archive:
+            for name, source in entries.items():
+                archive.writestr(name, source)
+        return output.getvalue()
+
+    original = zip_bytes({
+        "index.txt": ("! bundle fixture\n!#if ext_ublock\n!#include lists/one.txt\n!#endif\n"
+                      "!#if false\n!#include missing.txt\n!#endif\n"
+                      "/promo/pixel.png$image\n@@/promo/ok.js$script\n"),
+        "lists/one.txt": "\ufeff! include with CRLF\r\n/promo/ad.js$script\r\n!#include two.txt",
+        "lists/two.txt": ("!#if !false\n/control.js$script\nexample.test##+js(no-such-scriptlet)\n"
+                          "/promo/pixel.png$image,badfilter\n!#endif\n"),
+    })
+    traversal = zip_bytes({"index.txt": "!#include ../outside.txt\n/promo/ok.js$script\n"})
+    cycle = zip_bytes({"index.txt": "!#include second.txt\n", "second.txt": "!#include index.txt\n"})
+    missing = zip_bytes({"index.txt": "!#include lost.txt\n"})
+    wrong_name = bytearray(zip_bytes({"index.txt": "/promo/ok.js$script\n"}))
+    wrong_name[30] = ord("j")
+    wrong_crc = bytearray(zip_bytes({"index.txt": "/promo/ok.js$script\n"}, zipfile.ZIP_STORED))
+    wrong_crc[30 + len("index.txt")] = ord("?")
+    invalid = ((traversal, "Invalid ZIP include path."), (cycle, "ZIP include cycle: index.txt."),
+               (missing, "ZIP include not found: lost.txt."), (wrong_name, "ZIP local and central entries differ."),
+               (wrong_crc, "ZIP member failed its integrity check: index.txt."))
+    browser = None
+
+    def stop():
+        try:
+            (profile / "import-stop").touch()
+            done = read_status_probe(browser, 2, "import-done.json")
+            if "error" in done:
+                row["errors"].append(str(done["error"]))
+        finally:
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+    def verify(current, label):
+        offset = len(diagnostic_lines(profile))
+        run = stand.new_run(label)
+        stand.advance(current, run)
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout)
+        return run
+
+    try:
+        initial = stand.new_run("bundle-before")
+        browser = Browser(args.browser, profile, stand.url(initial))
+        setup = read_status_probe(browser, args.timeout)
+        if setup["import"]["imported"] != "None":
+            raise RuntimeError(f"Unexpected initial bundle profile status {setup!r}")
+        for index, (content, error) in enumerate(((original, None), *invalid), 1):
+            (profile / f"import-{index}.txt").write_bytes(content)
+            (profile / f"import-{index}.go").touch()
+            status = read_status_probe(browser, args.timeout, f"import-{index}.json")
+            row["status"].append(status)
+            if status["imported"] != "3 active rules" or stored.read_bytes() != original:
+                raise RuntimeError(f"Archive command {index} did not preserve the exact valid bundle: {status!r}")
+            if index == 1:
+                exported = (profile / "import-report-1.txt").read_text(encoding="utf-8")
+                row["report"] = exported
+                if "File lists/two.txt line 3: Unsupported rule syntax or options" not in exported or "no-such-scriptlet" not in exported:
+                    raise RuntimeError(f"Missing child source or line excerpt in archive report: {exported!r}")
+            else:
+                if status["detail"] != f"{error} Previous import kept.":
+                    raise RuntimeError(f"Unexpected rejection for archive command {index}: {status!r}")
+            if list(profile.glob("dromyuq-import-staging*.zip")):
+                raise RuntimeError("The import left its owned staging archive behind")
+            initial = verify(initial, f"bundle-command-{index}")
+        stop()
+        browser = None
+        for pattern in ("import-*.go", "import-*.json", "import-*.txt"):
+            for path in profile.glob(pattern):
+                path.unlink()
+        (profile / "import-stop").unlink()
+        (profile / "status-probe.json").unlink()
+
+        run = stand.new_run("bundle-restored")
+        offset = len(diagnostic_lines(profile))
+        browser = Browser(args.browser, profile, stand.url(run))
+        restored = read_status_probe(browser, args.timeout)["import"]
+        row["status"].append(restored)
+        if restored["imported"] != "3 active rules":
+            raise RuntimeError(f"Stored archive alone did not restore its included rules: {restored!r}")
+        check_run(stand, run, browser, offset, ({"ad", "control"}, True), row, args.timeout)
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if browser is not None:
+            try:
+                stop()
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(str(error))
+
+
 SYNTAX_REPORT_OPTIONS = frozenset({
     b"all", b"badfilter", b"csp", b"denyallow", b"domain", b"from", b"header",
     b"important", b"inline-font", b"inline-script", b"ipaddress", b"match-case",
@@ -6574,6 +6677,7 @@ def main():
         check_popup_site_switch(args, stand, profiles, probe, report)
         check_dynamic_url_rules(args, stand, profiles, probe, report)
         check_import(args, stand, profiles, probe, report)
+        check_import_bundle(args, stand, profiles, probe, report)
         check_badfilter_import(args, stand, profiles, probe, report)
         check_regex_import(args, stand, profiles, probe, report)
         if args.upgrade_from is not None:
@@ -6663,6 +6767,8 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "import_bundle" in report:
+        checks.append(report["import_bundle"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "query_prune" in report:

@@ -254,6 +254,8 @@ function openNative(data) {
                                   chars, u32, chars, u32, u32, i32.ptr, u32.ptr);
     const importFilters = library.declare("dromyuqImportFilters", abi, i32, ctypes.uint8_t.ptr, u32,
                                           ctypes.uint8_t.ptr, u32, pointer.ptr, u32.ptr);
+    const preparseFilters = library.declare("dromyuqPreparseFilters", abi, i32, ctypes.uint8_t.ptr, u32,
+                                            ctypes.uint8_t.ptr, u32, u32.ptr);
     const matchWithSite = library.declare("dromyuqMatchWithSite", abi, i32, pointer, chars, u32,
                                           chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                           i32.ptr, u32.ptr);
@@ -262,7 +264,7 @@ function openNative(data) {
                                         ctypes.uint8_t.ptr, u32, u32, u32.ptr);
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
-    return { ctypes, library, pointer, create, match, release, version, importFilters, matchWithSite,
+    return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
              getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
@@ -1281,6 +1283,7 @@ function closeNative(state) {
     state.dynamic = null;
     state.create = null;
     state.importFilters = null;
+    state.preparseFilters = null;
     state.matchWithSite = null;
     state.getCosmeticExceptions = null;
     state.cosmeticExceptionTypes = 0;

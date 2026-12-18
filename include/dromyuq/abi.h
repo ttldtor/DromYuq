@@ -92,6 +92,28 @@ enum DromYuqImportDisposition {
     8 /**< Accepted compile-time cancellation control. */
 };
 
+/** Values written by dromyuqPreparseFilters for each physical line. */
+enum DromYuqPreparseDisposition {
+  DROMYUQ_PREPARSE_IGNORED = 0,   /**< Blank, comment, or known header. */
+  DROMYUQ_PREPARSE_RULE = 1,      /**< Active candidate before grammar validation. */
+  DROMYUQ_PREPARSE_INCLUDE = 2,   /**< Active include directive with an argument. */
+  DROMYUQ_PREPARSE_DIRECTIVE = 3, /**< Directive or inactive line. */
+  DROMYUQ_PREPARSE_INVALID = 4    /**< Invalid UTF-8, NUL, or bare CR. */
+};
+
+/** Classify physical lines using the filter import conditional environment.
+ * @param bytes Borrowed input bytes; null is allowed only when size is zero.
+ * @param size Input length, at most 8 MiB.
+ * @param dispositions Writable non-overlapping storage; null only for empty input and zero capacity.
+ * @param capacity Available disposition bytes, at least one per physical line.
+ * @param lines Required writable count; cleared on failure.
+ * @return DROMYUQ_OK on success or DROMYUQ_INVALID on invalid input or capacity.
+ * Input and output buffers must be readable or writable for their declared sizes and must not alias.
+ * At most 250000 lines are accepted. No input buffers are retained and no files are read.
+ */
+DROMYUQ_API int32_t dromyuqPreparseFilters(const uint8_t *bytes, uint32_t size, uint8_t *dispositions,
+                                           uint32_t capacity, uint32_t *lines) DROMYUQ_NOEXCEPT;
+
 /**
  * Report the layout and semantics of the exported C interface.
  * @return ABI version, currently 1.

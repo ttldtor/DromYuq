@@ -149,8 +149,16 @@ enum class ImportDisposition : std::uint8_t {
   INVALID = 4,     ///< Invalid UTF-8, NUL, or a bare carriage return.
   LIMIT = 5,       ///< Supported pattern exceeds an index or automaton budget.
   CANCELLED = 7,   ///< All supported atoms were canceled before compilation.
-  BADFILTER = 8 ///< Accepted compile-time cancellation, never a runtime rule.
+  BADFILTER = 8    ///< Accepted compile-time cancellation, never a runtime rule.
 };
+
+/** Classify physical lines before filter grammar processing.
+ * @param text Borrowed input, bounded by MAX_IMPORT_BYTES and MAX_IMPORT_LINES.
+ * @param dispositions Writable non-overlapping storage for every physical line.
+ * @param lines Receives the count on success, or zero on rejection.
+ * @return True when the complete input was classified.
+ */
+bool preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions, std::uint32_t &lines) noexcept;
 
 /// First production admission limit responsible for a physical input line.
 /// NONE is used for every line whose final disposition is not LIMIT.
@@ -962,9 +970,7 @@ std::string_view trim(std::string_view text) noexcept {
 
   const auto first = text.find_first_not_of(SPACE);
 
-  return first == text.npos
-           ? std::string_view{}
-           : text.substr(first, text.find_last_not_of(SPACE) - first + 1);
+  return first == text.npos ? std::string_view{} : text.substr(first, text.find_last_not_of(SPACE) - first + 1);
 }
 
 struct ImportLine {
@@ -972,6 +978,7 @@ struct ImportLine {
   std::uint32_t number;
   ImportDisposition disposition = ImportDisposition::IGNORED;
   bool candidate = false;
+  bool activeInclude = false;
 };
 
 /// Result of evaluating one conditional directive expression.
@@ -1096,6 +1103,8 @@ ImportLine nextImportLine(std::string_view &text, std::uint32_t &number, Conditi
   const bool valid = validUtf8(line) && !line.contains('\r');
   line = trim(line);
   ImportLine result{line, number};
+  result.activeInclude = valid && conditional.active && line.starts_with("!#include ") &&
+                         !trim(line.substr(10)).empty();
 
   // An invalid condition must still hide the following conditional content.
   if (line.starts_with("!#if")) {
@@ -1543,8 +1552,23 @@ std::size_t fragmentSlot(bool exception, Resource resource,
 
 } // namespace
 
-std::expected<Ruleset::Rule, std::uint32_t>
-Ruleset::parseRule(std::string_view text, std::uint32_t line) {
+bool preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions, std::uint32_t &lines) noexcept {
+  lines = 0;
+  if (text.size() > MAX_IMPORT_BYTES)
+    return false;
+  const auto count =
+    static_cast<std::uint32_t>(std::ranges::count(text, '\n') + (!text.empty() && text.back() != '\n'));
+  if (count > MAX_IMPORT_LINES || dispositions.size() < count)
+    return false;
+  ConditionalState conditional;
+  while (!text.empty()) {
+    const auto item = nextImportLine(text, lines, conditional);
+    dispositions[lines - 1] = item.activeInclude ? 2 : item.candidate ? 1 : static_cast<std::uint8_t>(item.disposition);
+  }
+  return true;
+}
+
+std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view text, std::uint32_t line) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {

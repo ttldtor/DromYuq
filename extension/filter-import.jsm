@@ -75,6 +75,225 @@ function countLines(bytes) {
   return count;
 }
 
+const MAX_ZIP_FILES = 64;
+const MAX_INCLUDE_EDGES = 256;
+const MAX_INCLUDE_DEPTH = 8;
+const MAX_ARCHIVE_PATH = 256;
+
+function archivePath(path) {
+  return path.length <= MAX_ARCHIVE_PATH && /^[A-Za-z0-9._/-]+\.txt$/.test(path) &&
+    path.split("/").every(part => part && part !== "." && part !== "..");
+}
+
+function zipMembers(input) {
+  if (input.length > MAX_LIST_BYTES) {
+    throw new ImportError("Filter list exceeds 8 MiB.");
+  }
+  const bytes = Uint8Array.from(input);
+  const view = new DataView(bytes.buffer);
+  let end = bytes.length - 22;
+  const minimum = Math.max(0, end - 65535);
+  while (end >= minimum && (view.getUint32(end, true) !== 0x06054b50 ||
+      end + 22 + view.getUint16(end + 20, true) !== bytes.length)) {
+    --end;
+  }
+  if (end < minimum || view.getUint16(end + 4, true) || view.getUint16(end + 6, true)) {
+    throw new ImportError("Invalid or unsupported ZIP directory.");
+  }
+  const entries = view.getUint16(end + 10, true);
+  const size = view.getUint32(end + 12, true);
+  let cursor = view.getUint32(end + 16, true);
+  const directoryOffset = cursor;
+  if (entries > MAX_ZIP_FILES * 2 || entries !== view.getUint16(end + 8, true) || cursor + size !== end) {
+    throw new ImportError("ZIP directory exceeds its limits.");
+  }
+  const files = new Map();
+  const names = new Set();
+  let expanded = 0;
+  for (let index = 0; index < entries; ++index) {
+    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) {
+      throw new ImportError("Invalid ZIP directory entry.");
+    }
+    const flags = view.getUint16(cursor + 8, true);
+    const method = view.getUint16(cursor + 10, true);
+    const length = view.getUint32(cursor + 24, true);
+    const nameSize = view.getUint16(cursor + 28, true);
+    const next = cursor + 46 + nameSize + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
+    if (next > end || flags & 1 || (method !== 0 && method !== 8) || view.getUint16(cursor + 34, true)) {
+      throw new ImportError("Unsupported ZIP entry encoding.");
+    }
+    let name = "";
+    for (let offset = cursor + 46; offset < cursor + 46 + nameSize; ++offset) {
+      name += String.fromCharCode(bytes[offset]);
+    }
+    const compressed = view.getUint32(cursor + 20, true);
+    const local = view.getUint32(cursor + 42, true);
+    if (local + 30 > directoryOffset || view.getUint32(local, true) !== 0x04034b50) {
+      throw new ImportError("Invalid ZIP local header.");
+    }
+    const localNameSize = view.getUint16(local + 26, true);
+    const dataOffset = local + 30 + localNameSize + view.getUint16(local + 28, true);
+    if (localNameSize !== nameSize || dataOffset + compressed > directoryOffset ||
+        view.getUint16(local + 6, true) !== flags || view.getUint16(local + 8, true) !== method ||
+        bytes.subarray(local + 30, local + 30 + localNameSize)
+          .some((value, index) => value !== bytes[cursor + 46 + index])) {
+      throw new ImportError("ZIP local and central entries differ.");
+    }
+    // A streaming ZIP may defer the size and CRC fields to a data descriptor.
+    if (!(flags & 8) && (view.getUint32(local + 14, true) !== view.getUint32(cursor + 16, true) ||
+        view.getUint32(local + 18, true) !== compressed || view.getUint32(local + 22, true) !== length)) {
+      throw new ImportError("ZIP local and central entries differ.");
+    }
+    const directory = name.endsWith("/");
+    const checked = directory ? name.slice(0, -1) + "/directory.txt" : name;
+    if (!archivePath(checked) || names.has(name.toLowerCase())) {
+      throw new ImportError("Unsafe or ambiguous ZIP member path.");
+    }
+    names.add(name.toLowerCase());
+    if (!directory) {
+      expanded += length;
+      files.set(name, length);
+    }
+    if (files.size > MAX_ZIP_FILES || expanded > MAX_LIST_BYTES) {
+      throw new ImportError("Expanded ZIP exceeds 8 MiB or 64 files.");
+    }
+    cursor = next;
+  }
+  if (cursor !== end || !files.has("index.txt")) {
+    throw new ImportError("ZIP requires an unambiguous index.txt.");
+  }
+  return files;
+}
+
+function expandArchive(engine, bytes) {
+  const members = zipMembers(bytes);
+  const stage = Services.dirsvc.get("ProfD", Ci.nsIFile);
+  stage.append("dromyuq-import-staging.zip");
+  stage.createUnique(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+  let reader;
+  try {
+    safeWrite(stage, stream => {
+      const binary = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+      binary.setOutputStream(stream);
+      binary.writeByteArray(bytes, bytes.length);
+    });
+    reader = Cc["@mozilla.org/libjar/zip-reader;1"].createInstance(Ci.nsIZipReader);
+    reader.open(stage);
+    const cache = new Map();
+    const active = new Set();
+    const chunks = [];
+    const provenance = [];
+    const overlay = [];
+    let outputBytes = 0;
+    let edges = 0;
+    function append(path, line, source, code) {
+      if (provenance.length >= MAX_LIST_LINES) {
+        throw new ImportError("Expanded ZIP exceeds 250,000 lines.");
+      }
+      const content = code === 1 ? source : new Uint8Array([33]);
+      outputBytes += content.length + 1;
+      if (outputBytes > MAX_LIST_BYTES) {
+        throw new ImportError("Expanded ZIP exceeds 8 MiB.");
+      }
+      chunks.push(content);
+      provenance.push({ path, line, source });
+      overlay.push(code === 3 || code === 2 ? 3 : code === 4 ? 4 : 0);
+    }
+    function visit(path, depth) {
+      if (depth > MAX_INCLUDE_DEPTH) {
+        throw new ImportError("ZIP include depth exceeds 8.");
+      }
+      if (active.has(path)) {
+        throw new ImportError("ZIP include cycle: " + path + ".");
+      }
+      if (!members.has(path)) {
+        throw new ImportError("ZIP include not found: " + path + ".");
+      }
+      let member = cache.get(path);
+      if (!member) {
+        try {
+          reader.test(path);
+        } catch (error) {
+          throw new ImportError("ZIP member failed its integrity check: " + path + ".");
+        }
+        const input = reader.getInputStream(path);
+        let content;
+        try {
+          const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+          binary.setInputStream(input);
+          const length = members.get(path);
+          content = Uint8Array.from(length ? binary.readByteArray(length) : []);
+          if (content.length !== length || binary.available()) {
+            throw new ImportError("ZIP member size changed.");
+          }
+        } finally {
+          input.close();
+        }
+        const lines = countLines(content);
+        const buffer = content.length ? engine.ctypes.uint8_t.array(content.length)(content) : null;
+        const codes = lines ? engine.ctypes.uint8_t.array(lines)() : null;
+        const actual = engine.ctypes.uint32_t();
+        const classified = engine.preparseFilters(buffer, content.length, codes, lines, actual.address());
+        if (classified !== 0 || actual.value !== lines) {
+          throw new ImportError("Could not classify ZIP filter source.");
+        }
+        member = { content, lines, codes };
+        cache.set(path, member);
+      }
+      active.add(path);
+      let start = 0;
+      for (let index = 0; index < member.lines; ++index) {
+        const newline = member.content.indexOf(LF, start);
+        const end = newline < 0 ? member.content.length : newline;
+        let source = member.content.subarray(start, end);
+        if (index === 0 && source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf) {
+          source = source.subarray(3);
+        }
+        const code = member.codes[index];
+        append(path, index + 1, source, code);
+        if (code === 2) {
+          if (++edges > MAX_INCLUDE_EDGES) {
+            throw new ImportError("ZIP includes exceed 256 edges.");
+          }
+          let directive = "";
+          for (const byte of source) {
+            directive += String.fromCharCode(byte);
+          }
+          const relative = directive.trim().slice(10).trim();
+          if (!archivePath(relative)) {
+            throw new ImportError("Invalid ZIP include path.");
+          }
+          const slash = path.lastIndexOf("/");
+          visit((slash < 0 ? "" : path.slice(0, slash + 1)) + relative, depth + 1);
+        }
+        start = end + 1;
+      }
+      active.delete(path);
+    }
+    visit("index.txt", 1);
+    const flattened = new Uint8Array(outputBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      flattened.set(chunk, offset);
+      offset += chunk.length;
+      flattened[offset++] = LF;
+    }
+    return { bytes: flattened, provenance, overlay };
+  } finally {
+    try {
+      if (reader) {
+        try {
+          reader.close();
+        } catch (error) {
+          // A failed open can leave the reader uninitialized. Still remove the owned archive.
+        }
+      }
+    } finally {
+      stage.remove(false);
+    }
+  }
+}
+
 function makeReport(bytes, dispositions, lines) {
   const outcomes = new Uint8Array(lines);
   let accepted = 0;
@@ -570,6 +789,11 @@ function compileTextRegex(engine, handle, pattern, ignoreCase) {
 }
 
 function compile(engine, bytes) {
+  const zip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  const archive = zip ? expandArchive(engine, bytes) : null;
+  if (archive) {
+    bytes = archive.bytes;
+  }
   const lines = countLines(bytes);
   const { ctypes } = engine;
   const buffer = bytes.length ? ctypes.uint8_t.array(bytes.length)(bytes) : null;
@@ -602,7 +826,17 @@ function compile(engine, bytes) {
     redirects = compileRedirects(engine, bytes, dispositions, lines);
     queryRules = compileQueryRules(engine, bytes, dispositions, lines);
     headerRules = compileHeaderRules(engine, bytes, dispositions, lines);
+    if (archive) {
+      for (let index = 0; index < lines; ++index) {
+        if (archive.overlay[index]) {
+          dispositions[index] = archive.overlay[index];
+        }
+      }
+    }
     const report = makeReport(bytes, dispositions, lines);
+    if (archive) {
+      report.provenance = archive.provenance;
+    }
     report.cosmeticCount = compiled.acceptedLines.length;
     report.networkCount = report.accepted - report.cosmeticCount;
     report.preview = preview(report);
@@ -625,12 +859,14 @@ function* reportedRules(report, includeCancelled = false) {
     const end = newline < 0 ? bytes.length : newline;
     const code = outcomes[index];
     if ((code > IMPORTED && code <= COSMETIC_LIMIT) || (includeCancelled && code === CANCELLED)) {
-      const excerptEnd = Math.min(end, start + MAX_EXCERPT_BYTES);
-      const excerpt = String.fromCharCode.apply(null, bytes.subarray(start, excerptEnd))
+      const location = report.provenance && report.provenance[index];
+      const source = location ? location.source : bytes.subarray(start, end);
+      const excerpt = String.fromCharCode.apply(null, source.subarray(0, MAX_EXCERPT_BYTES))
         .replace(/\r$/, "").replace(/[^\x20-\x7E]/g, "?");
-      const suffix = excerptEnd < end ? "..." : "";
+      const suffix = source.length > MAX_EXCERPT_BYTES ? "..." : "";
       const prefix = code === CANCELLED ? "Cancelled line " : "Line ";
-      yield prefix + (index + 1) + ": " + REASONS[code] + " | " + excerpt + suffix;
+      const label = location ? "File " + location.path + " line " + location.line : prefix + (index + 1);
+      yield label + ": " + REASONS[code] + " | " + excerpt + suffix;
     }
     start = end + 1;
   }

@@ -216,6 +216,19 @@ Opener-less targets and popunders need separate browser attribution and are
 outside this support.
 [Adblock Plus popup rule syntax](https://help.adblockplus.org/adblock-plus-help-center/how-to-write-filters)
 
+### Filter list bundles
+
+To import a list with relative `!#include` directives, choose a ZIP with
+`index.txt` at its root. Each active include names a `.txt` member relative
+to the file containing the directive. Inactive branches do not open members.
+The import report identifies each entry by file and physical line.
+
+The archive may contain up to 64 text files and expand to at most 8 MiB
+or 250,000 lines. Imports allow up to eight levels of files and 256 active
+include edges. Missing members, cycles and paths outside the archive reject
+the candidate and preserve the previous import. The extension stores a copy
+of a successful ZIP, so it can restore rules after the original is removed.
+
 ### Explicit document filters
 
 Use `$document` or `$doc` to match a top-level HTTP(S) navigation.
