@@ -209,7 +209,7 @@ excludes the indicated resource type. See the [Adblock Plus filter reference](ht
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
-Development builds also match scoped `|about:blank$popup,domain=example.test`
+Development builds also match scoped `|about:$popup,domain=example.test`
 and `|blob:$popup,domain=example.test` rules on verified new tabs or windows.
 These targets have an opener hostname and an unknown destination party.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
