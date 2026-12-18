@@ -289,8 +289,9 @@ first wildcard can also be the start of the first label, as in
 `||filemoon-*/js/baf.js`. From that boundary,
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
-list-wide limit of 48 automata and 1,280 states. Unkeyed automata retain the
-192-pattern and 4,096-state limits.
+list-wide limit of 48 automata and 1,280 states. A late index can add up to
+32 rules and 1,024 states when the leading hostname label is complete.
+Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
 and have a separate list-wide limit of 64 automata and 2,048 states. The index
@@ -300,7 +301,13 @@ a required literal of at least ten bytes can use a further 64 patterns and 4,096
 states, with up to four additional candidates per indexed prefix.
 When the generic automaton budget fills, unscoped patterns with a contiguous
 literal of at least six bytes can use a separate budget of 64 automata and
-2,048 states. The two indexed groups share the same URL scan.
+2,048 states. The indexed groups share the same URL scan. After those
+allocations, up to 128 more ordinary rules can use the same index when they
+contain a single literal body, optionally with edge wildcards and URL anchors.
+These rules compare literal text directly and use no automaton states.
+A further 16 rules may use a literal body and one terminal separator.
+The separator matches one separator character or the end of the escaped URL.
+With a trailing URL anchor, a matched separator must be the last character.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 
@@ -367,8 +374,8 @@ top-level HTTP(S) documents. For example, an imported filter can contain:
     example.test##+js(set-constant, exampleFlag, true)
     except.example.test#@#+js(set-constant, exampleFlag, true)
 
-The `set` alias is also accepted. Use a simple property name or a two-segment
-path such as `settings.exampleFlag` and an explicit hostname or entity, such as
+The `set` alias is also accepted. Use a simple property name or up to three
+segments, such as `settings.player.exampleFlag`, and an explicit hostname or entity, such as
 `example.*`. Entity matching uses the registrable domain, so the example also matches
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
@@ -385,11 +392,15 @@ an exception or exclusion, it also withholds the matching scriptlet and argument
 A discarded all-scriptlet exception or exhausted exception tracking can withhold
 a whole family. Existing page properties and properties inherited by the page are
 left alone by simple-name rules.
-Two-segment paths support ordinary objects, existing writable configurable data
-properties with compatible types, and later assignments to the first property.
-Proxy objects, inherited and accessor properties, and longer paths are outside
-this scope. Root tracking ends at the 64th assignment. New rules apply on the next
-navigation.
+Property paths support ordinary objects and existing writable, configurable data
+properties with compatible types. The rule follows assignments to a watched
+root or to an intermediate property that was initially unset. If an intermediate
+object already exists when the rule reaches it, the rule applies to that object.
+Replacing the watched root restores properties on the detached objects.
+A terminal rule takes precedence when another rule uses the same
+property as an intermediate segment. Proxy objects, inherited properties and
+accessors are outside this scope. Root and intermediate assignments share a
+budget of 64. New rules apply on the next navigation.
 
 ### Aborting reads or writes to page properties
 
@@ -546,6 +557,20 @@ prefix. Copied values and optional timing arguments are reported as skipped.
 Replacing or removing the imported list stops the old rule's observation.
 Attribute values already assigned
 to the document remain in place.
+
+### Aborting selected inline script accesses
+
+`abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)
+can abort reads and writes made by an inline HTML script whose text matches
+a literal or supported finite regular expression. It accepts a simple
+global property or one of `document.createElement`, `document.getElementsByTagName`,
+`document.addEventListener`, and `document.write`. An ordinary access continues
+with the actual value. Hostname or entity scope and exact scriptlet exceptions
+apply.
+
+The filter observes the current script in the top-level document. It excludes
+external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
+code units per inline script and shares a bounded inspection budget per document.
 
 ### Pruning parsed JSON fields
 

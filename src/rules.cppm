@@ -86,6 +86,10 @@ inline constexpr std::size_t MAX_LATE_INDEXED_OVERFLOW_PATTERNS = 8;
 inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS = 64;
 /// Additional automaton states reserved for eligible indexed rules.
 inline constexpr std::size_t MAX_EXTRA_INDEXED_OVERFLOW_STATES = 4096;
+/// Direct single-literal patterns admitted after the indexed automaton banks.
+inline constexpr std::size_t MAX_DIRECT_OVERFLOW_PATTERNS = 128;
+/// Direct literal patterns ending in a separator token.
+inline constexpr std::size_t MAX_DIRECT_SEPARATOR_PATTERNS = 16;
 /// Maximum number of fixed hostname-anchored URL rules across all scopes.
 inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 /// Sum of accepted fixed hostname-anchored pattern body lengths.
@@ -661,7 +665,8 @@ private:
 
   using WildcardCandidates =
     std::bitset<MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS + MAX_POPUP_INDEXED_OVERFLOW_PATTERNS +
-                MAX_LATE_INDEXED_OVERFLOW_PATTERNS + MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS>;
+                MAX_LATE_INDEXED_OVERFLOW_PATTERNS + MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS +
+                MAX_DIRECT_OVERFLOW_PATTERNS + MAX_DIRECT_SEPARATOR_PATTERNS>;
 
   struct WildcardLiteralKey {
     std::uint64_t prefix;
@@ -895,6 +900,8 @@ private:
   std::vector<NetworkPattern> labelNetworkPatterns;
   std::vector<NetworkPattern> extraLabelNetworkPatterns;
   std::vector<NetworkPattern> indexedWildcards;
+  std::vector<Rule> directOverflowRules;
+  std::vector<Rule> directSeparatorRules;
   /// Popup-only automata selected through their separate literal-key index.
   std::vector<NetworkPattern> popupIndexedWildcards;
   std::vector<WildcardLiteralKey> wildcardLiteralKeys;
@@ -2474,6 +2481,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredExtraIndexedRules;
+  std::vector<ImportLine> deferredDirectOverflowRules;
+  std::vector<ImportLine> deferredDirectSeparatorRules;
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredHostKeyedScopes;
   std::vector<ImportLine> deferredLateGenericRules;
@@ -2482,6 +2491,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool extraIndexedPhase = false;
+  bool directOverflowPhase = false;
+  bool directSeparatorPhase = false;
   bool extraLabelPhase = false;
   bool hostKeyedScopePhase = false;
   bool lateGenericPhase = false;
@@ -2677,6 +2688,37 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           if (extraIndex) {
             indexedOverflowLimit = ImportLimitReason::NONE;
           }
+        }
+      }
+      bool directOverflow = false;
+      bool directSeparator = false;
+      if (indexedOverflow && indexedOverflowLimit != ImportLimitReason::NONE && !identity.badfilter &&
+          rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0) {
+        auto core = std::string_view(rule->pattern);
+        if (core.starts_with('*'))
+          core.remove_prefix(1);
+        if (core.ends_with('*'))
+          core.remove_suffix(1);
+        if (core.ends_with('^')) {
+          core.remove_suffix(1);
+          if (core.size() >= WILDCARD_KEY_BYTES && core.find_first_of("*^") == core.npos &&
+              rule->pattern.ends_with('^')) {
+            if (!directSeparatorPhase) {
+              deferredDirectSeparatorRules.push_back(classified);
+              return;
+            }
+            directSeparator = output.directSeparatorRules.size() < MAX_DIRECT_SEPARATOR_PATTERNS;
+            if (directSeparator)
+              indexedOverflowLimit = ImportLimitReason::NONE;
+          }
+        } else if (core.size() >= WILDCARD_KEY_BYTES && core.find_first_of("*^") == core.npos) {
+          if (!directOverflowPhase) {
+            deferredDirectOverflowRules.push_back(classified);
+            return;
+          }
+          directOverflow = output.directOverflowRules.size() < MAX_DIRECT_OVERFLOW_PATTERNS;
+          if (directOverflow)
+            indexedOverflowLimit = ImportLimitReason::NONE;
         }
       }
       const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.limited && !identity.badfilter &&
@@ -2887,6 +2929,23 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           extraLabelNetworkStates += rule->pattern.size() + 1;
           matcher->extraLabelNetworkPatterns.push_back(compileNetworkPattern(std::move(*rule)));
           disposition = ImportDisposition::IMPORTED;
+        } else if (directOverflow || directSeparator) {
+          auto core = std::string_view(rule->pattern);
+          if (core.starts_with('*'))
+            core.remove_prefix(1);
+          std::uint64_t prefix = 0;
+          for (const auto byte : core.substr(0, WILDCARD_KEY_BYTES)) {
+            prefix = appendWildcardKeyByte(prefix, byte);
+          }
+          const auto index = MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                             MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
+                             MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS +
+                             (directSeparator ? MAX_DIRECT_OVERFLOW_PATTERNS + output.directSeparatorRules.size()
+                                              : output.directOverflowRules.size());
+          output.wildcardLiteralKeys.push_back({prefix, static_cast<std::uint16_t>(index)});
+          output.wildcardKeyEndBytes.set(static_cast<unsigned char>(core[WILDCARD_KEY_BYTES - 1]));
+          (directSeparator ? output.directSeparatorRules : output.directOverflowRules).push_back(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
         } else if (rule->isNetwork()) {
           const auto cost = rule->pattern.size() + 1;
           if (keyed) {
@@ -2998,6 +3057,16 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   extraLabelPhase = true;
   for (const auto &line : deferredExtraLabelRules) {
+    admit(line, false, false, false);
+  }
+
+  directOverflowPhase = true;
+  for (const auto &line : deferredDirectOverflowRules) {
+    admit(line, false, false, false);
+  }
+
+  directSeparatorPhase = true;
+  for (const auto &line : deferredDirectSeparatorRules) {
     admit(line, false, false, false);
   }
 
@@ -4214,8 +4283,61 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
     }
   }
 
+  Match directMatch;
+  constexpr auto DIRECT_OFFSET = MAX_SCHEME_WILDCARD_PATTERNS + MAX_INDEXED_OVERFLOW_PATTERNS +
+                                 MAX_POPUP_INDEXED_OVERFLOW_PATTERNS + MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
+                                 MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS;
+  for (std::size_t index = 0; index < directOverflowRules.size(); ++index) {
+    const auto &rule = directOverflowRules[index];
+    if (!wildcardCandidates.test(DIRECT_OFFSET + index) || !rule.appliesTo(request.resource) ||
+        !rule.appliesToParty(party)) {
+      continue;
+    }
+    auto core = std::string_view(rule.pattern);
+    const bool leadingStar = core.starts_with('*');
+    const bool trailingStar = core.ends_with('*');
+    if (leadingStar)
+      core.remove_prefix(1);
+    if (trailingStar)
+      core.remove_suffix(1);
+    const bool start = rule.startAnchor && !leadingStar;
+    const bool end = rule.endAnchor && !trailingStar;
+    const bool matches = start && end ? url == core
+                         : start      ? url.starts_with(core)
+                         : end        ? url.ends_with(core)
+                                      : url.contains(core);
+    if (matches)
+      directMatch = combineMatch(directMatch, rule.asMatch());
+  }
+
+  for (std::size_t index = 0; index < directSeparatorRules.size(); ++index) {
+    const auto &rule = directSeparatorRules[index];
+    if (!wildcardCandidates.test(DIRECT_OFFSET + MAX_DIRECT_OVERFLOW_PATTERNS + index) ||
+        !rule.appliesTo(request.resource) || !rule.appliesToParty(party)) {
+      continue;
+    }
+    auto core = std::string_view(rule.pattern);
+    const bool leadingStar = core.starts_with('*');
+    if (leadingStar)
+      core.remove_prefix(1);
+    core.remove_suffix(1);
+    const bool start = rule.startAnchor && !leadingStar;
+    auto position = start ? (url.starts_with(core) ? 0 : url.npos) : url.find(core);
+    while (position != url.npos) {
+      const auto end = position + core.size();
+      const bool separator = end == url.size() || networkSeparator(url[end]);
+      if (separator && (!rule.endAnchor || end == url.size() || end + 1 == url.size())) {
+        directMatch = combineMatch(directMatch, rule.asMatch());
+        break;
+      }
+      if (start)
+        break;
+      position = url.find(core, position + 1);
+    }
+  }
+
   return combineMatch(
-    combineMatch(hostMatch, matchFragments(url, request.resource, party)),
+    combineMatch(directMatch, combineMatch(hostMatch, matchFragments(url, request.resource, party))),
     combineMatch(scopedWildcardMatch, combineMatch(matchFixedHostRules(url, request, party),
                                                    matchNetwork(url, request, party, wildcardCandidates))));
 }

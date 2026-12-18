@@ -4465,6 +4465,115 @@ void lateIndexedOverflow() {
   }
 }
 
+void directIndexedWildcards() {
+  using dromyuq::Party;
+  std::string source;
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/extra-" + std::to_string(index) + "*ad^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/ord-" + std::to_string(index) + "*tail$script\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS; ++index) {
+    source += "/" + std::to_string(100000 + 10 * index) + "-extra*tail$script\n";
+  }
+
+  constexpr std::uint32_t FIRST = dromyuq::MAX_NETWORK_PATTERNS + dromyuq::MAX_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_LATE_INDEXED_OVERFLOW_PATTERNS +
+                                  dromyuq::MAX_EXTRA_INDEXED_OVERFLOW_PATTERNS + 1;
+  const auto baseSize = source.size();
+  source += "/direct-tail/*$third-party\n"
+            "*/direct-end.js|$script\n"
+            "|https://site.test/direct-prefix*\n"
+            "|https://site.test/direct-exact|\n"
+            "*/direct-middle/*$image\n"
+            "@@*/direct-middle/allow*$image\n"
+            "@@*/direct-middle/force*$image\n"
+            "*/direct-middle/force*$image,important\n"
+            "|*/direct-flex/*|\n"
+            "/direct-separator^\n"
+            "|https://site.test/direct-locked^|$script\n"
+            "|https://site.test^$ping\n"
+            "@@/direct-separator/allow^\n"
+            "/direct-separator/force^$important\n"
+            "@@/direct-separator/force^\n"
+            "/cancel-separator^$script\n"
+            "/cancel-separator^$script,badfilter\n";
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  const auto late = std::span<const std::uint8_t>(dispositions).subspan(FIRST - 1);
+  const std::array<std::uint8_t, 17> expected{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 8};
+  check(std::ranges::equal(late, expected),
+        "Direct indexes extend saturated wildcard banks with established separator semantics");
+
+  expectContext(rules, Decision::BLOCK, FIRST, "https://site.test/direct-tail/p", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-tail/p", Party::FIRST);
+  expectContext(rules, Decision::BLOCK, FIRST + 1, "https://site.test/shared/direct-end.js", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/shared/direct-end.js?extra", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 2, "https://site.test/direct-prefix-extra", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://other.test/x/https://site.test/direct-prefix-extra",
+                Party::THIRD, "other.test");
+  expectContext(rules, Decision::BLOCK, FIRST + 3, "https://site.test/direct-exact", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-exact/extra", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 4, "https://site.test/sub/direct-middle/a", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/sub/direct-middle/a", Party::THIRD);
+  expectContext(rules, Decision::EXCEPTION, FIRST + 5, "https://site.test/sub/direct-middle/allow", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 7, "https://site.test/sub/direct-middle/force", Party::THIRD,
+                "site.test", Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, FIRST + 8, "https://site.test/sub/direct-flex/a", Party::THIRD);
+
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator/path", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separator?q=1", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 9, "https://site.test/direct-separatorx/direct-separator/a",
+                Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator-suffix", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator%2F", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-separator.css", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 10, "https://site.test/direct-locked", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 10, "https://site.test/direct-locked/", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/direct-locked/path", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 11, "https://site.test:8443/path", Party::THIRD, "site.test",
+                Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.tests/path", Party::THIRD, "site.tests", Resource::PING);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test:8443/path", Party::THIRD);
+
+  expectContext(rules, Decision::EXCEPTION, FIRST + 12, "https://site.test/direct-separator/allow/asset", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, FIRST + 13, "https://site.test/direct-separator/force/asset", Party::THIRD);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/cancel-separator/asset", Party::THIRD);
+
+  source.resize(baseSize);
+  constexpr auto LIMIT = dromyuq::MAX_DIRECT_OVERFLOW_PATTERNS;
+  for (std::size_t index = 0; index <= LIMIT; ++index) {
+    source += "/same-direct-" + std::to_string(index) + "/*\n";
+  }
+  const auto capped = importFilters(source, dispositions);
+  check(dispositions[FIRST + LIMIT - 2] == 1 && dispositions.back() == 5,
+        "Direct indexed patterns share an independent count limit");
+  expectContext(capped, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/same-direct-127/a", Party::THIRD);
+  expectContext(capped, Decision::NO_MATCH, 0, "https://site.test/same-direct-128/a", Party::THIRD);
+
+  constexpr auto SEPARATOR_LIMIT = dromyuq::MAX_DIRECT_SEPARATOR_PATTERNS;
+  constexpr std::uint32_t FIRST_SEPARATOR = FIRST + LIMIT + 1;
+  for (std::size_t index = 0; index <= SEPARATOR_LIMIT; ++index) {
+    source += "/same-separator-" + std::to_string(index) + "^\n";
+  }
+  const auto separatorCapped = importFilters(source, dispositions);
+  check(dispositions[FIRST + LIMIT - 1] == 5 && dispositions[FIRST_SEPARATOR + SEPARATOR_LIMIT - 2] == 1 &&
+          dispositions.back() == 5,
+        "Terminal separators have their own bounded capacity after existing direct patterns");
+  expectContext(separatorCapped, Decision::BLOCK, FIRST + LIMIT - 1, "https://site.test/same-direct-127/a",
+                Party::THIRD);
+  expectContext(separatorCapped, Decision::BLOCK, FIRST_SEPARATOR + SEPARATOR_LIMIT - 1,
+                "https://site.test/same-separator-15/a", Party::THIRD);
+  expectContext(separatorCapped, Decision::NO_MATCH, 0, "https://site.test/same-separator-16/a", Party::THIRD);
+}
+
 void disjointWildcardIndexRanges() {
   using dromyuq::Party;
   std::string source;
@@ -5865,6 +5974,7 @@ int main() {
   extendedNetworkCharacters();
   lateGenericOverflow();
   lateIndexedOverflow();
+  directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();
   popupIndexedOverflow();

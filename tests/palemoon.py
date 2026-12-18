@@ -1210,6 +1210,40 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-current-script/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+window.__dryqAcs237 = 7;
+window.dryqScriptResult = {fixtureErrors: []};
+window.addEventListener("error", event => dryqScriptResult.fixtureErrors.push(event.message), true);
+window.addEventListener("load", () => setTimeout(() => {
+  const run = new URLSearchParams(location.search).get("run");
+  fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(dryqScriptResult)});
+}, 50), {once: true});
+window.dryqCheck = action => {
+  try { return action(); } catch (error) { return error.name; }
+};
+</script><script>
+/* dryq-active237 */
+dryqScriptResult.active = [
+  dryqCheck(() => window.__dryqAcs237),
+  dryqCheck(() => { window.__dryqAcs237 = 8; return "written"; }),
+  dryqCheck(() => document.createElement("span").tagName),
+];
+</script><script>
+dryqScriptResult.control = [
+  dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
+];
+window.__dryqAcs237 = 9;
+</script><script>
+setTimeout(() => {
+  /* dryq-active237 */
+  dryqScriptResult.callback = [
+    dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("i").tagName),
+  ];
+}, 0);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -1539,6 +1573,48 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                              enumerable: Object.getOwnPropertyDescriptor(window, "__dryqChainRoot").enumerable};
   const constantChain = {first: chainFirst, replacement: chainReplacement, afterOverride: chainAfterOverride,
                          accessorReads, proxyReads, rootTrap};
+  const deepFirstObject = {flag: false, other: "first"};
+  window.__dryqDeepConstant = {inside: deepFirstObject};
+  const readDeep = () => {
+    const {flag, level, other} = window.__dryqDeepConstant.inside;
+    return {flag, level: level === 7, other};
+  };
+  const deepFirst = readDeep();
+  deepFirstObject.flag = false;
+  window.__dryqDeepConstant.inside = {flag: false, other: "branch"};
+  const deepBranch = readDeep();
+  const deepPreviousBranch = {flag: deepFirstObject.flag, level: "level" in deepFirstObject};
+  window.__dryqDeepConstant = {inside: {flag: false, other: "root"}};
+  const deepRoot = readDeep();
+  const deepDetached = {flag: deepFirstObject.flag, level: "level" in deepFirstObject};
+  window.__dryqMissingConstant = {};
+  window.__dryqMissingConstant.inside = {flag: false};
+  const deepMissing = window.__dryqMissingConstant.inside.flag;
+  let deepAccessorReads = 0;
+  let deepProxyReads = 0;
+  window.__dryqDeepAccessor = Object.defineProperty({}, "inside", {
+    configurable: true, get() { ++deepAccessorReads; return {flag: false}; },
+  });
+  window.__dryqDeepProxy = {inside: new Proxy({flag: false}, {
+    getOwnPropertyDescriptor(target, name) {
+      ++deepProxyReads;
+      return Reflect.getOwnPropertyDescriptor(target, name);
+    },
+  })};
+  const sharedDeepObject = {flag: 0};
+  window.__dryqAliasedConstant = {left: sharedDeepObject, right: sharedDeepObject};
+  const aliasedBefore = sharedDeepObject.flag === 9;
+  window.__dryqAliasedConstant.left = {flag: 0};
+  const alias = [aliasedBefore, window.__dryqAliasedConstant.left.flag === 9, window.__dryqAliasedConstant.right.flag === 9];
+  const selfReferential = {flag: false};
+  selfReferential.branch = selfReferential;
+  window.__dryqSelfConstant = selfReferential;
+  const selfBefore = selfReferential.flag;
+  selfReferential.branch = {flag: false};
+  const self = [selfBefore, selfReferential.flag, selfReferential.branch.flag];
+  const deepConstant = {first: deepFirst, branch: deepBranch, root: deepRoot, detached: deepDetached,
+                        previousBranch: deepPreviousBranch, missing: deepMissing,
+                        accessorReads: deepAccessorReads, proxyReads: deepProxyReads, alias, self};
   const listeners = Object.fromEntries([["window", window], ["document", document],
     ["element", document.createElement("span")]].map(([name, target]) => {
     let count = 0;
@@ -1619,7 +1695,7 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver, constantChain, scriptletLimits, propertyAborts})});
+                          listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4409,6 +4485,48 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_current_script_abort(args, stand, profile_root, report):
+    row = report["current_script_abort"] = {"scenarios": [], "errors": []}
+    filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
+                   "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n")
+    for label in ("active", "excepted", "overlapping-traps"):
+        excepted = label == "excepted"
+        profile = create_profile(profile_root, "current-script-abort-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text
+        if excepted:
+            rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
+        if label == "overlapping-traps":
+            rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("current-script-abort-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-current-script/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No current-script abort result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = [7, "written"] if excepted else ["ReferenceError", "ReferenceError"]
+            expected = {"active": [*active, "ReferenceError"],
+                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": []}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
 def check_json_scriptlet(args, stand, profile_root, report):
     row = report["json_scriptlet"] = {"scenarios": [], "errors": []}
     filter_text = "127.0.0.1##+js(json-prune, ads.banner impression, meta.enabled meta.flags)\n"
@@ -4729,6 +4847,16 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqChainAccessor.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqChainProxy.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqDeepConstant.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set-constant, __dryqDeepConstant.inside.level, 7)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqDeepConstant.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqDeepAccessor.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqDeepProxy.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqMissingConstant.inside.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqAliasedConstant.left.flag, 9)\n"
+             "site.dromyuq.test##+js(set, __dryqAliasedConstant.right.flag, 09)\n"
+             "site.dromyuq.test##+js(set, __dryqSelfConstant.flag, true)\n"
+             "site.dromyuq.test##+js(set, __dryqSelfConstant.branch.flag, true)\n"
              "site.dromyuq.test##+js(aopr, __dryqAbortRead)\n"
              "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
@@ -4798,6 +4926,13 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                             "read": {"value": "ReferenceError" if constant else "readable", "native": constant},
                             "write": {"value": "ReferenceError" if constant else "written", "native": constant},
                             "control": {"value": "kept", "native": False}},
+                        "deepConstant": {
+                            "first": {"flag": constant, "level": additional, "other": "first"},
+                            "branch": {"flag": False, "level": False, "other": "branch"},
+                            "root": {"flag": constant, "level": additional, "other": "root"},
+                            "detached": {"flag": False, "level": False}, "accessorReads": 0, "proxyReads": 0,
+                            "previousBranch": {"flag": constant, "level": additional}, "missing": additional,
+                            "alias": [additional, False, additional], "self": [additional, additional, False]},
                         "constantChain": {
                             "first": {"flag": constant, "level": additional, "other": "first",
                                       "accessor": additional},
@@ -8220,6 +8355,7 @@ def main():
         check_storage_scriptlet(args, stand, profiles, probe, report)
         check_attribute_scriptlet(args, stand, profiles, report)
         check_json_scriptlet(args, stand, profiles, report)
+        check_current_script_abort(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -8246,6 +8382,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "current_script_abort" in report:
+        checks.append(report["current_script_abort"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:

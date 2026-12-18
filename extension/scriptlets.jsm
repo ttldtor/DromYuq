@@ -17,6 +17,10 @@ const MAX_METHOD_PREDICATE_LENGTH = 128;
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
+const MAX_CURRENT_SCRIPT_CHILDREN = 256;
+const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
+const MAX_CURRENT_SCRIPT_CHECKS = 8192;
+const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -30,6 +34,8 @@ const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
+const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
+const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
   ["abort-on-property-write", "write"], ["aopw", "write"],
@@ -88,6 +94,7 @@ let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
+let currentScriptGeneration = 0;
 
 
 function configuredTrustDigest() {
@@ -372,6 +379,18 @@ function parseAction(body, exception, trustedSource) {
   if (TRUSTED_STORAGE_METHODS.has(token)) {
     return trustedSource || exception ? parseStorage(args, TRUSTED_STORAGE_METHODS.get(token), true) : null;
   }
+  if (CURRENT_SCRIPT_ALIASES.has(token)) {
+    const target = args[1] || "";
+    const documentProperty = target.startsWith("document.");
+    const name = documentProperty ? target.slice("document.".length) : target;
+    const pattern = parseFinitePattern(args[2] || "");
+    if (args.length !== 3 || !pattern || !hasPattern(pattern) ||
+        (documentProperty ? !CURRENT_DOCUMENT_METHODS.has(name) : !validPropertyName(name))) {
+      return null;
+    }
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty,
+      key: "current-script:" + JSON.stringify(args.slice(1)) });
+  }
   if (PROPERTY_ABORTS.has(token)) {
     const name = args[1];
     if (args.length !== 2 || !validPropertyName(name)) {
@@ -381,7 +400,7 @@ function parseAction(body, exception, trustedSource) {
     return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name };
   }
   const segments = (args[1] || "").split(".");
-  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 2 ||
+  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
       !segments.every(validPropertyName)) {
     return null;
   }
@@ -402,8 +421,9 @@ function parseAction(body, exception, trustedSource) {
   } else {
     return null;
   }
-  return { family: "constant", name: args[1], root: segments.length === 2 ? segments[0] : null,
-           leaf: segments.length === 2 ? segments[1] : null,
+  return { family: "constant", name: args[1], root: segments.length > 1 ? segments[0] : null,
+           leaf: segments.length > 1 ? segments[segments.length - 1] : null,
+           intermediate: segments.length === 3 ? segments[1] : null,
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
@@ -550,6 +570,10 @@ function ownedAccessor(record) {
 
 function refreshChainOwnership(record) {
   const descriptor = matchingAccessor(record);
+  if (!descriptor && record.chain && !record.surrendered) {
+    record.surrendered = true;
+    clearChainLeaves(record);
+  }
   if (descriptor && (!descriptor.configurable || descriptor.enumerable !== record.enumerable)) {
     record.surrendered = true;
     if (record.chain) {
@@ -577,6 +601,26 @@ function restoreChainProperty(record) {
 function clearChainLeaves(slot) {
   for (const leaf of slot.leaves) {
     try {
+      if (leaf.shared) {
+        const shared = leaf.shared;
+        if (--shared.references === 0) {
+          restoreChainProperty(shared);
+          slot.budget.leaves.delete(shared);
+        }
+        continue;
+      }
+      if (leaf.view) {
+        clearChainLeaves(leaf);
+        continue;
+      }
+      if (leaf.chain) {
+        clearChainLeaves(leaf);
+      } else if (leaf.references) {
+        if (--leaf.references !== 0) {
+          continue;
+        }
+        slot.budget.leaves.delete(leaf);
+      }
       restoreChainProperty(leaf);
     } catch (error) {
       // Page-owned changes to a leaf do not prevent cleaning its siblings.
@@ -586,8 +630,35 @@ function clearChainLeaves(slot) {
 }
 
 function attachChainLeaves(slot, page, rules) {
+  const terminals = new Set(rules.filter(rule => !rule.intermediate).map(rule => rule.leaf));
+  const branches = new Map();
   for (const rule of rules) {
+    if (rule.intermediate && !terminals.has(rule.intermediate)) {
+      if (!branches.has(rule.intermediate)) {
+        branches.set(rule.intermediate, []);
+      }
+      branches.get(rule.intermediate).push({ ...rule, intermediate: null });
+    }
+  }
+  for (const rule of rules) {
+    if (rule.intermediate) {
+      continue;
+    }
     try {
+      const target = slot.value && !Cu.isProxy(slot.value) ? Cu.waiveXrays(slot.value) : null;
+      const shared = target && Array.from(slot.budget.leaves).find(record =>
+        record.target === target && record.name === rule.leaf && ownedAccessor(record));
+      if (shared) {
+        // Different constants cannot both own the same property. Keep the
+        // earlier installation and do not claim the conflicting chain.
+        if (shared.rule.container !== rule.container || shared.rule.callable !== rule.callable ||
+            !Object.is(shared.rule.value, rule.value)) {
+          continue;
+        }
+        shared.references++;
+        slot.leaves.push({ shared });
+        continue;
+      }
       const eligible = chainLeafDescriptor(slot.value, rule.leaf);
       if (!eligible || slot.leaves.some(record => record.name === rule.leaf)) {
         continue;
@@ -626,9 +697,34 @@ function attachChainLeaves(slot, page, rules) {
       leaf.get = installed.get;
       leaf.set = installed.set;
       leaf.enumerable = installed.enumerable;
+      leaf.rule = rule;
+      leaf.references = 1;
+      slot.budget.leaves.add(leaf);
       slot.leaves.push(leaf);
     } catch (error) {
       // Inaccessible, exotic and Proxy targets keep their original properties.
+    }
+  }
+  for (const [name, children] of branches) {
+    try {
+      const eligible = chainLeafDescriptor(slot.value, name);
+      if (!eligible) {
+        continue;
+      }
+      const current = eligible.descriptor && eligible.descriptor.value;
+      if (current !== null && typeof current === "object" && !Cu.isProxy(current) &&
+          Cu.getClassName(current, true) === "Object") {
+        const view = { view: true, value: current, budget: slot.budget, leaves: [] };
+        attachChainLeaves(view, page, children);
+        slot.leaves.push(view);
+        continue;
+      }
+      const child = installConstantChain(page, name, children, eligible.target, slot.budget, eligible.descriptor);
+      if (child) {
+        slot.leaves.push(child);
+      }
+    } catch (error) {
+      // Inaccessible intermediate objects do not affect sibling chains.
     }
   }
 }
@@ -644,15 +740,15 @@ function inheritedChainName(page, name) {
   return false;
 }
 
-function installConstantChain(page, name, rules) {
-  const previous = Object.getOwnPropertyDescriptor(page, name);
-  if ((!previous && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
+function installConstantChain(page, name, rules, target = page, budget = { assignments: 0, leaves: new Set() }, ownPrevious) {
+  const previous = target === page ? Object.getOwnPropertyDescriptor(page, name) : ownPrevious;
+  if ((!previous && target === page && inheritedChainName(page, name)) || (previous && (!previous.configurable || !previous.writable ||
       !Object.prototype.hasOwnProperty.call(previous, "value") || typeof previous.value === "function"))) {
     return null;
   }
-  const slot = { chain: true, target: page, name, value: previous ? previous.value : undefined,
+  const slot = { chain: true, target, name, value: previous ? previous.value : undefined,
     previous: previous ? { enumerable: previous.enumerable, writable: previous.writable } : null,
-    assigned: false, assignments: 0, leaves: [] };
+    assigned: false, budget, leaves: [] };
   const getter = Cu.exportFunction(() => {
     refreshChainOwnership(slot);
     return slot.value;
@@ -667,7 +763,7 @@ function installConstantChain(page, name, rules) {
     if (slot.surrendered) {
       return;
     }
-    if (++slot.assignments >= MAX_CHAIN_ASSIGNMENTS) {
+    if (++budget.assignments >= MAX_CHAIN_ASSIGNMENTS) {
       // Keep the latest page value when the bounded root watcher retires.
       restoreChainProperty(slot);
       slot.value = undefined;
@@ -675,9 +771,9 @@ function installConstantChain(page, name, rules) {
     }
     attachChainLeaves(slot, page, rules);
   }, page);
-  Object.defineProperty(page, name, { configurable: true,
+  Object.defineProperty(target, name, { configurable: true,
     enumerable: previous ? previous.enumerable : true, get: getter, set: setter });
-  const installed = Object.getOwnPropertyDescriptor(page, name);
+  const installed = Object.getOwnPropertyDescriptor(target, name);
   slot.get = installed.get;
   slot.set = installed.set;
   slot.enumerable = installed.enumerable;
@@ -968,16 +1064,30 @@ function pruneJSON(page, rules) {
   }, target);
 }
 
-function installPropertyAborts(page, window, rules, records) {
+function scriptAbortSignal(page, window) {
   const PageReferenceError = page.ReferenceError;
   if (typeof PageReferenceError !== "function") {
-    return;
+    return null;
   }
   const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
   const token = generator.generateUUID().toString();
-  const fail = Cu.exportFunction(() => { throw new PageReferenceError(token); }, page);
+  return {
+    throwError() { throw new PageReferenceError(token); },
+    listen() {
+      const suppress = event => {
+        if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
+          event.preventDefault();
+        }
+      };
+      window.addEventListener("error", suppress, true);
+      return { stop: () => window.removeEventListener("error", suppress, true) };
+    },
+  };
+}
+
+function installPropertyAborts(page, signal, rules, records) {
+  const fail = Cu.exportFunction(() => signal.throwError(), page);
   const ignore = Cu.exportFunction(() => undefined, page);
-  const before = records.length;
   for (const { name, operation } of rules) {
     try {
       const previous = Object.getOwnPropertyDescriptor(page, name);
@@ -996,20 +1106,135 @@ function installPropertyAborts(page, window, rules, records) {
       // An unavailable property does not prevent other supported traps.
     }
   }
-  if (records.length !== before) {
-    const suppress = event => {
-      if (event.isTrusted && typeof event.message === "string" && event.message.includes(token)) {
-        event.preventDefault();
+}
+
+function currentScriptText(document, work) {
+  const script = document.currentScript;
+  if (!script || script.ownerDocument !== document || script.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+      script.localName !== "script" || script.hasAttribute("src")) {
+    return null;
+  }
+  const parts = [];
+  let length = 0;
+  let children = 0;
+  for (let child = script.firstChild; child; child = child.nextSibling) {
+    if (++children > MAX_CURRENT_SCRIPT_CHILDREN) {
+      return null;
+    }
+    if (child.nodeType === 3 || child.nodeType === 4) {
+      const size = child.length;
+      if (size > MAX_CALLBACK_SOURCE_LENGTH - length || size > work.text) {
+        return null;
       }
-    };
-    window.addEventListener("error", suppress, true);
-    records.push({ stop: () => window.removeEventListener("error", suppress, true) });
+      length += size;
+      work.text -= size;
+      parts.push(child.data);
+    }
+  }
+  return parts.join("");
+}
+
+function currentScriptProperty(target, name, allowInherited) {
+  let owner = target;
+  for (let depth = 0; owner !== null && depth < MAX_CHAIN_PROTOTYPES; depth++) {
+    if (Cu.isProxy(owner)) {
+      return null;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (descriptor) {
+      if (!descriptor.writable || (depth === 0 ? !descriptor.configurable : !allowInherited)) {
+        return null;
+      }
+      return { descriptor, inherited: depth !== 0 };
+    }
+    owner = Object.getPrototypeOf(owner);
+  }
+  return owner === null && !allowInherited ? { descriptor: null, inherited: false } : null;
+}
+
+function installCurrentScriptAborts(page, document, signal, rules, records) {
+  const grouped = new Map();
+  for (const rule of rules) {
+    if (grouped.has(rule.target)) {
+      grouped.get(rule.target).push(rule);
+    } else {
+      grouped.set(rule.target, [rule]);
+    }
+  }
+  const installedGeneration = currentScriptGeneration;
+  const work = { checks: MAX_CURRENT_SCRIPT_CHECKS, text: MAX_CURRENT_SCRIPT_TOTAL_TEXT,
+    patterns: MAX_CURRENT_SCRIPT_PATTERN_WORK };
+  for (const group of grouped.values()) {
+    const { name, documentProperty } = group[0];
+    const target = documentProperty ? Cu.waiveXrays(document) : page;
+    if (records.some(record => (record.target || page) === target && record.name === name)) {
+      continue;
+    }
+    try {
+      const current = currentScriptProperty(target, name, documentProperty);
+      if (!current) {
+        continue;
+      }
+      const { descriptor, inherited } = current;
+      let value = descriptor ? descriptor.value : undefined;
+      let assigned = false;
+      function validate() {
+        if (installedGeneration !== currentScriptGeneration || work.checks === 0 || work.text === 0) {
+          return;
+        }
+        work.checks--;
+        let text;
+        try {
+          text = currentScriptText(document, work);
+        } catch (_) {
+          return;
+        }
+        if (text === null) {
+          return;
+        }
+        const cost = Math.max(1, text.length) * group.length;
+        if (cost > work.patterns) {
+          return;
+        }
+        work.patterns -= cost;
+        if (group.some(rule => patternMatches(rule, text))) {
+          signal.throwError();
+        }
+      }
+      const get = Cu.exportFunction(() => {
+        validate();
+        return value;
+      }, page);
+      const set = Cu.exportFunction(next => {
+        validate();
+        value = next;
+        assigned = true;
+      }, page);
+      const enumerable = inherited ? false : !!(descriptor && descriptor.enumerable);
+      Object.defineProperty(target, name, { configurable: true, enumerable, get, set });
+      records.push({ target, name, stop() {
+        const owned = Object.getOwnPropertyDescriptor(target, name);
+        if (!owned || !owned.configurable || owned.enumerable !== enumerable || owned.get !== get || owned.set !== set) {
+          return;
+        }
+        if (descriptor && !inherited) {
+          Object.defineProperty(target, name, Object.assign({}, descriptor, { value }));
+        } else if (assigned) {
+          Object.defineProperty(target, name, { configurable: true, enumerable: true, writable: true, value });
+        } else {
+          Reflect.deleteProperty(target, name);
+        }
+      } });
+    } catch (_) {
+      // An unavailable property must not affect other configured targets.
+    }
   }
 }
 
 function clear() {
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
+  currentScriptGeneration++;
   AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
@@ -1192,8 +1417,21 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
-      if (abortRules.length) {
-        installPropertyAborts(page, window, abortRules, records);
+      const currentScriptRules = applicable.filter(rule => rule.family === "currentScriptAbort");
+      if (abortRules.length || currentScriptRules.length) {
+        const signal = scriptAbortSignal(page, window);
+        if (signal) {
+          const before = records.length;
+          if (abortRules.length) {
+            installPropertyAborts(page, signal, abortRules, records);
+          }
+          if (currentScriptRules.length) {
+            installCurrentScriptAborts(page, document, signal, currentScriptRules, records);
+          }
+          if (records.length !== before) {
+            records.push(signal.listen());
+          }
+        }
       }
       const chains = new Map();
       const simpleNames = new Set(applicable.filter(rule => rule.family === "constant" && !rule.root)
