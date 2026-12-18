@@ -106,6 +106,44 @@ let stackPrototypes = new WeakMap();
 let stackInners = new Map();
 let stackDocuments = new Set();
 
+// Diagnostic branch only: no page bridge, rendered trace or exception object is published.
+const MAX_STACK_PROOF_CHECKPOINTS = 160;
+const MAX_STACK_PROOF_PER_LABEL = 12;
+const STACK_PROOF_LABELS = new Set(["parse", "compile", "created-entry", "created-context", "constructor",
+  "created-capacity", "created-constructors", "created-target", "created-capture", "created-exception",
+  "verified", "verified-constructors", "verified-getter", "selected", "document-entry", "document-scope",
+  "install-entry", "install-target", "installed", "install-exception", "validate-entry", "predicate",
+  "sanitize", "throw", "validate-exception"]);
+let stackProofCount = 0;
+const stackProofLabels = new Map();
+
+function stackCheckpoint(label, values) {
+  try {
+    if (!STACK_PROOF_LABELS.has(label) || stackProofCount >= MAX_STACK_PROOF_CHECKPOINTS ||
+        (stackProofLabels.get(label) || 0) >= MAX_STACK_PROOF_PER_LABEL ||
+        !Services.prefs.getBoolPref("extensions.dromyuq.testDiagnostics") ||
+        !Services.prefs.getBoolPref("extensions.dromyuq.testStackAbortProof") ||
+        Services.prefs.getCharPref("extensions.dromyuq.testStackAbortProofProfile") !== "isolated-native-stack-abort" ||
+        !Object.keys(values).every(key => typeof values[key] === "boolean")) {
+      return;
+    }
+    stackProofCount++;
+    stackProofLabels.set(label, (stackProofLabels.get(label) || 0) + 1);
+    const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
+    file.append("dromyuq-diagnostics.log");
+    const stream = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+    stream.init(file, 0x02 | 0x08 | 0x10, 0o600, 0);
+    try {
+      const line = "stack-abort-checkpoint " + label + " " + JSON.stringify(values) + "\n";
+      stream.write(line, line.length);
+    } finally {
+      stream.close();
+    }
+  } catch (_) {
+    // Missing capabilities add neither a page exception nor a diagnostic string fallback.
+  }
+}
+
 
 function configuredTrustDigest() {
   try {
@@ -392,8 +430,10 @@ function parseAction(body, exception, trustedSource) {
   if (token === "abort-on-stack-trace" || token === "aost") {
     const name = args[1];
     const needle = args[2];
-    if (args.length !== 3 || !STACK_TARGETS.has(name) || !needle ||
-        needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
+    const admitted = args.length === 3 && STACK_TARGETS.has(name) && Boolean(needle) &&
+      needle.length <= MAX_METHOD_PREDICATE_LENGTH && !/^[!/]/.test(needle) && !/[\r\n\0]/.test(needle);
+    stackCheckpoint("parse", { admitted, exception, promise: name === "Promise", resize: name === "ResizeObserver" });
+    if (!admitted) {
       return null;
     }
     return { family: "stackAbort", name, needle, key: "stack-abort:" + JSON.stringify(args.slice(1)) };
@@ -528,9 +568,15 @@ function compile(sources, trustedSource = false) {
     .map(({ rule }) => rule.root || rule.name));
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
+    const limited = withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
+      (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name));
+    if (rule.family === "stackAbort") {
+      stackCheckpoint("compile", { exception: rule.exception, broadWithheld: withheldExceptions.has("all"),
+        familyWithheld: withheld === null, keyWithheld: Boolean(withheld && withheld.has(rule.key)),
+        conflict: !rule.exception && conflictingStackNames.has(rule.name), accepted: !limited });
+    }
     // A discarded positive rule does not invalidate unrelated scriptlets.
-    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
+    if (limited) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1127,10 +1173,15 @@ function sameStackDescriptor(owner, name, captured) {
 
 function stackConstructor(page, name) {
   const slot = stackDescriptor(page, name);
+  stackCheckpoint("constructor", { slotPhase: true, reference: name === "ReferenceError", slot: Boolean(slot),
+    callable: Boolean(slot && typeof slot.value === "function"), prototype: false, object: false });
   if (!slot || typeof slot.value !== "function") {
     return null;
   }
   const prototype = stackDescriptor(slot.value, "prototype");
+  stackCheckpoint("constructor", { slotPhase: false, reference: name === "ReferenceError", slot: true, callable: true,
+    prototype: Boolean(prototype), object: Boolean(prototype && prototype.value &&
+      typeof prototype.value === "object") });
   if (!prototype || !prototype.value || typeof prototype.value !== "object") {
     return null;
   }
@@ -1141,12 +1192,16 @@ const stackCreationObserver = {
   observe(subject) {
     try {
       const window = subject.QueryInterface(Ci.nsIDOMWindow);
-      if (window.top !== window) {
+      const top = window.top === window;
+      stackCheckpoint("created-entry", { top });
+      if (!top) {
         return;
       }
       const document = window.document;
       const key = document && Cu.waiveXrays(document);
       const inner = stackInner(window);
+      stackCheckpoint("created-context", { document: Boolean(key), inner: inner !== null,
+        alreadyCaptured: Boolean(key && stackSnapshots.has(key)) });
       if (!key || inner === null || stackSnapshots.has(key)) {
         return;
       }
@@ -1160,6 +1215,8 @@ const stackCreationObserver = {
           stackInners.delete(id);
         }
       }
+      stackCheckpoint("created-capacity", { capacity: stackDocuments.size < MAX_DOCUMENTS,
+        knownInner: stackInners.has(inner) });
       if (stackDocuments.size >= MAX_DOCUMENTS || stackInners.has(inner)) {
         return;
       }
@@ -1167,15 +1224,24 @@ const stackCreationObserver = {
       const error = stackConstructor(page, "Error");
       const referenceError = stackConstructor(page, "ReferenceError");
       const getter = error && stackDescriptor(error.owner, "stack");
-      if (!error || !referenceError || !getter || typeof getter.get !== "function" ||
-          Cu.waiveXrays(Object.getPrototypeOf(referenceError.owner)) !== error.owner ||
-          stackPrototypes.has(error.owner)) {
+      const constructorsReady = Boolean(error && referenceError && getter && typeof getter.get === "function");
+      const parentMatches = constructorsReady &&
+        Cu.waiveXrays(Object.getPrototypeOf(referenceError.owner)) === error.owner;
+      const knownPrototype = Boolean(error && stackPrototypes.has(error.owner));
+      stackCheckpoint("created-constructors", { error: Boolean(error), reference: Boolean(referenceError),
+        getter: Boolean(getter), callable: Boolean(getter && typeof getter.get === "function"),
+        parentMatches, knownPrototype });
+      if (!constructorsReady || !parentMatches || knownPrototype) {
         return;
       }
       const reference = Cu.getWeakReference(key);
       const targets = new Map();
       for (const name of STACK_TARGETS) {
         const descriptor = stackDescriptor(page, name);
+        stackCheckpoint("created-target", { promise: name === "Promise", resize: name === "ResizeObserver",
+          descriptor: Boolean(descriptor), callable: Boolean(descriptor && typeof descriptor.value === "function"),
+          configurable: Boolean(descriptor && descriptor.configurable),
+          writable: Boolean(descriptor && descriptor.writable) });
         if (descriptor && typeof descriptor.value === "function" && descriptor.configurable && descriptor.writable) {
           targets.set(name, descriptor);
         }
@@ -1186,7 +1252,10 @@ const stackCreationObserver = {
       stackPrototypes.set(error.owner, snapshot);
       stackInners.set(inner, reference);
       stackDocuments.add(reference);
+      stackCheckpoint("created-capture", { captured: true, promise: targets.has("Promise"),
+        resize: targets.has("ResizeObserver") });
     } catch (_) {
+      stackCheckpoint("created-exception", { failed: true });
       // Missing early capabilities disable this family for the document, without a late capture.
     }
   },
@@ -1195,19 +1264,29 @@ const stackCreationObserver = {
 function verifiedStackSnapshot(page, document, window) {
   const key = Cu.waiveXrays(document);
   const snapshot = stackSnapshots.get(key);
-  if (!snapshot || stackReferent(snapshot.document) !== key || snapshot.inner !== stackInner(window) ||
-      stackPrototypes.get(snapshot.error.owner) !== snapshot ||
-      stackReferent(stackInners.get(snapshot.inner)) !== key) {
+  const documentMatches = Boolean(snapshot && stackReferent(snapshot.document) === key);
+  const innerMatches = documentMatches && snapshot.inner === stackInner(window);
+  const prototypeMatches = innerMatches && stackPrototypes.get(snapshot.error.owner) === snapshot;
+  const innerDocumentMatches = prototypeMatches && stackReferent(stackInners.get(snapshot.inner)) === key;
+  stackCheckpoint("verified", { snapshot: Boolean(snapshot),
+    document: documentMatches, inner: innerMatches, prototype: prototypeMatches,
+    innerDocument: innerDocumentMatches });
+  if (!innerDocumentMatches) {
     return null;
   }
   for (const [name, captured] of [["Error", snapshot.error], ["ReferenceError", snapshot.referenceError]]) {
-    if (!sameStackDescriptor(page, name, captured.slot) ||
-        !sameStackDescriptor(captured.value, "prototype", captured.prototype)) {
+    const slotMatches = sameStackDescriptor(page, name, captured.slot);
+    const prototypeMatches = slotMatches && sameStackDescriptor(captured.value, "prototype", captured.prototype);
+    stackCheckpoint("verified-constructors", { reference: name === "ReferenceError", slotMatches, prototypeMatches });
+    if (!slotMatches || !prototypeMatches) {
       return null;
     }
   }
-  if (!sameStackDescriptor(snapshot.error.owner, "stack", snapshot.getter) ||
-      Cu.waiveXrays(Object.getPrototypeOf(snapshot.referenceError.owner)) !== snapshot.error.owner) {
+  const getterMatches = sameStackDescriptor(snapshot.error.owner, "stack", snapshot.getter);
+  const parentMatches = getterMatches &&
+    Cu.waiveXrays(Object.getPrototypeOf(snapshot.referenceError.owner)) === snapshot.error.owner;
+  stackCheckpoint("verified-getter", { getterMatches, parentMatches });
+  if (!getterMatches || !parentMatches) {
     return null;
   }
   return snapshot;
@@ -1217,7 +1296,8 @@ function installStackAborts(page, document, window, rules, records) {
   let snapshot;
   try {
     snapshot = verifiedStackSnapshot(page, document, window);
-  } catch (_) { }
+  } catch (_) { stackCheckpoint("install-exception", { snapshotPhase: true, failed: true }); }
+  stackCheckpoint("install-entry", { snapshot: Boolean(snapshot), rules: rules.length > 0 });
   if (!snapshot) {
     return;
   }
@@ -1236,10 +1316,20 @@ function installStackAborts(page, document, window, rules, records) {
   for (const [name, group] of grouped) {
     try {
       const captured = snapshot.targets.get(name);
-      if (!captured || !sameStackDescriptor(page, name, captured)) {
+      const targetMatches = Boolean(captured && sameStackDescriptor(page, name, captured));
+      stackCheckpoint("install-target", { promise: name === "Promise", resize: name === "ResizeObserver",
+        captured: Boolean(captured), matches: targetMatches, currentPhase: false, current: false,
+        descriptor: false, own: false, callable: false, nonProxy: false });
+      if (!targetMatches) {
         continue;
       }
       const current = currentScriptProperty(page, name, false);
+      stackCheckpoint("install-target", { promise: name === "Promise", resize: name === "ResizeObserver",
+        captured: true, matches: true, currentPhase: true, current: Boolean(current),
+        descriptor: Boolean(current && current.descriptor), own: Boolean(current && !current.inherited),
+        callable: Boolean(current && current.descriptor && typeof current.descriptor.value === "function"),
+        nonProxy: Boolean(current && current.descriptor && typeof current.descriptor.value === "function" &&
+          !Cu.isProxy(current.descriptor.value)) });
       if (!current || !current.descriptor || current.inherited ||
           typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
         continue;
@@ -1253,46 +1343,65 @@ function installStackAborts(page, document, window, rules, records) {
         return descriptor && descriptor.configurable && descriptor.enumerable === previous.enumerable &&
           descriptor.get === get && descriptor.set === set;
       };
-      function validate() {
+      function validate(write) {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() ||
-              verifiedStackSnapshot(page, document, window) !== snapshot) {
+          const currentGeneration = generation === stackGeneration;
+          const hasBudget = work.checks > 0;
+          const owned = live && currentGeneration && hasBudget && Boolean(owns());
+          const verified = owned && verifiedStackSnapshot(page, document, window) === snapshot;
+          stackCheckpoint("validate-entry", { promise: name === "Promise", resize: name === "ResizeObserver",
+            write, live, generation: currentGeneration, budget: hasBudget, owned, verified });
+          if (!verified) {
             return;
           }
           work.checks--;
           // The captured page-native getter renders content-principal frames only. Never throw this probe.
           const probe = new snapshot.error.value();
           const text = Reflect.apply(snapshot.getter.get, probe, []);
+          stackCheckpoint("predicate", { rendered: typeof text === "string",
+            bounded: typeof text === "string" && text.length <= MAX_STACK_TEXT_LENGTH,
+            budgetPhase: false, budget: false, matchPhase: false, matches: false });
           if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) {
             return;
           }
           const cost = Math.max(1, text.length) * group.length;
+          stackCheckpoint("predicate", { rendered: true, bounded: true, budgetPhase: true,
+            budget: cost <= work.patterns, matchPhase: false, matches: false });
           if (cost > work.patterns) {
             return;
           }
           work.patterns -= cost;
           // Preserve the first content frame: privileged helper frames are absent from this rendering.
-          if (!group.some(rule => text.includes(rule.needle))) {
+          const matches = group.some(rule => text.includes(rule.needle));
+          stackCheckpoint("predicate", { rendered: true, bounded: true, budgetPhase: true,
+            budget: true, matchPhase: true, matches });
+          if (!matches) {
             return;
           }
           // A separate page-native error never carries the probe object or a rendered privileged trace.
           failure = new snapshot.referenceError.value(token, "", 0);
+          stackCheckpoint("sanitize", { constructed: true, complete: false });
           for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
               ["stack", "ReferenceError: " + token], ["fileName", ""],
               ["lineNumber", 0], ["columnNumber", 0]]) {
             Object.defineProperty(failure, field, { configurable: false, enumerable: false,
               writable: false, value: safe });
           }
+          stackCheckpoint("sanitize", { constructed: true, complete: true });
         } catch (_) {
+          stackCheckpoint("validate-exception", { failed: true });
           // Capability/sanitization failure must never export a privileged exception to the page.
           return;
         }
+        stackCheckpoint("throw", { ready: true });
         throw failure;
       }
-      get = Cu.exportFunction(() => { validate(); return value; }, page);
-      set = Cu.exportFunction(next => { validate(); value = next; }, page);
+      get = Cu.exportFunction(() => { validate(false); return value; }, page);
+      set = Cu.exportFunction(next => { validate(true); value = next; }, page);
       Object.defineProperty(page, name, { configurable: true, enumerable: previous.enumerable, get, set });
+      stackCheckpoint("installed", { promise: name === "Promise", resize: name === "ResizeObserver",
+        installed: true });
       records.push({ name, stop() {
         live = false;
         if (owns()) {
@@ -1300,6 +1409,7 @@ function installStackAborts(page, document, window, rules, records) {
         }
       } });
     } catch (_) {
+      stackCheckpoint("install-exception", { snapshotPhase: false, failed: true });
       // An unavailable global does not prevent independent property traps.
     }
   }
@@ -1554,6 +1664,8 @@ function applyStorageRule(window, rule) {
 
 const observer = {
   observe(subject) {
+    stackCheckpoint("document-entry", { active: active.length > 0,
+      stackRules: active.some(rule => rule.family === "stackAbort" && !rule.exception) });
     if (!active.length) {
       return;
     }
@@ -1561,6 +1673,11 @@ const observer = {
       const document = subject.QueryInterface(Ci.nsIDOMDocument);
       const window = document.defaultView;
       const uri = document.nodePrincipal.URI;
+      let innerAvailable = false;
+      try { innerAvailable = Boolean(window && stackInner(window) !== null); } catch (_) { }
+      stackCheckpoint("document-scope", { window: Boolean(window), top: Boolean(window && window.top === window),
+        uri: Boolean(uri), http: Boolean(uri && (uri.scheme === "http" || uri.scheme === "https")),
+        seen: seen.has(document), innerAvailable });
       // The initial supported scope is a new top-level HTTP(S) document.
       if (!window || window.top !== window || !uri || (uri.scheme !== "http" && uri.scheme !== "https") ||
           seen.has(document)) {
@@ -1581,6 +1698,10 @@ const observer = {
       const exceptions = new Set();
       for (const rule of active) {
         const positive = rule.global || rule.positive.some(domain => keys.has(domain));
+        if (rule.family === "stackAbort") {
+          stackCheckpoint("selected", { selectionPhase: true, exception: rule.exception, positive,
+            excluded: rule.negative.some(domain => keys.has(domain)), selected: false, applicable: false });
+        }
         if (rule.exception) {
           if (positive && rule.broad) {
             return;
@@ -1609,6 +1730,9 @@ const observer = {
           }
         }
       }
+      stackCheckpoint("selected", { selectionPhase: false, exception: false, positive: false, excluded: false,
+        selected: selected.some(rule => rule.family === "stackAbort"),
+        applicable: applicable.some(rule => rule.family === "stackAbort") });
       if (!applicable.length) {
         return;
       }
