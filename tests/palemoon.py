@@ -1156,6 +1156,35 @@ class Handler(BaseHTTPRequestHandler):
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/header-filter-test":
+            requests = list(case["header_filter_cases"].values())
+            body = ('<!doctype html><link rel="icon" href="data:,"><script>'
+                    f'const requests={json.dumps(requests)}; const run={json.dumps(run)};'
+                    'const result={}; Promise.all(requests.map(item => {'
+                    'if (item.type === "script") return new Promise(resolve => {'
+                    'const script=document.createElement("script");'
+                    'script.onload=() => { result[item.name]=true; resolve(); };'
+                    'script.onerror=() => { result[item.name]=false; resolve(); };'
+                    'script.src=item.url; document.head.appendChild(script); });'
+                    'return fetch(item.url).then(response => {result[item.name]=response.ok;},'
+                    '() => {result[item.name]=false;});'
+                    '})).then(() => fetch("/result?run="+run, {method:"POST",body:JSON.stringify(result)}));'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/header-filter/") and path.rsplit("/", 1)[-1] in case.get("header_filter_cases", {}):
+            item = case["header_filter_cases"][path.rsplit("/", 1)[-1]]
+            body = b"void 0;"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for header in item["headers"]:
+                self.send_header(header["name"], header["value"])
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif path == "/query-prune-test":
             cases = case["query_prune_cases"]
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -3518,6 +3547,72 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_header_filter(args, stand, profile_root, report):
+    row = report["header_filter"] = {"errors": []}
+    profile = create_profile(profile_root, "header-filter")
+    stage(profile, args.xpi)
+    run = stand.new_run("header-filter")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    url = f"{origin}/header-filter-test?run={run}"
+    prefix = f"|{origin}/header-filter/"
+
+    def rule(name, option, leader=""):
+        return f"{leader}{prefix}{name}?{option}\n"
+
+    marker = "$xhr,header=X-Dromyuq-Sample"
+    rules = (rule("present", marker) + rule("absent", marker) + rule("literal", marker + ":marker") +
+             rule("different", marker + ":marker") + rule("out-of-scope", marker + ",domain=other.test") +
+             rule("script", marker) + rule("ordinary", marker) + rule("ordinary", "$xhr", "@@") +
+             rule("exact", marker) + rule("exact", marker + ":marker", "@@") +
+             rule("broad", marker) + rule("broad", "$xhr,header", "@@") +
+             rule("dynamic-allow", marker) + rule("repeated-first", marker + ":marker") +
+             rule("repeated-second", marker + ":marker") + rule("single-comma", marker + ":marker") +
+             rule("repeated-exception", marker) + rule("repeated-exception", marker + ":marker", "@@"))
+    dynamic = f"127.0.0.1 {origin}/header-filter/dynamic-allow xmlhttprequest allow\n"
+    cases = (
+        ("present", "anything", False), ("absent", None, True),
+        ("literal", "prefix-MaRkEr-suffix", False), ("different", "ordinary", True),
+        ("out-of-scope", "marker", True), ("script", "marker", True),
+        ("ordinary", "marker", True), ("exact", "marker", True), ("broad", "marker", True),
+        ("dynamic-allow", "marker", True),
+        ("repeated-first", ("marker", "ordinary"), False),
+        ("repeated-second", ("ordinary", "marker"), True),
+        ("single-comma", "ordinary, marker", False),
+        ("repeated-exception", ("ordinary", "marker"), False),
+    )
+    requests = []
+    for name, value, _ in cases:
+        values = () if value is None else (value,) if isinstance(value, str) else value
+        requests.append({"name": name, "url": f"{origin}/header-filter/{name}?run={run}",
+                         "type": "script" if name == "script" else "xmlhttprequest",
+                         "headers": [{"name": "x-DROMYUQ-sample", "value": item} for item in values]})
+    stand.runs[run]["header_filter_cases"] = {item["name"]: item for item in requests}
+    row["oracle"] = {"rules": rules, "dynamic": dynamic, "origin": url, "requests": requests}
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+    browser = Browser(args.browser, profile, url)
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No response header filtering result")
+        with stand.lock:
+            row.update({"http": list(case["requests"]), "page": case["result"]})
+        expected_page = {name: loaded for name, _, loaded in cases}
+        received = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
+                           if event["method"] == "GET" and event["path"].startswith("/header-filter/"))
+        if row["page"] != expected_page or received != Counter(expected_page.keys()):
+            raise RuntimeError(f"Unexpected response header decisions: {row['page']!r}; requests: {received!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_query_prune(args, stand, profile_root, report):
@@ -6508,6 +6603,7 @@ def main():
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
         check_query_prune(args, stand, profiles, report)
+        check_header_filter(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
         check_remote_font_switch(args, stand, profiles, probe, report)
@@ -6567,6 +6663,8 @@ def main():
         checks.append(report["no_scripting"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
+    if "header_filter" in report:
+        checks.append(report["header_filter"])
     if "query_prune" in report:
         checks.append(report["query_prune"])
     if "local_replacements" in report:
