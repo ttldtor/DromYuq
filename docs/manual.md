@@ -725,6 +725,8 @@ opened by a tab on that site. The same hostname precedence and switch
 values apply. While on, the switch takes priority over imported popup
 exceptions. Setting it to off lets the imported popup rules decide.
 The browser must identify a verified opener as described under popup filtering.
+The switch also covers verified blob windows and tabs. Explicit about:blank
+targets use static popup rules.
 
 ### Strict navigation by site
 

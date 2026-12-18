@@ -3896,19 +3896,28 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
     row = report["opaque_popup_filter"] = {"scenarios": [], "errors": []}
     scope = "$popup,domain=127.0.0.1\n"
     block = "|blob:" + scope
+    site_switch = "no-popups: * on\n"
+    site_override = site_switch + "no-popups: 127.0.0.1 off\n"
+    except_blob = block + "@@|blob:" + scope
     cases = (
-        ("baseline", "", False, False, False, False),
-        ("blocked", block, False, False, False, True),
-        ("scoped-exception", block + "@@|blob:" + scope, False, False, False, False),
-        ("broad-exception", block + "@@" + scope, False, False, False, False),
-        ("separate-window", block, False, True, False, True),
-        ("named-reuse", block, False, False, True, False),
-        ("same-tab", block, False, False, False, False),
-        ("about-control", "", True, False, False, False),
-        ("about-blocked", "|about:" + scope, True, False, False, True),
+        ("baseline", "", "", False, False, False, False),
+        ("blocked", block, "", False, False, False, True),
+        ("scoped-exception", except_blob, "", False, False, False, False),
+        ("broad-exception", block + "@@" + scope, "", False, False, False, False),
+        ("separate-window", block, "", False, True, False, True),
+        ("named-reuse", block, "", False, False, True, False),
+        ("same-tab", block, "", False, False, False, False),
+        ("about-control", "", "", True, False, False, False),
+        ("about-blocked", "|about:" + scope, "", True, False, False, True),
+        ("switch-only", "", site_switch, False, False, False, True),
+        ("switch-over-exception", except_blob, site_switch, False, False, False, True),
+        ("switch-off", except_blob, site_override, False, False, False, False),
+        ("switch-about", "", site_switch, True, False, False, False),
+        ("switch-reused", "", site_switch, False, False, True, False),
+        ("switch-same-tab", "", site_switch, False, False, False, False),
     )
-    for label, rules, about, separate, reused, blocked in cases:
-        same_tab = label == "same-tab"
+    for label, rules, dynamic, about, separate, reused, blocked in cases:
+        same_tab = label.endswith("same-tab")
         profile = create_profile(profile_root, "opaque-popup-filter-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
@@ -3917,6 +3926,8 @@ def check_opaque_popup_filter(args, stand, profile_root, report):
         stage(profile, args.xpi)
         if rules:
             (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
         run = stand.new_run("opaque-popup-filter-" + label)
         case = stand.runs[run]
         case["opaque_popup_spec"] = {"about": about, "separate": separate, "reused": reused, "same_tab": same_tab}

@@ -704,24 +704,34 @@ function closeBlockedPopup(popup, expectedEngine = null) {
   }, Ci.nsIThread.DISPATCH_NORMAL);
 }
 
-function shouldRejectNonHttpPopup(top, principal, rawURL) {
-  const state = engine;
-  if (!state || !state.imported || rawURL.length > MAX_FILTER_URL_BYTES) {
+function matchesImportedOpaquePopup(state, sourceHost, rawURL) {
+  if (!state.imported || sourceHost.length > MAX_HOST_BYTES || rawURL.length > MAX_FILTER_URL_BYTES) {
     return false;
   }
-  const popup = initialPopupWindow(top, principal);
-  if (!popup || popup.sourceHost.length > MAX_HOST_BYTES) {
-    return false;
-  }
-
   const { ctypes } = state;
   const url = ctypes.char.array()(rawURL);
-  const source = ctypes.char.array()(popup.sourceHost);
+  const source = ctypes.char.array()(sourceHost);
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
   const result = state.matchPopupURL(state.imported, url, url.length - 1, source, source.length - 1,
                                     decision.address(), line.address());
-  if (result !== 0 || decision.value !== BLOCK) {
+  return result === 0 && decision.value === BLOCK;
+}
+
+function shouldRejectNonHttpPopup(top, principal, rawURL) {
+  const state = engine;
+  const policy = state && state.dynamic;
+  // uBO does not apply the site switch to the blank target itself.
+  const hasPopupSwitch = policy && rawURL !== "about:blank" && policy.popupSwitches.size;
+  if (!state || (!state.imported && !hasPopupSwitch)) {
+    return false;
+  }
+  const popup = initialPopupWindow(top, principal);
+  if (!popup) {
+    return false;
+  }
+  const switched = hasPopupSwitch && dynamicTools.blocksPopups(policy, topPageHost(popup.opener));
+  if (!switched && !matchesImportedOpaquePopup(state, popup.sourceHost, rawURL)) {
     return false;
   }
   ++state.blockedRequests;
