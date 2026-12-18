@@ -172,8 +172,8 @@ const terminalRules = terminal.oracleRules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 terminalParser.finish();
-assert.equal(terminalRules.length, 17);
-assert.equal(terminalRules.filter(rule => rule.exception).length, 7);
+assert.equal(terminalRules.length, 18);
+assert.equal(terminalRules.filter(rule => rule.exception).length, 8);
 assert.notEqual(terminalRules[3].key, terminalRules[4].key, "A flat exception must not cancel an explicit nested relation");
 assert.equal(terminalRules[3].key, terminalRules[5].key, "A matching nested exception must cancel the explicit relation");
 assert.equal(terminalRules[6].key, terminalRules[7].key, "Exception must target the same compiled child selector");
@@ -184,6 +184,7 @@ assert.equal(terminalRules[9].key, terminalRules[11].key, "A matching exception 
 assert.equal(terminalRules[13].key, terminalRules[14].key, "An exact exception targets the zero-width suffix condition");
 
 assert.equal(terminalRules[15].key, terminalRules[16].key, "Exception must target the anchored Unicode condition");
+assert.notEqual(terminalRules[15].key, terminalRules[17].key, "Equivalent expansion must not cancel the original");
 
 const terminalElements = [
   { id: "exact-text-split", classes: ["exact-text"], children: [

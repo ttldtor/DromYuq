@@ -203,7 +203,8 @@ function parseExactUnicodeAlternatives(pattern) {
       values.push(prefix + character + suffix);
     }
   }
-  return { values, longest: Math.max(...values.map(value => value.length)), exact: true };
+  // Preserve the expression identity for exceptions across equivalent expansions.
+  return { values, longest: Math.max(...values.map(value => value.length)), exact: true, source: pattern };
 }
 
 function parseUnicodeAlternatives({ pattern, ignoreCase }) {
@@ -812,7 +813,8 @@ function effectsForHost(host, modes) {
         sum += rule.xpath.source.length;
       }
       if (rule.alternatives) {
-        sum += rule.alternatives.values.reduce((length, value) => length + value.length, 0);
+        sum += (rule.alternatives.source || "").length +
+          rule.alternatives.values.reduce((length, value) => length + value.length, 0);
       }
       for (const root of [rule.relation, rule.requiredRelation]) {
         for (let relation = root; relation; relation = relation.relation) {

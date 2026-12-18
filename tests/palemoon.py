@@ -3101,7 +3101,8 @@ def check_terminal_has(args, stand, profile_root, report):
              "site.dromyuq.test#?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
              "except.site.dromyuq.test#@?#.padded-text:has(a:has-text(/(?:Ad|Sponsorisé)[\\u200B-\\u200D\\uFEFF]*$/))\n"
              "site.dromyuq.test#?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n"
-             "except.site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n")
+             "except.site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n"
+             "site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|Anuncio|Anúncio|광고|広告)$/))\n")
     row["oracleRules"] = rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
