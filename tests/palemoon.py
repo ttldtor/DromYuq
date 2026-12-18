@@ -1210,6 +1210,32 @@ function ready() {
 window.addEventListener("load", ready, {once: true});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-current-script/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+window.__dryqAcs237 = 7;
+window.dryqScriptResult = {};
+window.dryqCheck = action => {
+  try { return action(); } catch (error) { return error instanceof ReferenceError ? error.name : "other"; }
+};
+</script><script>
+/* dryq-active237 */
+dryqScriptResult.active = [
+  dryqCheck(() => window.__dryqAcs237),
+  dryqCheck(() => { window.__dryqAcs237 = 8; return "written"; }),
+  dryqCheck(() => document.createElement("span").tagName),
+];
+</script><script>
+dryqScriptResult.control = [window.__dryqAcs237, document.createElement("b").tagName];
+window.__dryqAcs237 = 9;
+setTimeout(() => {
+  /* dryq-active237 */
+  dryqScriptResult.callback = [window.__dryqAcs237, document.createElement("i").tagName];
+  const run = new URLSearchParams(location.search).get("run");
+  fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(dryqScriptResult)});
+}, 0);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -4407,6 +4433,45 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_current_script_abort(args, stand, profile_root, report):
+    row = report["current_script_abort"] = {"scenarios": [], "errors": []}
+    filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
+                   "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n")
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "current-script-abort-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text
+        if excepted:
+            rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("current-script-abort-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-current-script/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No current-script abort result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = [7, "written"] if excepted else ["ReferenceError", "ReferenceError"]
+            expected = {"active": [*active, "ReferenceError"],
+                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"]}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 
 
 def check_json_scriptlet(args, stand, profile_root, report):
@@ -8220,6 +8285,7 @@ def main():
         check_storage_scriptlet(args, stand, profiles, probe, report)
         check_attribute_scriptlet(args, stand, profiles, report)
         check_json_scriptlet(args, stand, profiles, report)
+        check_current_script_abort(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -8246,6 +8312,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "current_script_abort" in report:
+        checks.append(report["current_script_abort"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:

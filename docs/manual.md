@@ -547,6 +547,20 @@ Replacing or removing the imported list stops the old rule's observation.
 Attribute values already assigned
 to the document remain in place.
 
+### Aborting selected inline script accesses
+
+`abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)
+can abort reads and writes made by an inline HTML script whose text matches
+a literal or supported finite regular expression. It accepts a simple
+global property or one of `document.createElement`, `document.getElementsByTagName`,
+`document.addEventListener`, and `document.write`. An ordinary access continues
+with the actual value. Hostname or entity scope and exact scriptlet exceptions
+apply.
+
+The filter observes the current script in the top-level document. It excludes
+external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
+code units per inline script and shares a bounded inspection budget per document.
+
 ### Pruning parsed JSON fields
 
 `json-prune` removes named fields from the result of `JSON.parse()` on

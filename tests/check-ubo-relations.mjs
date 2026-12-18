@@ -855,6 +855,47 @@ jsonFixture.reference = { version: fixture.reference.version, decisions: jsonFix
   return { scenario: row.scenario, matching, missingNeedle };
 }) };
 
+const currentScriptFixture = matrix.current_script_abort;
+assert.ok(currentScriptFixture && !currentScriptFixture.errors.length, "Missing current-script abort fixture");
+const currentScriptSource = await readFile(join(root, "js/resources/abort-current-script.js"), "utf8");
+const refCurrentScriptAbort = declaration(currentScriptSource, "function abortCurrentScriptFn(",
+  "registerScriptlet(abortCurrentScriptFn");
+currentScriptFixture.reference = { version: fixture.reference.version, decisions: currentScriptFixture.scenarios.map(row => {
+  const oracle = [
+    "class Node { constructor(text) { this.text = text; } get textContent() { return this.text; } }",
+    "class HTMLScriptElement extends Node {}",
+    "const document = { currentScript: null, createElement: name => ({tagName: name.toUpperCase()}) };",
+    "const self = {};",
+    "const trapPropertyFn = (target, traps) => {",
+    "  const segments = target.split('.');",
+    "  const owner = segments.length === 2 ? document : globalThis;",
+    "  const name = segments[segments.length - 1];",
+    "  const previous = owner[name];",
+    "  Object.defineProperty(owner, name, traps);",
+    "  return previous;",
+    "};",
+    refCurrentScriptAbort,
+    row.scenario === "active" ? "abortCurrentScriptFn('__dryqAcs237', 'dryq-active237');" : "",
+    "abortCurrentScriptFn('document.createElement', '/dryq-active237/');",
+    "const check = action => { try { return action(); } catch (error) { return error.name; } };",
+    "document.currentScript = new HTMLScriptElement('control');",
+    "globalThis.__dryqAcs237 = 7;",
+    "document.currentScript = new HTMLScriptElement('/* dryq-active237 */');",
+    "const active = [check(() => __dryqAcs237), check(() => { __dryqAcs237 = 8; return 'written'; }),",
+    "  check(() => document.createElement('span').tagName)];",
+    "document.currentScript = new HTMLScriptElement('ordinary');",
+    "const control = [__dryqAcs237, document.createElement('b').tagName];",
+    "__dryqAcs237 = 9;",
+    "document.currentScript = null;",
+    "const callback = [__dryqAcs237, document.createElement('i').tagName];",
+    "JSON.stringify({active, control, callback});",
+  ].join("\n");
+  const expected = JSON.parse(runInNewContext(oracle,
+    { safeSelf: () => safe, getExceptionTokenFn: () => "dryq-reference237" }, { timeout: 1000 }));
+  assert.deepEqual(row.page, expected, row.scenario);
+  return { scenario: row.scenario, expected };
+}) };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);
