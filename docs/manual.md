@@ -417,6 +417,18 @@ when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
 code units per node and 4 Mi code units per document, with a bound on inspected
 nodes and children.
 
+### Preventing matching fetch calls
+
+`prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
+`method:` values in page fetch calls. A leading `!` negates a literal predicate.
+Supported options are a string URL and an optional plain options object with an
+explicit method. A match resolves to a browser Response with an empty body and
+status 200. Scoped exceptions use the original fetch.
+
+Request objects, complex options, regular expressions, custom bodies and response
+overrides remain outside this subset. The importer reports unsupported rule forms
+in the skipped-lines report, including property conditions with additional colons.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET
