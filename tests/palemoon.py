@@ -8317,9 +8317,11 @@ def check_xhr_event_proof(args, stand, profile_root, report):
             raise RuntimeError("The XHR event test did not restore its diagnostic surface")
         proof = page.get("proof")
         main_fields = {"installed", "helpersData", "helpersNotProxy", "invocationFailed", "sandboxSupported",
-                       "sandboxFailed", "cleanupComplete"}
+                       "sandboxFailed", "cleanupComplete", "pageFunctionCaptured", "pageFunctionPolicyKnown",
+                       "pageFunctionPolicyAbsent", "pageFunctionSupported", "pageFunctionFailed"}
         positive = {"installed", "helpersData", "helpersNotProxy", "cleanupComplete"}
-        if (not isinstance(proof, dict) or set(proof) != main_fields | {"opened", "cells", "redispatch"} or
+        if (not isinstance(proof, dict) or
+                set(proof) != main_fields | {"opened", "cells", "redispatch", "cleanup"} or
                 any(type(proof[key]) is not bool for key in main_fields) or
                 not all(proof[key] for key in positive) or proof["invocationFailed"]):
             raise RuntimeError("The XHR event proof lacks its Boolean controls")
@@ -8328,7 +8330,11 @@ def check_xhr_event_proof(args, stand, profile_root, report):
         if (set(proof["opened"]) != expected_open | {"failed"} or proof["opened"]["failed"] is not False or
                 not all(proof["opened"][key] is True for key in expected_open)):
             raise RuntimeError(f"Native OPENED control failed: {proof['opened']!r}")
-        expected_cells = {"pagePage", "chromePage", "pageChrome", "chromeChrome", "sandbox"}
+        cleanup_fields = {"descriptorPresent", "identityMatches", "flagsMatch", "deleteAttempted",
+                          "deleteReturned", "descriptorGone"}
+        if set(proof["cleanup"]) != cleanup_fields or not all(proof["cleanup"][key] is True for key in cleanup_fields):
+            raise RuntimeError(f"The addon did not remove the owned result accessor: {proof['cleanup']!r}")
+        expected_cells = {"pagePage", "chromePage", "pageChrome", "chromeChrome", "sandbox", "pageFunction"}
         cell_fields = {"ran", "failed", "beforeChrome", "beforePage", "observedChrome", "observedPage",
                        "afterChrome", "afterPage", "brandChrome", "brandPage", "targetChrome", "targetPage",
                        "unsentChrome", "unsentPage", "once"}
@@ -8340,7 +8346,8 @@ def check_xhr_event_proof(args, stand, profile_root, report):
         for name, cell in cells.items():
             if set(cell) != cell_fields or any(type(value) is not bool for value in cell.values()):
                 raise RuntimeError(f"Malformed XHR event observation for {name}")
-            optional = name == "sandbox" and (not proof["sandboxSupported"] or proof["sandboxFailed"])
+            optional = (name == "sandbox" and (not proof["sandboxSupported"] or proof["sandboxFailed"]) or
+                        name == "pageFunction" and (not proof["pageFunctionSupported"] or proof["pageFunctionFailed"]))
             if not optional and (cell["failed"] or not all(cell[key] for key in cell_controls)):
                 raise RuntimeError(f"Inconclusive XHR event controls for {name}: {cell!r}")
     except (OSError, RuntimeError, KeyError) as error:

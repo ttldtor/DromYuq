@@ -157,11 +157,16 @@ function installXhrEventProof(subject) {
   }
   const flags = { installed: false, helpersData: false, helpersNotProxy: false, invocationFailed: false,
     sandboxSupported: false, sandboxFailed: false, cleanupComplete: false,
+    pageFunctionCaptured: false, pageFunctionPolicyKnown: false, pageFunctionPolicyAbsent: false,
+    pageFunctionSupported: false, pageFunctionFailed: false,
+    cleanup: { descriptorPresent: false, identityMatches: false, flagsMatch: false,
+      deleteAttempted: false, deleteReturned: false, descriptorGone: false },
     opened: { ran: false, failed: false, once: false, trustedChrome: false, trustedPage: false,
       brandChrome: false, brandPage: false, targetChrome: false, targetPage: false,
       stateOneChrome: false, stateOnePage: false },
     cells: { pagePage: xhrEventProofCell(), chromePage: xhrEventProofCell(),
-      pageChrome: xhrEventProofCell(), chromeChrome: xhrEventProofCell(), sandbox: xhrEventProofCell() },
+      pageChrome: xhrEventProofCell(), chromeChrome: xhrEventProofCell(), sandbox: xhrEventProofCell(),
+      pageFunction: xhrEventProofCell() },
     redispatch: xhrEventProofCell() };
   let NativeXHR = window.XMLHttpRequest;
   let NativeEvent = window.Event;
@@ -173,11 +178,50 @@ function installXhrEventProof(subject) {
   let createPage = null, dispatchPage = null, inspectPage = null;
   let sandbox = null;
   let resultGetter = null;
+  let installedResultGetter = null;
+  let functionSlot = null, functionPrototype = null, dispatchOwner = null, dispatchSlot = null;
+  let applyOwner = null, applySlot = null;
   let ready = false;
   let live = true;
   const instances = [];
   const listeners = [];
   const inspectFields = ["trusted", "brand", "target", "unsent", "opened"];
+
+  function dataDescriptor(owner, name) {
+    if (!owner || Cu.isProxy(owner)) {
+      return null;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+        typeof descriptor.value !== "function" || Cu.isProxy(descriptor.value)) {
+      return null;
+    }
+    descriptor.value = Cu.waiveXrays(descriptor.value);
+    return descriptor;
+  }
+
+  function sameDataDescriptor(owner, name, captured) {
+    const descriptor = dataDescriptor(owner, name);
+    return Boolean(descriptor && descriptor.value === captured.value &&
+      descriptor.configurable === captured.configurable && descriptor.writable === captured.writable &&
+      descriptor.enumerable === captured.enumerable);
+  }
+
+  try {
+    // Capture actual page-native functions before fixture scripts, rather than a privileged Xray facade.
+    functionSlot = dataDescriptor(page, "Function");
+    functionPrototype = functionSlot && dataDescriptor(functionSlot.value, "prototype");
+    dispatchOwner = Cu.waiveXrays(window.EventTarget.prototype);
+    dispatchSlot = dataDescriptor(dispatchOwner, "dispatchEvent");
+    const reflectSlot = Object.getOwnPropertyDescriptor(page, "Reflect");
+    if (reflectSlot && reflectSlot.value && typeof reflectSlot.value === "object" && !Cu.isProxy(reflectSlot.value)) {
+      applyOwner = Cu.waiveXrays(reflectSlot.value);
+      applySlot = dataDescriptor(applyOwner, "apply");
+    }
+    flags.pageFunctionCaptured = Boolean(functionSlot && functionPrototype && dispatchSlot && applySlot);
+  } catch (_) {
+    flags.pageFunctionCaptured = false;
+  }
 
   function pageFunction(name) {
     const descriptor = Object.getOwnPropertyDescriptor(page, name);
@@ -365,6 +409,35 @@ function installXhrEventProof(subject) {
       } catch (_) {
         flags.sandboxFailed = true;
       }
+      try {
+        const csp = document.nodePrincipal.csp;
+        flags.pageFunctionPolicyKnown = csp === null || (csp !== undefined && typeof csp === "object");
+        flags.pageFunctionPolicyAbsent = csp === null;
+        if (!flags.pageFunctionCaptured || !flags.pageFunctionPolicyKnown || !flags.pageFunctionPolicyAbsent ||
+            !sameDataDescriptor(page, "Function", functionSlot) ||
+            !sameDataDescriptor(functionSlot.value, "prototype", functionPrototype) ||
+            !sameDataDescriptor(dispatchOwner, "dispatchEvent", dispatchSlot) ||
+            !sameDataDescriptor(applyOwner, "apply", applySlot)) {
+          throw null;
+        }
+        // A privileged constructor call must not become a CSP bypass: any present/unknown policy skips it.
+        const callback = Reflect.apply(functionSlot.value, undefined,
+          ["target", "event", "send", "invoke", "return invoke(send, target, [event]);"]);
+        if (typeof callback !== "function" || Cu.isProxy(callback) ||
+            Cu.waiveXrays(Cu.getGlobalForObject(callback)) !==
+              Cu.waiveXrays(Cu.getGlobalForObject(functionSlot.value))) {
+          throw null;
+        }
+        flags.pageFunctionSupported = true;
+        const xhr = new NativeXHR();
+        instances.push(xhr);
+        cell(flags.cells.pageFunction, xhr, new NativeEvent("readystatechange"), (target, event) =>
+          Reflect.apply(Cu.waiveXrays(callback), page,
+            [Cu.waiveXrays(target), Cu.waiveXrays(event), dispatchSlot.value, applySlot.value]));
+        flags.pageFunctionFailed = flags.cells.pageFunction.failed;
+      } catch (_) {
+        flags.pageFunctionFailed = true;
+      }
       opened();
     } catch (_) {
       flags.invocationFailed = true;
@@ -384,16 +457,25 @@ function installXhrEventProof(subject) {
     try {
       document.removeEventListener(XHR_EVENT_PROOF_EVENT, signal, true);
       const descriptor = Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT);
-      if (descriptor && descriptor.configurable && !descriptor.enumerable &&
-          descriptor.get === resultGetter && !descriptor.set) {
-        complete = Reflect.deleteProperty(page, XHR_EVENT_PROOF_RESULT) && complete;
+      flags.cleanup.descriptorPresent = Boolean(descriptor);
+      flags.cleanup.identityMatches = Boolean(descriptor && typeof descriptor.get === "function" &&
+        !Cu.isProxy(descriptor.get) && Cu.waiveXrays(descriptor.get) === installedResultGetter);
+      flags.cleanup.flagsMatch = Boolean(descriptor && descriptor.configurable &&
+        !descriptor.enumerable && descriptor.set === undefined);
+      if (flags.cleanup.identityMatches && flags.cleanup.flagsMatch) {
+        flags.cleanup.deleteAttempted = true;
+        flags.cleanup.deleteReturned = Reflect.deleteProperty(page, XHR_EVENT_PROOF_RESULT);
       }
+      flags.cleanup.descriptorGone = !Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT);
+      complete = complete && flags.cleanup.descriptorGone;
     } catch (_) {
       complete = false;
     }
     flags.cleanupComplete = flags.cleanupComplete && complete;
     NativeXHR = NativeEvent = dispatch = add = remove = open = abort = null;
-    createPage = dispatchPage = inspectPage = resultGetter = null;
+    createPage = dispatchPage = inspectPage = resultGetter = installedResultGetter = null;
+    functionSlot = functionPrototype = dispatchOwner = dispatchSlot = null;
+    applyOwner = applySlot = null;
     document = documentKey = window = page = null;
   }
 
@@ -409,6 +491,12 @@ function installXhrEventProof(subject) {
     }, page);
     Object.defineProperty(page, XHR_EVENT_PROOF_RESULT,
       { configurable: true, enumerable: false, get: resultGetter });
+    const resultDescriptor = Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT);
+    installedResultGetter = resultDescriptor && typeof resultDescriptor.get === "function" &&
+      !Cu.isProxy(resultDescriptor.get) ? Cu.waiveXrays(resultDescriptor.get) : null;
+    if (!installedResultGetter) {
+      throw null;
+    }
     document.addEventListener(XHR_EVENT_PROOF_EVENT, signal, true);
     xhrEventProofDocuments.add(Cu.getWeakReference(document));
     xhrEventProofRecords.set(documentKey, { stop: stopProof });
