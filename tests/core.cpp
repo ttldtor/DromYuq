@@ -5062,6 +5062,17 @@ void pingWildcardFilters() {
         "An unsupported strict-only star cannot consume the existing ping automaton budget");
   expectContext(ordinary, Decision::BLOCK, dispositions.size(), "https://site.test/a", Party::FIRST, "site.test",
                 Resource::PING);
+
+  source.clear();
+  for (std::size_t index = 1; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index)
+    source += "||cancel" + std::to_string(index) + ".test^$badfilter\n";
+  source += "*$ping,badfilter\n/a*$ping,badfilter\n/a*$ping\n*$ping\n";
+  const auto controls = importFilters(source, dispositions);
+  constexpr auto LIMIT = dromyuq::MAX_BADFILTER_IDENTITIES;
+  check(dispositions[LIMIT - 1] == 5 && dispositions[LIMIT] == 8 && dispositions[LIMIT + 1] == 7 &&
+          dispositions.back() == 5,
+        "An unscoped ping control uses only spare cancellation capacity and disables its reserve if rejected");
+  expectContext(controls, Decision::NO_MATCH, 0, "https://site.test/a", Party::THIRD, "site.test", Resource::PING);
 }
 
 void pingFilters() {

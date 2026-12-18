@@ -860,7 +860,8 @@ private:
     OPAQUE_POPUP,
     OPAQUE_GLOB,
     INLINE_POLICY,
-    ALL_TYPES
+    ALL_TYPES,
+    PING_WILDCARD
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -2109,6 +2110,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   const bool scopedPopup = popupOnly && scopes.source && !scopes.source->positive.empty();
   const bool pingWildcard =
     pattern == "*" && !scopes.active() && included == resourceBit(Resource::PING) && excluded == 0 && !allTypes;
+  if (pingWildcard && priority) {
+    *priority = ImportPriority::PING_WILDCARD;
+  }
   const auto syntax = pattern == "*" && (scopes.hasHostnameScope() || pingWildcard)
                         ? std::optional{NetworkSyntax{pattern}}
                       : literal ? std::nullopt
@@ -2382,7 +2386,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::ALL_TYPES)>;
+  auto pingControlLimit = ImportLimitReason::NONE;
+  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING_WILDCARD)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2439,6 +2444,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         }
       }
 
+      if (priority == ImportPriority::PING_WILDCARD && disposition == ImportDisposition::LIMIT) {
+        pingControlLimit = limitReason;
+      }
       dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
       if (!limitReasons.empty()) {
         limitReasons[line.number - 1] = limitReason;
@@ -2531,8 +2539,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t regexBytes = 0;
   DeferredImports deferredRules;
   std::vector<ImportLine> deferredScopedWebsocketRules;
-  std::vector<ImportLine> deferredPingWildcards;
-  bool pingWildcardPhase = false;
+
   std::vector<ImportLine> deferredLargeRules;
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
@@ -2635,13 +2642,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                          rule->domainBytes != 0;
       const bool networkTooLong = rule && rule->isNetwork() && rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES;
       const bool opaqueGlob = priority == ImportPriority::OPAQUE_GLOB;
-      const bool pingWildcard = rule && rule->pattern == "*" && !scope.active() && !identity.badfilter &&
-                                priority == ImportPriority::PING && rule->resources == resourceBit(Resource::PING) &&
-                                !rule->startAnchor && !rule->endAnchor;
-      if (pingWildcard && !pingWildcardPhase) {
-        deferredPingWildcards.push_back(classified);
-        return;
-      }
+      const bool pingWildcard = rule && priority == ImportPriority::PING_WILDCARD && !identity.badfilter;
       const bool genericLimited =
         rule && rule->isNetwork() && !fixed && !keyed && !labeled && !schemeWildcard && !opaqueGlob && !pingWildcard &&
         (networkCount >= patternLimit || rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates);
@@ -2910,7 +2911,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
                           : ImportLimitReason::LITERAL_INDEX_BYTES;
         }
       } else if (pingWildcard) {
-        if (output.pingWildcards.size() >= MAX_PING_WILDCARDS) {
+        if (pingControlLimit != ImportLimitReason::NONE) {
+          disposition = ImportDisposition::LIMIT;
+          limitReason = pingControlLimit;
+        } else if (output.pingWildcards.size() >= MAX_PING_WILDCARDS) {
           disposition = ImportDisposition::LIMIT;
           limitReason = ImportLimitReason::NETWORK_COUNT;
         } else {
@@ -3210,10 +3214,6 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   directPairPhase = true;
   for (const auto &line : deferredDirectPairRules) {
-    admit(line, false, false, false);
-  }
-  pingWildcardPhase = true;
-  for (const auto &line : deferredPingWildcards) {
     admit(line, false, false, false);
   }
 
