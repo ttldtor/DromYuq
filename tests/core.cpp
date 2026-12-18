@@ -1734,13 +1734,14 @@ void sourceDomains() {
   }
 
   for (const auto source :
-       {"", "bad_host.test", "example.test:80", "https://example.test/",
-        "[::1]", "::1", "exampl\xC3\xA9.test"}) {
+       {"", "bad_host.test", "example.test:80", "https://example.test/", "[::1]", "exampl\xC3\xA9.test"}) {
     expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js",
                Party::THIRD, source);
     expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
                Party::THIRD, source);
   }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/scoped.js", Party::THIRD, "::1");
+  expectSite(rules, Decision::BLOCK, 8, "https://site.test/negative.js", Party::THIRD, "::1");
 
   expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/negative.js",
              Party::THIRD, std::string(dromyuq::MAX_HOST_BYTES + 1, 'a'));
@@ -2682,6 +2683,9 @@ void numericIPv6() {
   const auto source = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
                                                  "http://site.test/scoped", Party::THIRD, "0:0:0:0:0:0:0:1");
   check(source.decision == Decision::BLOCK && source.line == 3, "IPv6 source aliases select the exact scope");
+  const auto bracketed = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
+                                                    "http://site.test/scoped", Party::THIRD, "[::1]");
+  check(bracketed.decision == Decision::NO_MATCH, "Bracketed runtime source is unknown");
   const auto excluded = rules.matchRequestWithSite({"http", "site.test", "/scoped", Resource::SCRIPT},
                                                    "http://site.test/scoped", Party::THIRD, "::2");
   check(excluded.decision == Decision::NO_MATCH, "IPv6 negative source scope remains exact");

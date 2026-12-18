@@ -3752,6 +3752,9 @@ Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
   if (domains.empty() || host.empty() || host.size() > MAX_HOST_BYTES) {
     return unrestricted;
   }
+  // Runtime hosts use the browser's bare IPv6 spelling; brackets belong only to filter syntax and URLs.
+  if (host.starts_with('[') || host.ends_with(']'))
+    return unrestricted;
 
   std::array<char, 39> address;
   const bool ipv6 = canonicalIPv6(host, address);
