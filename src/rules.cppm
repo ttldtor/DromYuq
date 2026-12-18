@@ -98,6 +98,8 @@ inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_RULES = 320;
 inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_BYTES = 32 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
+/// Late scope groups indexed by the complete hostname required by each rule.
+inline constexpr std::size_t MAX_HOST_KEYED_SOURCE_SCOPES = 192;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
 inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
 /// Maximum source hostname memberships retained by opaque-scheme popup fallback rules.
@@ -733,7 +735,8 @@ private:
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
-  static constexpr std::size_t SCOPE_WORDS = (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
+  static constexpr std::size_t SCOPE_WORDS =
+    (MAX_SOURCE_SCOPES + MAX_HOST_KEYED_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
   enum class StrictParty : std::uint8_t {
@@ -786,7 +789,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(ScopeEntry) <= 152);
+  static_assert(sizeof(ScopeEntry) <= 200);
 
   struct ScopeIndex {
     void add(const std::optional<HostScope> &scope, std::size_t index);
@@ -2410,6 +2413,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::size_t fragmentBytes = 0;
   std::size_t networkStates = 0;
   KeyedNetworkBudget keyedNetwork;
+  KeyedNetworkBudget hostKeyedScopes;
+  hostKeyedScopes.storageLimit = {MAX_HOST_KEYED_SOURCE_SCOPES, MAX_HOST_KEYED_SOURCE_SCOPES};
   std::size_t labelNetworkCount = 0;
   std::size_t labelNetworkStates = 0;
   std::size_t schemeWildcardCount = 0;
@@ -2461,12 +2466,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredPopupOverflowRules;
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredExtraIndexedRules;
+  std::vector<ImportLine> deferredHostKeyedScopes;
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
   std::vector<ImportLine> deferredLateKeyedRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool extraIndexedPhase = false;
+  bool hostKeyedScopePhase = false;
   bool lateGenericPhase = false;
   bool lateFixedPhase = false;
   bool lateKeyedPhase = false;
@@ -2751,12 +2758,35 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         auto *literals = &fragments;
 
         if (scope.active()) {
-          auto found =
-            std::ranges::find_if(scopes, [&](const ScopeBuilder &candidate) {
-              return candidate.scope == scope;
-            });
+          const bool ordinarySlot = scopes.size() < MAX_SOURCE_SCOPES;
+          const auto ordinaryEnd = scopes.begin() + std::min(scopes.size(), MAX_SOURCE_SCOPES);
+          const auto sameScope = [&](const ScopeBuilder &candidate) {
+            return candidate.scope == scope;
+          };
+          auto found = std::find_if(scopes.begin(), ordinaryEnd, sameScope);
+          if (found == ordinaryEnd) {
+            found = scopes.end();
+          }
 
-          if (found == scopes.end() && scopes.size() < MAX_SOURCE_SCOPES) {
+          std::string_view requiredHost;
+          bool additionalSlot = false;
+          if (!ordinarySlot && found == scopes.end() && !scope.destination &&
+              (rule->host || ((fixed || keyed) && !rule->isHostPrefix())) &&
+              (rule->resources & EXPLICIT_RESOURCE_MASK) == 0) {
+            if (!hostKeyedScopePhase) {
+              deferredHostKeyedScopes.push_back(classified);
+              return;
+            }
+
+            // Restrict selection of the late scope to a hostname the rule already requires.
+            requiredHost = rule->host ? std::string_view(rule->pattern) : fixedHostKey(*rule);
+            scope.destination = HostScope{{std::string(requiredHost)}, {}};
+            found = std::find_if(ordinaryEnd, scopes.end(), sameScope);
+            additionalSlot = found == scopes.end() &&
+                             hostKeyedScopes.limit(requiredHost, rule->exactHost, 1) == ImportLimitReason::NONE;
+          }
+
+          if (found == scopes.end() && (ordinarySlot || additionalSlot)) {
             const auto count = [](const std::optional<HostScope> &hosts) {
               return hosts ? hosts->positive.size() + hosts->negative.size() : 0;
             };
@@ -2764,6 +2794,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             const auto extra = memberships > MAX_SOURCE_DOMAINS ? memberships - MAX_SOURCE_DOMAINS : 0;
             if (extra <= MAX_EXTRA_SCOPE_MEMBERSHIPS - extraScopeMemberships) {
               extraScopeMemberships += extra;
+              if (additionalSlot) {
+                hostKeyedScopes.add(requiredHost, rule->exactHost, 1);
+              }
               scopes.push_back({std::move(scope), {}, {}});
               found = scopes.end() - 1;
             } else {
@@ -2929,6 +2962,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   extraIndexedPhase = true;
   for (const auto &line : deferredExtraIndexedRules) {
+    admit(line, false, false, false);
+  }
+
+  hostKeyedScopePhase = true;
+  for (const auto &line : deferredHostKeyedScopes) {
     admit(line, false, false, false);
   }
 
