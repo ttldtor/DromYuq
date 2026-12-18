@@ -772,7 +772,9 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
   for (const group of state.queryRules) {
-    if (!names.has(group.key)) {
+    const negated = group.key.startsWith("~");
+    const literal = negated ? group.key.slice(1) : group.key;
+    if (literal && (negated ? names.size === 1 && names.has(literal) : !names.has(literal))) {
       continue;
     }
     const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
@@ -781,7 +783,15 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
       return;
     }
     if (decision.value === BLOCK) {
-      removed.add(group.key);
+      if (literal && !negated) {
+        removed.add(literal);
+        continue;
+      }
+      for (const name of names) {
+        if (name !== literal || !negated) {
+          removed.add(name);
+        }
+      }
     }
   }
   if (!removed.size) {

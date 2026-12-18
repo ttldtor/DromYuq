@@ -302,6 +302,16 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### Query parameter removal
+
+Imported rules can remove URL query parameters from explicit XHR and Fetch GET
+requests. The `removeparam` and `queryprune` names are equivalent. A literal
+value removes every matching raw parameter name. A value beginning with `~`
+removes all names except the named literal. Omitting the value removes the entire
+query. A literal exception targets the same modifier value. An exception without
+a value covers matching query removals. Parameters that remain keep their order
+and existing escaping.
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
