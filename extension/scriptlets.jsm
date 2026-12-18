@@ -7,14 +7,16 @@ var EXPORTED_SYMBOLS = ["ScriptletFilters"];
 const { interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
+const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
-const MAX_TIMER_CALLBACK_LENGTH = 16 * 1024;
+const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
 const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
+const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
 const TIMER_METHODS = new Map([
   ["prevent-setTimeout", "setTimeout"], ["no-setTimeout-if", "setTimeout"],
   ["setTimeout-defuser", "setTimeout"], ["nostif", "setTimeout"],
@@ -93,6 +95,14 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function plainLiteral(token) {
+  const value = unquote(token);
+  if (value === null || value.length > MAX_METHOD_PREDICATE_LENGTH || /^\/.+\/[gimsu]*$/.test(value)) {
+    return null;
+  }
+  return value;
+}
+
 function parseAction(body, exception) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
@@ -108,6 +118,23 @@ function parseAction(body, exception) {
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
+  }
+  if (token === "rmnt" || token === "remove-node-text") {
+    const nodeName = unquote(args[1] || "");
+    const literal = plainLiteral(args[2] || "");
+    if (args.length !== 3 || !nodeName || !literal || !/^(?:script|style)$/i.test(nodeName)) {
+      return null;
+    }
+    return { family: "text", nodeName: nodeName.toUpperCase(), literal,
+             key: "text:" + JSON.stringify([nodeName, literal]) };
+  }
+  if (LISTENER_ALIASES.has(token)) {
+    const eventType = plainLiteral(args[1] || "");
+    const handler = plainLiteral(args[2] || "");
+    if (args.length > 3 || eventType === null || handler === null) {
+      return null;
+    }
+    return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify([eventType, handler]) };
   }
   if (args.length !== 3 || !["set-constant", "set"].includes(args[0]) ||
       !/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(args[1]) || RESERVED.has(args[1])) {
@@ -215,12 +242,12 @@ function constantForPage(rule, page) {
   return rule.container ? Cu.cloneInto(rule.container === "array" ? [] : {}, page) : rule.value;
 }
 
-function wrapPageMethod(page, name, apply) {
-  const previous = Object.getOwnPropertyDescriptor(page, name);
+function wrapPageMethod(page, name, apply, target = page) {
+  const previous = Object.getOwnPropertyDescriptor(target, name);
   if (previous && (!previous.configurable || !Object.prototype.hasOwnProperty.call(previous, "value"))) {
     return null;
   }
-  const original = previous ? previous.value : page[name];
+  const original = previous ? previous.value : target[name];
   if (typeof original !== "function") {
     return null;
   }
@@ -228,11 +255,11 @@ function wrapPageMethod(page, name, apply) {
   const wrapped = Cu.exportFunction(function (...args) {
     return apply(original, this, args);
   }, page);
-  Object.defineProperty(page, name, {
+  Object.defineProperty(target, name, {
     configurable: true, enumerable: previous ? previous.enumerable : true,
     writable: previous ? previous.writable : true, value: wrapped
   });
-  return { name, previous, installed: Object.getOwnPropertyDescriptor(page, name) };
+  return { name, target, previous, installed: Object.getOwnPropertyDescriptor(target, name) };
 }
 
 function preventWindowOpen(page, rules) {
@@ -278,13 +305,48 @@ function preventTimer(page, method, rules) {
       }
       const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
       if (active.some(rule =>
-        (!rule.literal || (source.length <= MAX_TIMER_CALLBACK_LENGTH && source.includes(rule.literal) !== rule.negated)) &&
+        (!rule.literal || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && source.includes(rule.literal) !== rule.negated)) &&
         (rule.min === undefined || (delay >= rule.min && delay <= rule.max) !== rule.delayNegated))) {
         args[0] = noop;
       }
     }
     return Reflect.apply(original, receiver, args);
   });
+}
+
+function preventEventListeners(page, rules) {
+  const active = rules.filter(rule => rule.eventType || rule.handler);
+  const eventTarget = page.EventTarget && page.EventTarget.prototype;
+  const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
+  if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
+    return [];
+  }
+  const block = (original, receiver, args) => {
+    const [type, handler] = args;
+    if (typeof type === "string" && typeof handler === "function") {
+      const matching = active.filter(rule => !rule.eventType || rule.eventType === type);
+      let suppress = matching.some(rule => !rule.handler);
+      try {
+        if (!suppress && matching.length) {
+          const source = Function.prototype.toString.call(handler);
+          suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH && matching.some(rule => source.includes(rule.handler));
+        }
+        if (suppress) {
+          // A null removal checks the native receiver without examining page-defined prototypes.
+          Reflect.apply(nativeRemove.value, receiver, [type, null]);
+          return undefined;
+        }
+      } catch (error) {
+        // Preserve the original registration and its native receiver error.
+      }
+    }
+    return Reflect.apply(original, receiver, args);
+  };
+
+  const name = "addEventListener";
+  const owners = [eventTarget, page.document, page];
+  return owners.filter(owner => owner && Object.prototype.hasOwnProperty.call(owner, name))
+    .map(owner => wrapPageMethod(page, name, block, owner)).filter(Boolean);
 }
 
 function clear() {
@@ -296,7 +358,12 @@ function clear() {
     try {
       const page = Cu.waiveXrays(document.defaultView);
       for (const record of owned.get(document) || []) {
-        const descriptor = Object.getOwnPropertyDescriptor(page, record.name);
+        if (record.stop) {
+          record.stop();
+          continue;
+        }
+        const target = record.target || page;
+        const descriptor = Object.getOwnPropertyDescriptor(target, record.name);
         if (!descriptor || !descriptor.configurable) {
           continue;
         }
@@ -305,13 +372,13 @@ function clear() {
           if (descriptor.value === installed.value && descriptor.writable === installed.writable &&
               descriptor.enumerable === installed.enumerable) {
             if (record.previous) {
-              Object.defineProperty(page, record.name, record.previous);
+              Object.defineProperty(target, record.name, record.previous);
             } else {
-              delete page[record.name];
+              delete target[record.name];
             }
           }
         } else if (descriptor.get === record.get && descriptor.set === record.set) {
-          delete page[record.name];
+          delete target[record.name];
         }
       }
     } catch (error) {
@@ -391,6 +458,17 @@ const observer = {
             records.push(timer);
           }
         }
+      }
+      const textRules = applicable.filter(rule => rule.family === "text");
+      if (textRules.length) {
+        const stop = NodeTextScriptlets.start(document, textRules);
+        if (stop) {
+          records.push({ stop });
+        }
+      }
+      const listenerRules = applicable.filter(rule => rule.family === "listener");
+      if (listenerRules.length) {
+        records.push(...preventEventListeners(page, listenerRules));
       }
       for (const rule of applicable) {
         if (rule.family !== "constant" || rule.name in page) {

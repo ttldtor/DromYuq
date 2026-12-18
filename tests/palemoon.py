@@ -1127,6 +1127,44 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/rmnt203/page":
+            body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
+<script id="parser-inline">window.parser203 = "REMOVE203";</script>
+<script id="creator">
+const token203 = "REMOVE" + "203";
+function appendScript(id, property, explicit) {
+  const node = document.createElement("script");
+  node.id = id;
+  if (explicit) node.async = false;
+  node.textContent = 'window.' + property + ' = "' + token203 + '";';
+  document.head.appendChild(node);
+}
+appendScript("dynamic-default", "dynamic203", false);
+appendScript("dynamic-false", "explicit203", true);
+setTimeout(() => { window.delayedState203 = document.readyState;
+  appendScript("dynamic-delayed", "delayed203", false); }, 50);
+const inert203 = document.createElement("script");
+inert203.id = "inert203"; inert203.type = "application/json";
+inert203.textContent = '{"tag":"' + token203 + '"}';
+document.head.appendChild(inert203);
+const style203 = document.createElement("style");
+style203.id = "style203"; style203.textContent = '/* ' + token203 + ' */ .rmnt203 { color: red; }';
+document.head.appendChild(style203);
+const control203 = document.createElement("script");
+control203.textContent = 'window.control203 = true;';
+document.head.appendChild(control203);
+window.addEventListener("load", () => setTimeout(() => {
+  fetch("/result?run=" + new URLSearchParams(location.search).get("run"), {method:"POST",
+    body: JSON.stringify({parser:window.parser203 || null, dynamic:window.dynamic203 || null,
+      explicit:window.explicit203 || null, delayed:window.delayed203 || null,
+      delayedState:window.delayedState203, control:!!window.control203,
+      inertText:inert203.textContent, styleText:style203.textContent})});
+}, 500));
+</script><script src="/rmnt203/slow.js?run=RUNID"></script></head><body></body></html>''').replace("RUNID", run).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/rmnt203/slow.js":
+            time.sleep(1)
+            body, mime = b"window.slow203 = true;", "application/javascript"
         elif path == "/xpath-inequality-test":
             fixture = case["xpath_inequality_fixture"]
             setup = ('var img = document.createElement("img"); img.alt = "Promoted";'
@@ -1288,6 +1326,38 @@ class Handler(BaseHTTPRequestHandler):
     }
     return [name, popup === null];
   }));
+  const listeners = Object.fromEntries([["window", window], ["document", document],
+    ["element", document.createElement("span")]].map(([name, target]) => {
+    let count = 0;
+    let toStringReads = 0;
+    function dryqScopedHit() { ++count; }
+    dryqScopedHit.toString = () => { ++toStringReads; return "unrelated"; };
+    target.addEventListener("dryq-event", dryqScopedHit);
+    target.dispatchEvent(new Event("dryq-event"));
+    const matched = count;
+    target.removeEventListener("dryq-event", dryqScopedHit);
+    target.addEventListener("dryq-event-extra", dryqScopedHit, {once: true});
+    target.dispatchEvent(new Event("dryq-event-extra"));
+    target.dispatchEvent(new Event("dryq-event-extra"));
+    const otherType = count - matched;
+    let otherHandler = 0;
+    target.addEventListener("dryq-event", () => { ++otherHandler; }, {once: true});
+    target.dispatchEvent(new Event("dryq-event"));
+    return [name, {matched, otherType, otherHandler, toStringReads}];
+  }));
+  const eventPrototype = EventTarget.prototype;
+  const fakeReceiver = Object.create(eventPrototype);
+  let protoTraps = 0;
+  const proxyReceiver = new Proxy(fakeReceiver, { getPrototypeOf() { ++protoTraps; return eventPrototype; } });
+  function rejectsReceiver(receiver) {
+    try {
+      eventPrototype.addEventListener.call(receiver, "dryq-event", function dryqScopedHit() {});
+      return false;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  }
+  const listenerReceiver = {fake: rejectsReceiver(fakeReceiver), proxy: rejectsReceiver(proxyReceiver), protoTraps};
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
                   intervalMatch: false, intervalControl: false, canceled: false};
   const match = setTimeout(function dryqBlocked() { timers.timeoutMatch = true; }, 8);
@@ -1304,7 +1374,8 @@ class Handler(BaseHTTPRequestHandler):
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
-                          entityException, windowOpen, globalConstant, globalActivation, timers})});
+                          entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
+                          listenerReceiver})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -3987,6 +4058,56 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_rmnt_scriptlet(args, stand, profile_root, report):
+    row = report["rmnt_scriptlet"] = {"scenarios": [], "errors": []}
+    script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
+    style_rule = "127.0.0.1##+js(remove-node-text, style, REMOVE203)\n"
+    cases = (
+        ("active", script_rule + style_rule, False, False),
+        ("script-exception-alias", script_rule + style_rule +
+         "127.0.0.1#@#+js(remove-node-text, script, REMOVE203)\n", True, False),
+        ("style-exception-canonical", script_rule + style_rule +
+         "127.0.0.1#@#+js(rmnt, style, REMOVE203)\n", False, True),
+    )
+    for label, rules, script_excepted, style_excepted in cases:
+        profile = create_profile(profile_root, "rmnt203-" + label)
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("rmnt203-" + label)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/rmnt203/page?run={run}")
+        item = {"scenario": label, "pid": browser.process.pid, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No rmnt page result for {label}")
+            with stand.lock:
+                item.update({"page": case["result"], "http": list(case["requests"])})
+            page = case["result"]
+            if page["parser"] != ("REMOVE203" if script_excepted else None):
+                raise RuntimeError(f"{label}: unexpected parser script execution: {page!r}")
+            for key in ("dynamic", "explicit", "delayed"):
+                if page[key] != "REMOVE203":
+                    raise RuntimeError(f"{label}: {key} script did not execute: {page!r}")
+            if page["delayedState"] != "loading":
+                raise RuntimeError(f"{label}: delayed insertion was not during loading: {page!r}")
+            if not page["control"]:
+                raise RuntimeError(f"{label}: unrelated control did not execute")
+            if ("REMOVE203" in page["inertText"]) != script_excepted:
+                raise RuntimeError(f"{label}: unexpected inert script text: {page!r}")
+            if ("REMOVE203" in page["styleText"]) != style_excepted:
+                raise RuntimeError(f"{label}: unexpected style text: {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -4019,7 +4140,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nostif, dryqBlocked, 8)\n"
              "site.dromyuq.test##+js(nosiif, !dryqRepeatControl, 10-20)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqBlocked, 8)\n"
-             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n")
+             "except.site.dromyuq.test#@#+js(prevent-setInterval, !dryqRepeatControl, 10-20)\n"
+             "site.dromyuq.test##+js(aeld, dryq-event, dryqScopedHit)\n"
+             "except.site.dromyuq.test#@#+js(prevent-addEventListener, dryq-event, dryqScopedHit)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4067,7 +4190,11 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "windowOpen": {name: name in blocked_names for name in ("_blank", "dryq-keep", "dryq-control")},
                         "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
                                    "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
-                                   "intervalControl": True, "canceled": False, "nativeIds": True}}
+                                   "intervalControl": True, "canceled": False, "nativeIds": True},
+                        "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
+                                             "otherHandler": 1, "toStringReads": 0}
+                                      for name in ("window", "document", "element")},
+                        "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0}}
             item["page"] = case["result"]
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
@@ -7480,6 +7607,7 @@ def main():
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
+        check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
         check_other_resource(args, stand, profiles, report)
         check_websocket_resource(args, stand, profiles, report)
@@ -7498,6 +7626,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "rmnt_scriptlet" in report:
+        checks.append(report["rmnt_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:
