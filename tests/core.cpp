@@ -1383,7 +1383,7 @@ void importLimitDiagnostics() {
   std::string rules;
   std::uint32_t expectedStates = 0;
   for (std::size_t index = 0; index <= dromyuq::MAX_NETWORK_PATTERNS; ++index) {
-    const auto body = "/" + std::to_string(index) + "/*p";
+    const auto body = "/a/*p";
     rules += body + "|\n";
     if (index < dromyuq::MAX_NETWORK_PATTERNS) {
       expectedStates += static_cast<std::uint32_t>(body.size() + 1);
@@ -1596,12 +1596,12 @@ void networkPriorityAndLimits() {
 
   check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
           dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
-          dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
+          dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1,
         "Network count limit is explicit");
   expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
                 "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1), Party::UNKNOWN);
-  expectContext(many, Decision::NO_MATCH, 0, "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS),
-                Party::UNKNOWN);
+  expectContext(many, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1,
+                "https://site.test/i" + std::to_string(dromyuq::MAX_NETWORK_PATTERNS), Party::UNKNOWN);
 
   source.clear();
 
@@ -2105,7 +2105,7 @@ void sharedSourceBudgets() {
 
     check(dispositions.size() == dromyuq::MAX_NETWORK_PATTERNS + 1 &&
             dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
-            dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5,
+            dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1,
           "Network pattern budget is shared across scoped matchers");
     const auto last = std::to_string(dromyuq::MAX_NETWORK_PATTERNS - 1);
     const auto beyond = std::to_string(dromyuq::MAX_NETWORK_PATTERNS);
@@ -2113,7 +2113,7 @@ void sharedSourceBudgets() {
     expectSite(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS,
                "https://site.test/glob-" + last + 'x', Party::UNKNOWN,
                "source" + last + ".test");
-    expectSite(rules, Decision::NO_MATCH, 0,
+    expectSite(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1,
                "https://site.test/glob-" + beyond + 'x', Party::UNKNOWN,
                "source" + beyond + ".test");
   }
@@ -2750,7 +2750,7 @@ void fixedHostCoverageAndBudgets() {
         dispositions[dromyuq::MAX_NETWORK_PATTERNS - 1] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT - 1] == 1 &&
-        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 5 &&
+        dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT] == 1 &&
         dispositions[dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1] == 1,
       "Fixed and hostname-indexed automata retain independent capacities");
     expectContext(
@@ -2761,7 +2761,8 @@ void fixedHostCoverageAndBudgets() {
       "https://fixed.test/path-511?x", Party::UNKNOWN, "fixed.test");
     expectContext(rules, Decision::BLOCK, 1, "https://site.test/nfa-0x",
                   Party::UNKNOWN);
-    expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/lastx", Party::UNKNOWN);
+    expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + FIXED_COUNT + 1,
+                  "https://site.test/lastx", Party::UNKNOWN);
   }
 
   source.clear();
@@ -2987,7 +2988,7 @@ void schemeWildcardIndex() {
   }
   source += "/over*guard^\n://seed*/a\n";
   const auto independent = importFilters(source, dispositions);
-  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 5 && dispositions.back() == 1,
+  check(dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 && dispositions.back() == 1,
         "Exhausting generic admission leaves room for scheme-delimiter wildcard rules");
   expectContext(independent, Decision::BLOCK, dispositions.size(), "https://seed.test/a", Party::THIRD, "seed.test");
 
@@ -4153,7 +4154,7 @@ void extendedNetworkCharacters() {
     saturated += key + "*/a^\n";
   }
   const auto bounded = importFilters(saturated, dispositions);
-  check(dispositions[0] == 1 && dispositions[1] == 5 && dispositions.back() == 1,
+  check(dispositions[0] == 1 && dispositions[1] == 1 && dispositions.back() == 1,
         "New grammar cannot consume an earlier generic automaton budget");
   expectContext(bounded, Decision::BLOCK, dispositions.size(), "https://site.test" + key + "/x/a?", Party::THIRD);
 
@@ -4180,6 +4181,26 @@ void extendedNetworkCharacters() {
                 Party::THIRD, "site.test", Resource::POPUP);
   expectContext(fullIndex, Decision::NO_MATCH, 0, "https://site.test/extended16|x|marker;", Party::THIRD, "site.test",
                 Resource::POPUP);
+}
+
+void lateGenericOverflow() {
+  using dromyuq::Party;
+  std::string source = "/newfirst*tail$domain=owner.test,third-party\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_NETWORK_PATTERNS; ++index) {
+    source += "/b" + std::to_string(index) + "*/a^\n";
+  }
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_GENERIC_PATTERNS; ++index) {
+    source += "/late" + std::to_string(index) + "*tail$domain=owner.test,third-party\n";
+  }
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(source, dispositions);
+  check(dispositions.front() == 1 && dispositions[dromyuq::MAX_NETWORK_PATTERNS] == 1 &&
+          dispositions[dispositions.size() - 2] == 1 && dispositions.back() == 5,
+        "Late generic reservation retains earlier admissions and caps its own rules");
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/newfirstXtail", Party::THIRD, "owner.test", "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::FIRST, "owner.test", "site.test");
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/newfirstXtail", Party::THIRD, "other.test", "site.test");
+  expectContext(rules, Decision::BLOCK, dromyuq::MAX_NETWORK_PATTERNS + 1, "https://site.test/b191/x/a?", Party::THIRD);
 }
 
 void lateIndexedOverflow() {
@@ -5316,6 +5337,7 @@ int main() {
   fontUnionsAndLegacy();
   objectFilters();
   extendedNetworkCharacters();
+  lateGenericOverflow();
   lateIndexedOverflow();
   popupIndexedOverflow();
   pingFilters();
