@@ -106,8 +106,26 @@ try {
   db.store("dromyuq.*", "+entityException");
   db.store("except.site.dromyuq.*", "-entityException");
   db.store("broad.site.dromyuq.test", "-");
+  const parser = new AstFilterParser();
+  for (const [filter, expected] of [
+    ["#@#+js(set-constant, __dryqGlobalConstant, true)", ["set-constant", "__dryqGlobalConstant", "true"]],
+    ["#@#+js()", []],
+  ]) {
+    parser.parse(filter);
+    assert.ok(parser.isScriptletFilter() && parser.isException() && !parser.hasOptions());
+    assert.deepEqual(parser.getScriptletArgs(), expected);
+  }
+  parser.finish();
+  db.store("site.dromyuq.test", "+globalConstant");
+  db.store("", "-globalConstant");
   for (const { host, page } of constants.scenarios) {
+    if (host === "global.site.dromyuq.test") {
+      db.store("", "-");
+    }
     const matches = db.retrieveOne(host, uri.domainFromHostname(host));
+    assert.equal(page.globalConstant, !!matches.get("globalConstant")?.matches?.length &&
+      !matches.get("globalConstant")?.excludeMatches?.length, host + " globalConstant");
+    assert.equal(page.globalActivation, false, host + " globalActivation");
     for (const field of ["entity", "entityException"]) {
       const match = matches.get(field);
       const enabled = !!match?.matches?.length && !match?.excludeMatches?.length && !matches.get("")?.excludeMatches?.length;

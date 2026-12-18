@@ -54,6 +54,10 @@ inline constexpr std::size_t MAX_NETWORK_STATES = 4096;
 inline constexpr std::size_t MAX_KEYED_NETWORK_PATTERNS = 256;
 /// Raw state charge for stored hostname-indexed automata.
 inline constexpr std::size_t MAX_KEYED_NETWORK_STATES = 9216;
+/// Additional stored hostname-keyed automata admitted after existing import phases.
+inline constexpr std::size_t MAX_LATE_KEYED_NETWORK_PATTERNS = 320;
+/// Additional raw states available to late hostname-keyed automata.
+inline constexpr std::size_t MAX_LATE_KEYED_NETWORK_STATES = 16 * 1024;
 /// Selected hostname-indexed automata across the hostname suffix chain.
 inline constexpr std::size_t MAX_KEYED_REQUEST_PATTERNS = 16;
 /// Raw state charge for selected hostname-indexed automata.
@@ -84,6 +88,10 @@ inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES = 1024;
 inline constexpr std::size_t MAX_LATE_FIXED_HOST_BYTES = 64 * 1024;
 /// Maximum late candidates tested for any one fixed hostname anchor.
 inline constexpr std::size_t MAX_LATE_FIXED_HOST_RULES_PER_KEY = 8;
+/// Additional late fixed-host rules with hostname scopes or strict party conditions.
+inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_RULES = 320;
+/// Total pattern bytes in the scoped late fixed-host capacity.
+inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_BYTES = 32 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
@@ -695,6 +703,7 @@ private:
 
     std::map<std::string, Entry, std::less<>> hosts; ///< Admitted hostname keys.
     Charge stored; ///< Aggregate charge of all stored keyed automata.
+    Charge storageLimit{MAX_KEYED_NETWORK_PATTERNS, MAX_KEYED_NETWORK_STATES}; ///< Current storage quota.
   };
 
   struct UrlAuthority {
@@ -708,8 +717,8 @@ private:
   // Live payload <= 268*1040 + 208*96 + 4096 = 302784 bytes on x64,
   // excluding allocator metadata and spare container capacity. Offline trials
   // use their separate count cap while retaining the same shared state cap.
-  // Keyed storage allows at most floor((9216 + 63*256)/64) = 396 word blocks
-  // and 396*1040 + 256*96 + 9216 = 445632 additional live payload bytes.
+  // Keyed storage allows at most floor((25600 + 63*576)/64) = 967 word blocks
+  // and 967*1040 + 576*96 + 25600 = 1086576 additional live payload bytes.
   // The per-destination keyed limit selects at most 27 additional word blocks.
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
@@ -2408,9 +2417,31 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   GenericNetworkCapacity observations;
   std::size_t fixedCount = 0;
   std::size_t fixedBytes = 0;
-  std::size_t lateFixedCount = 0;
-  std::size_t lateFixedBytes = 0;
-  std::map<std::string, std::size_t, std::less<>> lateFixedKeys;
+
+  struct LateFixedHostBudget {
+    std::size_t maxRules;
+    std::size_t maxBytes;
+    std::size_t rules = 0;
+    std::size_t bytes = 0;
+    std::map<std::string, std::size_t, std::less<>> keys{};
+
+    bool fits(std::string_view key, std::size_t size) const {
+      if (rules >= maxRules || size > maxBytes - bytes) {
+        return false;
+      }
+      const auto count = keys.find(key);
+      return count == keys.end() || count->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
+    }
+
+    void add(std::string_view key, std::size_t size) {
+      ++rules;
+      bytes += size;
+      ++keys[std::string(key)];
+    }
+  };
+
+  LateFixedHostBudget unscopedFixed{MAX_LATE_FIXED_HOST_RULES, MAX_LATE_FIXED_HOST_BYTES};
+  LateFixedHostBudget scopedFixed{MAX_LATE_SCOPED_FIXED_HOST_RULES, MAX_LATE_SCOPED_FIXED_HOST_BYTES};
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
@@ -2421,10 +2452,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::vector<ImportLine> deferredLateOverflowRules;
   std::vector<ImportLine> deferredLateGenericRules;
   std::vector<ImportLine> deferredLateFixedRules;
+  std::vector<ImportLine> deferredLateKeyedRules;
   bool popupOverflowPhase = false;
   bool lateOverflowPhase = false;
   bool lateGenericPhase = false;
   bool lateFixedPhase = false;
+  bool lateKeyedPhase = false;
   std::size_t extraScopeMemberships = 0;
   std::size_t opaquePopupMemberships = 0;
   std::size_t opaqueGlobMemberships = 0;
@@ -2534,6 +2567,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const auto keyedLimit = keyed && !networkLimited
                                 ? keyedNetwork.limit(fixedHostKey(*rule), rule->exactHost, rule->pattern.size() + 1)
                                 : ImportLimitReason::NONE;
+      if (!lateKeyedPhase &&
+          (keyedLimit == ImportLimitReason::KEYED_NETWORK_COUNT ||
+           keyedLimit == ImportLimitReason::KEYED_NETWORK_STATES) &&
+          !identity.badfilter && !scope.limited && rule->resources != 0 &&
+          (rule->resources & EXPLICIT_RESOURCE_MASK) == 0) {
+        deferredLateKeyedRules.push_back(classified);
+        return;
+      }
       const auto labelLimit = !labeled || networkLimited ? ImportLimitReason::NONE
                             : labelNetworkCount >= MAX_LABEL_NETWORK_PATTERNS
                               ? ImportLimitReason::LABEL_NETWORK_COUNT
@@ -2579,19 +2620,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           rule->pattern.size() + 1 <= MAX_INDEXED_OVERFLOW_STATES - indexedOverflowStates) {
         indexedOverflowLimit = ImportLimitReason::NONE;
       }
-      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.active() && !scope.limited &&
-                             !identity.badfilter && rule->resources != 0 &&
-                             (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
+      const bool lateFixed = fixed && fixedCount >= MAX_FIXED_HOST_RULES && !scope.limited && !identity.badfilter &&
+                             rule->resources != 0 && (rule->resources & EXPLICIT_RESOURCE_MASK) == 0;
       if (lateFixed && !lateFixedPhase) {
         deferredLateFixedRules.push_back(classified);
         return;
       }
-      bool lateFixedAdmitted = false;
-      if (lateFixed && lateFixedCount < MAX_LATE_FIXED_HOST_RULES &&
-          rule->pattern.size() <= MAX_LATE_FIXED_HOST_BYTES - lateFixedBytes) {
-        const auto key = lateFixedKeys.find(fixedHostKey(*rule));
-        lateFixedAdmitted = key == lateFixedKeys.end() || key->second < MAX_LATE_FIXED_HOST_RULES_PER_KEY;
-      }
+      auto &lateFixedBudget = scope.active() ? scopedFixed : unscopedFixed;
+      const bool lateFixedAdmitted = lateFixed && lateFixedBudget.fits(fixedHostKey(*rule), rule->pattern.size());
       const bool fixedLimited =
         fixed && !lateFixedAdmitted &&
         (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
@@ -2747,9 +2783,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           disposition = ImportDisposition::IMPORTED;
         } else if (fixed) {
           if (lateFixedAdmitted) {
-            ++lateFixedCount;
-            lateFixedBytes += rule->pattern.size();
-            ++lateFixedKeys[std::string(fixedHostKey(*rule))];
+            lateFixedBudget.add(fixedHostKey(*rule), rule->pattern.size());
           } else {
             ++fixedCount;
             fixedBytes += rule->pattern.size();
@@ -2847,6 +2881,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   lateFixedPhase = true;
   for (const auto &line : deferredLateFixedRules) {
+    admit(line, false, false, false);
+  }
+
+  lateKeyedPhase = true;
+  keyedNetwork.storageLimit.include({MAX_LATE_KEYED_NETWORK_PATTERNS, MAX_LATE_KEYED_NETWORK_STATES});
+  for (const auto &line : deferredLateKeyedRules) {
     admit(line, false, false, false);
   }
 
@@ -3006,10 +3046,10 @@ Ruleset::ScopeIndex::select(std::string_view host) const noexcept {
 
 ImportLimitReason Ruleset::KeyedNetworkBudget::limit(
   std::string_view host, bool exact, std::size_t cost) const noexcept {
-  if (stored.patterns >= MAX_KEYED_NETWORK_PATTERNS) {
+  if (stored.patterns >= storageLimit.patterns) {
     return ImportLimitReason::KEYED_NETWORK_COUNT;
   }
-  if (cost > MAX_KEYED_NETWORK_STATES - stored.states) {
+  if (cost > storageLimit.states - stored.states) {
     return ImportLimitReason::KEYED_NETWORK_STATES;
   }
 

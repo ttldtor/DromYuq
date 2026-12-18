@@ -275,8 +275,13 @@ label boundary and can match the start of a longer hostname, such as
 With an option such as `$image`, uBlock Origin 1.77.4 treats the complete
 hostname as it would `||example.test^$image`.
 Fixed patterns and dotted hostname prefixes share a limit of 4,096 rules
-and 256 KiB of pattern text per list. Automata with a complete hostname key
-use a separate limit of 256 patterns and 9,216 states. At most 16 such patterns
+and 256 KiB of pattern text per list. After regular admission, ordinary request
+rules can also use separate reserves of 1,024 unscoped rules and 64 KiB, or 320
+scoped rules and 32 KiB. Each reserve admits up to eight extra candidates per
+hostname key, and scoped entries also count toward the normal scope limits.
+Automata with a complete hostname key use a separate limit of 256 patterns
+and 9,216 states. After regular admission, ordinary request rules can use
+additional storage of 320 patterns and 16,384 states. At most 16 such patterns
 and 768 states may apply across the destination's hostname suffixes and all
 scopes. A hostname wildcard such as `||example.*/promo/` starts only at a
 matching label boundary in the actual request hostname. The text before the
@@ -348,7 +353,9 @@ and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `em
 Each page receives its own empty container. Fixed callables use `noopFunc`,
 `trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
 `true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
-supported scriptlets. A negative scope cancels all matches for the same scriptlet and arguments at that site.
+supported scriptlets. Omit the hostname to exempt every site. A named exception without a hostname
+cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
+for that scriptlet and arguments at the specified site.
 The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
 properties and properties inherited by the page are left alone. New rules apply
 on the next navigation.
@@ -365,6 +372,19 @@ Literal matching accepts up to 16 arguments and 4,096 characters per string. For
 rules, calls with object arguments use the browser's original conversion and behavior. Regular expressions,
 timed decoys and debug forms are reported as skipped. This family has a separate 128-line
 limit from constant scriptlets.
+
+### Preventing scripted timer callbacks
+
+`prevent-setTimeout` (`nostif`) and `prevent-setInterval` (`nosiif`)
+can suppress callbacks from supported scoped pages before page scripts run.
+Use a case-sensitive substring of the function source or string callback,
+with an optional leading `!` to invert the match. The delay condition
+accepts an exact nonnegative number, a range such as `10-20`, either
+open end, and optional negation. A rule with neither condition leaves timer
+execution unchanged. The browser still assigns the timer ID and manages
+cancellation. Callback or delay objects requiring custom conversion use the
+original browser path. Regular expressions and additional arguments are
+reported as skipped. Timer rules have a separate 128-line capacity.
 
 ### Query parameter removal
 
