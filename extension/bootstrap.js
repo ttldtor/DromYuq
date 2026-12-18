@@ -39,6 +39,31 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
+// Transparent bitmaps generated for the requested dimensions.
+const IMAGE_REPLACEMENTS = new Map([
+  ["1x1.gif", "data:image/gif;base64," +
+    "R0lGODlhAQABAPcAAAAAAAAAMwAAZgAAmQAAzAAA/wArAAArMwArZgArmQArzAAr/wBVAABVMwBVZgBVmQBVzABV/wCAAACA" +
+    "MwCAZgCAmQCAzACA/wCqAACqMwCqZgCqmQCqzACq/wDVAADVMwDVZgDVmQDVzADV/wD/AAD/MwD/ZgD/mQD/zAD//zMAADMA" +
+    "MzMAZjMAmTMAzDMA/zMrADMrMzMrZjMrmTMrzDMr/zNVADNVMzNVZjNVmTNVzDNV/zOAADOAMzOAZjOAmTOAzDOA/zOqADOq" +
+    "MzOqZjOqmTOqzDOq/zPVADPVMzPVZjPVmTPVzDPV/zP/ADP/MzP/ZjP/mTP/zDP//2YAAGYAM2YAZmYAmWYAzGYA/2YrAGYr" +
+    "M2YrZmYrmWYrzGYr/2ZVAGZVM2ZVZmZVmWZVzGZV/2aAAGaAM2aAZmaAmWaAzGaA/2aqAGaqM2aqZmaqmWaqzGaq/2bVAGbV" +
+    "M2bVZmbVmWbVzGbV/2b/AGb/M2b/Zmb/mWb/zGb//5kAAJkAM5kAZpkAmZkAzJkA/5krAJkrM5krZpkrmZkrzJkr/5lVAJlV" +
+    "M5lVZplVmZlVzJlV/5mAAJmAM5mAZpmAmZmAzJmA/5mqAJmqM5mqZpmqmZmqzJmq/5nVAJnVM5nVZpnVmZnVzJnV/5n/AJn/" +
+    "M5n/Zpn/mZn/zJn//8wAAMwAM8wAZswAmcwAzMwA/8wrAMwrM8wrZswrmcwrzMwr/8xVAMxVM8xVZsxVmcxVzMxV/8yAAMyA" +
+    "M8yAZsyAmcyAzMyA/8yqAMyqM8yqZsyqmcyqzMyq/8zVAMzVM8zVZszVmczVzMzV/8z/AMz/M8z/Zsz/mcz/zMz///8AAP8A" +
+    "M/8AZv8Amf8AzP8A//8rAP8rM/8rZv8rmf8rzP8r//9VAP9VM/9VZv9Vmf9VzP9V//+AAP+AM/+AZv+Amf+AzP+A//+qAP+q" +
+    "M/+qZv+qmf+qzP+q///VAP/VM//VZv/Vmf/VzP/V////AP//M///Zv//mf//zP///wAAAAAAAAAAAAAAACH5BAEAAPwALAAA" +
+    "AAABAAEAAAgEAAEEBAA7"],
+  ["2x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg=="],
+  ["3x2.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAALSURBVBhXY2DABQAAGgABbLeDLwAAAABJRU5ErkJggg=="],
+  ["32x32.png", "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAA" +
+    "DsMAAA7DAcdvqGQAAAAaSURBVFhH7cEBAQAAAIIg/69uSEABAAAA7wYQIAABwWAsnwAAAABJRU5ErkJggg=="]
+]);
 const RESPONSES = ["http-on-examine-response", "http-on-examine-cached-response"];
 const STATUS_REQUEST = "dromyuq-status-request";
 const STATUS_CHANGED = "dromyuq-status-changed";
@@ -808,9 +833,10 @@ function blockRequest(state, channel) {
 
 function replacementMatch(state, request, spec, sourceHost, party) {
   const resource = request[request.length - 1];
-  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" : "";
-  const group = state.redirects.find(candidate => candidate.resource === type);
-  if (!group || !spec) {
+  const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" :
+    resource === RESOURCE_IMAGE ? "image" : "";
+  const groups = state.redirects.filter(candidate => candidate.resource === type);
+  if (!groups.length || !spec) {
     return null;
   }
   const { ctypes } = state;
@@ -818,12 +844,19 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
-                                    source, source ? source.length - 1 : 0, decision.address(), line.address());
-  if (result !== 0 || decision.value !== BLOCK) {
-    return null;
+  let winner = null;
+  for (const group of groups) {
+    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
+                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    if (result === 0 && decision.value === BLOCK) {
+      const sourceLine = group.lines[line.value - 1];
+      if (!winner || sourceLine < winner.line) {
+        winner = { uri: type === "script" ? SCRIPT_REPLACEMENT :
+          type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token), line: sourceLine };
+      }
+    }
   }
-  return { uri: type === "script" ? SCRIPT_REPLACEMENT : MEDIA_REPLACEMENT, line: group.lines[line.value - 1] };
+  return winner;
 }
 
 function requestPath(uri) {
@@ -1281,7 +1314,8 @@ const observer = {
         }
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
-          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA)) {
+          if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA &&
+                                          resource !== RESOURCE_IMAGE)) {
             blockRequest(state, channel);
             return;
           }

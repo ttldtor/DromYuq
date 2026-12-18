@@ -587,6 +587,24 @@ conditions and additional options are outside this subset. Calls that
 supply a reviver keep their ordinary browser path. Scope and scriptlet
 exceptions apply.
 
+### Local replacements
+
+Use an imported rule such as <code>/banner.png$image,redirect=2x2.png</code>
+to serve a local transparent image in place of the matching request. The
+available image tokens are <code>1x1.gif</code>, <code>2x2.png</code>,
+<code>3x2.png</code>, and <code>32x32.png</code>. If several supported image
+rules match, the first one in the list sets the image. Party and hostname
+conditions apply. A matching ordinary static exception or dynamic allow
+preserves the original request.
+
+The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
+script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
+local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
+<code>rewrite=abp-resource:blank-mp4</code> forms are accepted. The importer
+skips standalone <code>redirect-rule</code> and explicit redirect priorities.
+
+[uBlock Origin redirect syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#redirect)
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET

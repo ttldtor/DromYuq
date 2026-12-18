@@ -1828,13 +1828,40 @@ const media = id => new Promise(resolve => {
     node.onerror = () => { clearTimeout(timer); resolve({error: node.error && node.error.code, currentSrc: node.currentSrc.startsWith("data:") ? "data:" : node.currentSrc}); };
   }
 });
+const image = name => new Promise(resolve => {
+  const node = new Image();
+  const timer = setTimeout(() => resolve({timeout: true}), 5000);
+  node.onload = () => {
+    clearTimeout(timer);
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = node.naturalWidth;
+      canvas.height = node.naturalHeight;
+      const context = canvas.getContext("2d");
+      context.drawImage(node, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const transparent = pixels.every((value, index) => index % 4 !== 3 || value === 0);
+      resolve({width: canvas.width, height: canvas.height, transparent});
+    } catch (error) {
+      resolve({error: String(error)});
+    }
+  };
+  node.onerror = () => { clearTimeout(timer); resolve({loadError: true}); };
+  node.src = path(name);
+});
+const images = ["replace.gif", "replace-2x2.png", "replace-3x2.png", "replace-32x32.png",
+                "allow.png", "dynamic-allow.png", "dynamic-block.png", "wrong-party.png",
+                "wrong-scope.png", "equal-first.png", "equal-reverse.png", "control.png"];
 Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"), script("control.js"),
-             media("replacement"), media("control"), media("direct")])
-  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect]) => fetch("/result?run=" + run, {
-    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks}),
+             media("replacement"), media("control"), media("direct"), Promise.all(images.map(image))])
+  .then(([replacement, exception, dynamic, control, video, videoControl, videoDirect, imageResults]) => fetch("/result?run=" + run, {
+    method: "POST", body: JSON.stringify({replacement, exception, dynamic, control, video, videoControl, videoDirect, marks,
+      images: Object.fromEntries(images.map((name, index) => [name, imageResults[index]]))}),
   }));
 </script>''').encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path.startswith("/replacement/") and path.endswith((".gif", ".png")):
+            body, mime = pixel(), "image/png"
         elif path == "/replacement/control.mp4":
             body = case["replacement_media_bytes"]
             mime = "video/mp4"
@@ -5265,10 +5292,26 @@ def check_local_replacements(args, stand, profile_root, probe, report):
              base + "allow.js^$redirect=noopjs" + scoped +
              "@@" + base + "allow.js^$script\n" +
              base + "dynamic-allow.js^$redirect=noop.js" + scoped +
-             "/redirect(?=unsupported)/$redirect=noop.js\n")
+             "/redirect(?=unsupported)/$redirect=noop.js\n" +
+             base + "replace.gif^$redirect=1x1.gif" + scoped +
+             base + "replace-2x2.png^$image,redirect=2x2.png,1p" + scoped +
+             base + "replace-3x2.png^$redirect=3x2.png" + scoped +
+             base + "replace-32x32.png^$image,redirect=32x32.png" + scoped +
+             base + "allow.png^$redirect=2x2.png" + scoped +
+             "@@" + base + "allow.png^$image\n" +
+             base + "dynamic-allow.png^$redirect=2x2.png" + scoped +
+             base + "dynamic-block.png^$redirect=2x2.png" + scoped +
+             base + "wrong-party.png^$redirect=2x2.png,3p" + scoped +
+             base + "wrong-scope.png^$redirect=2x2.png,domain=example.test\n" +
+             base + "equal-first.png^$redirect=3x2.png" + scoped +
+             base + "equal-first.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=2x2.png" + scoped +
+             base + "equal-reverse.png^$redirect=3x2.png" + scoped)
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     (profile / "dromyuq-dynamic-rules.txt").write_text(
-        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n", encoding="utf-8")
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.js script allow\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-allow.png image allow\n"
+        f"{host} http://{host}:{port}/replacement/dynamic-block.png image block\n", encoding="utf-8")
     run = stand.new_run("local-replacements")
     try:
         with zipfile.ZipFile(args.xpi) as package:
@@ -5289,7 +5332,7 @@ def check_local_replacements(args, stand, profile_root, probe, report):
     try:
         dialog = read_status_probe(browser, args.timeout)
         row["status"] = dialog.get("import", {})
-        if row["status"].get("imported") != "5 active rules" or row["status"].get("skipped") != "1":
+        if row["status"].get("imported") != "19 active rules" or row["status"].get("skipped") != "1":
             raise RuntimeError(f"Unexpected local replacement import status {dialog!r}")
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout
@@ -5299,12 +5342,23 @@ def check_local_replacements(args, stand, profile_root, probe, report):
         with stand.lock:
             row.update({"page": case["result"], "http": list(case["requests"])})
         allowed = {"allow.js", "dynamic-allow.js", "control.js"}
-        allowed_requests = allowed | {"control.mp4"}
+        allowed_images = {"allow.png", "dynamic-allow.png", "wrong-party.png", "wrong-scope.png", "control.png"}
+        allowed_requests = allowed | allowed_images | {"control.mp4"}
+        expected_images = {
+            "replace.gif": {"width": 1, "height": 1, "transparent": True},
+            "replace-2x2.png": {"width": 2, "height": 2, "transparent": True},
+            "replace-3x2.png": {"width": 3, "height": 2, "transparent": True},
+            "replace-32x32.png": {"width": 32, "height": 32, "transparent": True},
+            "dynamic-block.png": {"width": 2, "height": 2, "transparent": True},
+            "equal-first.png": {"width": 3, "height": 2, "transparent": True},
+            "equal-reverse.png": {"width": 2, "height": 2, "transparent": True},
+            **{name: {"width": 1, "height": 1, "transparent": False} for name in allowed_images},
+        }
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
                     "video": {"width": 32, "height": 32, "duration": 1},
                     "videoControl": {"width": 32, "height": 32, "duration": 1},
                     "videoDirect": {"width": 32, "height": 32, "duration": 1},
-                    "marks": {name: True for name in allowed}}
+                    "marks": {name: True for name in allowed}, "images": expected_images}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
                        if event["method"] == "GET" and event["path"].startswith("/replacement/"))
         if row["page"] != expected or set(seen) != allowed_requests or any(count < 1 for count in seen.values()):

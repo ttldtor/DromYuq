@@ -631,7 +631,11 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=noopjs", "script"],
   ["redirect=noop.js", "script"],
   ["redirect=noopmp4-1s", "media"],
-  ["redirect=noop-1s.mp4", "media"]
+  ["redirect=noop-1s.mp4", "media"],
+  ["redirect=1x1.gif", "image"],
+  ["redirect=2x2.png", "image"],
+  ["redirect=3x2.png", "image"],
+  ["redirect=32x32.png", "image"]
 ]);
 
 function parseRedirect(source) {
@@ -657,7 +661,8 @@ function parseRedirect(source) {
   if (!conditions.includes(resource)) {
     conditions.push(resource);
   }
-  return { resource, rule: source.slice(0, at) + "$" + conditions.join(",") };
+  return { resource, token: resource === "image" ? modifiers[0].slice("redirect=".length) : "",
+    rule: source.slice(0, at) + "$" + conditions.join(",") };
 }
 
 function compileRedirects(engine, bytes, dispositions, lines) {
@@ -676,8 +681,9 @@ function compileRedirects(engine, bytes, dispositions, lines) {
   }
   const groups = [];
   try {
-    for (const resource of ["script", "media"]) {
-      const selected = candidates.filter(row => row.resource === resource);
+    for (const [resource, token] of [["script", ""], ["media", ""], ["image", "1x1.gif"],
+                                     ["image", "2x2.png"], ["image", "3x2.png"], ["image", "32x32.png"]]) {
+      const selected = candidates.filter(row => row.resource === resource && row.token === token);
       if (!selected.length) {
         continue;
       }
@@ -689,7 +695,7 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
                                          handle.address(), actual.address());
       if (!handle.isNull()) {
-        groups.push({ resource, handle, lines: selected.map(row => row.line) });
+        groups.push({ resource, token, handle, lines: selected.map(row => row.line) });
       }
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
         throw new ImportError("Could not compile replacement filters.");
