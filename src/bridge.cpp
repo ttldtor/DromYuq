@@ -183,7 +183,8 @@ int32_t dromyuqPreparseFilters(const uint8_t *bytes, uint32_t size, uint8_t *dis
     return DROMYUQ_INVALID;
   }
   const auto *input = bytes ? reinterpret_cast<const char *>(bytes) : "";
-  return dromyuq::preparseFilters({input, size}, {dispositions, capacity}, *lines) ? DROMYUQ_OK : DROMYUQ_INVALID;
+  return dromyuq::Ruleset::preparseFilters({input, size}, {dispositions, capacity}, *lines) ? DROMYUQ_OK
+                                                                                            : DROMYUQ_INVALID;
 }
 
 int32_t dromyuqImportFilters(const char *bytes, uint32_t size, uint8_t *dispositions, uint32_t capacity,

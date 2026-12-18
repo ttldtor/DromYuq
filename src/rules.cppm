@@ -152,15 +152,6 @@ enum class ImportDisposition : std::uint8_t {
   BADFILTER = 8    ///< Accepted compile-time cancellation, never a runtime rule.
 };
 
-/**
- * Classify physical lines before filter grammar processing.
- * @param text Borrowed input, bounded by MAX_IMPORT_BYTES and MAX_IMPORT_LINES.
- * @param dispositions Writable non-overlapping storage for every physical line.
- * @param lines Receives the count on success, or zero on rejection.
- * @return True when the complete input was classified.
- */
-bool preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions, std::uint32_t &lines) noexcept;
-
 /// First production admission limit responsible for a physical input line.
 /// NONE is used for every line whose final disposition is not LIMIT.
 enum class ImportLimitReason : std::uint8_t {
@@ -255,6 +246,16 @@ public:
    * @throws std::bad_alloc If storage for the input rules cannot be allocated.
    */
   static std::expected<Ruleset, std::uint32_t> parse(std::string_view text);
+
+  /**
+   * Classify physical lines before filter grammar processing.
+   * @param text Borrowed input, under the import size and line limits.
+   * @param dispositions Writable non-overlapping storage for every physical line.
+   * @param lines Receives the count on success, or zero on rejection.
+   * @return True when the complete input was classified.
+   */
+  static bool preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions,
+                              std::uint32_t &lines) noexcept;
 
   /**
    * Import supported host rules and classify every physical source line.
@@ -1553,7 +1554,8 @@ std::size_t fragmentSlot(bool exception, Resource resource,
 
 } // namespace
 
-bool preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions, std::uint32_t &lines) noexcept {
+bool Ruleset::preparseFilters(std::string_view text, std::span<std::uint8_t> dispositions,
+                              std::uint32_t &lines) noexcept {
   lines = 0;
   if (text.size() > MAX_IMPORT_BYTES)
     return false;
