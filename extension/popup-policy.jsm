@@ -20,12 +20,22 @@ let registered = false;
 const policy = {
   QueryInterface: XPCOMUtils.generateQI([Ci.nsIContentPolicy]),
   shouldLoad(type, location, origin, context, mime, extra, principal) {
-    if (!decide || type !== Ci.nsIContentPolicy.TYPE_DOCUMENT || !context || !principal) {
+    if (!decide || !location) {
       return Ci.nsIContentPolicy.ACCEPT;
     }
 
     try {
-      if (context.localName !== "browser" || context.ownerDocument.documentURI !== BROWSER_CHROME ||
+      if (trace && (location.scheme === "blob" || location.asciiSpec === "about:blank" ||
+                    location.asciiSpec.includes("/opaque-popup-test?"))) {
+        trace(principal, "policy type=" + type + " scheme=" + location.scheme +
+                         " context=" + (context && context.localName) +
+                         " chrome=" + (context && context.ownerDocument &&
+                                       context.ownerDocument.documentURI === BROWSER_CHROME) +
+                         " seen=" + (context && seen.has(context)) +
+                         " principal=" + Boolean(principal));
+      }
+      if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT || !context || !principal ||
+          context.localName !== "browser" || context.ownerDocument.documentURI !== BROWSER_CHROME ||
           seen.has(context)) {
         return Ci.nsIContentPolicy.ACCEPT;
       }
@@ -82,7 +92,7 @@ function start(callback, onTrace) {
   const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
   registrar.registerFactory(CLASS, "DromYuq popup policy", CONTRACT, factory);
   try {
-    categoryManager().addCategoryEntry(POLICY_CATEGORY, CONTRACT, CONTRACT, false, false);
+    categoryManager().addCategoryEntry(POLICY_CATEGORY, CONTRACT, CONTRACT, false, true);
   } catch (error) {
     registrar.unregisterFactory(CLASS, factory);
     throw error;

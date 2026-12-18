@@ -707,8 +707,8 @@ function traceOpaquePopup(principal, message) {
     return;
   }
   try {
-    const uri = principal.URI;
-    if (uri && uri.host === "127.0.0.1" && uri.path.startsWith("/opaque-popup-test?")) {
+    const uri = principal && principal.URI;
+    if (message.startsWith("policy ") || (uri && uri.asciiSpec.includes("/opaque-popup-test?"))) {
       writeTestLog("opaque-popup " + message);
     }
   } catch (error) {
