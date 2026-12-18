@@ -54,6 +54,12 @@ function htmlProofEnabled() {
   } catch (_) { return false; }
 }
 
+function htmlProofLifecycle(uri) {
+  if (!Services.prefs.getBoolPref("extensions.dromyuq.testHtmlStreamLifecycle", false)) return "";
+  const matches = uri.QueryInterface(Ci.nsIURL).query.match(/(?:^|&)lifecycle=(reload|abort)(?:&|$)/);
+  return matches ? matches[1] : "";
+}
+
 function htmlProofInput(bytes) {
   const storage = Cc["@mozilla.org/storagestream;1"].createInstance(Ci.nsIStorageStream);
   storage.init(4096, bytes.length, null);
@@ -80,7 +86,9 @@ function installHtmlProof(subject, topic) {
       startSignature: false, dataSignature: true, stopSignature: false,
       orderValid: true, offsetsValid: true, modified: false, declined: false, fatalRead: false,
       fatalForward: false, stopStatusPreserved: true, stopped: false, released: false,
-      bytesRead: 0, bytesForwarded: 0, dataCalls: 0, forwardedCalls: 0 };
+      bytesRead: 0, bytesForwarded: 0, dataCalls: 0, forwardedCalls: 0,
+      lifecycleDeclined: false, aborted: false, nativeStatus: null, forwardedStatus: null };
+    const lifecycle = htmlProofLifecycle(uri);
     const expected = channel.contentLength;
     let original = null, started = false, stopped = false, passthrough = false, fatal = false;
     let offset = 0;
@@ -115,6 +123,10 @@ function installHtmlProof(subject, topic) {
         flags.declined = true;
         if (started && !stopped && !fatal) flush();
       },
+      invalidateForReload() {
+        // Keep ownership until the channel invokes DATA or STOP. A rules UI refresh must not re-enter the parser.
+        if (lifecycle === "reload" && !stopped) flags.lifecycleDeclined = true;
+      },
       onStartRequest(request, context) {
         flags.startSignature = arguments.length === 2;
         if (started || stopped) { flags.orderValid = false; throw Cr.NS_ERROR_UNEXPECTED; }
@@ -128,7 +140,8 @@ function installHtmlProof(subject, topic) {
         flags.dataSignature = flags.dataSignature && arguments.length === 5;
         flags.dataCalls++;
         if (!started || stopped || fatal) { flags.orderValid = false; throw Cr.NS_ERROR_UNEXPECTED; }
-        if (passthrough || !htmlProofEnabled() || !Number.isSafeInteger(position) || position !== offset ||
+        if (passthrough || flags.lifecycleDeclined || !htmlProofEnabled() ||
+            !Number.isSafeInteger(position) || position !== offset ||
             !Number.isSafeInteger(count) || count <= 0 || count > expected - offset ||
             records.length >= HTML_PROOF_CHUNKS) {
           flags.offsetsValid = flags.offsetsValid && Number.isSafeInteger(position) && position === offset;
@@ -154,15 +167,23 @@ function installHtmlProof(subject, topic) {
         records.push({ request, context, offset: position, count, bytes });
         flags.bytesRead += bytes.length;
         offset += count;
+        if (lifecycle && flags.dataCalls === 1) writeTestLog("html-stream-proof partial-held=true");
       },
       onStopRequest(request, context, status) {
         flags.stopSignature = arguments.length === 3;
         if (stopped) { flags.orderValid = false; return; }
         stopped = flags.stopOnce = flags.stopped = true;
+        flags.nativeStatus = status >>> 0;
+        flags.aborted = lifecycle === "abort" && flags.nativeStatus === (Cr.NS_BINDING_ABORTED >>> 0);
         let stopStatus = status;
         try {
           if (!started) { flags.orderValid = false; fatal = true; }
-          if (!fatal && !passthrough && htmlProofEnabled() && status === Cr.NS_OK && offset === expected) {
+          if (flags.aborted) {
+            // The downstream consumer no longer owns partial DATA after an authenticated abort.
+            flags.declined = true;
+            records = [];
+          } else if (!fatal && !passthrough && !flags.lifecycleDeclined && htmlProofEnabled() &&
+                     status === Cr.NS_OK && offset === expected) {
             const body = records.map(record => record.bytes).join("");
             const at = body.indexOf(HTML_PROOF_BEFORE);
             if (at >= 0 && body.indexOf(HTML_PROOF_BEFORE, at + 1) < 0) {
@@ -181,6 +202,7 @@ function installHtmlProof(subject, topic) {
           fatal = flags.fatalForward = true;
         } finally {
           if (fatal && status === Cr.NS_OK) { stopStatus = Cr.NS_ERROR_FAILURE; flags.stopStatusPreserved = false; }
+          flags.forwardedStatus = stopStatus >>> 0;
           try { original.onStopRequest(request, context, stopStatus); }
           catch (_) { flags.fatalForward = true; }
           finally {
@@ -536,6 +558,7 @@ function replaceRules(initial) {
   if (previous) {
     state.release(previous);
   }
+  if (!initial && htmlProofListener) htmlProofListener.invalidateForReload();
   publishStatus(candidate.rules, initial ? "" : "Rules reloaded.");
 
   if (initial) {

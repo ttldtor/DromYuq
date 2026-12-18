@@ -1126,13 +1126,46 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(command).encode("ascii")) if command else self.send(204)
             return
 
-        if path == "/html-stream-proof/warm":
+        if path == "/html-stream-proof/abort-controller":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get('run');
+const xhr = new XMLHttpRequest(); let aborted = false, loaded = false;
+xhr.onabort = () => { aborted = true; }; xhr.onload = () => { loaded = true; };
+xhr.open('GET', '/html-stream-proof/active?run=' + run + '&lifecycle=abort'); xhr.send();
+let done = false;
+setInterval(function() { fetch('/cosmetic-command?run=' + run).then(r => r.status === 200 ? r.json() : null).then(job => {
+  if (!job || done) return; done = true; xhr.abort();
+  setTimeout(() => fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({aborted, loaded})}), 100);
+}); }, 100);</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/html-stream-proof/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
   if (r.status === 200) r.text().then(function(url) { location.replace(url); });
 }); }, 100);</script>'''
             mime = "text/html; charset=utf-8"
         elif path in ("/html-stream-proof/active", "/html-stream-proof/control"):
+            lifecycle = parse_qs(urlsplit(self.path).query).get("lifecycle", [""])[0]
+            if path == "/html-stream-proof/active" and lifecycle in ("reload", "abort"):
+                first = b'<!doctype html><html><body>'
+                tail = (b'<div id="marker" data-dryq-stream="before">marker</div>'
+                        b'<div id="tail">unaltered-tail</div><script>'
+                        b'fetch("/result"+location.search,{method:"POST",body:JSON.stringify({'
+                        b'marker:document.getElementById("marker").getAttribute("data-dryq-stream"),'
+                        b'tail:document.getElementById("tail").textContent})});</script></body></html>')
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(first) + len(tail)))
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                case["stream_release"].wait(45)
+                try:
+                    self.wfile.write(tail)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             if parse_qs(urlsplit(self.path).query).get("plain") == ["1"]:
                 plain = b'data-dryq-stream="before"'
                 with self.server.lock:
@@ -8178,6 +8211,84 @@ def check_upgrade(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_html_stream_lifecycle(args, stand, profile_root, probe, report):
+    row = report["html_stream_lifecycle"] = {"scenarios": [], "errors": []}
+    for label in ("reload", "abort"):
+        profile = create_profile(profile_root, "html-stream-lifecycle-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("extensions.dromyuq.testHtmlStreamProof", true);\n'
+                         'user_pref("extensions.dromyuq.testHtmlStreamProofProfile", "isolated-html-stream");\n'
+                         'user_pref("extensions.dromyuq.testHtmlStreamLifecycle", true);\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm, run = stand.new_run("html-lifecycle-warm-" + label), stand.new_run("html-lifecycle-" + label)
+        case = stand.runs[run]
+        case["stream_release"] = threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/html-stream-proof/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                target = (f"/html-stream-proof/active?run={run}&lifecycle=reload" if label == "reload" else
+                          f"/html-stream-proof/abort-controller?run={run}")
+                stand.runs[warm]["next"] = target
+            offset = wait_diagnostic(browser, 0, "html-stream-proof partial-held=true", args.timeout)
+            if label == "reload":
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Reload failed: {item['reload']!r}")
+                case["stream_release"].set()
+            else:
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No lifecycle page result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = ({"marker": "before", "tail": "unaltered-tail"} if label == "reload" else
+                        {"aborted": True, "loaded": False})
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected {label} page: {item['page']!r}")
+            if label == "abort":
+                case["stream_release"].set()
+            deadline = time.monotonic() + args.timeout
+            flags = None
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                for line in diagnostic_lines(profile)[offset + 1:]:
+                    if line.startswith('html-stream-proof {'):
+                        candidate = json.loads(line[len('html-stream-proof '):])
+                        if "nativeStatus" in candidate:
+                            flags = candidate
+                            break
+                if flags is not None:
+                    break
+                time.sleep(0.1)
+            item["terminal"] = flags
+            if (not flags or not isinstance(flags.get("nativeStatus"), int) or
+                    flags.get("nativeStatus") != flags.get("forwardedStatus") or
+                    flags.get("aborted") is not (label == "abort") or
+                    any(flags.get(key) is not True for key in ("stopOnce", "stopped", "released")) or
+                    flags.get("modified") is not False or
+                    (label == "abort" and flags.get("forwardedCalls") != 0)):
+                raise RuntimeError(f"Unexpected lifecycle stop: {flags!r}")
+            if label == "reload" and not flags.get("lifecycleDeclined"):
+                raise RuntimeError(f"Reload did not decline transformation: {flags!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["stream_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_html_stream_proof(args, stand, profile_root, report):
     row = report["html_stream_proof"] = {"scenarios": [], "errors": []}
     for label, path, suffix, expected in (("active", "active", "", "after!"),
@@ -8347,7 +8458,11 @@ def main():
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     parser.add_argument("--html-stream-proof-only", action="store_true",
                         help="run the isolated local HTML stream proof and controls only")
+    parser.add_argument("--html-stream-lifecycle-only", action="store_true",
+                        help="run the isolated HTML partial stream reload and abort checks only")
     args = parser.parse_args()
+    if args.html_stream_proof_only and args.html_stream_lifecycle_only:
+        parser.error("select only one HTML stream check")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):
@@ -8379,7 +8494,14 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.html_stream_proof_only:
+        if args.html_stream_lifecycle_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_html_stream_lifecycle(args, stand, profiles, probe, report)
+        elif args.html_stream_proof_only:
             check_html_stream_proof(args, stand, profiles, report)
         else:
             exercise(args, stand, profiles, report)
@@ -8521,6 +8643,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "html_stream_proof" in report:
         checks.append(report["html_stream_proof"])
+    if "html_stream_lifecycle" in report:
+        checks.append(report["html_stream_lifecycle"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
     if "opaque_popup_filter" in report:
