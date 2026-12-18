@@ -3905,23 +3905,31 @@ def check_scoped_request_types(args, stand, profile_root, report):
 
 def check_websocket_resource(args, stand, profile_root, report):
     row = report["websocket_resource"] = {"scenarios": [], "errors": []}
-    for label in ("baseline", "anchored-block", "patternless-block", "scoped-exception"):
+    for label in ("baseline", "anchored-block", "patternless-block", "scoped-exception", "dynamic-block", "dynamic-allow"):
         profile = create_profile(profile_root, "websocket-" + label)
         stage(profile, args.xpi)
         run = stand.new_run("websocket-" + label)
         origin = f"http://127.0.0.1:{stand.server_port}/websocket-resource-test?run={run}"
         asset = f"127.0.0.1:{stand.server_port}/websocket-resource/asset?run={run}&kind="
+        static_block = f"|ws://127.0.0.1:{stand.server_port}/websocket-resource/asset?*$websocket\n"
         rules = {
             "baseline": "",
-            "anchored-block": f"|ws://127.0.0.1:{stand.server_port}/websocket-resource/asset?*$websocket\n",
+            "anchored-block": static_block,
             "patternless-block": "$websocket,domain=127.0.0.1\n",
             "scoped-exception": "$websocket,domain=127.0.0.1\n@@$websocket,domain=127.0.0.1\n",
+            "dynamic-block": "",
+            "dynamic-allow": static_block,
         }[label]
+        dynamic = ""
+        if label in ("dynamic-block", "dynamic-allow"):
+            action = label.removeprefix("dynamic-")
+            dynamic = f"127.0.0.1 ws://{asset} websocket {action}\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
         if rules:
             (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         browser = Browser(args.browser, profile, origin)
         item = {"scenario": label, "pid": browser.process.pid, "oracle": {
-            "rules": rules, "origin": origin, "requests": [
+            "rules": rules, "dynamic": dynamic, "origin": origin, "requests": [
                 {"name": "socket", "url": "ws://" + asset + "socket", "type": "websocket"},
                 {"name": "fetch", "url": "http://" + asset + "fetch", "type": "xmlhttprequest"},
             ]}}
@@ -3936,7 +3944,7 @@ def check_websocket_resource(args, stand, profile_root, report):
                 events = list(case["requests"])
             actual = {parse_qs(event["query"])["kind"][0] for event in events
                       if event["method"] == "GET" and event["path"] == "/websocket-resource/asset"}
-            expected = {"fetch"} if label in ("anchored-block", "patternless-block") else {"socket", "fetch"}
+            expected = {"fetch"} if label in ("anchored-block", "patternless-block", "dynamic-block") else {"socket", "fetch"}
             item.update({"http": events, "native_log": diagnostic_lines(profile),
                          "page": case["result"], "requested": sorted(actual)})
             if actual != expected:
