@@ -21,6 +21,9 @@ const NATIVE_HANDLER_PATHS = new Map([
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
+const MAX_EXPANDED_DOMAINS = 128;
+const MAX_EXPANDED_RULES_PER_FAMILY = 16;
+const MAX_EXPANDED_MEMBERSHIPS = 4096;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
@@ -718,6 +721,10 @@ function parseAction(body, exception, trustedSource) {
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
+function limitedScope(action, exception, text) {
+  return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(text) });
+}
+
 function parse(source, trustedSource) {
   const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
   if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
@@ -734,9 +741,9 @@ function parse(source, trustedSource) {
   }
 
   const scopeText = match[1];
-  const scopes = scopeText.split(",", MAX_DOMAINS + 1);
-  if (scopes.length > MAX_DOMAINS) {
-    return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(scopeText) });
+  const scopes = scopeText.split(",", MAX_EXPANDED_DOMAINS + 1);
+  if (scopes.length > MAX_EXPANDED_DOMAINS) {
+    return limitedScope(action, exception, scopeText);
   }
   const positive = [];
   const negative = [];
@@ -748,12 +755,12 @@ function parse(source, trustedSource) {
     const name = host.endsWith(suffix) ? host.slice(0, -suffix.length) : host;
     if (name.length > 253 || !name.split(".").every(label =>
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-      return null;
+      return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
     }
     (excluded ? negative : positive).push(host);
   }
   if (exception && !positive.length) {
-    return null;
+    return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
   }
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
@@ -761,6 +768,8 @@ function parse(source, trustedSource) {
 function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
+  const expandedCounts = new Map();
+  let expandedMemberships = 0;
   const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
@@ -768,9 +777,16 @@ function compile(sources, trustedSource = false) {
     if (!rule) {
       continue;
     }
-    const count = counts.get(rule.family) || 0;
-    if (!rule.limit && count < MAX_RULES_PER_FAMILY) {
-      counts.set(rule.family, count + 1);
+    const memberships = rule.limit ? 0 : rule.positive.length + rule.negative.length;
+    const expanded = memberships > MAX_DOMAINS;
+    const pool = expanded ? expandedCounts : counts;
+    const count = pool.get(rule.family) || 0;
+    const familyLimit = expanded ? MAX_EXPANDED_RULES_PER_FAMILY : MAX_RULES_PER_FAMILY;
+    if (!rule.limit && count < familyLimit &&
+        (!expanded || expandedMemberships + memberships <= MAX_EXPANDED_MEMBERSHIPS)) {
+      pool.set(rule.family, count + 1);
+      if (expanded) expandedMemberships += memberships;
+      // Separate quotas retain input order without letting wide scopes displace the existing small-rule pool.
       candidates.push({ rule, line: source.line });
       continue;
     }
