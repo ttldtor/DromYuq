@@ -1,0 +1,42 @@
+name: DRYQ-249 uBlock Origin redirect priority
+on:
+  push:
+    branches:
+      - task/DRYQ-249-CORE-measure-upstream-redirect-order
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the uBlock Origin 1.77.4 reference
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+      - name: Record actual directive order and selected resources
+        run: |
+          node tests/redirect-priority-proof.mjs "$RUNNER_TEMP/dromyuq-ubo-reference/index.js" \
+            > "$RUNNER_TEMP/redirect-priority-proof.json"
+          jq -e '.results | length == 15' "$RUNNER_TEMP/redirect-priority-proof.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: redirect-priority-proof
+          path: ${{ runner.temp }}/redirect-priority-proof.json
+          if-no-files-found: error
