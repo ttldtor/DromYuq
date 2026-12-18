@@ -2973,9 +2973,8 @@ void firstLabelWildcards() {
     source += "||asset.edge.*/p" + std::to_string(index) + "$script,domain=" + sourceScope + "\n";
   }
   importFilters(source, dispositions);
-  auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
-  expected.front() = 5;
-  check(dispositions == expected, "Partial labels cannot displace earlier grammar in large source scopes");
+  const auto expected = std::vector<std::uint8_t>(dromyuq::MAX_LABEL_NETWORK_PATTERNS + 1, 1);
+  check(dispositions == expected, "Spare capacity admits the partial label after existing large scoped filters");
 }
 
 void extraHostLabelWildcards() {
@@ -3029,6 +3028,26 @@ void extraHostLabelWildcards() {
 
   constexpr auto EXTRA_LIMIT = dromyuq::MAX_EXTRA_LABEL_NETWORK_PATTERNS;
   const auto extraEnd = source.find("||asset.edge.*/promo/");
+  source.resize(extraEnd);
+  source += "||edge*/check/$script\n"
+            "@@||edge*/check/allowed^$script,domain=owner.test\n"
+            "||edge*/check/forced^$script,important\n"
+            "@@||edge*/check/forced^$script\n"
+            "||edge*/disabled^$script\n"
+            "||edge*/disabled^$script,badfilter\n";
+  const auto scoped = importFilters(source, dispositions);
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://sub.EdGeabc.test:9443/check/file.js", Party::THIRD,
+                "sub.edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test@other.test/check/file.js", Party::THIRD,
+                "other.test");
+  expectSite(scoped, Decision::EXCEPTION, BASE_LIMIT + 2, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "owner.test", "edgeabc.test");
+  expectSite(scoped, Decision::BLOCK, BASE_LIMIT + 1, "https://edgeabc.test/check/allowed/file.js", Party::THIRD,
+             "other.test", "edgeabc.test");
+  expectContext(scoped, Decision::BLOCK, BASE_LIMIT + 3, "https://edgeabc.test/check/forced/file.js", Party::THIRD,
+                "edgeabc.test");
+  expectContext(scoped, Decision::NO_MATCH, 0, "https://edgeabc.test/disabled/file.js", Party::THIRD, "edgeabc.test");
+
   source.resize(extraEnd);
   for (std::size_t index = 0; index <= EXTRA_LIMIT; ++index) {
     source += "||spare" + std::to_string(index) + ".*/a^\n";
