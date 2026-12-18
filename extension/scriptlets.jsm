@@ -259,9 +259,10 @@ function parse(source) {
     return Object.assign(action, { positive: [], negative: [], exception, global });
   }
 
-  const scopes = match[1].split(",");
+  const scopeText = match[1];
+  const scopes = scopeText.split(",", MAX_DOMAINS + 1);
   if (scopes.length > MAX_DOMAINS) {
-    return { family: action.family, limit: true };
+    return Object.assign(action, { limit: true, exception, hasNegative: /(?:^|,)\s*~/.test(scopeText) });
   }
   const positive = [];
   const negative = [];
@@ -280,34 +281,49 @@ function parse(source) {
   if (exception && !positive.length) {
     return null;
   }
-  return Object.assign(action, { positive, negative, exception });
+  return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
 function compile(sources) {
   const candidates = [];
   const counts = new Map();
-  const limitedFamilies = new Set();
+  const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
     const rule = parse(source.text);
     if (!rule) {
       continue;
     }
-    const count = (counts.get(rule.family) || 0) + 1;
-    counts.set(rule.family, count);
-    if (rule.limit || count > MAX_RULES_PER_FAMILY || limitedFamilies.has(rule.family)) {
-      limitedFamilies.add(rule.family);
-      limitedLines.push(source.line);
-    } else {
+    const count = counts.get(rule.family) || 0;
+    if (!rule.limit && count < MAX_RULES_PER_FAMILY) {
+      counts.set(rule.family, count + 1);
       candidates.push({ rule, line: source.line });
+      continue;
+    }
+
+    limitedLines.push(source.line);
+    if (rule.exception || rule.hasNegative) {
+      const previous = withheldExceptions.get(rule.family);
+      if (previous === null) {
+        continue;
+      }
+      const withheld = previous || new Set();
+      withheld.add(rule.key);
+      // A null set withholds the whole family when its exception keys exceed the budget.
+      if (rule.broad || withheld.size > MAX_RULES_PER_FAMILY) {
+        withheldExceptions.set(rule.family, null);
+      } else {
+        withheldExceptions.set(rule.family, withheld);
+      }
     }
   }
 
   const rules = [];
   const acceptedLines = [];
   for (const { rule, line } of candidates) {
-    // Withheld exceptions must not leave the matching positive rules active.
-    if (limitedFamilies.has("all") || limitedFamilies.has(rule.family)) {
+    const withheld = withheldExceptions.get(rule.family);
+    // A discarded positive rule does not invalidate unrelated scriptlets.
+    if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);

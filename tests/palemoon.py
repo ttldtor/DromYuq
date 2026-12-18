@@ -1430,6 +1430,11 @@ window.addEventListener("load", () => setTimeout(() => {
     }
   }
   const listenerReceiver = {fake: rejectsReceiver(fakeReceiver), proxy: rejectsReceiver(proxyReceiver), protoTraps};
+  const scriptletLimits = {
+    widePositive: "__dryqLimitPositive" in window,
+    wideException: "__dryqLimitExempt" in window,
+    wideNegative: "__dryqLimitExcluded" in window,
+  };
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
                   intervalMatch: false, intervalControl: false, canceled: false};
   const match = setTimeout(function dryqBlocked(left, right) { timers.timeoutMatch = true; }, 8);
@@ -1447,7 +1452,7 @@ window.addEventListener("load", () => setTimeout(() => {
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver, constantChain})});
+                          listenerReceiver, constantChain, scriptletLimits})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4296,6 +4301,12 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "except.site.dromyuq.test#@#+js(set-constant, __dryqChainRoot.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqChainAccessor.flag, true)\n"
              "site.dromyuq.test##+js(set, __dryqChainProxy.flag, true)\n")
+    wide_scope = ",".join(f"wide-{index}.test" for index in range(16))
+    rules += (f"{wide_scope},site.dromyuq.test##+js(set, __dryqLimitPositive, true)\n"
+              "site.dromyuq.test##+js(set, __dryqLimitExempt, true)\n"
+              f"{wide_scope},site.dromyuq.test#@#+js(set-constant, __dryqLimitExempt, true)\n"
+              "site.dromyuq.test##+js(set, __dryqLimitExcluded, true)\n"
+              f"{wide_scope},~site.dromyuq.test##+js(set, __dryqLimitExcluded, true)\n")
     row["oracleRules"] = rules
     cases = (
         ("site.dromyuq.test", True, True, True),
@@ -4348,6 +4359,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                                              "otherHandler": 1, "toStringReads": 0}
                                       for name in ("window", "document", "element")},
                         "listenerReceiver": {"fake": True, "proxy": True, "protoTraps": 0},
+                        "scriptletLimits": {"widePositive": False, "wideException": False, "wideNegative": False},
                         "constantChain": {
                             "first": {"flag": constant, "level": additional, "other": "first",
                                       "accessor": additional},

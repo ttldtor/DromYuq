@@ -372,8 +372,12 @@ Each page receives its own empty container. Fixed callables use `noopFunc`,
 supported scriptlets. Omit the hostname to exempt every site. A named exception without a hostname
 cancels the same scriptlet and arguments at every site. A negative scope cancels matching rules
 for that scriptlet and arguments at the specified site.
-The importer supports up to 128 rules with up to 16 included or excluded scopes per rule. Existing page
-properties and properties inherited by the page are left alone by simple-name rules.
+The importer supports up to 128 rules per family and up to 16 included or excluded
+scopes per rule. An oversized inclusion is skipped. When the importer cannot retain
+an exception or exclusion, it also withholds the matching scriptlet and arguments.
+A discarded all-scriptlet exception or exhausted exception tracking can withhold
+a whole family. Existing page properties and properties inherited by the page are
+left alone by simple-name rules.
 Two-segment paths support ordinary objects, existing writable configurable data
 properties with compatible types, and later assignments to the first property.
 Proxy objects, inherited and accessor properties, and longer paths are outside
