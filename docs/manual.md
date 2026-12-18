@@ -289,8 +289,9 @@ first wildcard can also be the start of the first label, as in
 `||filemoon-*/js/baf.js`. From that boundary,
 `*` can consume characters in the hostname, path or query. User information
 before `@` is excluded from hostname anchoring. These patterns share a separate
-list-wide limit of 48 automata and 1,280 states. Unkeyed automata retain the
-192-pattern and 4,096-state limits.
+list-wide limit of 48 automata and 1,280 states. A late index can add up to
+32 rules and 1,024 states when the leading hostname label is complete.
+Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
 and have a separate list-wide limit of 64 automata and 2,048 states. The index
