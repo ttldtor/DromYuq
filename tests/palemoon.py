@@ -8398,8 +8398,13 @@ def check_xhr_event_proof_case(args, stand, profile_root, row, label, path):
         if not row["candidate_qualified"] or scheduled["observedTrusted"] or scheduled["afterTrusted"]:
             raise RuntimeError("The previously proven bound-dispatch control changed")
         gated = proof["gated"]
-        if (set(gated) != {"captured", "unchanged", "noExceptions", "globalUnchanged", "cases"} or
-                any(gated[name] is not True for name in ("captured", "unchanged", "noExceptions", "globalUnchanged")) or
+        gated_flags = {"captured", "unchanged", "noExceptions", "globalUnchanged", "globalNoRemovals",
+                       "globalOnlyExpectedAdditions", "globalPromiseAdded", "proofNamesStable"}
+        if (set(gated) != gated_flags | {"cases"} or any(type(gated[name]) is not bool for name in gated_flags) or
+                any(gated[name] is not True for name in ("captured", "unchanged", "noExceptions", "globalNoRemovals",
+                                                       "globalOnlyExpectedAdditions", "proofNamesStable")) or
+                not (gated["globalUnchanged"] or gated["globalPromiseAdded"]) or
+                gated["globalUnchanged"] is gated["globalPromiseAdded"] or
                 set(gated["cases"]) != {"live", "stale", "ownerChanged"}):
             raise RuntimeError(f"The gated native callback lacks its controls: {gated!r}")
         gated_fields = {"created", "shape", "initiallyLive", "scheduled", "gateOnce", "gateNoArguments",

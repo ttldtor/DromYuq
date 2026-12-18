@@ -167,6 +167,8 @@ function installXhrEventProof(subject) {
   const flags = { installed: false, helpersData: false, helpersNotProxy: false, invocationFailed: false,
     cleanupComplete: false,
     gated: { captured: false, unchanged: false, noExceptions: true, globalUnchanged: false,
+      globalNoRemovals: false, globalOnlyExpectedAdditions: false, globalPromiseAdded: false,
+      proofNamesStable: false,
       cases: { live: xhrGatedProofCell(), stale: xhrGatedProofCell(), ownerChanged: xhrGatedProofCell() } },
     scheduled: { captured: false, unchanged: false, submitted: false, ran: false, failed: false,
       afterSignal: false, ordered: false, once: false, brand: false, target: false, unsent: false,
@@ -187,6 +189,9 @@ function installXhrEventProof(subject) {
   let remove = window.EventTarget.prototype.removeEventListener;
   let open = NativeXHR.prototype.open;
   let abort = NativeXHR.prototype.abort;
+  const readyStateDescriptor = Object.getOwnPropertyDescriptor(NativeXHR.prototype, "readyState");
+  let nativeReadyState = readyStateDescriptor && typeof readyStateDescriptor.get === "function" &&
+    !Cu.isProxy(readyStateDescriptor.get) ? readyStateDescriptor.get : null;
   let createPage = null, dispatchPage = null, inspectPage = null;
   let resultGetter = null;
   let installedResultGetter = null;
@@ -298,10 +303,11 @@ function installXhrEventProof(subject) {
 
   function inspectChrome(event, xhr) {
     const nativeEvent = Cu.unwaiveXrays(event);
-    const nativeXHR = Cu.unwaiveXrays(xhr);
+    // Calling the captured native accessor validates the actual receiver and bypasses our own response shadow.
+    const state = Reflect.apply(nativeReadyState, xhr, []);
     return { trusted: nativeEvent.isTrusted, brand: nativeEvent instanceof NativeEvent,
       target: nativeEvent.target !== null && Cu.waiveXrays(nativeEvent.target) === Cu.waiveXrays(xhr),
-      unsent: nativeXHR.readyState === 0, opened: nativeXHR.readyState === 1 };
+      unsent: state === 0, opened: state === 1 };
   }
 
   function listen(xhr, handler, type = "readystatechange") {
@@ -527,8 +533,26 @@ function installXhrEventProof(subject) {
 
   function inspectGatedDispatch() {
     const names = Object.getOwnPropertyNames(page);
+    const currentGlobals = names.length <= MAX_XHR_EVENT_PROOF_GLOBALS ? new Set(names) : null;
     flags.gated.globalUnchanged = Boolean(gatedGlobals && names.length <= MAX_XHR_EVENT_PROOF_GLOBALS &&
       names.length === gatedGlobals.size && names.every(name => gatedGlobals.has(name)));
+    flags.gated.globalNoRemovals = Boolean(gatedGlobals && currentGlobals &&
+      Array.from(gatedGlobals).every(name => currentGlobals.has(name)));
+    // Fixture setup may first resolve the lazy Promise global after the signal; no other additions are admitted.
+    flags.gated.globalOnlyExpectedAdditions = Boolean(gatedGlobals && currentGlobals &&
+      names.every(name => gatedGlobals.has(name) || name === "Promise"));
+    flags.gated.globalPromiseAdded = Boolean(gatedGlobals && currentGlobals &&
+      !gatedGlobals.has("Promise") && currentGlobals.has("Promise"));
+    const result = Object.getOwnPropertyDescriptor(page, XHR_EVENT_PROOF_RESULT);
+    flags.gated.proofNamesStable = Boolean(result && result.configurable && !result.enumerable &&
+      result.set === undefined && typeof result.get === "function" && !Cu.isProxy(result.get) &&
+      Cu.waiveXrays(result.get) === installedResultGetter &&
+      [["dryqXhrProofCreate", createPage], ["dryqXhrProofDispatch", dispatchPage],
+        ["dryqXhrProofInspect", inspectPage]].every(([name, value]) => {
+        const descriptor = dataDescriptor(page, name);
+        return descriptor && descriptor.value === value && descriptor.configurable &&
+          !descriptor.writable && !descriptor.enumerable;
+      }));
     for (const record of gatedCases) {
       const result = record.result;
       result.gateOnce = record.gateCalls === 1;
@@ -684,7 +708,7 @@ function installXhrEventProof(subject) {
       complete = false;
     }
     flags.cleanupComplete = flags.cleanupComplete && complete;
-    NativeXHR = NativeEvent = dispatch = add = remove = open = abort = null;
+    NativeXHR = NativeEvent = dispatch = add = remove = open = abort = nativeReadyState = null;
     createPage = dispatchPage = inspectPage = resultGetter = installedResultGetter = null;
     functionSlot = functionPrototype = dispatchOwner = dispatchSlot = null;
     bindSlot = timerSlot = clearTimerSlot = null;
