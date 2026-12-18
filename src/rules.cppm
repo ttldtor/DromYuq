@@ -80,8 +80,9 @@ inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
-/// Separate exact opaque-scheme popup fallback rules and source memberships.
+/// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
 inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
+/// Maximum source hostname memberships retained by opaque-scheme popup fallback rules.
 inline constexpr std::size_t MAX_OPAQUE_POPUP_MEMBERSHIPS = 512;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
