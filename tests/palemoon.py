@@ -856,6 +856,10 @@ PROCEDURAL_TEXT_PAGE = """<!doctype html><meta charset="UTF-8">
 <div id="min-changed" class="min-change">Ordinary item</div>
 <script>
 var run = new URLSearchParams(location.search).get("run"), seen = 0;
+var detachedProbe;
+function markerCount(target) {
+  return target.getAttributeNames().filter(name => name.startsWith("data-dromyuq-")).length;
+}
 function snapshot() {
   var result = {};
   var ids = ["exact", "split", "case", "other", "except-css", "except-procedural", "changed"];
@@ -896,15 +900,34 @@ function poll() {
       var largeNode = document.getElementById("large-procedural");
       if (largeNode) largeNode.remove();
     }
-    const observationDeadline = performance.now() + 4000;
+    if (job.detached === "add") {
+      detachedProbe = document.createElement("div");
+      detachedProbe.className = "card";
+      detachedProbe.textContent = "Sponsored detached control";
+      document.body.appendChild(detachedProbe);
+    } else if (job.detached === "remove" && detachedProbe) {
+      detachedProbe.remove();
+    }
+    const observationStart = performance.now(), observationDeadline = observationStart + 4000, details = [];
     function observeUpdate() {
       const page = snapshot();
+      const target = document.getElementById('changed'), style = getComputedStyle(target);
+      const sample = {elapsedMs:Math.round(performance.now() - observationStart), text:target.textContent,
+        markerCount:markerCount(target), originalMarkers:markerCount(document.getElementById("exact")),
+        display:style.display, visibility:style.visibility};
+      let probePending = false;
+      if (job.detached && detachedProbe) {
+        sample.probeMarkers = markerCount(detachedProbe);
+        sample.probeConnected = document.contains(detachedProbe);
+        probePending = sample.probeMarkers !== (job.detached === "add" ? 1 : 0);
+      }
+      details.push(sample);
       const stillHidden = page.changed || page["min-changed"];
       // One delayed snapshot can precede the extension's debounced DOM pass.
-      if (job.waitForVisible && stillHidden && performance.now() < observationDeadline) {
+      if (((job.waitForVisible && stillHidden) || probePending) && performance.now() < observationDeadline) {
         setTimeout(observeUpdate, 125);
       } else {
-        post("/cosmetic-observation", {index: job.index, page: page});
+        post("/cosmetic-observation", {index: job.index, page: page, details: details});
       }
     }
     setTimeout(observeUpdate, 1000);
@@ -1066,7 +1089,7 @@ class Stand(ThreadingHTTPServer):
             self.runs[run] = {
                 "label": label, "requests": [], "ready": threading.Event(),
                 "result": None, "html_at": None, "result_at": None, "next": None,
-                "cosmetic_command": None, "cosmetic_observations": {},
+                "cosmetic_command": None, "cosmetic_observations": {}, "cosmetic_details": {},
                 "popup27_seen": [],
             }
         return run
@@ -2982,6 +3005,8 @@ setTimeout(function() {
                 return
             if path == "/cosmetic-observation":
                 case["cosmetic_observations"][result["index"]] = result["page"]
+                if "details" in result:
+                    case["cosmetic_details"][result["index"]] = result["details"]
                 self.send(200)
                 return
             if case["result"] is not None:
@@ -4193,13 +4218,15 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
                                  "run": run, "page": value})
 
-    def observe(browser, run, label, expected, index, text=None, large=None):
+    def observe(browser, run, label, expected, index, text=None, large=None, detached=None):
         case = stand.runs[run]
         command = {"index": index, "waitForVisible": label == "text-remove"}
         if text is not None:
             command["text"] = text
         if large is not None:
             command["large"] = large
+        if detached is not None:
+            command["detached"] = detached
         with stand.lock:
             case["cosmetic_command"] = command
         deadline = time.monotonic() + args.timeout
@@ -4210,10 +4237,24 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             if value is not None:
                 break
             time.sleep(0.1)
+        with stand.lock:
+            details = case["cosmetic_details"].get(index, [])
+        row.setdefault("observation_details", []).append({"scenario": label, "run": run,
+                                                         "page": value, "samples": details})
         if value != expected:
             raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
-        row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
-                                 "run": run, "page": value})
+        if args.procedural_regex_only and label in ("after-import", "removed"):
+            expected_markers = 1 if label == "after-import" else 0
+            if not details or details[-1].get("originalMarkers") != expected_markers:
+                raise RuntimeError(f"{label}: expected {expected_markers} originally owned markers, got {details!r}")
+        if detached is not None:
+            attached = detached == "add"
+            sample = details[-1] if details else {}
+            if sample.get("probeConnected") is not attached or sample.get("probeMarkers") != int(attached):
+                raise RuntimeError(f"{label}: unexpected owned marker on detachable control: {sample!r}")
+        else:
+            row["snapshots"].append({"scenario": label, "pid": browser.process.pid,
+                                     "run": run, "page": value})
 
     def navigate(browser, current, host, label, active):
         following = stand.new_run(label)
@@ -4234,6 +4275,18 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append("Browser did not exit normally")
 
+    def force_marker_gc(browser, key):
+        trigger = profile / "procedural-marker-gc.go"
+        receipt = profile / "procedural-marker-gc.json"
+        trigger.touch()
+        try:
+            row[key] = read_status_probe(browser, args.timeout, receipt.name)
+            if row[key] != {"forceGC": True}:
+                raise RuntimeError(f"Marker GC control failed: {row[key]!r}")
+        finally:
+            trigger.unlink(missing_ok=True)
+            receipt.unlink(missing_ok=True)
+
     browser = None
     try:
         initial = stand.new_run("procedural-baseline")
@@ -4251,8 +4304,13 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
             raise RuntimeError(f"Unexpected procedural import: {status!r}")
         observe(browser, initial, "after-import", wanted(True), 1)
         observe(browser, initial, "text-add", wanted(True, True), 2, "Sponsored item")
+        if args.procedural_marker_gc:
+            force_marker_gc(browser, "marker_gc")
         observe(browser, initial, "text-remove", wanted(True), 3, "Ordinary item")
         observe(browser, initial, "anchor-control", wanted(True), 4, "Prefix Sponsored item")
+        if args.procedural_regex_only:
+            observe(browser, initial, "attach-marked-control", wanted(True), 5, detached="add")
+            observe(browser, initial, "release-detached-control", wanted(True), 6, detached="remove")
         current = navigate(browser, initial, "sub.site.dromyuq.test", "subdomain", True)
         current = navigate(browser, current, "other.test", "other-domain", False)
         close(browser)
@@ -4270,6 +4328,8 @@ def check_procedural_regex(args, stand, profile_root, probe, report):
         if "error" in status or status["import"]["imported"] != "5 active rules":
             raise RuntimeError(f"Unexpected procedural restore: {status!r}")
         wait_page(browser, restored, "restored", wanted(True))
+        if args.procedural_marker_gc:
+            force_marker_gc(browser, "marker_gc_teardown")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()
         removed = read_status_probe(browser, args.timeout, "import-1.json")
@@ -10321,7 +10381,13 @@ def main():
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--procedural-regex-only", action="store_true",
+                         help="run the procedural regex fixture and observation diagnostics only")
+    parser.add_argument("--procedural-marker-gc", action="store_true",
+                        help="force a test-only garbage collection before procedural text removal")
     args = parser.parse_args()
+    if args.procedural_marker_gc and not args.procedural_regex_only:
+        parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
         parser.error("this harness supports Windows, Linux and macOS")
     if platform.system() == "Linux" and not shutil.which("wmctrl"):
@@ -10353,7 +10419,14 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.hostname_underscore_only:
+        if args.procedural_regex_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_procedural_regex(args, stand, profiles, probe, report)
+        elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)

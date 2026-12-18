@@ -14,6 +14,7 @@ const SHOW_ALL = 0xFFFFFFFF;
 const UPDATE_DELAY_MS = 100;
 const MAX_RULES_PER_DOCUMENT = 64;
 const MAX_NODE_VISITS = 32768;
+const MAX_OWNED_MARKERS = MAX_NODE_VISITS;
 const MAX_SELECTOR_CHECKS = 65536;
 const MAX_TEXT_UNITS = 512 * 1024;
 // Match the native text regex ABI limits for ASCII subjects.
@@ -330,6 +331,7 @@ function collect(document, session) {
       }
       if (!removed.has(target)) {
         hidden.add(target);
+        if (hidden.size > MAX_OWNED_MARKERS) return null;
       }
       if (!session.hasRemoval && !session.hasRetargeting && !session.hasEdits) {
         break;
@@ -339,49 +341,81 @@ function collect(document, session) {
   return { hidden, removed, edits };
 }
 
-function setHidden(session, hidden) {
-  const marked = new Set();
-  for (const ref of session.marked) {
-    const node = ref.deref();
-    if (!node) {
-      continue;
-    }
-    if (hidden.delete(node)) {
-      marked.add(ref);
-    } else {
-      node.removeAttribute(session.attribute);
-    }
+function ownsSession(document, session) {
+  return !session.stopped && sessions.get(document) === session;
+}
+
+function detachWindowListeners(session, window) {
+  if (!window) return;
+  for (const [type, listener] of [["pagehide", session.onPagehide], ["popstate", session.onPopstate]]) {
+    try { if (listener) window.removeEventListener(type, listener, true); } catch (_) { }
+  }
+}
+
+function retire(session, window) {
+  if (session.stopped) {
+    // A later pagehide can supply the Window that was unavailable when the weak document was lost.
+    detachWindowListeners(session, window);
+    return;
+  }
+  session.stopped = true;
+  session.pending = false;
+  // Detach ownership before any native mutation can reenter stop or replace this document's session.
+  const marked = session.marked;
+  session.marked = new Set();
+  try { session.observer.disconnect(); } catch (_) { }
+  try { session.timer.cancel(); } catch (_) { }
+  detachWindowListeners(session, window);
+  for (const node of marked) {
+    marked.delete(node);
+    try { node.removeAttribute(session.attribute); } catch (_) { }
+  }
+  marked.clear();
+}
+
+function sessionWindow(document) {
+  try { return document.defaultView; } catch (_) { return null; }
+}
+
+function activeSession(document, session) {
+  if (ownsSession(document, session)) return true;
+  retire(session, sessionWindow(document));
+  return false;
+}
+
+function setHidden(document, session, hidden) {
+  if (!activeSession(document, session)) return false;
+  for (const node of session.marked) {
+    if (!activeSession(document, session)) return false;
+    if (hidden.delete(node) && document.contains(node)) continue;
+    node.removeAttribute(session.attribute);
+    if (!activeSession(document, session)) return false;
+    session.marked.delete(node);
   }
   for (const node of hidden) {
-    const ref = new WeakRef(node);
-    // Record ownership before writing so cleanup can undo partial application.
-    session.marked.add(ref);
+    if (!activeSession(document, session)) return false;
+    if (!document.contains(node)) continue;
+    if (session.marked.size >= MAX_OWNED_MARKERS && !session.marked.has(node)) {
+      stop(document);
+      return false;
+    }
+    // Keep an actual Element until its marker is removed; a weak JS wrapper can vanish around a live native node.
+    session.marked.add(node);
     node.setAttribute(session.attribute, "");
-    marked.add(ref);
+    if (!activeSession(document, session)) return false;
   }
-  session.marked = marked;
+  return ownsSession(document, session);
 }
 
 function stop(document) {
   const session = sessions.get(document);
-  if (!session) {
-    return;
-  }
+  if (!session) return;
   sessions.delete(document);
-  session.observer.disconnect();
-  try {
-    if (session.onPopstate) {
-      const window = document.defaultView;
-      if (window) window.removeEventListener("popstate", session.onPopstate, true);
-    }
-  } finally {
-    session.timer.cancel();
-    setHidden(session, new Set());
-  }
+  retire(session, sessionWindow(document));
 }
 
 function schedule(reference, session) {
-  if (session.pending) {
+  if (session.stopped || session.pending) {
     return;
   }
   session.pending = true;
@@ -389,20 +423,24 @@ function schedule(reference, session) {
     notify() {
       session.pending = false;
       const document = reference.deref();
-      if (!document || sessions.get(document) !== session) {
+      if (!document) {
+        retire(session);
+        return;
+      }
+      if (!activeSession(document, session)) {
         return;
       }
       try {
         // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
         const effects = collect(document, session);
-        if (sessions.get(document) !== session) {
+        if (!activeSession(document, session)) {
           return;
         }
-        setHidden(session, effects ? effects.hidden : new Set());
+        if (!setHidden(document, session, effects ? effects.hidden : new Set())) return;
         if (effects) {
           for (const node of effects.removed) {
             // Legacy mutation events can stop this session during remove().
-            if (sessions.get(document) !== session) {
+            if (!activeSession(document, session)) {
               return;
             }
             if (document.contains(node)) {
@@ -410,7 +448,7 @@ function schedule(reference, session) {
             }
           }
           for (const { node, attribute, name } of effects.edits) {
-            if (sessions.get(document) !== session) {
+            if (!activeSession(document, session)) {
               return;
             }
             if (!document.contains(node)) {
@@ -444,7 +482,7 @@ function start(document, rules) {
     const attribute = "data-dromyuq-" + uuid.generateUUID().toString().slice(1, -1);
     const reference = new WeakRef(document);
     const session = {
-      rules, attribute, marked: new Set(), pending: false,
+      rules, attribute, marked: new Set(), pending: false, stopped: false,
       hasRemoval: rules.some(rule => rule.remove),
       hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),
@@ -452,12 +490,23 @@ function start(document, rules) {
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {
+      if (session.stopped) return;
       if (records.length > MAX_NODE_VISITS ||
           records.some(record => record.type !== "attributes" || record.attributeName !== attribute)) {
         schedule(reference, session);
       }
     });
     sessions.set(document, session);
+    session.onPagehide = event => {
+      if (!event.isTrusted) return;
+      const target = Cu.unwaiveXrays(event.target);
+      const window = target && target.defaultView;
+      if (!window || Cu.waiveXrays(window) !== Cu.waiveXrays(event.currentTarget)) return;
+      // An old listener may see a recreated document wrapper: release only its captured session, never a successor.
+      if (sessions.get(event.target) === session) sessions.delete(event.target);
+      retire(session, event.currentTarget);
+    };
+    document.defaultView.addEventListener("pagehide", session.onPagehide, true);
     session.observer.observe(document, {
       subtree: true, childList: true, attributes: true, characterData: true,
     });
