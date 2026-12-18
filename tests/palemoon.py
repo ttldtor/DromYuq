@@ -2429,7 +2429,8 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         "dromyuq.test##.attr-edit:remove-attr(data-obsolete)\n"
         "dromyuq.test##.class-edit:remove-class(obsolete)\n"
         "dromyuq.test###class-edit-except:remove-class(obsolete)\n"
-        "site.dromyuq.test#@##class-edit-except:remove-class('obsolete')\n"
+        "site.dromyuq.test#@##class-edit-except:remove-class(obsolete)\n"
+        "site.dromyuq.test#@#.class-edit:remove-class('obsolete')\n"
         "dromyuq.test#?#.text-edit:has-text(Sponsored):remove-attr(data-obsolete)\n"
         "##.attr-edit:remove-attr(data-keep)\n"
         "dromyuq.test##.class-edit:remove-class(/obsolete/)\n"
@@ -2578,7 +2579,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         (profile / "import-1.go").touch()
         imported = read_status_probe(browser, args.timeout, "import-1.json")
         row["status_imported"] = imported
-        if imported["imported"] != "51 active rules" or imported["skipped"] != "29":
+        if imported["imported"] != "52 active rules" or imported["skipped"] != "29":
             raise RuntimeError(f"Unexpected cosmetic import status: {imported!r}")
         observe(browser, current, "same-document-after-import", "site.dromyuq.test",
                 expected(True, True, True, False, True), 1, add_dynamic=True)
@@ -2615,7 +2616,7 @@ def check_cosmetic_filter(args, stand, profile_root, probe, report):
         browser, current, restored = open_browser("after-restart", "site.dromyuq.test",
                                                   expected(True, True, True, False))
         row["status_restored"] = restored
-        if restored["imported"] != "51 active rules":
+        if restored["imported"] != "52 active rules":
             raise RuntimeError(f"Cosmetic rules did not survive restart: {restored!r}")
         (profile / "import-1.remove").touch()
         (profile / "import-1.go").touch()

@@ -310,7 +310,8 @@ const actions = [
   ["dromyuq.test##.attr-edit:remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
   ["dromyuq.test##.class-edit:remove-class(obsolete)", ["remove-class", "obsolete"]],
   ["dromyuq.test###class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
-  ["site.dromyuq.test#@##class-edit-except:remove-class('obsolete')", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@##class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@#.class-edit:remove-class('obsolete')", ["remove-class", "obsolete"]],
   ["dromyuq.test#?#.text-edit:has-text(Sponsored):remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
 ];
 const actionParser = new AstFilterParser();
@@ -325,7 +326,10 @@ actionParser.finish();
 assert.equal(compiledActions[2].exception, false);
 assert.equal(compiledActions[3].exception, true);
 assert.deepEqual(compiledActions[2].compiled, compiledActions[3].compiled);
-assert.deepEqual(compiledActions[4].compiled.tasks, [["has-text", "Sponsored"]]);
+assert.equal(compiledActions[4].exception, true);
+assert.equal(compiledActions[1].compiled.selector, compiledActions[4].compiled.selector);
+assert.notEqual(compiledActions[1].compiled.raw, compiledActions[4].compiled.raw);
+assert.deepEqual(compiledActions[5].compiled.tasks, [["has-text", "Sponsored"]]);
 matrix.cosmetic_filter.actionReference = { version: fixture.reference.version, rules: compiledActions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");

@@ -441,7 +441,8 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     if (!name || name.length > MAX_ACTION_NAME_LENGTH || !validName.test(name)) {
       return null;
     }
-    edit = { attribute: isAttributeRemoval, name };
+    // Upstream exceptions distinguish the spelling of otherwise equivalent action arguments.
+    edit = { attribute: isAttributeRemoval, name, source: value };
   }
   const action = edit ? { edit } : { remove: true };
   const alias = ":-abp-contains(";
@@ -792,7 +793,7 @@ function effectsForHost(host, modes) {
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
       if (rule.edit) {
-        sum += rule.edit.name.length;
+        sum += rule.edit.name.length + rule.edit.source.length;
       }
       if (rule.xpath) {
         sum += rule.xpath.source.length;
