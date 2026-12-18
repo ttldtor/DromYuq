@@ -411,8 +411,10 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Only `script` and `style` element names with a nonempty literal are supported.
-Regular expressions and extra options are reported as skipped. Observation ends
+Supported element names are `script` and `style`. A text predicate can be a
+nonempty literal or a slash-delimited expression with up to 16 literal alternatives,
+optional anchors and the optional `i` flag. Quantifiers, groups, other regex constructs
+and extra options are reported as skipped. Observation ends
 when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
 code units per node and 4 Mi code units per document, with a bound on inspected
 nodes and children.
