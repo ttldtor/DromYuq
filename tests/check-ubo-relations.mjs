@@ -306,6 +306,32 @@ const removalDecisions = removal.scenarios.map(({ host, page }) => {
 assert.equal(removalDecisions.length, 3);
 removal.reference = { version: fixture.reference.version, decisions: removalDecisions };
 assert.deepEqual(removalDecisions.filter(row => !row.agrees), [], "Text removal behavior differs from upstream selection");
+const actions = [
+  ["dromyuq.test##.attr-edit:remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
+  ["dromyuq.test##.class-edit:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["dromyuq.test###class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@##class-edit-except:remove-class(obsolete)", ["remove-class", "obsolete"]],
+  ["site.dromyuq.test#@#.class-edit:remove-class('obsolete')", ["remove-class", "obsolete"]],
+  ["dromyuq.test#?#.text-edit:has-text(Sponsored):remove-attr(data-obsolete)", ["remove-attr", "data-obsolete"]],
+];
+const actionParser = new AstFilterParser();
+const compiledActions = actions.map(([rule, action]) => {
+  actionParser.parse(rule);
+  assert.ok(actionParser.isCosmeticFilter() && !actionParser.hasError(), "Pinned uBO rejected " + rule);
+  const compiled = JSON.parse(actionParser.result.compiled);
+  assert.deepEqual(compiled.action, action);
+  return { compiled, exception: actionParser.result.exception };
+});
+actionParser.finish();
+assert.equal(compiledActions[2].exception, false);
+assert.equal(compiledActions[3].exception, true);
+assert.deepEqual(compiledActions[2].compiled, compiledActions[3].compiled);
+assert.equal(compiledActions[4].exception, true);
+assert.equal(compiledActions[1].compiled.selector, compiledActions[4].compiled.selector);
+assert.notEqual(compiledActions[1].compiled.raw, compiledActions[4].compiled.raw);
+assert.deepEqual(compiledActions[5].compiled.tasks, [["has-text", "Sponsored"]]);
+matrix.cosmetic_filter.actionReference = { version: fixture.reference.version, rules: compiledActions };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);
