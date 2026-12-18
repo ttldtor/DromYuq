@@ -477,8 +477,9 @@ Imported files are untrusted by default. To enable supported trusted actions
 for one exact input, create the string preference
 `extensions.dromyuq.trustedListSHA256` in Pale Moon's `about:config` and
 enter the 64-character SHA-256 of that file. For a ZIP bundle, use the SHA-256
-of the whole archive. Then import the file or reload the rules. DromYuq shows
-whether the hash matched in the status window. Any byte change requires a
+of the whole archive. Then import the file again, or restart Pale Moon to
+restore the saved list with the new setting. DromYuq shows whether the hash
+matched in the status window. Any byte change requires a
 matching new digest. Clearing the preference revokes trust for actions in
 new documents, including while the previous list remains loaded.
 
