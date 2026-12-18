@@ -934,6 +934,37 @@ those rules. Reload the file to apply the policy to new requests.
 
 [Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
 
+### Scripting by site
+
+Add `no-scripting: example.test on` to stop inline and external scripts
+for that top-level site and its subframes. An exact `off` entry can override
+an inherited setting. Reload the rules and open a new document to apply the
+inline script policy.
+
+### CSP reports by destination
+
+Add `no-csp-reports: reports.example.test on` to suppress browser-generated
+CSP report uploads to that destination. Subdomains inherit the decision. An
+`off` entry can allow reports to a more specific destination. The protected
+page still enforces its original CSP, and ordinary requests to the reporting
+host keep their usual rules.
+
+### Large media by site
+
+Add `no-large-media: example.test on` to block uncached HTTP(S) responses
+for images, audio and video on that top-level site. An exact `off` entry
+can override an inherited rule. The default threshold is 50 KiB. Change it in
+Pale Moon's `about:config` using the integer preference
+`extensions.dromyuq.largeMediaThresholdKiB`.
+
+At a positive threshold the switch blocks responses at or above the size
+reported by the browser from `Content-Length`. A threshold of zero blocks
+eligible responses of any size, including responses without a reported length.
+XHR and Fetch requests keep their usual policies. Autoplay and temporary
+click-to-load controls are outside this subset.
+
+[Per-site switches in uBlock Origin](https://github.com/gorhill/uBlock/wiki/Per-site-switches)
+
 ## Developer tools
 
 - **Pale Moon loopback test** runs with Python 3.10+. It uses Windows

@@ -1006,13 +1006,13 @@ def pixel():
             chunk(b"IEND", b""))
 
 
-def audio_wave():
+def audio_wave(frames=4000):
     output = io.BytesIO()
     with wave.open(output, "wb") as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(8000)
-        stream.writeframes(b"\0\0" * 4000)
+        stream.writeframes(b"\0\0" * frames)
     return output.getvalue()
 
 
@@ -1253,6 +1253,43 @@ try { ACTION } catch (error) { report({error: String(error)}); }
             mime = "text/html; charset=utf-8"
         elif path.startswith("/xpath-inequality/"):
             body, mime = pixel(), "image/png"
+        elif path == "/large-media/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const url = name => "/large-media/" + name + "?run=" + run;
+const image = name => new Promise(resolve => {
+  const img = new Image();
+  img.onload = () => resolve(true);
+  img.onerror = () => resolve(false);
+  img.src = url(name);
+});
+const audio = new Promise(resolve => {
+  const player = document.createElement("audio");
+  player.onloadedmetadata = () => resolve(true);
+  player.onerror = () => resolve(false);
+  player.preload = "metadata";
+  player.src = url("large.wav");
+  document.documentElement.appendChild(player);
+});
+Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio,
+             fetch(url("exact.png") + "&control=1").then(response => response.arrayBuffer()).then(body => body.byteLength)
+               .catch(() => 0)])
+  .then(values => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(values)}));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/large-media/large.wav":
+            body, mime = audio_wave(30 * 1024), "audio/wav"
+        elif path in ("/large-media/small.png", "/large-media/exact.png", "/large-media/unknown.png"):
+            body, mime = pixel(), "image/png"
+            if path == "/large-media/unknown.png":
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            size = 50 * 1024 if path.endswith("/exact.png") else 50 * 1024 - 1
+            body = body + bytes(size - len(body))
         elif path in ("/no-scripting/top", "/no-scripting/frame"):
             role = path.rsplit("/", 1)[-1]
             asset = f"/no-scripting/asset?run={run}&amp;role={role}&amp;kind="
@@ -4044,6 +4081,50 @@ def check_font_resource(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 item["errors"].append("Browser did not exit normally")
             row["errors"].extend(item["errors"])
+
+
+def check_large_media_switch(args, stand, profile_root, report):
+    row = report["large_media_switch"] = {"scenarios": [], "errors": []}
+    denied = "large-media.dromyuq.test"
+    override = "allowed." + denied
+    rules = f"no-large-media: {denied} on\nno-large-media: {override} off\n"
+    cases = (
+        ("boundary", denied, None, [True, False, True, False, 50 * 1024]),
+        ("override", override, None, [True, True, True, True, 50 * 1024]),
+        ("zero", denied, 0, [False, False, False, False, 50 * 1024]),
+    )
+    for label, host, pref, expected in cases:
+        profile = create_profile(profile_root, "large-media-switch-" + label)
+        stage(profile, args.xpi)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if pref is not None:
+                output.write(f'user_pref("extensions.dromyuq.largeMediaThresholdKiB", {pref});\n')
+        (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("large-media-switch-" + label)
+        url = f"http://{host}:{stand.server_port}/large-media/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "host": host, "threshold_kib": pref, "expected": expected}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No large media result for {label}")
+            with stand.lock:
+                item.update({"page": case["result"], "http": list(case["requests"])})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_no_scripting(args, stand, profile_root, report):
@@ -7870,6 +7951,7 @@ def main():
         check_object_resource(args, stand, profiles, report)
         check_ping_resource(args, stand, profiles, report)
         check_no_scripting(args, stand, profiles, report)
+        check_large_media_switch(args, stand, profiles, report)
         check_imported_csp(args, stand, profiles, probe, report)
         check_local_replacements(args, stand, profiles, probe, report)
         check_opaque_popup_filter(args, stand, profiles, report)
@@ -7948,6 +8030,8 @@ def main():
         checks.append(report["static_cosmetic_exceptions"])
     if "no_scripting" in report:
         checks.append(report["no_scripting"])
+    if "large_media_switch" in report:
+        checks.append(report["large_media_switch"])
     if "imported_csp" in report:
         checks.append(report["imported_csp"])
     if "import_bundle" in report:

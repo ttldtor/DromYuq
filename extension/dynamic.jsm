@@ -21,6 +21,9 @@ const STRICT_SWITCH = "no-strict-blocking:";
 const REMOTE_FONT_SWITCH = "no-remote-fonts:";
 const SCRIPTING_SWITCH = "no-scripting:";
 const CSP_REPORT_SWITCH = "no-csp-reports:";
+const LARGE_MEDIA_SWITCH = "no-large-media:";
+const LARGE_MEDIA_PREF = "extensions.dromyuq.largeMediaThresholdKiB";
+const DEFAULT_LARGE_MEDIA_THRESHOLD_KIB = 50;
 const SWITCH_STATES = new Map([["on", true], ["true", true], ["off", false], ["false", false]]);
 
 class DynamicRuleError extends Error {}
@@ -85,13 +88,15 @@ function compile(text) {
   const remoteFontSwitches = new Map();
   const scriptingSwitches = new Map();
   const cspReportSwitches = new Map();
+  const largeMediaSwitches = new Map();
   const siteSwitches = new Map([
     [COSMETIC_SWITCH, cosmeticSwitches],
     [POPUP_SWITCH, popupSwitches],
     [STRICT_SWITCH, strictSwitches],
     [REMOTE_FONT_SWITCH, remoteFontSwitches],
     [SCRIPTING_SWITCH, scriptingSwitches],
-    [CSP_REPORT_SWITCH, cspReportSwitches]
+    [CSP_REPORT_SWITCH, cspReportSwitches],
+    [LARGE_MEDIA_SWITCH, largeMediaSwitches]
   ]);
   const lines = text.split(/\r?\n/);
   for (let indexInFile = 0; indexInFile < lines.length; ++indexInFile) {
@@ -131,9 +136,9 @@ function compile(text) {
     urls.set(key, Array.from(prefixes).sort((first, second) => second[0].length - first[0].length));
   }
   return hosts.size || urls.size || cosmeticSwitches.size || popupSwitches.size ||
-    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size || cspReportSwitches.size
-    ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches,
-        scriptingSwitches, cspReportSwitches } : null;
+    strictSwitches.size || remoteFontSwitches.size || scriptingSwitches.size || cspReportSwitches.size ||
+    largeMediaSwitches.size ? { hosts, urls, cosmeticSwitches, popupSwitches, strictSwitches, remoteFontSwitches,
+                               scriptingSwitches, cspReportSwitches, largeMediaSwitches } : null;
 }
 
 function isURLPrefix(text) {
@@ -292,7 +297,20 @@ function blocksCspReports(index, destinationHost) {
   return switchEnabled(index.cspReportSwitches, destinationHost);
 }
 
+function blocksLargeMedia(index, topHost) {
+  return switchEnabled(index.largeMediaSwitches, topHost);
+}
+
+function largeMediaThresholdKiB() {
+  try {
+    const value = Services.prefs.getIntPref(LARGE_MEDIA_PREF);
+    return value >= 0 ? value : DEFAULT_LARGE_MEDIA_THRESHOLD_KIB;
+  } catch (error) {
+    return DEFAULT_LARGE_MEDIA_THRESHOLD_KIB;
+  }
+}
+
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksCspReports, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking, disablesCosmetics,
-  disablesScripting, load, match, matchPopup, rulesFile
+  DynamicRuleError, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking,
+  disablesCosmetics, disablesScripting, largeMediaThresholdKiB, load, match, matchPopup, rulesFile
 });
