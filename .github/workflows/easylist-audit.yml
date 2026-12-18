@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-157 pinned EasyList audit
+name: DRYQ-160 pinned EasyList audit
 on:
   push:
     branches:
-      - task/DRYQ-157-CORE-qualify-short-scheme-wildcards
+      - task/DRYQ-160-CORE-qualify-scoped-popup-punctuation
 
 
 permissions:

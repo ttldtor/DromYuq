@@ -3262,6 +3262,25 @@ void sampleFixedHostCost() {
   }
 }
 
+void scopedPopupPunctuation() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/&*^$popup,domain=opener.test\n"
+                                   "@@^utm_source=aff^$popup,domain=opener.test\n"
+                                   "/&*^$script,domain=opener.test\n"
+                                   "@@^utm_source=aff^$popup,domain=~opener.test\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 2, 2}), "Punctuation-only popup forms need a source scope");
+  expectSite(rules, Decision::BLOCK, 1, "https://popup.test/&banner?x", Party::THIRD, "opener.test", "popup.test",
+             Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://popup.test/&banner?x", Party::THIRD, "other.test", "popup.test",
+             Resource::POPUP);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://popup.test/?q=1&utm_source=aff&next=1", Party::THIRD,
+             "opener.test", "popup.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://popup.test/?not_utm_source=aff", Party::THIRD, "opener.test",
+             "popup.test", Resource::POPUP);
+}
+
 void popupFilters() {
   using dromyuq::Party;
 
@@ -5450,6 +5469,7 @@ int main() {
   fixedHostPriorityAndScope();
   fixedHostCoverageAndBudgets();
   popupFilters();
+  scopedPopupPunctuation();
   popupLiteralHostnameOverlap();
   popupExclusionsAndSummaries();
   popupGrammarAndBudget();

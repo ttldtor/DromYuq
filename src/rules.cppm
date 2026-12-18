@@ -763,7 +763,8 @@ private:
     POPUP_REGEX,
     EXTENDED_NETWORK,
     PARTIAL_HOST_LABEL,
-    SHORT_SCHEME_NETWORK
+    SHORT_SCHEME_NETWORK,
+    SCOPED_POPUP_PUNCTUATION
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1363,6 +1364,7 @@ struct NetworkSyntax {
   bool partialHostLabel = false;
   bool schemeWildcard = false;
   bool shortSchemeWildcard = false;
+  bool scopedPopupPunctuation = false;
 };
 
 constexpr std::size_t WILDCARD_KEY_BYTES = 6;
@@ -1390,7 +1392,7 @@ std::uint64_t appendWildcardKeyByte(std::uint64_t prefix, char byte) noexcept {
   return ((prefix << 8) | static_cast<unsigned char>(byte)) & WILDCARD_KEY_MASK;
 }
 
-std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
+std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scopedPopup) noexcept {
   NetworkSyntax syntax{pattern};
   const bool domain = pattern.starts_with("||");
 
@@ -1472,8 +1474,11 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     const auto schemeLiteral = rest.starts_with("://") && body.contains('*') ? requiredNetworkLiteral(body).size() : 0;
     syntax.schemeWildcard = schemeLiteral >= WILDCARD_KEY_BYTES;
     syntax.shortSchemeWildcard = schemeLiteral >= MIN_LATE_GENERIC_LITERAL_BYTES && !syntax.schemeWildcard;
-    const bool safePrefix = syntax.schemeWildcard || syntax.shortSchemeWildcard || rest.starts_with('/') ||
-                            rest.starts_with('?') || rest.starts_with('&') || dashPattern ||
+    syntax.scopedPopupPunctuation =
+      scopedPopup && (body == "/&*^" ||
+                      (body.starts_with('^') && requiredNetworkLiteral(body).size() >= MIN_LATE_GENERIC_LITERAL_BYTES));
+    const bool safePrefix = syntax.schemeWildcard || syntax.shortSchemeWildcard || syntax.scopedPopupPunctuation ||
+                            rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('&') || dashPattern ||
                             (pathInitial && rest.contains('/')) || (rest.starts_with('.') && rest.contains('?'));
 
     if (!safePrefix) {
@@ -1495,7 +1500,7 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern) noexcept {
     alphanumeric = alphanumeric || word;
   }
 
-  return alphanumeric ? std::optional{syntax} : std::nullopt;
+  return alphanumeric || syntax.scopedPopupPunctuation ? std::optional{syntax} : std::nullopt;
 }
 
 bool networkSeparator(char character) noexcept {
@@ -1940,9 +1945,11 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
 
   const bool literal = validFragment(pattern);
-  const auto syntax = pattern == "*" && scopes.hasHostnameScope()
-                        ? std::optional{NetworkSyntax{pattern}}
-                        : literal ? std::nullopt : networkSyntax(pattern);
+  const bool scopedPopup =
+    included == resourceBit(Resource::POPUP) && excluded == 0 && scopes.source && !scopes.source->positive.empty();
+  const auto syntax = pattern == "*" && scopes.hasHostnameScope() ? std::optional{NetworkSyntax{pattern}}
+                      : literal                                   ? std::nullopt
+                                                                  : networkSyntax(pattern, scopedPopup);
 
   if (!literal && !syntax) {
     return std::unexpected(line);
@@ -1970,6 +1977,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
     if (priority && syntax->shortSchemeWildcard) {
       *priority = ImportPriority::SHORT_SCHEME_NETWORK;
+    }
+    if (priority && syntax->scopedPopupPunctuation) {
+      *priority = ImportPriority::SCOPED_POPUP_PUNCTUATION;
     }
     rule.network = syntax->hostPrefix       ? NetworkKind::HOST_PREFIX
                    : syntax->hostLabel      ? NetworkKind::HOST_LABEL
@@ -2197,7 +2207,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
   using DeferredImports =
-    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::SHORT_SCHEME_NETWORK)>;
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::SCOPED_POPUP_PUNCTUATION)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2412,7 +2422,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool lateGeneric = genericLimited && !networkTooLong && !indexedOverflow && !scopedTypedWildcard &&
                                !identity.badfilter && !scope.limited && rule->resources != 0 &&
                                (rule->resources & COSMETIC_RESOURCE_MASK) == 0 && networkCount >= patternLimit &&
-                               requiredNetworkLiteral(rule->pattern).size() >= MIN_LATE_GENERIC_LITERAL_BYTES;
+                               (priority == ImportPriority::SCOPED_POPUP_PUNCTUATION ||
+                                requiredNetworkLiteral(rule->pattern).size() >= MIN_LATE_GENERIC_LITERAL_BYTES);
       if (lateGeneric && !lateGenericPhase) {
         deferredLateGenericRules.push_back(classified);
         return;
