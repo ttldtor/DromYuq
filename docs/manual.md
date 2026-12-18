@@ -1180,10 +1180,16 @@ with the literal ID `ad` before the browser parses the response.
 Use `except.example.test#@#^#ad` to keep the element on that host.
 The destination hostname determines scope for pages and frames.
 
+A scoped rule such as `example.test##^script:has-text(NREUM)` removes a
+matching top-level inline script from an eligible response. The needle
+is a case-sensitive ASCII literal up to 64 characters. Use the same
+literal in an exact HTML exception. Script attributes, nested scripts,
+and raw text containing `<` cause the original response to pass through.
+
 This subset applies to successful UTF-8 HTML responses of up to 16 KiB
 with a known length and identity encoding. The document must use an
 explicit standards-mode HTML, head, and body. The body can contain text
-and balanced div and span elements with optional unique ASCII IDs.
+and balanced div and span elements with optional unique ASCII IDs, plus the inline scripts described above.
 Other markup, cached responses and compressed responses retain their
 original bytes. Reloading the rules cancels any pending rewrite.
 

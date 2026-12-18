@@ -1161,10 +1161,16 @@ window.addEventListener('load', function() {
   const frame = document.getElementById('sample');
   frame.addEventListener('load', function() {
     try { const doc = frame.contentDocument;
-      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({
+      const result = {
         standards: doc.compatMode === 'CSS1Compat', ad: !!doc.getElementById('ad'),
         text: doc.getElementById('content').textContent,
-        tail: doc.getElementById('tail').textContent})});
+        tail: doc.getElementById('tail').textContent};
+      if (query.get('form').startsWith('script')) {
+        result.targetExecuted = frame.contentWindow.NREUM316 === true;
+        result.benignExecuted = frame.contentWindow.dryqBenign316 === true;
+        result.scriptCount = doc.querySelectorAll('script').length;
+      }
+      fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
     } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
   }, {once:true});
   frame.src = '/html-rule/sample?run=' + run + '&form=' + query.get('form');
@@ -1173,10 +1179,20 @@ window.addEventListener('load', function() {
         elif path == "/html-rule/sample":
             form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
             extra = '<p>unsupported</p>' if form == 'malformed' else ''
+            scripts = ('<script>window.NREUM316=true;</script>'
+                       '<script>window.dryqBenign316=true;</script>') if form.startswith('script') else ''
+            if form == 'script-nested':
+                scripts = '<div><script>window.NREUM316=true;</script></div><script>window.dryqBenign316=true;</script>'
+            elif form == 'script-attribute':
+                scripts = ('<script type="text/javascript">window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
+            elif form == 'script-raw-less-than':
+                scripts = ('<script>if (1 < 2) window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
             body = ('<!doctype html><html><head></head><body>'
                     '<div id="ad"><span>Advertisement</span></div>'
                     '<div id="content">Привет 광고 Werbung</div>' + extra +
-                    '<div id="tail">original-tail</div></body></html>').encode('utf-8')
+                    '<div id="tail">original-tail</div>' + scripts + '</body></html>').encode('utf-8')
             mime = "text/html; charset=utf-8"
             if form == 'gzip':
                 encoded = gzip.compress(body, mtime=0)
@@ -3564,12 +3580,21 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
 
 def check_html_rule(args, stand, profile_root, report):
     rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
-    row = report["html_rule"] = {"rules": rules, "scenarios": [], "errors": []}
+    script_rules = ("site.dromyuq.test##^script:has-text(NREUM)\n"
+                    "except.site.dromyuq.test#@#^script:has-text(NREUM)\n")
+    row = report["html_rule"] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
     scenarios = (("active", "site.dromyuq.test", "valid", False),
                  ("exception", "except.site.dromyuq.test", "valid", True),
                  ("out-of-scope", "other.test", "valid", True),
                  ("gzip", "site.dromyuq.test", "gzip", True),
-                 ("malformed", "site.dromyuq.test", "malformed", True))
+                 ("malformed", "site.dromyuq.test", "malformed", True),
+                 ("script-active", "site.dromyuq.test", "script", True),
+                 ("script-exception", "except.site.dromyuq.test", "script", True),
+                 ("script-out-of-scope", "other.test", "script", True),
+                 ("script-nested", "site.dromyuq.test", "script-nested", True),
+                 ("script-attribute", "site.dromyuq.test", "script-attribute", True),
+                 ("script-raw-less-than", "site.dromyuq.test", "script-raw-less-than", True),
+                 ("script-mixed", "site.dromyuq.test", "script-mixed", False))
     for label, host, form, ad_present in scenarios:
         profile = create_profile(profile_root, "html-rule-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -3577,7 +3602,10 @@ def check_html_rule(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        selected_rules = script_rules if form.startswith("script") else rules
+        if form == "script-mixed":
+            selected_rules = rules + script_rules
+        (profile / "dromyuq-imported-filters.txt").write_text(selected_rules, encoding="utf-8")
         warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
         browser = Browser(args.browser, profile, stand.url(warm))
         item = {"scenario": label, "host": host, "form": form}
@@ -3593,6 +3621,9 @@ def check_html_rule(args, stand, profile_root, report):
                 item["page"] = case["result"]
                 item["http"] = list(case["requests"])
             expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
+            if form.startswith("script"):
+                target_kept = host != "site.dromyuq.test" or form not in ("script", "script-mixed")
+                expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
             samples = [event for event in item["http"]
                        if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
