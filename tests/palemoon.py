@@ -4447,7 +4447,7 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                     replacement = profile_rules.replace("dryq-value, YeS", "dryq-value, false", 1)
                     if replacement == profile_rules:
                         raise RuntimeError("Storage reload fixture did not change the saved rule")
-                    replacement += "||127.0.0.1/scriptlet-storage/control.png$image\n"
+                    replacement += "/scriptlet-storage/control.png$image\n"
                     stored.write_bytes(replacement.encode("utf-8"))
                     expected.update(local="false", imageLoaded=False)
                     states = ("after_reload", "after_invalid_reload")
