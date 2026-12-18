@@ -8,6 +8,7 @@ const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
+const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -297,6 +298,10 @@ function parseAction(body, exception) {
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
+  }
+  if (token === "prevent-xhr" || token === "no-xhr-if") {
+    const request = parseFetch(args);
+    return request ? Object.assign(request, { family: "xhr", key: "xhr:" + args[1] }) : null;
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
@@ -937,6 +942,7 @@ function installPropertyAborts(page, window, rules, records) {
 }
 
 function clear() {
+  XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
   for (const reference of documents) {
@@ -1067,6 +1073,14 @@ const observer = {
       const records = [];
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
+      const xhrRules = applicable.filter(rule => rule.family === "xhr");
+      if (xhrRules.length) {
+        try {
+          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches));
+        } catch (_) {
+          // An unavailable native XHR contract does not prevent independent scriptlets from installing.
+        }
+      }
       const popupRules = applicable.filter(rule => rule.family === "popup");
       if (popupRules.length) {
         const popup = preventWindowOpen(page, popupRules);

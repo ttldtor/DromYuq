@@ -679,13 +679,7 @@ const referenceFindOwner = declaration(objectPruneSource, "function objectFindOw
 const referenceObjectPrune = declaration(objectPruneSource, "export function objectPruneFn(",
   "registerScriptlet(objectPruneFn,").replace(/^export /, "");
 const referenceJsonPrune = declaration(pruneSource, "function jsonPrune(", "registerScriptlet(jsonPrune,");
-const initPattern = declaration(safeSource, "        initPattern(", "        testPattern(");
-const jsonSafe = {
-  ...safe,
-  ...runInNewContext("({" + initPattern + "})", {}, { timeout: 1000 }),
-  Object_hasOwn: (object, key) => Object.prototype.hasOwnProperty.call(object, key),
-  String_split: String.prototype.split,
-};
+const jsonSafe = { ...safe, Object_hasOwn: (object, key) => Object.prototype.hasOwnProperty.call(object, key) };
 jsonFixture.reference = { version: fixture.reference.version, decisions: jsonFixture.scenarios.map(row => {
   let intercept;
   const install = runInNewContext(referenceFindOwner + referenceObjectPrune + referenceJsonPrune + "\njsonPrune;", {
@@ -705,6 +699,60 @@ jsonFixture.reference = { version: fixture.reference.version, decisions: jsonFix
   assert.deepEqual(row.page.missingNeedle, missingNeedle, row.scenario);
   return { scenario: row.scenario, matching, missingNeedle };
 }) };
+
+const xhrFixture = matrix.xhr_scriptlet;
+assert.ok(xhrFixture && !xhrFixture.errors.length, "Missing successful XHR scriptlet fixture");
+const xhrSource = await readFile(join(root, "js/resources/prevent-xhr.js"), "utf8");
+const xhrImplementation = declaration(xhrSource, "function preventXhrFn(", "registerScriptlet(preventXhrFn,");
+const xhrDecisions = [];
+for (const { scenario, page } of xhrFixture.scenarios) {
+  const xhrInterceptors = new Map();
+  const installXhr = runInNewContext(fetchFunctions.join("\n") + xhrImplementation + "\npreventXhrFn;", {
+    Event, scriptletGlobals: {}, safeSelf: () => safe,
+    proxyApplyFn: (method, implementation) => xhrInterceptors.set(method, implementation),
+  }, { timeout: 1000 });
+  if (scenario === "active") {
+    installXhr(false, "url:/scriptlet-xhr/ad method:/^GET$/");
+  }
+  for (const [field, method] of [["matching", "GET"], ["control", "GET"], ["differentMethod", "POST"]]) {
+    const actual = page[field];
+    const raw = new URL(actual.snapshot.responseURL, "http://127.0.0.1");
+    const path = raw.pathname + raw.search;
+    const upstream = await new Promise((resolve, reject) => {
+      const open = xhrInterceptors.get("XMLHttpRequest.prototype.open");
+      const send = xhrInterceptors.get("XMLHttpRequest.prototype.send");
+      if (!open || !send) {
+        resolve(null);
+        return;
+      }
+      const deadline = setTimeout(() => reject(new Error("Pinned XHR did not complete")), 1000);
+      const observedEvents = [];
+      const instance = {
+        responseType: "",
+        dispatchEvent(event) {
+          observedEvents.push([event.type, this.readyState, event instanceof Event, event.isTrusted]);
+          if (event.type === "loadend") {
+            clearTimeout(deadline);
+            resolve({ events: observedEvents, snapshot: {
+              contents: this.responseText, response: this.response,
+              readyState: this.readyState, status: this.status,
+              statusText: this.statusText, responseURL: this.responseURL,
+            } });
+          }
+        },
+      };
+      open({ thisArg: instance, callArgs: [method, path, true], reflect() {} });
+      send({ thisArg: instance, callArgs: [], reflect() { clearTimeout(deadline); resolve(null); } });
+    });
+    assert.equal(actual.snapshot.contents === "", upstream !== null, scenario + " " + field);
+    if (upstream !== null) {
+      assert.deepEqual(actual.snapshot, upstream.snapshot, scenario + " " + field);
+      assert.deepEqual(actual.events, upstream.events, scenario + " " + field);
+    }
+    xhrDecisions.push({ scenario, field, synthetic: upstream !== null });
+  }
+}
+xhrFixture.reference = { version: fixture.reference.version, decisions: xhrDecisions };
 
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");

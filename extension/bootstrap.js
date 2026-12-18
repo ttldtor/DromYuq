@@ -50,6 +50,7 @@ const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT,
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
+const XHR_SCRIPTLET_MODULE = "chrome://dromyuq/content/xhr-scriptlets.jsm";
 const PROCEDURAL_TEXT_MODULE = "chrome://dromyuq/content/procedural-text.jsm";
 const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
@@ -1524,6 +1525,7 @@ function shutdown() {
       scriptletTools.stop();
       scriptletTools = null;
       Cu.unload(SCRIPTLET_MODULE);
+      Cu.unload(XHR_SCRIPTLET_MODULE);
     }
     try {
       if (cosmeticTools) {

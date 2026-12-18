@@ -486,6 +486,21 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion, arbitrary trusted values and automatic reload are
 reported as skipped.
 
+### Preventing selected XMLHttpRequests
+
+`prevent-xhr` (also `no-xhr-if`) can prevent an asynchronous text XHR on
+an eligible top-level page. Use a URL condition, a `method:` condition, or
+both in one argument. Conditions match the strings passed to `open()`.
+They accept literal text and the finite regular-expression subset described
+above. Hostname and entity scopes and matching scriptlet exceptions apply.
+
+A matching standard request completes with status 200 and empty text without
+contacting the server. It reports synthetic DOM events and preserves the
+original URL string. This subset covers requests with no body, explicit
+credentials, or timeout. Synchronous requests, other response types,
+custom response content, synthetic headers and abort events are outside
+the supported subset.
+
 ### Pruning parsed JSON fields
 
 `json-prune` removes named fields from the result of `JSON.parse()` on
