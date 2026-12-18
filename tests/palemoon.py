@@ -3646,10 +3646,17 @@ def check_query_prune(args, stand, profile_root, report):
              rule("all-excepted", "$xhr,removeparam", "@@") +
              rule("all-but-keep", "$xhr,removeparam=~keep") +
              rule("exclude-excepted", "$xhr,removeparam=~keep") +
-             rule("exclude-excepted", "$xhr,queryprune=~keep", "@@"))
+             rule("exclude-excepted", "$xhr,queryprune=~keep", "@@") +
+             rule("regex", r"$removeparam=/^tag=(?:hit|a\,b)$/i,xhr") +
+             rule("regex-negated", r"$xhr,removeparam=~/^tag=keep$/") +
+             rule("regex-exact", r"$xhr,removeparam=/^tag=hit$/") +
+             rule("regex-exact", r"$xhr,queryprune=/^tag=hit$/", "@@") +
+             rule("regex-broad", r"$xhr,removeparam=/^tag=hit$/") +
+             rule("regex-broad", "$xhr,removeparam", "@@"))
     source = f"run={run}&utm_source=first&keep=a%2Fb&utm_source=second&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty="
     stripped = f"run={run}&keep=a%2Fb&keep=2&&UTM_SOURCE=kept&%75tm_source=raw&empty"
     alias = f"run={run}&track=remove&keep=2"
+    regex_query = f"run={run}&tag=hit&tag=keep&Tag=HIT&tag=a%2Cb&tag=a+b"
     cases = [
         ("primary", source, stripped, "GET"),
         ("alias", alias, f"run={run}&keep=2", "GET"),
@@ -3664,6 +3671,10 @@ def check_query_prune(args, stand, profile_root, report):
         ("all-excepted", source, source, "GET"),
         ("all-but-keep", source, "keep=a%2Fb&keep=2", "GET"),
         ("exclude-excepted", source, source, "GET"),
+        ("regex", regex_query, f"run={run}&tag=keep&tag=a+b", "GET"),
+        ("regex-negated", regex_query, "tag=keep", "GET"),
+        ("regex-exact", regex_query, regex_query, "GET"),
+        ("regex-broad", regex_query, regex_query, "GET"),
     ]
     requests = [{"name": name, "url": f"{base}{name}?{query}", "method": method}
                 for name, query, _, method in cases]

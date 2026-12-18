@@ -733,6 +733,7 @@ function requestPath(uri) {
 }
 
 const MAX_QUERY_PARAMETERS = 128;
+const MAX_QUERY_REGEX_OPERATIONS = 1000000;
 
 function pruneQuery(state, channel, request, spec, sourceHost, party) {
   // This first slice supports explicitly typed GET XHR/Fetch only. It never replays a request body.
@@ -766,6 +767,8 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
   }
   const names = new Set(parameters.map(pair => pair.key));
   const removed = new Set();
+  const removedEntries = new Set();
+  const regexBudget = { regex: MAX_QUERY_REGEX_OPERATIONS };
   const { ctypes } = state;
   const url = ctypes.char.array()(spec);
   const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
@@ -774,7 +777,7 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
   for (const group of state.queryRules) {
     const negated = group.key.startsWith("~");
     const literal = negated ? group.key.slice(1) : group.key;
-    if (literal && (negated ? names.size === 1 && names.has(literal) : !names.has(literal))) {
+    if (!group.match && literal && (negated ? names.size === 1 && names.has(literal) : !names.has(literal))) {
       continue;
     }
     const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
@@ -783,6 +786,28 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
       return;
     }
     if (decision.value === BLOCK) {
+      if (group.match) {
+        for (const [index, pair] of parameters.entries()) {
+          let value = pair.value;
+          try {
+            value = decodeURIComponent(value);
+          } catch (error) {
+            // Preserve an invalid escape sequence as received.
+          }
+          const text = pair.key + "=" + value;
+          if (/[^\x00-\x7F]/.test(text)) {
+            continue;
+          }
+          const matched = group.match(text, regexBudget);
+          if (matched === null) {
+            return;
+          }
+          if (matched !== negated) {
+            removedEntries.add(index);
+          }
+        }
+        continue;
+      }
       if (literal && !negated) {
         removed.add(literal);
         continue;
@@ -794,11 +819,11 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
       }
     }
   }
-  if (!removed.size) {
+  if (!removed.size && !removedEntries.size) {
     return;
   }
   // Rebuild only after actual removal. uBO omits '=' for empty retained values.
-  const retained = parameters.filter(pair => !removed.has(pair.key))
+  const retained = parameters.filter((pair, index) => !removed.has(pair.key) && !removedEntries.has(index))
     .map(pair => pair.value ? pair.key + "=" + pair.value : pair.key);
   const transformed = original.slice(0, queryAt) + (retained.length ? "?" + retained.join("&") : "") +
     original.slice(end);
