@@ -11,7 +11,9 @@ Cu.importGlobalProperties(["TextDecoder"]);
 const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
 const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
-const URL_TYPES = new Set(["*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font"]);
+const URL_TYPES = new Set([
+  "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket"
+]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
 const POPUP_SWITCH = "no-popups:";
@@ -135,7 +137,7 @@ function compile(text) {
 }
 
 function isURLPrefix(text) {
-  if (!/^https?:\/\/[\x21-\x7e]+$/.test(text) || text.includes("#")) {
+  if (!/^(?:https?|wss?):\/\/[\x21-\x7e]+$/.test(text) || text.includes("#")) {
     return false;
   }
   try {

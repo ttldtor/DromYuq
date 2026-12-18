@@ -170,8 +170,13 @@ try {
   const websocketDecisions = [];
   for (const { scenario, oracle, requested } of websockets.scenarios) {
     await engine.useLists([{ name: `DromYuq ${scenario}`, raw: oracle.rules || "\n" }]);
+    const socketURLRules = new URLRules();
+    socketURLRules.fromString(oracle.dynamic || "");
     for (const { name, url, type } of oracle.requests) {
-      const decision = engine.matchRequest({ originURL: oracle.origin, url, type });
+      const dynamicDecision = socketURLRules.evaluateZ(new URL(oracle.origin).hostname, url, type);
+      const decision = dynamicDecision === 0 || dynamicDecision === 3
+        ? engine.matchRequest({ originURL: oracle.origin, url, type })
+        : dynamicDecision;
       const blocked = decision === 1;
       websocketDecisions.push({ name: `${scenario}/${name}`, decision, blocked,
         agrees: blocked === !requested.includes(name) });

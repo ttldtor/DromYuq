@@ -79,7 +79,8 @@ const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_STYLESHEET]: "stylesheet",
   [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest",
   [RESOURCE_MEDIA]: "media",
-  [RESOURCE_FONT]: "font"
+  [RESOURCE_FONT]: "font",
+  [RESOURCE_WEBSOCKET]: "websocket"
 };
 const PARTY_UNKNOWN = 0;
 const PARTY_FIRST = 1;
@@ -1084,7 +1085,7 @@ const observer = {
         resource = RESOURCE_PING;
       } else if (imported && type === Ci.nsIContentPolicy.TYPE_OTHER && loadingHost(info)) {
         resource = RESOURCE_OTHER;
-      } else if (imported && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
+      } else if (contextual && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
         // The channel exposes the HTTP upgrade URL. Filter the logical WebSocket URL.
         resource = RESOURCE_WEBSOCKET;
         filterScheme = scheme === "https" ? "wss" : "ws";

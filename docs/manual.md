@@ -671,7 +671,7 @@ rules. The browser must associate the request with an HTTP(S) top-level page.
 This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media, and remote fonts.
 [uBlock Origin dynamic rule syntax](https://github.com/gorhill/uBlock/wiki/Dynamic-filtering:-rule-syntax)
 
-An absolute HTTP(S) URL in the destination field is a case-sensitive prefix
+An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
 `stylesheet`, `xmlhttprequest`, `media`, or `font` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
