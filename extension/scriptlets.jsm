@@ -71,6 +71,65 @@ let hasEntityScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
+const XHR_GLOBAL_TOPIC = "content-document-global-created";
+let xhrCaptured = new WeakMap();
+let xhrCapturedPrototypes = new WeakMap();
+
+function xhrRealmView(window) {
+  const document = window.document;
+  const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
+  const inner = utils.currentInnerWindowID;
+  if (!document || !Number.isSafeInteger(inner) || inner <= 0) {
+    return null;
+  }
+  const prototype = Cu.waiveXrays(window.XMLHttpRequest.prototype);
+  if (Cu.isProxy(prototype)) {
+    return null;
+  }
+  const methods = [];
+  for (const name of ["open", "send", "abort"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
+        typeof descriptor.value !== "function" || Cu.isProxy(descriptor.value)) {
+      methods.push(null);
+      continue;
+    }
+    methods.push(Cu.waiveXrays(descriptor.value));
+  }
+  return { document: Cu.waiveXrays(document), prototype, inner, methods };
+}
+
+const xhrGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window) return;
+      const view = xhrRealmView(window);
+      if (view && !xhrCaptured.has(view.document)) {
+        if (!xhrCapturedPrototypes.has(view.prototype)) {
+          xhrCapturedPrototypes.set(view.prototype, view.methods);
+        }
+        xhrCaptured.set(view.document, { prototype: view.prototype, inner: view.inner });
+      }
+    } catch (_) {
+      // Unsupported or unavailable realms keep native XHR behavior.
+    }
+  }
+};
+
+function xhrCaptureMatches(window, document) {
+  try {
+    const view = xhrRealmView(window);
+    const key = Cu.waiveXrays(document);
+    const captured = xhrCaptured.get(key);
+    const methods = view && xhrCapturedPrototypes.get(view.prototype);
+    return Boolean(view && captured && view.document === key && captured.prototype === view.prototype &&
+      captured.inner === view.inner && methods &&
+      methods.every((value, index) => value !== null && value === view.methods[index]));
+  } catch (_) {
+    return false;
+  }
+}
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 
@@ -1074,7 +1133,7 @@ const observer = {
       owned.set(document, records);
       documents.add(Cu.getWeakReference(document));
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
-      if (xhrRules.length) {
+      if (xhrRules.length && xhrCaptureMatches(window, document)) {
         try {
           records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches));
         } catch (_) {
@@ -1186,7 +1245,13 @@ const observer = {
 
 function start() {
   if (!registered) {
-    Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
+    Services.obs.addObserver(xhrGlobalObserver, XHR_GLOBAL_TOPIC, false);
+    try {
+      Services.obs.addObserver(observer, DOCUMENT_TOPIC, false);
+    } catch (error) {
+      Services.obs.removeObserver(xhrGlobalObserver, XHR_GLOBAL_TOPIC);
+      throw error;
+    }
     registered = true;
   }
 }
@@ -1204,12 +1269,18 @@ function stop() {
   hasEntityScopes = false;
   try {
     if (registered) {
-      Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      try {
+        Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
+      } finally {
+        Services.obs.removeObserver(xhrGlobalObserver, XHR_GLOBAL_TOPIC);
+      }
     }
   } finally {
     registered = false;
     clear();
     seen = new WeakSet();
+    xhrCaptured = new WeakMap();
+    xhrCapturedPrototypes = new WeakMap();
   }
 }
 
