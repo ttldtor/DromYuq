@@ -1622,13 +1622,38 @@ setTimeout(function() {
 <div id="exact-text-prefix" class="exact-text"><a>Prefix AD</a></div>
 <div id="exact-text-newline" class="exact-text"><a>AD&#10;</a></div>
 <div id="exact-text-class-near" class="exact-text"><a>Anáncio</a></div>
+<section id="adjacent-outlet">
+  <article id="adjacent-match" class="adjacent-card">
+    <a class="link" data-ad><div class="frame"><div class="label">Anúncio</div></div></a>
+  </article>
+  <!-- The next element, rather than the next node, must match. -->
+  <article class="adjacent-card"><a class="link">Regular listing</a></article>
+  <article id="adjacent-far" class="adjacent-card">
+    <a class="link" data-ad><div class="frame"><div class="label">AD</div></div></a>
+  </article>
+  <span>Separator</span>
+  <article class="adjacent-card"><a class="link">Regular listing</a></article>
+  <article id="adjacent-excluded" class="adjacent-card">
+    <a class="link" data-ad><div class="frame"><div class="label">AD</div></div></a>
+  </article>
+  <article class="adjacent-card"><a class="link" data-ad>Ad sibling</a></article>
+  <article id="adjacent-no-text" class="adjacent-card">
+    <a class="link" data-ad><div class="frame"><div class="label">ordinary</div></div></a>
+  </article>
+  <article class="adjacent-card"><a class="link">Regular listing</a></article>
+  <article id="adjacent-wrong-child" class="adjacent-card">
+    <a class="link" data-ad><div class="frame"><div><div class="label">AD</div></div></div></a>
+  </article>
+  <article class="adjacent-card"><a class="link">Regular listing</a></article>
+</section>
 <script>
 var run = new URLSearchParams(location.search).get("run");
 setTimeout(function() {
   var result = {};
   ["padded-text-split", "padded-text-plain", "padded-text-tail", "padded-text-middle",
    "exact-text-split", "exact-text-ascii", "exact-text-short", "exact-text-prefix",
-   "exact-text-newline", "exact-text-class-near", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
+   "exact-text-newline", "exact-text-class-near", "adjacent-match", "adjacent-far", "adjacent-excluded",
+   "adjacent-no-text", "adjacent-wrong-child", "has-both", "has-text-only", "has-structure-only", "has-reverse", "has-yes", "has-no", "last-yes", "last-no", "self-yes", "self-child", "self-no", "mixed-yes", "mixed-deep", "mixed-wrong", "mixed-boundary", "nested-has-yes", "nested-has-deep", "nested-has-wrong", "implicit-yes", "implicit-no", "implicit-exception", "implicit-sibling", "implicit-parent", "implicit-deep"].forEach(function(id) {
     var style = getComputedStyle(document.getElementById(id));
     result[id] = style.display === "none" || style.visibility === "hidden";
   });
@@ -3104,6 +3129,11 @@ def check_terminal_has(args, stand, profile_root, report):
              "except.site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))\n"
              "site.dromyuq.test#@?#.exact-text:has(a:has-text(/^(?:AD|Anuncio|Anúncio|광고|広告)$/))\n")
     row["oracleRules"] = rules
+    adjacent = ("#adjacent-outlet > .adjacent-card"
+                ":has(a.link[data-ad] div.frame > div.label:has-text(/^(?:AD|An[uú]ncio|광고|広告)$/))"
+                ":has(+ .adjacent-card a.link:not([data-ad]))")
+    adjacent_rules = f"site.dromyuq.test#?#{adjacent}\nexcept.site.dromyuq.test#@?#{adjacent}\n"
+    row["adjacentOracleRules"] = adjacent_rules
     unsupported = "site.dromyuq.test#?#.crossing:has(> .goods .container .label:has-text(/^AD$/))\n"
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "terminal-has-" + host)
@@ -3112,7 +3142,7 @@ def check_terminal_has(args, stand, profile_root, report):
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        (profile / "dromyuq-imported-filters.txt").write_text(rules + unsupported, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_text(rules + adjacent_rules + unsupported, encoding="utf-8")
         run = stand.new_run("terminal-has-" + host)
         url = f"http://{host}:{stand.server_port}/terminal-has-test?run={run}"
         browser = Browser(args.browser, profile, url)
@@ -3134,6 +3164,8 @@ def check_terminal_has(args, stand, profile_root, report):
                         "exact-text-split": implicit_active, "exact-text-ascii": implicit_active,
                         "exact-text-short": implicit_active, "exact-text-prefix": False,
                         "exact-text-newline": False, "exact-text-class-near": False,
+                        "adjacent-match": implicit_active, "adjacent-far": False, "adjacent-excluded": False,
+                        "adjacent-no-text": False, "adjacent-wrong-child": False,
                         "mixed-yes": active, "mixed-deep": False, "mixed-wrong": False, "mixed-boundary": False,
                         "nested-has-yes": implicit_active, "nested-has-deep": False, "nested-has-wrong": False,
                         "implicit-yes": implicit_active, "implicit-no": False, "implicit-exception": implicit_active,

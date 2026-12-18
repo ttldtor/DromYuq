@@ -271,6 +271,7 @@ documentNode.children = [...terminalElements, { classes: ["mixed"], children: mi
   .map(spec => element(spec, ""));
 const terminalIds = descendants(documentNode).map(({ id }) => id).filter(Boolean).concat("mixed-boundary");
 const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
+  page = Object.fromEntries(Object.entries(page).filter(([id]) => !id.startsWith("adjacent-")));
   const active = terminalRules.filter(rule => applies(rule, host));
   const exceptions = new Set(active.filter(rule => rule.exception).map(rule => rule.key));
   const hidden = new Set(active.filter(rule => !rule.exception && !exceptions.has(rule.key))
@@ -281,7 +282,19 @@ const terminalDecisions = terminal.scenarios.map(({ host, page }) => {
     Object.entries(reference).every(([name, value]) => page[name] === value) };
 });
 assert.equal(terminalDecisions.length, 3);
-terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions };
+const adjacentParser = new AstFilterParser();
+const adjacentRules = terminal.adjacentOracleRules.trim().split("\n").map(rule => {
+  adjacentParser.parse(rule);
+  assert.ok(adjacentParser.isCosmeticFilter() && !adjacentParser.hasError(), "Pinned uBO rejected " + rule);
+  const compiled = JSON.parse(adjacentParser.result.compiled);
+  return { selector: compiled.selector, tasks: compiled.tasks, exception: adjacentParser.result.exception };
+});
+adjacentParser.finish();
+assert.equal(adjacentRules.length, 2);
+assert.deepEqual(adjacentRules.map(rule => rule.exception), [false, true]);
+assert.deepEqual(adjacentRules[0].selector, adjacentRules[1].selector);
+assert.deepEqual(adjacentRules[0].tasks, adjacentRules[1].tasks);
+terminal.reference = { version: fixture.reference.version, decisions: terminalDecisions, adjacentRules };
 assert.deepEqual(terminalDecisions.filter(row => !row.agrees), [], "Terminal has behavior differs from upstream");
 const removal = matrix.text_removal;
 assert.ok(removal && !removal.errors.length, "Missing successful text removal fixture");

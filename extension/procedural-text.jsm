@@ -122,7 +122,25 @@ function matchesRule(document, element, rule, budget) {
 }
 
 function matchesRelation(document, element, relation, rule, budget) {
-  const { direct, subject } = relation;
+  const { direct, subject, adjacent } = relation;
+  if (adjacent) {
+    for (let sibling = element.nextSibling; sibling; sibling = sibling.nextSibling) {
+      if (--budget.nodes < 0) {
+        return null;
+      }
+      if (sibling.nodeType !== ELEMENT_NODE) {
+        continue;
+      }
+      if (--budget.selectors < 0) {
+        return null;
+      }
+      if (!sibling.matches(subject)) {
+        return false;
+      }
+      return relation.relation ? matchesRelation(document, sibling, relation.relation, rule, budget) : true;
+    }
+    return false;
+  }
   const walker = direct ? null : document.createTreeWalker(element, SHOW_ALL, null, false);
   for (let child = direct ? element.firstChild : walker.nextNode(); child;
        child = direct ? child.nextSibling : walker.nextNode()) {

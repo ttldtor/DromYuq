@@ -266,8 +266,8 @@ function isTextSubject(fragment, subject, compound = false) {
 function parseTextRelation(fragment, relative, level = 1, scopedDescendant = false) {
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
-  const child = direct ? selectorTokenAt(selector, ">", true) : -1;
-  const descendant = direct ? selectorTokenAt(selector, " ", true) : -1;
+  const child = selectorTokenAt(selector, ">", true);
+  const descendant = direct || child >= 0 ? selectorTokenAt(selector, " ", true) : -1;
   const separator = descendant >= 0 && (child < 0 || descendant < child) ? descendant : child;
   const subject = separator < 0 ? selector : selector.slice(0, separator).trimEnd();
   const lastChild = ":last-child";
@@ -359,7 +359,33 @@ function parseTextSelector(selector, fragment, operator, separator) {
   return { ...rule, needle };
 }
 
+function parseAdjacentRelation(relative, fragment) {
+  const selector = relative.slice(1).trim();
+  const separator = selectorTokenAt(selector, " ", true);
+  const subject = separator < 0 ? selector : selector.slice(0, separator);
+  if (!isTextSubject(fragment, subject, true)) {
+    return null;
+  }
+
+  if (separator < 0) {
+    return { subject, adjacent: true };
+  }
+
+  const descendant = selector.slice(separator + 1).trim();
+  const negation = ":not(";
+  const position = selectorTokenAt(descendant, negation, true);
+  const valid = position < 0 ? isTextSubject(fragment, descendant, true) :
+    descendant.endsWith(")") && descendant.length <= MAX_TEXT_SUBJECT_LENGTH &&
+    isTextSubject(fragment, descendant.slice(0, position), true) &&
+    isTextSubject(fragment, descendant.slice(position + negation.length, -1), true) &&
+    isValidSelector(fragment, descendant);
+  return valid ? { subject, adjacent: true, relation: { subject: descendant, direct: false } } : null;
+}
+
 function parseHasRelation(relative, fragment, level) {
+  if (relative.startsWith("+")) {
+    return parseAdjacentRelation(relative, fragment);
+  }
   const direct = relative.startsWith(">");
   const selector = direct ? relative.slice(1).trim() : relative;
   const position = selectorTokenAt(selector, HAS_OPERATOR, true);
