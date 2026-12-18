@@ -3861,8 +3861,11 @@ def check_other_resource(args, stand, profile_root, report):
             item.update({"requested": sorted(observed), "native_log": diagnostic_lines(profile)})
             if observed != expected:
                 raise RuntimeError(f"{label}: expected {sorted(expected)} GETs, found {sorted(observed)}")
-            if rules and not any(line.startswith("match type=15 status=0 decision=") for line in item["native_log"]):
-                raise RuntimeError(f"{label}: browser did not classify the prefetch as other")
+            if rules:
+                decision = 1 if label == "other-block" else 2
+                expected_trace = f"match type=1 status=0 decision={decision} line={decision}"
+                if expected_trace not in item["native_log"]:
+                    raise RuntimeError(f"{label}: missing TYPE_OTHER trace {expected_trace}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
