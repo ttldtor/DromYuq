@@ -834,6 +834,7 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
   let legacyLine = 0;
+  let importantLegacyLine = 0;
   let broadException = false;
   let failed = false;
   const exceptions = new Set();
@@ -851,27 +852,36 @@ function replacementMatch(state, request, spec, sourceHost, party) {
       continue;
     }
     if (group.legacy && (!legacyLine || sourceLine < legacyLine)) legacyLine = sourceLine;
+    if (group.legacy && group.important && (!importantLegacyLine || sourceLine < importantLegacyLine))
+      importantLegacyLine = sourceLine;
     if (group.blockOnly) continue;
     const uri = type === "script" ? SCRIPT_REPLACEMENT :
       type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
-    if (!previous || sourceLine < previous.line) {
-      candidates.set(group.raw, { uri, priority: group.priority, line: sourceLine });
+    if (!previous || (group.important && !previous.important) ||
+        (group.important === previous.important && sourceLine < previous.line)) {
+      candidates.set(group.raw, { uri, priority: group.priority, line: sourceLine, important: group.important });
     }
   }
-  const selected = { legacyLine, uri: null, line: legacyLine };
-  if (failed || broadException || !candidates.size) return selected;
+  const selected = { legacyLine, importantLegacyLine, uri: null, line: legacyLine };
+  if (failed || !candidates.size) return selected;
+  if (broadException) {
+    for (const [raw, candidate] of candidates) {
+      if (!candidate.important) candidates.delete(raw);
+    }
+  }
+  if (!candidates.size) return selected;
   const priority = Math.max(...Array.from(candidates.values(), candidate => candidate.priority));
   let winner = null;
   for (const [raw, candidate] of candidates) {
     if (candidate.priority !== priority) continue;
     // Keep an exact exception in its numeric tier: do not fall back to a lower-priority payload.
-    if (exceptions.has(raw)) return selected;
+    if (!candidate.important && exceptions.has(raw)) return selected;
     // Pinned equal-priority container order is outside this slice. Different payload ties keep the block.
     if (!candidate.uri || (winner && candidate.uri !== winner.uri)) return selected;
     if (!winner || candidate.line < winner.line) winner = candidate;
   }
-  return winner ? { legacyLine, uri: winner.uri, line: winner.line } : selected;
+  return winner ? { legacyLine, importantLegacyLine, uri: winner.uri, line: winner.line } : selected;
 }
 
 function requestPath(uri) {
@@ -1366,6 +1376,7 @@ const observer = {
       if (dynamicAllowed) {
         decision.value = EXCEPTION;
       }
+      const manualAllowed = decision.value === EXCEPTION;
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
@@ -1385,25 +1396,31 @@ const observer = {
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
         (path === "/document34-target" || path.startsWith("/document34-target?"));
       let redirected = false;
-      if (result === 0 && (dynamicBlocked || decision.value !== EXCEPTION)) {
+      if (result === 0 && (dynamicBlocked || (!manualAllowed && !dynamicAllowed))) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = loadingHost(info);
         const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
         if (replacement) {
-          if (replacement.legacyLine && decision.value !== BLOCK) {
+          if (decision.value === EXCEPTION && replacement.importantLegacyLine) {
             decision.value = BLOCK;
-            line.value = replacement.legacyLine;
+            line.value = replacement.importantLegacyLine;
           }
-          const blocked = dynamicBlocked || decision.value === BLOCK;
-          if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
-            try {
-              channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
-              line.value = replacement.line;
-              ++state.blockedRequests;
-              redirected = true;
-            } catch (error) {
-              // A failed replacement retains the blocking decision.
-              writeTestLog("replacement redirect failed");
+          if (dynamicBlocked || decision.value !== EXCEPTION) {
+            if (replacement.legacyLine && decision.value !== BLOCK) {
+              decision.value = BLOCK;
+              line.value = replacement.legacyLine;
+            }
+            const blocked = dynamicBlocked || decision.value === BLOCK;
+            if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
+              try {
+                channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
+                line.value = replacement.line;
+                ++state.blockedRequests;
+                redirected = true;
+              } catch (error) {
+                // A failed replacement retains the blocking decision.
+                writeTestLog("replacement redirect failed");
+              }
             }
           }
         }

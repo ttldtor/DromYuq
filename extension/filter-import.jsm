@@ -650,8 +650,8 @@ function parseRedirect(source) {
   if (modifiers.length !== 1) return null;
   const modifier = modifiers[0];
   const broad = exception && modifier === "redirect-rule";
-  const legacy = modifier.startsWith("redirect=") || modifier.startsWith("rewrite=");
-  if (exception && !modifier.startsWith("redirect-rule")) return null;
+  const legacy = !exception && (modifier.startsWith("redirect=") || modifier.startsWith("rewrite="));
+  if (exception && !modifier.startsWith("redirect-rule") && !modifier.startsWith("redirect=")) return null;
   let raw = "", priority = 0, token = "", resource = "";
   if (!broad) {
     if (modifier.startsWith("rewrite=")) {
@@ -670,7 +670,9 @@ function parseRedirect(source) {
     }
     if (!resource) return null;
   }
-  const conditions = options.filter(option => option !== modifier);
+  const important = options.filter(option => option === "important").length;
+  if (important > 1 || (important && (exception || modifier.startsWith("rewrite=")))) return null;
+  const conditions = options.filter(option => option !== modifier && option !== "important");
   const types = conditions.filter(option => ["script", "media", "image"].includes(option));
   if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
       !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
@@ -678,7 +680,7 @@ function parseRedirect(source) {
   if (resource && types.some(type => type !== resource)) return null;
   const resources = resource ? [resource] : types.length ? types : ["script", "media", "image"];
   const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
-  return { resources, raw, priority, token, legacy, exception, broad,
+  return { resources, raw, priority, token, legacy, exception, broad, important: important === 1,
     rules: resources.map(type => pattern + "$" +
       conditions.filter(option => !types.includes(option)).concat(type).join(",")) };
 }
@@ -697,7 +699,7 @@ function compileRedirects(engine, bytes, dispositions, lines) {
   // Match every role independently. A modifier exception must not become an ordinary network allowance.
   for (const row of candidates) {
     row.resources.forEach((resource, index) => {
-      const key = JSON.stringify([resource, row.raw, row.legacy, row.exception, row.broad]);
+      const key = JSON.stringify([resource, row.raw, row.legacy, row.exception, row.broad, row.important]);
       if (!selectedGroups.has(key)) selectedGroups.set(key, []);
       selectedGroups.get(key).push({ ...row, resource, rule: row.rules[index] });
     });
@@ -722,7 +724,7 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       if (!handle.isNull()) {
         const first = selected[0];
         groups.push({ resource: first.resource, token: first.token, raw: first.raw, priority: first.priority,
-          legacy: first.legacy, exception: first.exception, broad: first.broad,
+          legacy: first.legacy, exception: first.exception, broad: first.broad, important: first.important,
           handle, lines: selected.map(row => row.line) });
       }
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
