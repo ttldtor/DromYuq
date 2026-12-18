@@ -5411,7 +5411,8 @@ def check_local_replacements(args, stand, profile_root, probe, report):
             row.update({"page": case["result"], "http": list(case["requests"])})
         allowed = {"allow.js", "dynamic-allow.js", "control.js"}
         allowed_images = {"allow.png", "dynamic-allow.png", "wrong-party.png", "wrong-scope.png", "control.png",
-                          "rule-alone.png", "rule-allowed.png", "priority-alone.png", "priority-manual.png", "priority-dynamic.png"}
+                          "rule-alone.png", "rule-allowed.png", "priority-alone.png", "priority-manual.png",
+                          "priority-dynamic.png"}
         allowed_requests = allowed | allowed_images | {"control.mp4"}
         image_sizes = {"1x1.gif": (1, 1), "2x2.png": (2, 2), "3x2.png": (3, 2), "32x32.png": (32, 32)}
         expected_payloads = {token: {"width": width, "height": height, "transparent": True}
