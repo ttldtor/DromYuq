@@ -484,6 +484,9 @@ DROMYUQ_API int32_t dromyuqMatchWithSite(
  * @return DROMYUQ_OK, DROMYUQ_INVALID, or DROMYUQ_INDETERMINATE.
  * Buffers must not alias, are borrowed only during this call, and must be readable
  * or writable for the supplied lengths. Invalid URL or source syntax does not match.
+ * When the shared scope group budget is full, up to 16 exact about: or blob:
+ * prefix rules may use a separate budget of 512 normalized source memberships.
+ * This fallback excludes destination-scoped and strict-party rules.
  */
 DROMYUQ_API int32_t dromyuqMatchPopupURL(const DromYuqRules *rules, const char *url, uint32_t urlSize,
                                          const char *sourceHost, uint32_t sourceHostSize, int32_t *decision,

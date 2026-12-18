@@ -80,6 +80,9 @@ inline constexpr std::size_t MAX_FIXED_HOST_RULES = 4096;
 inline constexpr std::size_t MAX_FIXED_HOST_BYTES = 256 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
 inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
+/// Separate exact opaque-scheme popup fallback rules and source memberships.
+inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
+inline constexpr std::size_t MAX_OPAQUE_POPUP_MEMBERSHIPS = 512;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum normalized hostname entries accepted in one extended source scope.
@@ -693,11 +696,14 @@ private:
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
-  static constexpr std::size_t SCOPE_WORDS =
-    (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
+  static constexpr std::size_t SCOPE_WORDS = (MAX_SOURCE_SCOPES + SCOPE_WORD_BITS - 1) / SCOPE_WORD_BITS;
   using ScopeMask = std::array<std::uint64_t, SCOPE_WORDS>;
 
-  enum class StrictParty : std::uint8_t { ANY, SAME_HOST, DIFFERENT_HOST };
+  enum class StrictParty : std::uint8_t {
+    ANY,
+    SAME_HOST,
+    DIFFERENT_HOST
+  };
 
   struct HostScope {
     std::vector<std::string> positive;
@@ -724,6 +730,12 @@ private:
     bool operator==(const FilterScopes &other) const {
       return source == other.source && destination == other.destination && strictParty == other.strictParty;
     }
+  };
+
+  /// An opaque scheme-prefix rule with its bounded source scope.
+  struct OpaquePopupRule {
+    Rule rule;
+    HostScope source;
   };
 
   struct ScopeEntry {
@@ -841,6 +853,8 @@ private:
   std::vector<Rule> hostPrefixRules;
   std::optional<Rule> singletonLiteral;
   std::vector<Ruleset> scopedRules;
+  /// Fallback rules retained after the shared scope group budget is full.
+  std::vector<OpaquePopupRule> opaquePopupRules;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
   std::optional<StrictScopeMasks> strictScopes;
@@ -2345,6 +2359,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool lateOverflowPhase = false;
   bool lateGenericPhase = false;
   std::size_t extraScopeMemberships = 0;
+  std::size_t opaquePopupMemberships = 0;
 
   const auto admit = [&](ImportLine classified, bool deferNewTypes, bool deferScopedWebsocket, bool deferLarge) {
     const auto number = classified.number;
@@ -2606,7 +2621,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
             (rule->appliesTo(Resource::SPECIFICHIDE) ? 2u : 0u);
         }
 
-        if (!matcher) {
+        const auto opaqueMembers = scope.source ? scope.source->positive.size() + scope.source->negative.size() : 0;
+        const bool opaqueFallback = !matcher && limitReason == ImportLimitReason::NONE &&
+                                    priority == ImportPriority::OPAQUE_POPUP && scope.source && !scope.destination &&
+                                    scope.strictParty == StrictParty::ANY && rule->startAnchor && !rule->endAnchor &&
+                                    (rule->pattern == "about:" || rule->pattern == "blob:") &&
+                                    output.opaquePopupRules.size() < MAX_OPAQUE_POPUP_RULES &&
+                                    opaqueMembers <= MAX_OPAQUE_POPUP_MEMBERSHIPS - opaquePopupMemberships;
+        if (opaqueFallback) {
+          opaquePopupMemberships += opaqueMembers;
+          output.opaquePopupRules.push_back({std::move(*rule), std::move(*scope.source)});
+          disposition = ImportDisposition::IMPORTED;
+        } else if (!matcher) {
           disposition = ImportDisposition::LIMIT;
           if (limitReason == ImportLimitReason::NONE) {
             limitReason = ImportLimitReason::SCOPE_SETS;
@@ -3781,10 +3807,24 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
   };
   matchRegex(*this);
 
+  if (opaque) {
+    const auto source = withoutRootDot(sourceHost);
+    for (const auto &entry : opaquePopupRules) {
+      const auto matches = [&](const std::string &domain) {
+        const bool exact = domain.find_first_not_of("0123456789.") == domain.npos;
+        return matchesHost(source, domain, exact);
+      };
+      if (entry.rule.appliesToParty(party) && normalized.starts_with(entry.rule.pattern) &&
+          (entry.source.positive.empty() || std::ranges::any_of(entry.source.positive, matches)) &&
+          !std::ranges::any_of(entry.source.negative, matches)) {
+        result = combineMatch(result, entry.rule.asMatch());
+      }
+    }
+  }
+
   if (scopedRules.empty()) {
-    return exhausted && result.decision != Decision::EXCEPTION && !result.important
-             ? Match{Decision::INDETERMINATE, 0}
-             : result;
+    return exhausted && result.decision != Decision::EXCEPTION && !result.important ? Match{Decision::INDETERMINATE, 0}
+                                                                                    : result;
   }
 
   auto selected = sourceIndex.select(sourceHost);
