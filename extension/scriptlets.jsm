@@ -8,7 +8,9 @@ const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
+const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
+const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
@@ -32,6 +34,15 @@ const TIMER_METHODS = new Map([
   ["prevent-setInterval", "setInterval"], ["no-setInterval-if", "setInterval"],
   ["setInterval-defuser", "setInterval"], ["nosiif", "setInterval"],
 ]);
+const TIMER_ADJUSTMENTS = new Map([
+  ["adjust-setTimeout", "setTimeout"], ["nano-setTimeout-booster", "setTimeout"], ["nano-stb", "setTimeout"],
+  ["adjust-setInterval", "setInterval"], ["nano-setInterval-booster", "setInterval"], ["nano-sib", "setInterval"],
+]);
+const ANY_TIMER_DELAY = -1;
+const DEFAULT_ADJUSTED_TIMER_DELAY = 1000;
+const DEFAULT_TIMER_MULTIPLIER = 0.05;
+const MIN_TIMER_MULTIPLIER = 0.001;
+const MAX_TIMER_MULTIPLIER = 50;
 const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
@@ -39,6 +50,10 @@ const MAX_STORAGE_KEY_LENGTH = 256;
 const STORAGE_METHODS = new Map([
   ["set-local-storage-item", "localStorage"],
   ["set-session-storage-item", "sessionStorage"],
+]);
+const TRUSTED_STORAGE_METHODS = new Map([
+  ["trusted-set-local-storage-item", "localStorage"],
+  ["trusted-set-session-storage-item", "sessionStorage"],
 ]);
 const STORAGE_VALUES = new Set((
   "undefined null {} [] accept reject accepted rejected notaccepted allow disallow deny allowed denied approved " +
@@ -60,12 +75,22 @@ const CALLABLES = new Map([
 ]);
 
 let active = [];
+let trustedDigest = null;
 let hasEntityScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
 let seen = new WeakSet();
 
+
+function configuredTrustDigest() {
+  try {
+    const value = Services.prefs.getCharPref(TRUSTED_LIST_PREF).trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(value) ? value : null;
+  } catch (error) {
+    return null;
+  }
+}
 
 function readArgument(body, from, delimiter) {
   let value = "";
@@ -196,7 +221,7 @@ function parseFinitePattern(pattern) {
   return { regex: new RegExp(body, flags) };
 }
 
-function parseStorage(args, storage) {
+function parseStorage(args, storage, trusted) {
   const name = args[1];
   if (args.length < 2 || args.length > 3 || !name || name.length > MAX_STORAGE_KEY_LENGTH) {
     return null;
@@ -204,13 +229,13 @@ function parseStorage(args, storage) {
 
   const raw = args[2] || "";
   const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
-  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH || (trusted && /\$(?:now|currentDate|currentISODate)\$/.test(value))) {
     return null;
   }
   const normalized = value.toLowerCase();
   const doubleQuoted = normalized.length > 2 && normalized.startsWith('"') && normalized.endsWith('"');
   const comparable = doubleQuoted ? normalized.slice(1, -1) : normalized;
-  if (!STORAGE_VALUES.has(comparable) &&
+  if (!trusted && !STORAGE_VALUES.has(comparable) &&
       !(/^-?\d+$/.test(comparable) && Math.abs(Number(comparable)) <= MAX_INTEGER_MAGNITUDE)) {
     return null;
   }
@@ -219,15 +244,34 @@ function parseStorage(args, storage) {
   if (remove && /^\/.+\/[gimsu]*$/.test(name)) {
     return null;
   }
-  return { family: "storage", storage, name, value, remove,
-           key: "storage:" + storage + ":" + JSON.stringify(args.slice(1)) };
+  return { family: "storage", storage, name, value, remove, requiresTrust: trusted,
+           key: "storage:" + JSON.stringify([storage, trusted, ...args.slice(1)]) };
 }
 
 function validPropertyName(name) {
   return typeof name === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) && !RESERVED.has(name);
 }
 
-function parseAction(body, exception) {
+function parseTimerAdjustment(args, method) {
+  const predicate = parseFinitePattern(args[1] || "");
+  const delayText = args[2] || "";
+  const boostText = args[3] || "";
+  if (args.length > 4 || !predicate ||
+      (delayText && delayText !== "*" && !/^(?:-1|\d+)$/.test(delayText)) ||
+      (boostText && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(boostText))) {
+    return null;
+  }
+  const delay = delayText === "*" ? ANY_TIMER_DELAY : delayText ? Number(delayText) : DEFAULT_ADJUSTED_TIMER_DELAY;
+  const multiplier = boostText ? Number(boostText) : DEFAULT_TIMER_MULTIPLIER;
+  if (!Number.isSafeInteger(delay) || !Number.isFinite(multiplier)) {
+    return null;
+  }
+  return Object.assign(predicate, { family: "timerAdjustment", method, delay,
+    multiplier: Math.min(Math.max(multiplier, MIN_TIMER_MULTIPLIER), MAX_TIMER_MULTIPLIER),
+    key: "adjust:" + method + ":" + JSON.stringify(args.slice(1)) });
+}
+
+function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
@@ -243,6 +287,9 @@ function parseAction(body, exception) {
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
   }
+  if (TIMER_ADJUSTMENTS.has(token)) {
+    return parseTimerAdjustment(args, TIMER_ADJUSTMENTS.get(token));
+  }
   if (token === "rmnt" || token === "remove-node-text") {
     const nodeName = args[1] || "";
     const text = parseFinitePattern(args[2] || "");
@@ -251,6 +298,11 @@ function parseAction(body, exception) {
     }
     return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
       key: "text:" + JSON.stringify(args.slice(1)) });
+  }
+  if (token === "set-attr") {
+    const attribute = AttributeScriptlets.parse(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute",
+      key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
@@ -264,7 +316,10 @@ function parseAction(body, exception) {
     return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
   }
   if (STORAGE_METHODS.has(token)) {
-    return parseStorage(args, STORAGE_METHODS.get(token));
+    return parseStorage(args, STORAGE_METHODS.get(token), false);
+  }
+  if (TRUSTED_STORAGE_METHODS.has(token)) {
+    return trustedSource || exception ? parseStorage(args, TRUSTED_STORAGE_METHODS.get(token), true) : null;
   }
   if (PROPERTY_ABORTS.has(token)) {
     const name = args[1];
@@ -301,14 +356,14 @@ function parseAction(body, exception) {
            value, container, callable, key: "set:" + args[1] + ":" + valueToken };
 }
 
-function parse(source) {
+function parse(source, trustedSource) {
   const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
   if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
     return null;
   }
   const exception = match[2] === "#@#";
   const global = match[1] === "";
-  const action = parseAction(match[3], exception);
+  const action = parseAction(match[3], exception, trustedSource);
   if (!action || (global && !exception)) {
     return null;
   }
@@ -341,13 +396,13 @@ function parse(source) {
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
-function compile(sources) {
+function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
   const withheldExceptions = new Map();
   const limitedLines = [];
   for (const source of sources) {
-    const rule = parse(source.text);
+    const rule = parse(source.text, trustedSource);
     if (!rule) {
       continue;
     }
@@ -618,16 +673,16 @@ function preventWindowOpen(page, rules) {
   });
 }
 
-function preventTimer(page, method, rules) {
-  const active = rules.filter(rule => hasPattern(rule) || rule.min !== undefined);
-  if (!active.length) {
+function filterTimer(page, method, prevention, adjustments) {
+  const active = prevention.filter(rule => hasPattern(rule) || rule.min !== undefined);
+  if (!active.length && !adjustments.length) {
     return null;
   }
-  const needsSource = active.some(hasPattern);
-  const noop = Cu.exportFunction(() => undefined, page);
+  const needsSource = active.some(hasPattern) || adjustments.some(hasPattern);
+  const noop = active.length ? Cu.exportFunction(() => undefined, page) : null;
   return wrapPageMethod(page, method, (original, receiver, args) => {
     const callback = args[0];
-    const rawDelay = args[1];
+    let rawDelay = args[1];
     // Objects keep the browser's own coercion and may have observable conversion.
     if ((typeof callback === "function" || typeof callback === "string") &&
         (rawDelay === null || rawDelay === undefined || typeof rawDelay === "string" ||
@@ -639,6 +694,17 @@ function preventTimer(page, method, rules) {
         } catch (error) {
           return Reflect.apply(original, receiver, args);
         }
+      }
+      if (adjustments.length && typeof rawDelay === "number" && Number.isFinite(rawDelay)) {
+        // Apply later rules first, as with nested page wrappers, while retaining one owned descriptor.
+        for (let index = adjustments.length - 1; index >= 0; index--) {
+          const rule = adjustments[index];
+          if ((rule.delay === ANY_TIMER_DELAY || rawDelay === rule.delay) &&
+              (!hasPattern(rule) || (source.length <= MAX_CALLBACK_SOURCE_LENGTH && patternMatches(rule, source)))) {
+            rawDelay *= rule.multiplier;
+          }
+        }
+        args[1] = rawDelay;
       }
       const delay = Math.min(Math.max(Number(rawDelay) || 0, 0), Number.MAX_SAFE_INTEGER);
       if (active.some(rule =>
@@ -929,8 +995,9 @@ const observer = {
         }
       }
       const applicable = [];
+      const trustStillGranted = trustedDigest !== null && trustedDigest === configuredTrustDigest();
       for (const rule of selected) {
-        if (!exceptions.has(rule.key)) {
+        if (!exceptions.has(rule.key) && (!rule.requiresTrust || trustStillGranted)) {
           if (rule.family === "storage") {
             applyStorageRule(window, rule);
           } else {
@@ -953,17 +1020,23 @@ const observer = {
         }
       }
       for (const method of ["setTimeout", "setInterval"]) {
-        const timerRules = applicable.filter(rule => rule.family === "timer" && rule.method === method);
-        if (timerRules.length) {
-          const timer = preventTimer(page, method, timerRules);
-          if (timer) {
-            records.push(timer);
-          }
+        const prevention = applicable.filter(rule => rule.family === "timer" && rule.method === method);
+        const adjustments = applicable.filter(rule => rule.family === "timerAdjustment" && rule.method === method);
+        const timer = filterTimer(page, method, prevention, adjustments);
+        if (timer) {
+          records.push(timer);
         }
       }
       const textRules = applicable.filter(rule => rule.family === "text");
       if (textRules.length) {
         const stop = NodeTextScriptlets.start(document, textRules);
+        if (stop) {
+          records.push({ stop });
+        }
+      }
+      const attributeRules = applicable.filter(rule => rule.family === "attribute");
+      if (attributeRules.length) {
+        const stop = AttributeScriptlets.start(document, attributeRules);
         if (stop) {
           records.push({ stop });
         }
@@ -1044,16 +1117,22 @@ function start() {
   }
 }
 
-function replace(rules) {
+function replace(rules, sourceDigest = null) {
   clear();
   active = rules || [];
+  trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
   // Existing documents are intentionally not revisited after a rule replacement.
 }
 
+function revokeTrust() {
+  trustedDigest = null;
+}
+
 function stop() {
   active = [];
+  revokeTrust();
   hasEntityScopes = false;
   try {
     if (registered) {
@@ -1066,4 +1145,4 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, replace, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop });

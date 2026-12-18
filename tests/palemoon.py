@@ -1165,6 +1165,43 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path == "/scriptlet-storage/control.png":
+            body, mime = pixel(), "image/png"
+        elif path == "/scriptlet-attribute/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="initial" data-dryq-target data-dryq-value="before"></div>
+<div id="control" data-dryq-value="control"></div>
+<section id="nested"><div><div id="child"><div id="grandchild"></div></div></div></section>
+<div id="text-only"></div>
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
+  key => [key, node.getAttribute("data-dryq-" + key)]));
+function ready() {
+  setTimeout(() => {
+    const readMark = name => document.getElementById(name).getAttribute("data-mark");
+    const nested = ["child", "grandchild"].map(readMark);
+    const textTarget = document.getElementById("text-only");
+    textTarget.appendChild(document.createTextNode("updated"));
+    setTimeout(() => {
+      const afterText = readMark("text-only");
+      const late = document.createElement("div");
+      late.setAttribute("data-dryq-target", "");
+      late.setAttribute("data-dryq-value", "before");
+      document.body.appendChild(late);
+      setTimeout(() => {
+        const initial = document.getElementById("initial");
+        const control = document.getElementById("control");
+        const data = {initial: read(initial), late: read(late), control: read(control),
+                      handler: initial.getAttribute("onclick"), nested, afterText};
+        fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+      }, 350);
+    }, 350);
+  }, 350);
+}
+window.addEventListener("load", ready, {once: true});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
             seed = path.endswith("/seed")
             action = (
@@ -1173,17 +1210,31 @@ sessionStorage.setItem("dryq-value", "session-before");
 localStorage.setItem("dryq-old", "remove-me");
 localStorage.setItem("dryq-old-other", "keep");
 sessionStorage.setItem("dryq-unlisted", "unchanged");
-location.replace("/scriptlet-storage/check?run=" + run);''' if seed else
-                '''report({
+localStorage.setItem("dryq-trusted", "original");
+sessionStorage.setItem("dryq-trusted", "session-original");
+location.replace("/scriptlet-storage/check" + location.search);''' if seed else
+                '''const image = new Image();
+const finish = imageLoaded => report({
   local: localStorage.getItem("dryq-value"),
   session: sessionStorage.getItem("dryq-value"),
   removed: localStorage.getItem("dryq-old"),
   neighbor: localStorage.getItem("dryq-old-other"),
   unlisted: sessionStorage.getItem("dryq-unlisted"),
-});''')
+  trustedLocal: localStorage.getItem("dryq-trusted"),
+  trustedSession: sessionStorage.getItem("dryq-trusted"),
+  imageLoaded,
+});
+image.onload = () => finish(true);
+image.onerror = () => finish(false);
+image.src = "/scriptlet-storage/control.png?run=" + run;''')
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
-const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)}).then(() => {
+  if (!new URLSearchParams(location.search).has("transition")) return;
+  setInterval(() => fetch("/next?run=" + run).then(response => {
+    if (response.status === 200) return response.text().then(url => location.replace(url));
+  }), 300);
+});
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
@@ -1508,7 +1559,16 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
     wideNegative: "__dryqLimitExcluded" in window,
   };
   const timers = {timeoutMatch: false, delayControl: false, argumentControl: false,
-                  intervalMatch: false, intervalControl: false, canceled: false, implicitDelay: false};
+                  intervalMatch: false, intervalControl: false, canceled: false, implicitDelay: false,
+                  adjustedTimeout: false, adjustedInterval: false, adjustmentControl: false};
+  const adjustedTimeout = setTimeout(function dryqSpeedTimeout(value) {
+    timers.adjustedTimeout = value === "timeout-argument";
+  }, 1000, "timeout-argument");
+  // The adjusted 30ms interval stays outside the independent 10-20ms prevention rule.
+  const adjustedInterval = setInterval(function dryqSpeedInterval(value) {
+    timers.adjustedInterval = value === "interval-argument";
+  }, 3000, "interval-argument");
+  const adjustmentControl = setTimeout(function dryqSpeedTimeout() { timers.adjustmentControl = true; }, 32);
   const match = setTimeout(function dryqBlocked(left, right) { timers.timeoutMatch = true; }, 8);
   const mismatch = setTimeout(function dryqBlocked(left, right) { timers.delayControl = true; }, 32);
   const control = setTimeout(function(value) { timers.argumentControl = value === "kept"; }, 24, "kept");
@@ -1517,10 +1577,13 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
   const implicitDelay = setTimeout(function dryqNoDelay() { timers.implicitDelay = true; });
   const canceled = setTimeout(() => { timers.canceled = true; }, 30);
   clearTimeout(canceled);
-  timers.nativeIds = [match, mismatch, control, interval, repeatControl, implicitDelay, canceled].every(Number.isInteger);
+  timers.nativeIds = [match, mismatch, control, interval, repeatControl, implicitDelay, canceled,
+                      adjustedTimeout, adjustedInterval, adjustmentControl].every(Number.isInteger);
   await new Promise(resolve => setTimeout(resolve, 200));
   clearInterval(interval);
   clearInterval(repeatControl);
+  clearTimeout(adjustedTimeout);
+  clearInterval(adjustedInterval);
   fetch("/result?run=" + run, {method: "POST",
     body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
@@ -4263,18 +4326,69 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
-def check_storage_scriptlet(args, stand, profile_root, report):
+def check_attribute_scriptlet(args, stand, profile_root, report):
+    row = report["attribute_scriptlet"] = {"scenarios": [], "errors": []}
+    target = "[data-dryq-target]"
+    rules = (f"127.0.0.1##+js(set-attr, {target}, data-dryq-value, TrUe)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-count, 0008)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-empty)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-unsupported, word)\n"
+             f"127.0.0.1##+js(set-attr, {target}, onclick, 1)\n"
+             "127.0.0.1##+js(set-attr, #nested div:not([data-mark]) > div, data-mark, true)\n"
+             "127.0.0.1##+js(set-attr, #text-only:not(:empty), data-mark, true)\n")
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "attribute-scriptlet-" + label)
+        stage(profile, args.xpi)
+        profile_rules = rules
+        if excepted:
+            profile_rules += f"127.0.0.1#@#+js(set-attr, {target}, data-dryq-count, 0008)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        run = stand.new_run("attribute-scriptlet-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-attribute/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": profile_rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No attribute scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            target_expected = {"value": "TrUe", "count": None if excepted else "8", "empty": "", "unsupported": None}
+            control = {"value": "control", "count": None, "empty": None, "unsupported": None}
+            expected = {"initial": target_expected, "late": target_expected, "control": control, "handler": None,
+                        "nested": ["true", "true"], "afterText": None}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_storage_scriptlet(args, stand, profile_root, probe, report):
     row = report["storage_scriptlet"] = {"scenarios": [], "errors": []}
     rules = (
         "127.0.0.1##+js(set-local-storage-item, dryq-value, YeS)\n",
         "127.0.0.1##+js(set-session-storage-item, dryq-value, emptyArr)\n",
         "127.0.0.1##+js(set-local-storage-item, dryq-old, $remove$)\n",
         "127.0.0.1##+js(set-session-storage-item, dryq-unlisted, unsupported215)\n",
+        "127.0.0.1##+js(trusted-set-local-storage-item, dryq-trusted, 'local arbitrary, value')\n",
+        "127.0.0.1##+js(trusted-set-session-storage-item, dryq-trusted, 'session arbitrary, value')\n",
     )
-    cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"))
+    cases = (("active", "127.0.0.1"), ("excepted", "127.0.0.1"), ("other-origin", "storage-control215.test"),
+             ("trusted", "127.0.0.1"), ("modified", "127.0.0.1"), ("trusted-zip", "127.0.0.1"),
+             ("reloaded", "127.0.0.1"))
     for label, host in cases:
         excepted = label == "excepted"
-        applies = label == "active"
+        applies = label in ("active", "modified", "trusted-zip", "reloaded")
+        trusted = label in ("trusted", "trusted-zip")
+        transition = label in ("trusted", "reloaded")
         profile = create_profile(profile_root, "storage-scriptlet-" + label)
         if host != "127.0.0.1":
             with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -4282,14 +4396,31 @@ def check_storage_scriptlet(args, stand, profile_root, report):
                              'user_pref("network.dns.disableIPv6", true);\n'
                              f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
-        profile_rules = "".join(rules)
+        profile_rules = "".join(rules[4:] if label == "trusted" else rules)
+        if transition:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "reload-probe").touch()
         if excepted:
             profile_rules += "".join(rule.replace("##", "#@#", 1) for rule in rules[:3])
-        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        encoded = profile_rules.encode("utf-8")
+        if label == "trusted-zip":
+            zipped = io.BytesIO()
+            with zipfile.ZipFile(zipped, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("index.txt", encoded)
+            encoded = zipped.getvalue()
+        if trusted or label == "modified":
+            digest = hashlib.sha256(encoded).hexdigest()
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        if label == "modified":
+            encoded += b"\n"
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_bytes(encoded)
         run = stand.new_run("storage-scriptlet-" + label)
-        url = f"http://{host}:{stand.server_port}/scriptlet-storage/seed?run={run}"
+        origin = f"http://{host}:{stand.server_port}/scriptlet-storage/seed"
+        url = f"{origin}?run={run}" + ("&transition=1" if transition else "")
         browser = Browser(args.browser, profile, url)
-        item = {"scenario": label, "host": host, "rules": profile_rules}
+        item = {"scenario": label, "host": host, "trusted": trusted, "rules": profile_rules}
         row["scenarios"].append(item)
         try:
             case = stand.runs[run]
@@ -4302,12 +4433,52 @@ def check_storage_scriptlet(args, stand, profile_root, report):
             expected = {"local": "YeS" if applies else "before",
                         "session": "[]" if applies else "session-before",
                         "removed": None if applies else "remove-me",
-                        "neighbor": "keep", "unlisted": "unchanged"}
+                        "neighbor": "keep", "unlisted": "unchanged",
+                        "trustedLocal": "local arbitrary, value" if trusted else "original",
+                        "trustedSession": "session arbitrary, value" if trusted else "session-original",
+                        "imageLoaded": True}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+            if transition:
+                if label == "trusted":
+                    (profile / "revoke-trust-1.go").touch()
+                    expected.update(trustedLocal="original", trustedSession="session-original")
+                    states = ("after_revoke",)
+                else:
+                    replacement = profile_rules.replace("dryq-value, YeS", "dryq-value, false", 1)
+                    if replacement == profile_rules:
+                        raise RuntimeError("Storage reload fixture did not change the saved rule")
+                    replacement += "/scriptlet-storage/control.png$image\n"
+                    stored.write_bytes(replacement.encode("utf-8"))
+                    expected.update(local="false", imageLoaded=False)
+                    states = ("after_reload", "after_invalid_reload")
+                for index, name in enumerate(states, 1):
+                    if name == "after_invalid_reload":
+                        stored.write_bytes(b"127.0.0.1##+js(unsupported229, never-applies)\n")
+                    (profile / f"reload-{index}.go").touch()
+                    reload = read_status_probe(browser, args.timeout, f"reload-{index}.json")
+                    if "error" in reload:
+                        raise RuntimeError(reload["error"])
+                    next_run = stand.new_run("storage-scriptlet-" + name)
+                    with stand.lock:
+                        keep_polling = "&transition=1" if index < len(states) else ""
+                        case["next"] = f"{origin}?run={next_run}{keep_polling}"
+                    case = stand.runs[next_run]
+                    if not case["ready"].wait(args.timeout):
+                        raise RuntimeError(f"No storage result for {name}")
+                    with stand.lock:
+                        item[name] = case["result"]
+                        image_requested = any(event["path"] == "/scriptlet-storage/control.png"
+                                              for event in case["requests"])
+                    if image_requested is not expected["imageLoaded"]:
+                        raise RuntimeError(f"{name}: unexpected request for the control image")
+                    if item[name] != expected:
+                        raise RuntimeError(f"{name}: expected {expected!r}, got {item[name]!r}")
         except (OSError, RuntimeError) as error:
             row["errors"].append(str(error))
         finally:
+            if transition:
+                (profile / "reload-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -4465,6 +4636,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(nostif, dryqNoDelay)\n"
              "site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay,,)\n"
              "except.site.dromyuq.test#@#+js(prevent-setTimeout, dryqNoDelay)\n"
+             "site.dromyuq.test##+js(nano-stb, /DRYQSPEEDTIMEOUT/i, 1000, 0.015)\n"
+             "site.dromyuq.test##+js(nano-sib, dryqSpeedInterval, *, .01)\n"
+             "except.site.dromyuq.test#@#+js(adjust-setTimeout, /DRYQSPEEDTIMEOUT/i, 1000, 0.015)\n"
+             "except.site.dromyuq.test#@#+js(adjust-setInterval, dryqSpeedInterval, *, .01)\n"
              "site.dromyuq.test##+js(aeld, /^dryq-event$/, \"dryqScopedHit()\")\n"
              "except.site.dromyuq.test#@#+js(prevent-addEventListener, /^dryq-event$/, dryqScopedHit())\n"
              "site.dromyuq.test##+js(set, __dryqChainRoot.flag, true)\n"
@@ -4530,7 +4705,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                         "timers": {"timeoutMatch": host != "site.dromyuq.test", "delayControl": True,
                                    "argumentControl": True, "intervalMatch": host != "site.dromyuq.test",
                                    "intervalControl": True, "canceled": False, "nativeIds": True,
-                                   "implicitDelay": host != "site.dromyuq.test"},
+                                   "implicitDelay": host != "site.dromyuq.test",
+                                   "adjustedTimeout": constant, "adjustedInterval": constant, "adjustmentControl": True},
                         "listeners": {name: {"matched": int(host != "site.dromyuq.test"), "otherType": 1,
                                              "otherHandler": 1, "toStringReads": 0}
                                       for name in ("window", "document", "element")},
@@ -7959,7 +8135,8 @@ def main():
         check_query_prune(args, stand, profiles, report)
         check_header_filter(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
-        check_storage_scriptlet(args, stand, profiles, report)
+        check_storage_scriptlet(args, stand, profiles, probe, report)
+        check_attribute_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -7986,6 +8163,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "attribute_scriptlet" in report:
+        checks.append(report["attribute_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:

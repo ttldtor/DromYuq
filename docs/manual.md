@@ -402,8 +402,8 @@ apply before installing a property trap.
 DromYuq installs a trap on a new property or an existing writable configurable
 data property. Nested names, inherited properties and accessors are outside
 this scope. If multiple traps target the same available property, the first
-applicable trap claims it. Reload restores the previous definition while the
-installed descriptor is still in place.
+applicable trap claims it. Replacing or removing the imported list restores the
+previous definition while the installed descriptor is still in place.
 
 ### Preventing scripted window opens
 
@@ -431,6 +431,21 @@ execution unchanged. The browser still assigns the timer ID and manages
 cancellation. Callback or delay objects requiring custom conversion use the
 original browser path. Additional arguments are reported as skipped.
 Timer rules have a separate 128-line capacity.
+
+### Adjusting scripted timer delays
+
+`adjust-setTimeout` (`nano-stb`) and `adjust-setInterval` (`nano-sib`)
+multiply a matching numeric timer delay. The callback condition accepts a
+literal substring or a finite regular expression. Omit it to match supported
+callbacks of any source. The delay uses milliseconds, defaults to 1,000,
+and can be `*` to match any numeric delay. The multiplier defaults to
+0.05 and is clamped to 0.001–50. The timer's callback, additional arguments,
+ID, and cancellation stay on the native path.
+
+When several matching adjustments target the same timer method, DromYuq
+applies them from the last imported matching rule to the first. Timer
+prevention evaluates the resulting delay. Host and entity scopes and
+matching scriptlet exceptions apply.
 
 ### Preventing event listener registration
 
@@ -483,8 +498,44 @@ scriptlet exceptions apply.
 Keys support up to 256 UTF-16 code units, and values support up to 128.
 The action runs when an eligible document opens. Local storage changes persist
 under the browser's usual origin rules and exception rules prevent future
-writes. Regex deletion, arbitrary trusted values and automatic reload are
-reported as skipped.
+writes. Regex deletion and automatic reload are reported as skipped.
+The trusted-list rules below accept a wider range of literal values.
+
+### Trusted filter lists
+
+Imported files are untrusted by default. To enable supported trusted actions
+for one exact input, create the string preference
+`extensions.dromyuq.trustedListSHA256` in Pale Moon's `about:config` and
+enter the 64-character SHA-256 of that file. For a ZIP bundle, use the SHA-256
+of the whole archive. Then import the file or choose **Reload rules** to
+apply the new setting to the saved list. DromYuq shows whether the hash
+matched in the status window. Any byte change requires a
+matching new digest. Clearing the preference revokes trust for actions in
+new documents, including while the previous list remains loaded.
+
+`trusted-set-local-storage-item` and `trusted-set-session-storage-item`
+accept literal values up to 128 UTF-16 code units within the storage scope
+above. Date substitutions, regex deletion and automatic reload are reported
+as skipped.
+
+[uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
+
+### Setting selected attributes
+
+`set-attr` sets an attribute on matching HTML elements in the specified
+hostname or entity scope. The selector uses CSS syntax. Supported values
+include an empty string, `true`, `false`, and decimal integers from
+0 to 32,767. Omit the value to set an empty string. Matching exceptions
+apply to the same selector, attribute and value.
+
+DromYuq applies the rule when the document finishes loading and after later
+insertions. Accepted attributes are `class`, `id`, `title`, `hidden`,
+`disabled`, `checked`, `selected`, `readonly`, `required`, `multiple`,
+`open`, `tabindex`, `role`, and names with an `aria-` or `data-`
+prefix. Copied values and optional timing arguments are reported as skipped.
+Replacing or removing the imported list stops the old rule's observation.
+Attribute values already assigned
+to the document remain in place.
 
 ### Query parameter removal
 

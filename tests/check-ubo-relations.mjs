@@ -495,6 +495,45 @@ const timerDecisions = constants.scenarios.flatMap(({ host, page }) => {
     return { host, field, runs };
   });
 });
+const adjustTimeout = declaration(scriptletsSource, "function adjustSetTimeout(", "builtinScriptlets.push({");
+const adjustInterval = declaration(scriptletsSource, "function adjustSetInterval(", "builtinScriptlets.push({");
+const adjustedTimerDecisions = constants.scenarios.flatMap(({ host, page }) => {
+  timerInterceptors.clear();
+  if (host === "site.dromyuq.test") {
+    timerFunctions[0](expectedTimerPattern, "8");
+    timerFunctions[1]("!/DRYQREPEATCONTROL|unused212/i", "10-20");
+  }
+  const finalCallback = (method, call) => {
+    const callArgs = [call.callback, call.delay, call.argument];
+    return timerInterceptors.get(method)?.({ callArgs, reflect: () => callArgs[0] }) ?? call.callback;
+  };
+  const ordinary = (callback, delay, argument) => ({ callback, delay, argument });
+  const self = { setTimeout: ordinary, setInterval: ordinary };
+  const adjust = runInNewContext(adjustTimeout + adjustInterval + "\n[adjustSetTimeout, adjustSetInterval];",
+    { self, safeSelf: () => safe }, { timeout: 1000 });
+  if (host === "site.dromyuq.test") {
+    adjust[0]("/DRYQSPEEDTIMEOUT/i", "1000", "0.015");
+    adjust[1]("dryqSpeedInterval", "*", ".01");
+    // A 1000ms source interval becomes 10ms and is then intentionally prevented by the earlier rule.
+    const overlap = self.setInterval("function dryqSpeedInterval(value) {}", 1000, "retained");
+    assert.equal(overlap.delay, 10);
+    assert.notEqual(finalCallback("setInterval", overlap), overlap.callback);
+  }
+  return [
+    ["adjustedTimeout", "setTimeout", "function dryqSpeedTimeout(value) {}", 1000],
+    ["adjustedInterval", "setInterval", "function dryqSpeedInterval(value) {}", 3000],
+    ["adjustmentControl", "setTimeout", "function dryqSpeedTimeout() {}", 32],
+  ].map(([field, method, source, delay]) => {
+    const native = self[method](source, delay, "retained");
+    assert.equal(native.callback, source);
+    assert.equal(native.argument, "retained");
+    const prevented = finalCallback(method, native) !== source;
+    assert.equal(page.timers[field], !prevented && native.delay < 200, host + " " + field);
+    return { host, field, delay: native.delay, prevented };
+  });
+});
+constants.adjustedTimerReference = { version: fixture.reference.version, decisions: adjustedTimerDecisions };
+
 const eventSource = await readFile(join(root, "js/resources/prevent-addeventlistener.js"), "utf8");
 const preventEvent = declaration(eventSource, "function preventAddEventListener(", "registerScriptlet(preventAddEventListener");
 const eventInterceptors = new Map();
@@ -631,10 +670,15 @@ function storageMock(entries) {
     removeItem: key => values.delete(key),
   };
 }
-const storageParser = new AstFilterParser();
 storageFixture.reference = { version: fixture.reference.version, decisions: storageFixture.scenarios.map(row => {
-  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"]]);
-  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"]]);
+  const storageParser = new AstFilterParser({
+    trustedSource: row.trusted,
+    trustedTokens: new Set(["trusted-set-local-storage-item", "trusted-set-session-storage-item"]),
+  });
+  const localStorage = storageMock([["dryq-value", "before"], ["dryq-old", "remove-me"], ["dryq-old-other", "keep"],
+    ["dryq-trusted", "original"]]);
+  const sessionStorage = storageMock([["dryq-value", "session-before"], ["dryq-unlisted", "unchanged"],
+    ["dryq-trusted", "session-original"]]);
   const apply = runInNewContext(allowedStorageValues + referenceStorage + "\nsetLocalStorageItemFn;", {
     self: { localStorage, sessionStorage }, safeSelf: () => safe,
   }, { timeout: 1000 });
@@ -642,7 +686,13 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   const exceptions = new Set();
   for (const rule of row.rules.trim().split("\n")) {
     storageParser.parse(rule);
-    assert.ok(storageParser.isScriptletFilter() && !storageParser.hasError(), rule);
+    const needsTrust = /#@?#\+js\(trusted-set-(?:local|session)-storage-item,/.test(rule);
+    assert.ok(storageParser.isScriptletFilter(), rule);
+    if (needsTrust && !row.trusted && !rule.includes("#@#")) {
+      assert.ok(storageParser.hasError(), rule);
+      continue;
+    }
+    assert.ok(!storageParser.hasError(), rule);
     if (!rule.startsWith(row.host + "#")) {
       continue;
     }
@@ -655,7 +705,7 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   }
   for (const args of active.filter(args => !exceptions.has(JSON.stringify(args)))) {
     const [token, key, value] = args;
-    apply(token === "set-session-storage-item" ? "session" : "local", false, key, value);
+    apply(token.includes("session-storage") ? "session" : "local", token.startsWith("trusted-"), key, value);
   }
   const expected = {
     local: localStorage.getItem("dryq-value"),
@@ -663,7 +713,83 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
     removed: localStorage.getItem("dryq-old"),
     neighbor: localStorage.getItem("dryq-old-other"),
     unlisted: sessionStorage.getItem("dryq-unlisted"),
+    trustedLocal: localStorage.getItem("dryq-trusted"),
+    trustedSession: sessionStorage.getItem("dryq-trusted"),
+    imageLoaded: true,
   };
+  assert.deepEqual(row.page, expected, row.scenario);
+  return { scenario: row.scenario, expected };
+}) };
+
+const attributeFixture = matrix.attribute_scriptlet;
+assert.ok(attributeFixture && !attributeFixture.errors.length, "Missing successful attribute scriptlet fixture");
+const attrSource = await readFile(join(root, "js/resources/attribute.js"), "utf8");
+const refSetAttrFn = declaration(attrSource, "export function setAttrFn(", "registerScriptlet(setAttrFn,")
+  .replace(/^export /, "");
+const refSetAttr = declaration(attrSource, "export function setAttr(", "registerScriptlet(setAttr,")
+  .replace(/^export /, "");
+const attributeParser = new AstFilterParser();
+attributeFixture.reference = { version: fixture.reference.version, decisions: attributeFixture.scenarios.map(row => {
+  class Element {
+    constructor(value) { this.attributes = new Map([["data-dryq-value", value]]); this.onclick = null; }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+  }
+  const initial = new Element("before");
+  const control = new Element("control");
+  const targets = [initial];
+  const parent = new Element("parent");
+  const child = new Element("child");
+  const grandchild = new Element("grandchild");
+  const textTarget = new Element("text");
+  let hasText = false;
+  const callbacks = [];
+  const observers = [];
+  const document = { documentElement: new Element("root"), querySelectorAll(selector) {
+    if (selector === "[data-dryq-target]") {
+      return [...targets];
+    }
+    if (selector === "#nested div:not([data-mark]) > div") {
+      return [parent, child].flatMap((node, index) =>
+        node.getAttribute("data-mark") === null ? [[child, grandchild][index]] : []);
+    }
+    assert.equal(selector, "#text-only:not(:empty)");
+    return hasText ? [textTarget] : [];
+  } };
+  const setAttr = runInNewContext(refSetAttrFn + refSetAttr + "\nsetAttr;", {
+    safeSelf: () => safe, runAt: action => action(), document,
+    self: { Node: Element, requestAnimationFrame: callback => callbacks.push(callback) },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { observers.push(this.callback); }
+    },
+  }, { timeout: 1000 });
+  const active = [];
+  const exceptions = new Set();
+  for (const rule of row.rules.trim().split("\n")) {
+    attributeParser.parse(rule);
+    assert.ok(attributeParser.isScriptletFilter() && !attributeParser.hasError(), rule);
+    const args = attributeParser.getScriptletArgs().slice(1);
+    if (rule.includes("#@#")) {
+      exceptions.add(JSON.stringify(args));
+    } else {
+      active.push(args);
+    }
+  }
+  active.filter(args => !exceptions.has(JSON.stringify(args))).forEach(args => setAttr(...args));
+  const nested = [child, grandchild].map(node => node.getAttribute("data-mark"));
+  hasText = true;
+  observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 3 }] }]));
+  callbacks.splice(0).forEach(callback => callback());
+  const afterText = textTarget.getAttribute("data-mark");
+  const late = new Element("before");
+  targets.push(late);
+  observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 1 }] }]));
+  callbacks.splice(0).forEach(callback => callback());
+  const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
+    key => [key, node.getAttribute("data-dryq-" + key)]));
+  const expected = { initial: read(initial), late: read(late), control: read(control),
+    handler: initial.getAttribute("onclick"), nested, afterText };
   assert.deepEqual(row.page, expected, row.scenario);
   return { scenario: row.scenario, expected };
 }) };
