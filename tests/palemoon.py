@@ -1373,7 +1373,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
 const url = name => "/large-media/" + name + "?run=" + run;
-const image = source => new Promise(resolve => {
+const image = name => new Promise(resolve => {
   const img = new Image();
   img.onload = () => resolve(true);
   img.onerror = () => resolve(false);
