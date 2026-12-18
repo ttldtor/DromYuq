@@ -666,8 +666,8 @@ private:
   // First-label wildcard storage adds at most 67 word blocks and 75568 payload
   // bytes. Every stored first-label wildcard can contribute to one request.
   // Scheme-delimiter wildcards add at most 95 word blocks, 64 six-byte keys with IDs, and 108016 payload bytes.
-  // The generic and popup overflow banks share 2048 states. Up to 80 automata use 110 word blocks,
-  // 80 six-byte keys with IDs, and at most 125408 live payload bytes.
+  // The generic and popup overflow banks share 2048 states. Up to 88 automata use 118 word blocks,
+  // 88 six-byte keys with IDs, and at most 134624 live payload bytes.
   // The matcher keeps up to five state words and one folded URL on the stack.
 
   static constexpr std::size_t SCOPE_WORD_BITS = 64;
