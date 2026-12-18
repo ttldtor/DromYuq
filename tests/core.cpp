@@ -516,6 +516,45 @@ void regexImportFilters() {
         "A proven important block cannot be overturned by untested regex exceptions");
 }
 
+void popupRegexFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/^https?:\/\/(35|104)\.(\d){1,3}\.(\d){1,3}\.(\d){1,3}\//$popup,third-party
+/^https?:\/\/146\.59\.211\.(\d){1,3}.*/$popup,third-party
+/^https?:\/\/.*\.(club|xyz|top|casa)\//$popup,domain=owner.test
+@@/^https?:\/\/safe\.club\//$popup,domain=owner.test
+/abc/$popup,script
+/abc/$document
+/abc/$popup,badfilter
+)", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 2, 2}),
+        "Only popup-only regexes accept explicit navigation resources");
+  expectSite(rules, Decision::BLOCK, 1, "https://35.1.2.3/", Party::THIRD, "else.test", "35.1.2.3",
+             Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://35.1.2.3/", Party::FIRST, "else.test", "35.1.2.3",
+             Resource::POPUP);
+  const auto http = rules.matchRequestWithSite({"http", "146.59.211.17", "/path", Resource::POPUP},
+                                              "http://146.59.211.17/path", Party::THIRD, "else.test");
+  check(http.decision == Decision::BLOCK && http.line == 2, "Popup regexes recognize an HTTP request with an IP host");
+  expectSite(rules, Decision::BLOCK, 3, "https://asset.club/", Party::THIRD, "owner.test", "asset.club",
+             Resource::POPUP);
+  expectSite(rules, Decision::EXCEPTION, 4, "https://safe.club/", Party::THIRD, "owner.test", "safe.club",
+             Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.club/", Party::THIRD, "other.test", "asset.club",
+             Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://asset.club/", Party::THIRD, "owner.test", "asset.club",
+             Resource::SCRIPT);
+
+  std::string source = "/popup[0-9]+/$popup\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_REGEX_RULES; ++index) {
+    source += "/legacy[0-9]+/$script\n";
+  }
+  importFilters(source, dispositions);
+  check(dispositions.front() == 5 && dispositions.back() == 1,
+        "Popup regexes cannot displace previously supported regex rules");
+}
+
 void regexMatchCase() {
   using dromyuq::Party;
 
@@ -5056,6 +5095,7 @@ int main() {
   hyphenLedUrlFragments();
   punctuationLedUrlFragments();
   regexImportFilters();
+  popupRegexFilters();
   regexMatchCase();
   contextualPriority();
   subdocumentFilters();

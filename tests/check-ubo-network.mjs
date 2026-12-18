@@ -190,12 +190,20 @@ try {
   }
   scopedRequests.reference = { version: fixture.reference.version, decisions: scopedDecisions };
 
+  const popups = matrix.popup_filter;
+  await engine.useLists([{ name: "DromYuq popup regex", raw: popups.oracleRules }]);
+  const popupDecisions = popups.oracleRequests.map(({ name, url, observed }) => {
+    const decision = engine.matchRequest({ originURL: popups.oracleOrigin, url, type: "popup" });
+    return { name, decision, agrees: (decision !== 1) === observed };
+  });
+  popups.reference = { version: fixture.reference.version, decisions: popupDecisions };
+
   matrix.badfilter_oracle = await checkReferenceCases(engine, "badfilter", fixture.reference.version);
   matrix.regex_oracle = await checkReferenceCases(engine, "regex", fixture.reference.version);
   matrix.scheme_fragments_oracle = await checkReferenceCases(engine, "scheme-fragments", fixture.reference.version);
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   const mismatches = [...decisions, ...resourceDecisions, ...sourceDecisions, ...partyDecisions,
-    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions]
+    ...dynamicDecisions, ...urlDecisions, ...regexDecisions, ...objectDecisions, ...pingDecisions, ...websocketDecisions, ...scopedDecisions, ...popupDecisions]
     .filter(item => !item.agrees).map(item => item.name);
   assert.deepEqual(mismatches, [], "Network differences between DromYuq and uBlock Origin");
   console.log(`Matched uBlock Origin network decisions for ${decisions.length} URL patterns, ${resourceDecisions.length} resource cases and ${sourceDecisions.length} source domains.`);
