@@ -308,6 +308,10 @@ These rules compare literal text directly and use no automaton states.
 A further 16 rules may use a literal body and one terminal separator.
 The separator matches one separator character or the end of the escaped URL.
 With a trailing URL anchor, a matched separator must be the last character.
+A final allocation covers up to 40 unscoped image or default-type rules
+with two literal fragments separated by one wildcard. At least one fragment
+must be six bytes or longer. The fragments must appear in order without
+overlapping. The second may be followed by a wildcard.
 Extended URL patterns accept up to 256 pattern bytes per rule. The skip report
 identifies rules that exceed the limits.
 
