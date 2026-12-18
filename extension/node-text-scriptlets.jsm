@@ -5,9 +5,12 @@
 var EXPORTED_SYMBOLS = ["NodeTextScriptlets"];
 
 const MAX_NODE_TEXT = 64 * 1024;
+const MAX_DOCUMENT_TEXT = 4 * 1024 * 1024;
+const MAX_TEXT_CHILDREN = 256;
 const MAX_ADDED_NODES = 8192;
 const MAX_DEFERRED_MUTATIONS = 256;
 const MAX_DYNAMIC_CHECK_NODES = 256;
+const MAX_ANCESTORS = 64;
 const SCRIPT_EVENT = "beforescriptexecute";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
@@ -27,15 +30,36 @@ function start(document, rules) {
   let pending = [];
   let timer = null;
   let budget = MAX_ADDED_NODES;
+  let textBudget = MAX_DOCUMENT_TEXT;
   let observing = true;
 
   function matches(node) {
     if (node.namespaceURI !== HTML_NAMESPACE || !filters.has(node.nodeName)) {
       return false;
     }
-    const text = node.textContent;
-    return text && text.length <= MAX_NODE_TEXT &&
-      filters.get(node.nodeName).some(literal => text.includes(literal));
+    let count = 0;
+    let size = 0;
+    const parts = [];
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (++count > MAX_TEXT_CHILDREN) {
+        return false;
+      }
+      if (child.nodeType === window.Node.COMMENT_NODE) {
+        continue;
+      }
+      if (child.nodeType !== window.Node.TEXT_NODE && child.nodeType !== window.Node.CDATA_SECTION_NODE) {
+        return false;
+      }
+      const length = child.length;
+      if (length > MAX_NODE_TEXT - size || length > textBudget) {
+        return false;
+      }
+      size += length;
+      textBudget -= length;
+      parts.push(child.data);
+    }
+    const text = parts.join("");
+    return text.length !== 0 && filters.get(node.nodeName).some(literal => text.includes(literal));
   }
 
   function applyNode(node) {
@@ -61,15 +85,26 @@ function start(document, rules) {
   }
 
   function couldBeDynamic(node) {
+    if (!pending.length) {
+      return false;
+    }
+    const ancestors = new Set();
+    for (let current = node; current; current = current.parentNode) {
+      if (ancestors.size >= MAX_ANCESTORS) {
+        return true;
+      }
+      ancestors.add(current);
+    }
     let remaining = MAX_DYNAMIC_CHECK_NODES;
     for (const record of pending) {
       if (record.target === node) {
         return true;
       }
       for (const added of record.addedNodes) {
-        if (!remaining-- || added === node || (added.nodeType === 1 && added.contains(node))) {
+        if (!remaining || ancestors.has(added)) {
           return true;
         }
+        --remaining;
       }
     }
     return false;
@@ -87,7 +122,15 @@ function start(document, rules) {
   function before(event) {
     const node = event.target;
     if (!event.isTrusted || !event.cancelable || !node || node.ownerDocument !== document ||
-        node.nodeName !== "SCRIPT" || node.hasAttribute("src") || !matches(node)) {
+        node.nodeName !== "SCRIPT" || node.hasAttribute("src")) {
+      return;
+    }
+    if (!budget || !textBudget) {
+      stop();
+      return;
+    }
+    --budget;
+    if (!matches(node)) {
       return;
     }
 

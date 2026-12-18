@@ -401,8 +401,9 @@ Hostname and entity scopes and scriptlet exceptions apply.
 
 Only `script` and `style` element names with a nonempty literal are supported.
 Regular expressions and extra options are reported as skipped. Observation ends
-when the document leaves its loading state. Node text and observation work are
-bounded.
+when the document leaves its loading state. Matching scans at most 64 Ki UTF-16
+code units per node and 4 Mi code units per document, with a bound on inspected
+nodes and children.
 
 ### Query parameter removal
 
