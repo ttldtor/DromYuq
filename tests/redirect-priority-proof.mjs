@@ -10,6 +10,7 @@ const entry = pathToFileURL(resolve(packagePath));
 const { pslInit, StaticNetFilteringEngine } = await import(entry.href);
 const { default: staticEngine } = await import(new URL("./js/static-net-filtering.js", entry).href);
 const { FilteringContext } = await import(new URL("./js/filtering-context.js", entry).href);
+const { CompiledListReader, CompiledListWriter } = await import(new URL("./js/static-filtering-io.js", entry).href);
 pslInit("test\n");
 const engine = await StaticNetFilteringEngine.create({ noPSL: true });
 const known = new Set(["1x1.gif", "2x2.png", "3x2.png", "32x32.png"]);
@@ -17,49 +18,55 @@ const redirectEngine = {
   hasToken(token) { return known.has(token); },
   tokenToURL(context, token) { return known.has(token) ? "fixture:" + token : undefined; },
 };
+const base = "||ads.test^$image";
 const tests = [
-  ["standalone", ["||ads.test^$image,redirect-rule=1x1.gif"]],
-  ["standalone-with-block", ["||ads.test^$image", "||ads.test^$image,redirect-rule=1x1.gif"]],
-  ["important", ["||ads.test^$image,redirect=1x1.gif:5", "||ads.test^$image,redirect=2x2.png:-5,important"]],
-  ["equal-forward", ["||ads.test^$image,redirect=1x1.gif", "||ads.test^$image,redirect=2x2.png"]],
-  ["equal-reverse", ["||ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
-  ["positive", ["||ads.test^$image,redirect=1x1.gif:1", "||ads.test^$image,redirect=2x2.png:2"]],
-  ["negative", ["||ads.test^$image,redirect=1x1.gif:-1", "||ads.test^$image,redirect=2x2.png:-2"]],
-  ["path-forward", ["||ads.test^$image,redirect=1x1.gif", "||ads.test/path^$image,redirect=2x2.png"]],
-  ["path-reverse", ["||ads.test/path^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
-  ["host-forward", ["||ads.test^$image,redirect=1x1.gif", "||sub.ads.test^$image,redirect=2x2.png"]],
-  ["host-child-only", ["||sub.ads.test^$image,redirect=2x2.png"]],
-  ["host-long-label-child", ["||ads.test^$image,redirect=1x1.gif", "||subdomain.ads.test^$image,redirect=2x2.png"],
-    "https://subdomain.ads.test/path?x=1"],
-  ["host-child-parent-priority", ["||sub.ads.test^$image,redirect=2x2.png:5", "||ads.test^$image,redirect=1x1.gif:1"]],
-  ["host-child-path", ["||sub.ads.test/path^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
-  ["host-child-domain", ["||sub.ads.test^$image,redirect=2x2.png,domain=page.test", "||ads.test^$image,redirect=1x1.gif"]],
-  ["host-child-party", ["||sub.ads.test^$image,redirect=2x2.png,3p", "||ads.test^$image,redirect=1x1.gif"]],
-  ["host-grandchild", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"],
-    "https://nest.sub.ads.test/path?x=1"],
-  ["host-port", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"],
-    "https://sub.ads.test:8443/path?x=1"],
-  ["host-reverse", ["||sub.ads.test^$image,redirect=2x2.png", "||ads.test^$image,redirect=1x1.gif"]],
-  ["exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image"]],
-  ["directive-exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image,redirect-rule"]],
-  ["token-exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image,redirect-rule=1x1.gif"]],
-  ["other-token-exception", ["||ads.test^$image,redirect=1x1.gif", "@@||ads.test^$image,redirect-rule=2x2.png"]],
+  ["important-lower-priority", [base + ",redirect=1x1.gif:5", base + ",redirect=2x2.png:-5,important"]],
+  ["important-higher-priority", [base + ",redirect=1x1.gif:-5", base + ",redirect=2x2.png:5,important"]],
+  ["important-exact-redirect", [base + ",redirect=1x1.gif:2,important", "@@" + base + ",redirect=1x1.gif:2"]],
+  ["important-exact-redirect-rule", [base + ",redirect-rule=1x1.gif:2,important", "@@" + base + ",redirect-rule=1x1.gif:2"]],
+  ["ordinary-exact-redirect", [base + ",redirect=1x1.gif:2", "@@" + base + ",redirect=1x1.gif:2"]],
+  ["ordinary-exact-redirect-rule", [base + ",redirect=1x1.gif:2", "@@" + base + ",redirect-rule=1x1.gif:2"]],
+  ["important-broad-exception", [base + ",redirect=1x1.gif:2,important", "@@" + base + ",redirect-rule"]],
+  ["ordinary-broad-exception", [base + ",redirect=1x1.gif:2", "@@" + base + ",redirect-rule"]],
+  ["important-exact-and-lower", [base + ",redirect=1x1.gif:5,important", base + ",redirect=2x2.png:1", "@@" + base + ",redirect-rule=1x1.gif:5"]],
+  ["ordinary-exact-and-lower", [base + ",redirect=1x1.gif:5", base + ",redirect=2x2.png:1", "@@" + base + ",redirect-rule=1x1.gif:5"]],
+  ["ordinary-allow-important", [base + ",redirect=1x1.gif:2,important", "@@" + base]],
+  ["modifier-only", [base + ",redirect-rule=1x1.gif:2,important"]],
+  ["modifier-independent-block", [base, base + ",redirect-rule=1x1.gif:2,important"]],
+  ["nonmatching-resource", [base + ",redirect=1x1.gif:2,important"], "script"],
+  ["nonmatching-source", [base + ",redirect=1x1.gif:2,important,domain=other.test"], "image"],
 ];
+function snapshot(url, type) {
+  const context = new FilteringContext();
+  context.setURL(url);
+  context.setType(type);
+  context.setDocOriginFromURL("https://page.test/");
+  const decision = staticEngine.matchRequest(context);
+  const describe = directive => ({ value: directive.value, bits: directive.bits, raw: directive.logData().raw });
+  const matching = (staticEngine.matchAndFetchModifiers(context, "redirect-rule") || []).map(describe);
+  const directives = staticEngine.redirectRequest(redirectEngine, context);
+  return { decision, matching, redirectURL: context.redirectURL || null,
+    directives: directives ? directives.map(describe) : [] };
+}
+
 const results = [];
 try {
-  for (const [name, rules, url = "https://sub.ads.test/path?x=1"] of tests) {
-    await engine.useLists([{ name, raw: rules.join("\n") + "\n" }]);
-    const context = new FilteringContext();
-    // Invalidate the reference URL tokenizer's cache between freshly compiled lists.
-    const distinct = new URL(url);
-    distinct.searchParams.set("dryqcase", name);
-    context.setURL(distinct.href);
-    context.setType("image");
-    context.setDocOriginFromURL("https://page.test/");
-    const decision = staticEngine.matchRequest(context);
-    const directives = staticEngine.redirectRequest(redirectEngine, context);
-    results.push({ name, url: distinct.href, rules, decision, redirectURL: context.redirectURL || null,
-      directives: directives ? directives.map(d => ({ value: d.value, bits: d.bits, raw: d.logData().raw })) : [] });
+  for (const [name, rules, type = "image"] of tests) {
+    staticEngine.reset();
+    const events = [];
+    const compiled = engine.compileList({ name, raw: rules.join("\n") + "\n" },
+      engine.createCompiler(), new CompiledListWriter(), { events });
+    if (!compiled) throw new Error("Reference compilation produced no list for " + name);
+    staticEngine.fromCompiled(new CompiledListReader(compiled));
+    staticEngine.freeze();
+
+    const url = new URL("https://ads.test/path?x=1");
+    url.searchParams.set("dryqcase", name);
+    // Keep the measurements synchronous so the scheduled optimizer cannot interleave.
+    const before = snapshot(url.href, type);
+    staticEngine.optimize(0);
+    const optimized = snapshot(url.href, type);
+    results.push({ name, type, url: url.href, rules, events, before, optimized });
   }
   process.stdout.write(JSON.stringify({ reference: "uBlock Origin 1.77.4", results }, null, 2) + "\n");
 } finally {

@@ -1,8 +1,8 @@
-name: DRYQ-249 uBlock Origin redirect priority
+name: DRYQ-305 uBlock Origin redirect exceptions
 on:
   push:
     branches:
-      - task/DRYQ-249-CORE-measure-upstream-redirect-order
+      - task/DRYQ-305-CORE-measure-important-redirect-exceptions
 permissions:
   contents: read
 jobs:
@@ -34,16 +34,10 @@ jobs:
         run: |
           node tests/redirect-priority-proof.mjs "$RUNNER_TEMP/dromyuq-ubo-reference/index.js" \
             > "$RUNNER_TEMP/redirect-priority-proof.json"
-          jq -e '.results | length == 23' "$RUNNER_TEMP/redirect-priority-proof.json"
-      - name: Record directive order before and after the pinned optimizer
-        run: |
-          node tests/optimizer-order-proof.mjs "$RUNNER_TEMP/dromyuq-ubo-reference/index.js" \
-            > "$RUNNER_TEMP/optimizer-order-proof.json"
-          jq -e '.results | length == 37' "$RUNNER_TEMP/optimizer-order-proof.json"
+          jq -e '.results | length == 15' "$RUNNER_TEMP/redirect-priority-proof.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: redirect-priority-proof
+          name: redirect-important-proof
           path: |
             ${{ runner.temp }}/redirect-priority-proof.json
-            ${{ runner.temp }}/optimizer-order-proof.json
           if-no-files-found: error
