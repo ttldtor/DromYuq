@@ -125,7 +125,7 @@ const upwardRules = allRelationRules.slice(4).map(rule => {
   return {rule, compiled: JSON.parse(upwardParser.result.compiled), exception: upwardParser.result.exception};
 });
 upwardParser.finish();
-assert.equal(upwardRules.length, 8);
+assert.equal(upwardRules.length, 10);
 const UpwardTask = runInNewContext(
   declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
   declaration(taskSource, "class PSelectorUpwardTask extends", "class PSelectorWatchAttrs") +
