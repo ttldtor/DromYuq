@@ -451,15 +451,71 @@ const MAX_QUERY_KEYS = 32;
 const MAX_QUERY_RULES = 128;
 const MAX_QUERY_RULE_BYTES = 4096;
 
+function closingQueryRegex(text, open) {
+  let inClass = false;
+  for (let index = open + 1; index < text.length; ++index) {
+    const character = text.charAt(index);
+    if (character === "\\") {
+      ++index;
+    } else if (character === "[") {
+      inClass = true;
+    } else if (character === "]") {
+      inClass = false;
+    } else if (character === "/" && !inClass) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function queryOptionStart(source) {
+  const start = source.startsWith("@@") ? 2 : 0;
+  if (source.charAt(start) === "/") {
+    const close = closingQueryRegex(source, start);
+    if (close >= 0 && source.charAt(close + 1) === "$") {
+      return close + 1;
+    }
+  }
+  return source.indexOf("$", start);
+}
+
+function queryOptions(text) {
+  const options = [];
+  let begin = 0;
+  while (begin <= text.length) {
+    let end = text.indexOf(",", begin);
+    const expression = /^(?:removeparam|queryprune)=~?\//.exec(text.slice(begin));
+    if (expression) {
+      const close = closingQueryRegex(text, begin + expression[0].length - 1);
+      if (close < 0) {
+        return null;
+      }
+      end = close + (text.charAt(close + 1) === "i" ? 2 : 1);
+      if (end < text.length && text.charAt(end) !== ",") {
+        return null;
+      }
+    }
+    options.push(text.slice(begin, end < 0 ? text.length : end));
+    if (end < 0 || end === text.length) {
+      break;
+    }
+    begin = end + 1;
+  }
+  return options;
+}
+
 function parseQueryRule(source) {
   if (source.length > MAX_QUERY_RULE_BYTES || /[^\x20-\x7E]/.test(source)) {
     return null;
   }
-  const at = source.lastIndexOf("$");
+  const at = queryOptionStart(source);
   if (at < 0) {
     return null;
   }
-  const options = source.slice(at + 1).split(",");
+  const options = queryOptions(source.slice(at + 1));
+  if (!options) {
+    return null;
+  }
   const modifiers = options.filter(option => option === "removeparam" || option === "queryprune" ||
     option.startsWith("removeparam=") || option.startsWith("queryprune="));
   if (modifiers.length !== 1) {
@@ -468,7 +524,16 @@ function parseQueryRule(source) {
   const exception = source.startsWith("@@");
   const separator = modifiers[0].indexOf("=");
   const key = separator < 0 ? "" : modifiers[0].slice(separator + 1);
-  if (separator >= 0 && !/^~?[a-zA-Z0-9_.%+:-]{1,128}$/.test(key)) {
+  const value = key.startsWith("~") ? key.slice(1) : key;
+  let regex = null;
+  if (value.startsWith("/")) {
+    const close = closingQueryRegex(value, 0);
+    if (close < 2 || !["", "i"].includes(value.slice(close + 1))) {
+      return null;
+    }
+    regex = { pattern: value.slice(1, close).replace(/\\,/g, ","), ignoreCase: value.endsWith("/i") };
+  }
+  if (separator >= 0 && !regex && !/^~?[a-zA-Z0-9_.%+:-]{1,128}$/.test(key)) {
     return null;
   }
   const conditions = options.filter(option => option !== modifiers[0]);
@@ -483,18 +548,18 @@ function parseQueryRule(source) {
   if (!pattern || pattern === "*") {
     pattern = "|http*://";
   }
-  return { key, exception, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
+  return { key, exception, regex, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
 }
 
-function compileQueryRules(engine, bytes, dispositions, lines) {
+function compileQueryRules(engine, importedHandle, bytes, dispositions, lines) {
   const candidates = [];
-  const keys = new Set();
+  const keys = new Map();
   for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
     const parsed = parseQueryRule(source.text);
     if (parsed) {
       candidates.push({ ...parsed, line: source.line });
       if (parsed.key || !parsed.exception) {
-        keys.add(parsed.key);
+        keys.set(parsed.key, parsed.regex);
       }
     }
   }
@@ -509,13 +574,17 @@ function compileQueryRules(engine, bytes, dispositions, lines) {
   }
   // An exception-only import remains valid while it has no removal to suppress.
   if (!keys.size) {
-    keys.add("");
+    keys.set("", null);
   }
   const groups = [];
   const acceptedLines = new Set();
   const limitedLines = new Set();
   try {
-    for (const key of keys) {
+    for (const [key, regex] of keys) {
+      const match = regex ? compileTextRegex(engine, importedHandle, regex.pattern, regex.ignoreCase) : null;
+      if (regex && !match) {
+        continue;
+      }
       const selected = candidates.filter(row => row.key === key || (row.exception && !row.key));
       const text = selected.map(row => row.rule).join("\n") + "\n";
       const buffer = asciiBuffer(engine, text);
@@ -525,7 +594,7 @@ function compileQueryRules(engine, bytes, dispositions, lines) {
       const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
                                          handle.address(), actual.address());
       if (!handle.isNull()) {
-        groups.push({ key, handle });
+        groups.push({ key, match, handle });
       }
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
         throw new ImportError("Could not compile query modifier filters.");
@@ -832,7 +901,7 @@ function compile(engine, bytes) {
     }
     csp = compileCsp(engine, bytes, dispositions, lines);
     redirects = compileRedirects(engine, bytes, dispositions, lines);
-    queryRules = compileQueryRules(engine, bytes, dispositions, lines);
+    queryRules = compileQueryRules(engine, handle, bytes, dispositions, lines);
     headerRules = compileHeaderRules(engine, bytes, dispositions, lines);
     if (archive) {
       for (let index = 0; index < lines; ++index) {

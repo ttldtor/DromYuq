@@ -328,7 +328,10 @@ value removes every matching raw parameter name. A value beginning with `~`
 removes all names except the named literal. Omitting the value removes the entire
 query. A literal exception targets the same modifier value. An exception without
 a value covers matching query removals. Parameters that remain keep their order
-and existing escaping.
+and existing escaping. A bounded ASCII regular expression can match the raw name
+joined by an equals sign to the percent-decoded value. The expression can be
+negated or use the case-insensitive flag. Each query occurrence is evaluated
+independently, including repeated parameter names.
 
 ### Response headers
 
