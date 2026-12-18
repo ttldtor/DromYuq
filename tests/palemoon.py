@@ -1244,6 +1244,85 @@ setTimeout(() => {
 }, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-xhr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = path => "/scriptlet-xhr/" + path + "?run=" + run;
+  const snapshot = xhr => ({status: xhr.status, statusText: xhr.statusText,
+    readyState: xhr.readyState, contents: xhr.responseText, response: xhr.response,
+    responseURL: xhr.responseURL});
+  function request(xhr, method, path, guardNative) {
+    return new Promise((resolve, reject) => {
+      xhr.open(method, url(path), true);
+      const events = [];
+      const record = event => events.push([event.type, xhr.readyState, event instanceof Event, event.isTrusted]);
+      xhr.addEventListener("readystatechange", record);
+      xhr.addEventListener("load", record);
+      xhr.addEventListener("loadend", function finished(event) {
+        record(event);
+        xhr.removeEventListener("readystatechange", record);
+        xhr.removeEventListener("load", record);
+        resolve({snapshot: snapshot(xhr), events, initial: firstState, duplicateSendErrors, invalidOpens});
+      }, {once: true});
+      xhr.addEventListener("error", function failed() {
+        reject(new Error("XHR error for " + path));
+      }, {once: true});
+      if (guardNative) xhr.timeout = 10000;
+      let firstState;
+      const duplicateSendErrors = [];
+      const invalidOpens = [];
+      function tryInvalidOpen() {
+        try { xhr.open("INVALID METHOD", url("ad"), true); }
+        catch (error) { invalidOpens.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+      xhr.send();
+      firstState = xhr.readyState;
+      for (const body of [undefined, "duplicate-body"]) {
+        try { xhr.send(body); }
+        catch (error) { duplicateSendErrors.push(error instanceof DOMException ? error.name : "other"); }
+      }
+      tryInvalidOpen();
+    });
+  }
+  try {
+    const xhr = new XMLHttpRequest();
+    const matching = await request(xhr, "GET", "ad");
+    const control = await request(xhr, "GET", "control");
+    const differentMethod = await request(new XMLHttpRequest(), "POST", "ad");
+    const timeoutControl = await request(new XMLHttpRequest(), "GET", "ad", true);
+    let abortAndReopen = null;
+    if (matching.snapshot.contents === "") {
+      const canceled = new XMLHttpRequest();
+      let staleLoads = 0;
+      const stale = () => staleLoads++;
+      canceled.addEventListener("load", stale);
+      canceled.open("GET", url("ad"), true);
+      canceled.send();
+      canceled.abort();
+      const abortedState = canceled.readyState;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      canceled.removeEventListener("load", stale);
+      const reused = await request(canceled, "GET", "control");
+      abortAndReopen = {abortedState, staleLoads, reused: reused.snapshot.contents};
+    }
+    const invalid = new XMLHttpRequest();
+    let syntaxError = false;
+    try { invalid.open("INVALID METHOD", url("ad"), true); }
+    catch (error) { syntaxError = error instanceof DOMException && error.name === "SyntaxError"; }
+    await fetch("/result?run=" + run, {method: "POST",
+      body: JSON.stringify({matching, control, differentMethod, timeoutControl, syntaxError, abortAndReopen,
+        nativeBrand: xhr instanceof XMLHttpRequest})});
+  } catch (error) {
+    await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({error: String(error)})});
+  }
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control"):
+            body, mime = b"xhr server response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -2245,6 +2324,12 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/scriptlet-xhr/ad" and length == 0:
+            body = b"xhr server response"
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body)
+            return
         if case is not None and path == "/csp-report/submit" and 0 < length <= 8192:
             report = json.loads(self.rfile.read(length))
             if not isinstance(report.get("csp-report"), dict):
@@ -4518,6 +4603,71 @@ def check_current_script_abort(args, stand, profile_root, report):
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_xhr_scriptlet(args, stand, profile_root, report):
+    row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
+    filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
+    expected_events = [["readystatechange", state, True, False] for state in (1, 2, 3, 4)]
+    expected_events.extend((["load", 4, True, False], ["loadend", 4, True, False]))
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "xhr-scriptlet-" + label)
+        stage(profile, args.xpi)
+        rules = filter_text
+        if excepted:
+            rules += filter_text.replace("##+js(no-xhr-if", "#@#+js(prevent-xhr", 1)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("xhr-scriptlet-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/scriptlet-xhr/page?run={run}")
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No XHR scriptlet result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                traffic = item["traffic"] = [event for event in case["requests"]
+                                              if event["path"] in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control")]
+            if page.get("error") or not page.get("syntaxError") or not page.get("nativeBrand"):
+                raise RuntimeError(f"{label}: XHR lifecycle failed: {page!r}")
+            for name in ("matching", "control", "differentMethod", "timeoutControl"):
+                observation = page[name]
+                is_prevented = name == "matching" and not excepted
+                contents = "" if is_prevented else "xhr server response"
+                path = "control" if name == "control" else "ad"
+                url = f"/scriptlet-xhr/{path}?run={run}"
+                expected = {"status": 200, "statusText": "OK", "readyState": 4, "contents": contents,
+                            "response": contents, "responseURL": url if is_prevented else origin + url}
+                if (observation["snapshot"] != expected or observation["initial"] != 1 or
+                        observation["duplicateSendErrors"] != ["InvalidStateError", "InvalidStateError"] or
+                        observation["invalidOpens"] != ["SyntaxError", "SyntaxError"]):
+                    raise RuntimeError(f"{label} {name}: unexpected XHR response {observation!r}")
+                if is_prevented and observation["events"] != expected_events:
+                    raise RuntimeError(f"{label} {name}: unexpected emulated event sequence {observation['events']!r}")
+                if not is_prevented and observation["events"][-2:] != [
+                        ["load", 4, True, True], ["loadend", 4, True, True]]:
+                    raise RuntimeError(f"{label} {name}: native completion events were lost")
+            expected_reuse = None if excepted else {"abortedState": 0, "staleLoads": 0, "reused": "xhr server response"}
+            if page["abortAndReopen"] != expected_reuse:
+                raise RuntimeError(f"{label}: stale state after abort or reopen: {page['abortAndReopen']!r}")
+            actual = Counter((event["method"], event["path"]) for event in traffic)
+            expected_traffic = Counter({("GET", "/scriptlet-xhr/control"): 1 if excepted else 2,
+                                        ("POST", "/scriptlet-xhr/ad"): 1,
+                                        ("GET", "/scriptlet-xhr/ad"): 2 if excepted else 1})
+            if actual != expected_traffic:
+                raise RuntimeError(f"{label}: unexpected XHR server traffic {actual}")
+        except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
             browser.close()
@@ -8354,6 +8504,7 @@ def main():
         check_fetch_scriptlet(args, stand, profiles, report)
         check_storage_scriptlet(args, stand, profiles, probe, report)
         check_attribute_scriptlet(args, stand, profiles, report)
+        check_xhr_scriptlet(args, stand, profiles, report)
         check_json_scriptlet(args, stand, profiles, report)
         check_current_script_abort(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
@@ -8384,6 +8535,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "xhr_scriptlet" in report:
+        checks.append(report["xhr_scriptlet"])
     if "json_scriptlet" in report:
         checks.append(report["json_scriptlet"])
     if "attribute_scriptlet" in report:
