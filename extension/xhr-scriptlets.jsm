@@ -102,7 +102,8 @@ function install(window, page, rules, wrap, matches, capture) {
   if (prototype !== capture.prototype || !constructor || !expectedConstructor ||
       !Object.prototype.hasOwnProperty.call(constructor, "value") || typeof constructor.value !== "function" ||
       Cu.isProxy(constructor.value) || Cu.waiveXrays(constructor.value) !== expectedConstructor.value ||
-      constructor.configurable !== expectedConstructor.configurable || constructor.writable !== expectedConstructor.writable ||
+      constructor.configurable !== expectedConstructor.configurable ||
+      constructor.writable !== expectedConstructor.writable ||
       constructor.enumerable !== expectedConstructor.enumerable) {
     return [];
   }

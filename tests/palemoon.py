@@ -1283,7 +1283,9 @@ window.addEventListener("load", ready, {once: true});
       const restored = {two: read(() => window.dryqAd294.ready), three: read(() => window.dryqPlayer294.utils.Timer),
         liveAfterReload: read(() => window.dryqCleanup294.leaf),
         sibling: window.dryqAd294.sibling, other: window.dryqPlayer294.utils.other};
-      fetch('/cosmetic-observation' + location.search, {method:'POST', body:JSON.stringify({index:job.index,page:restored})});
+      fetch('/cosmetic-observation' + location.search, {
+        method:'POST', body:JSON.stringify({index:job.index,page:restored})
+      });
     }); }, 100);
 })();</script>'''
             mime = "text/html; charset=utf-8"
@@ -1412,7 +1414,8 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
   const url = path => '/xhr-abort/' + path + '?run=' + run;
   const xhr = new XMLHttpRequest(), events = [];
   let phase = 'matching', retry = 'not-attempted';
-  ['load', 'error', 'abort', 'loadend'].forEach(type => xhr.addEventListener(type, () => events.push(phase + ':' + type)));
+  ['load', 'error', 'abort', 'loadend'].forEach(type =>
+    xhr.addEventListener(type, () => events.push(phase + ':' + type)));
   try {
     xhr.open('GET', url('matching'), true);
     if (active) {
@@ -1438,7 +1441,9 @@ setInterval(function() { fetch('/next' + location.search).then(function(r) {
       setTimeout(() => reject(new Error('control timeout')), 5000);
     });
     await new Promise(resolve => setTimeout(resolve, 300));
-    await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({abortedState, beforeRetry, retry, events, response})});
+    await fetch('/result?run=' + run, {
+      method: 'POST', body: JSON.stringify({abortedState, beforeRetry, retry, events, response})
+    });
   } catch (error) {
     await fetch('/result?run=' + run, {method: 'POST', body: JSON.stringify({error: String(error), events, retry})});
   }

@@ -1029,7 +1029,8 @@ xhrFixture.reference = { version: fixture.reference.version, decisions: xhrDecis
 const stackAbortFixture = matrix.stack_abort;
 assert.ok(stackAbortFixture && !stackAbortFixture.errors.length, "Missing stack abort fixture");
 const stackSource = await readFile(join(root, "js/resources/stack-trace.js"), "utf8");
-const refMatchesStack = declaration(stackSource, "function matchesStackTraceFn(", "registerScriptlet(matchesStackTraceFn");
+const refMatchesStack = declaration(
+  stackSource, "function matchesStackTraceFn(", "registerScriptlet(matchesStackTraceFn");
 const refStackAbort = declaration(stackSource, "function abortOnStackTrace(", "registerScriptlet(abortOnStackTrace");
 const stackDecisions = stackAbortFixture.scenarios.filter(row => row.scenario !== "tampered").map(row => {
   const oracle = [

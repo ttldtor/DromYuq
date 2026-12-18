@@ -1957,10 +1957,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         }
         scopes.methodInclude &= static_cast<std::uint8_t>(~scopes.methodExclude);
       } else if (!scopes.source && (option.starts_with("domain=") || option.starts_with("from="))) {
-        scopes.source = parseHostScope(option.substr(option.find('=') + 1),
-                                       scopeEntries, scopes.limited,
+        scopes.source = parseHostScope(option.substr(option.find('=') + 1), scopeEntries, scopes.limited,
                                        identity ? &sourceIdentity : nullptr, scopeLimit);
-
 
         if (!scopes.source) {
           return std::unexpected(line);
@@ -3446,8 +3444,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       CancellationIdentity identity;
       const auto rule = parseLarge(line, scope, identity);
       if (!rule || !identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
-          scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
-          rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES)
+          scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) ||
+          rule->isHostPrefix() || rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES)
         continue;
       if (controlLines.size() >= MAX_LARGE_EXCEPTION_CONTROLS ||
           identity.key->size() > MAX_LARGE_EXCEPTION_CONTROL_BYTES - controlBytes) {
@@ -3477,8 +3475,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         CancellationIdentity identity;
         auto rule = parseLarge(line, scope, identity);
         if (!rule || identity.badfilter || !identity.key || scope.limited || !scope.source || scope.destination ||
-            scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) || rule->isHostPrefix() ||
-            rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES || (rule->resources & EXPLICIT_RESOURCE_MASK) != 0)
+            scope.strictParty != StrictParty::ANY || scope.methodPresent || !isFixedHostRule(*rule) ||
+            rule->isHostPrefix() || rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES ||
+            (rule->resources & EXPLICIT_RESOURCE_MASK) != 0)
           continue;
         if (const auto cancelled = largeCancellations.find(*identity.key); cancelled != largeCancellations.end()) {
           if ((identity.atoms & cancelled->second & TYPELESS_ATOM) != 0)

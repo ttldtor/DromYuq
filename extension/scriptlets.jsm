@@ -165,7 +165,8 @@ function xhrCaptureMatches(window, document) {
     const captured = xhrCaptured.get(key);
     const original = view && xhrCapturedPrototypes.get(view.prototype);
     const same = (left, right) => left && right && left.value === right.value &&
-      left.configurable === right.configurable && left.writable === right.writable && left.enumerable === right.enumerable;
+      left.configurable === right.configurable && left.writable === right.writable &&
+      left.enumerable === right.enumerable;
     if (!view || !captured || view.document !== key || captured.prototype !== view.prototype ||
         captured.inner !== view.inner || !original || !same(original.constructor, view.constructor) ||
         !original.methods.every((value, index) => same(value, view.methods[index])) ||
