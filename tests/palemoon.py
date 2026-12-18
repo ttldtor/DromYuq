@@ -1165,6 +1165,32 @@ window.addEventListener("load", () => setTimeout(() => {
         elif path == "/rmnt203/slow.js":
             time.sleep(1)
             body, mime = b"window.slow203 = true;", "application/javascript"
+        elif path == "/scriptlet-attribute/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="initial" data-dryq-target data-dryq-value="before"></div>
+<div id="control" data-dryq-value="control"></div>
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
+  key => [key, node.getAttribute("data-dryq-" + key)]));
+function ready() {
+  setTimeout(() => {
+    const late = document.createElement("div");
+    late.setAttribute("data-dryq-target", "");
+    late.setAttribute("data-dryq-value", "before");
+    document.body.appendChild(late);
+    setTimeout(() => {
+      const initial = document.getElementById("initial");
+      const control = document.getElementById("control");
+      const data = {initial: read(initial), late: read(late), control: read(control),
+                    handler: initial.getAttribute("onclick")};
+      fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(data)});
+    }, 350);
+  }, 350);
+}
+window.addEventListener("load", ready, {once: true});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
             seed = path.endswith("/seed")
             action = (
@@ -4261,6 +4287,48 @@ def check_imported_csp(args, stand, profile_root, probe, report):
               {(kind, asset) for kind in ("top", "frame") for asset in ("script", "style")}, False)
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
+
+
+def check_attribute_scriptlet(args, stand, profile_root, report):
+    row = report["attribute_scriptlet"] = {"scenarios": [], "errors": []}
+    target = "[data-dryq-target]"
+    rules = (f"127.0.0.1##+js(set-attr, {target}, data-dryq-value, TrUe)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-count, 0008)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-empty)\n"
+             f"127.0.0.1##+js(set-attr, {target}, data-dryq-unsupported, word)\n"
+             f"127.0.0.1##+js(set-attr, {target}, onclick, 1)\n")
+    for label, excepted in (("active", False), ("excepted", True)):
+        profile = create_profile(profile_root, "attribute-scriptlet-" + label)
+        stage(profile, args.xpi)
+        profile_rules = rules
+        if excepted:
+            profile_rules += f"127.0.0.1#@#+js(set-attr, {target}, data-dryq-count, 0008)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(profile_rules, encoding="utf-8")
+        run = stand.new_run("attribute-scriptlet-" + label)
+        url = f"http://127.0.0.1:{stand.server_port}/scriptlet-attribute/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "rules": profile_rules}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            deadline = time.monotonic() + args.timeout
+            while not case["ready"].wait(0.2):
+                if browser.process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"No attribute scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            target_expected = {"value": "TrUe", "count": None if excepted else "8", "empty": "", "unsupported": None}
+            control = {"value": "control", "count": None, "empty": None, "unsupported": None}
+            expected = {"initial": target_expected, "late": target_expected, "control": control, "handler": None}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_storage_scriptlet(args, stand, profile_root, report):
@@ -7960,6 +8028,7 @@ def main():
         check_header_filter(args, stand, profiles, report)
         check_fetch_scriptlet(args, stand, profiles, report)
         check_storage_scriptlet(args, stand, profiles, report)
+        check_attribute_scriptlet(args, stand, profiles, report)
         check_constant_scriptlet(args, stand, profiles, report)
         check_rmnt_scriptlet(args, stand, profiles, report)
         check_scoped_request_types(args, stand, profiles, report)
@@ -7986,6 +8055,8 @@ def main():
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "attribute_scriptlet" in report:
+        checks.append(report["attribute_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
     if "xpath_inequality" in report:

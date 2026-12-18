@@ -8,6 +8,7 @@ const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.jsm", {});
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
+const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const DOCUMENT_TOPIC = "document-element-inserted";
 const MAX_RULES_PER_FAMILY = 128;
 const MAX_DOMAINS = 16;
@@ -251,6 +252,11 @@ function parseAction(body, exception) {
     }
     return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(),
       key: "text:" + JSON.stringify(args.slice(1)) });
+  }
+  if (token === "set-attr") {
+    const attribute = AttributeScriptlets.parse(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute",
+      key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
     return parseFetch(args);
@@ -964,6 +970,13 @@ const observer = {
       const textRules = applicable.filter(rule => rule.family === "text");
       if (textRules.length) {
         const stop = NodeTextScriptlets.start(document, textRules);
+        if (stop) {
+          records.push({ stop });
+        }
+      }
+      const attributeRules = applicable.filter(rule => rule.family === "attribute");
+      if (attributeRules.length) {
+        const stop = AttributeScriptlets.start(document, attributeRules);
         if (stop) {
           records.push({ stop });
         }

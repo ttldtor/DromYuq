@@ -668,6 +668,61 @@ storageFixture.reference = { version: fixture.reference.version, decisions: stor
   return { scenario: row.scenario, expected };
 }) };
 
+const attributeFixture = matrix.attribute_scriptlet;
+assert.ok(attributeFixture && !attributeFixture.errors.length, "Missing successful attribute scriptlet fixture");
+const attrSource = await readFile(join(root, "js/resources/attribute.js"), "utf8");
+const refSetAttrFn = declaration(attrSource, "export function setAttrFn(", "registerScriptlet(setAttrFn,")
+  .replace(/^export /, "");
+const refSetAttr = declaration(attrSource, "export function setAttr(", "registerScriptlet(setAttr,")
+  .replace(/^export /, "");
+const attributeParser = new AstFilterParser();
+attributeFixture.reference = { version: fixture.reference.version, decisions: attributeFixture.scenarios.map(row => {
+  class Element {
+    constructor(value) { this.attributes = new Map([["data-dryq-value", value]]); this.onclick = null; }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+  }
+  const initial = new Element("before");
+  const control = new Element("control");
+  const targets = [initial];
+  const callbacks = [];
+  const observers = [];
+  const document = { documentElement: new Element("root"), querySelectorAll(selector) {
+    assert.equal(selector, "[data-dryq-target]");
+    return [...targets];
+  } };
+  const setAttr = runInNewContext(refSetAttrFn + refSetAttr + "\nsetAttr;", {
+    safeSelf: () => safe, runAt: action => action(), document,
+    self: { Node: Element, requestAnimationFrame: callback => callbacks.push(callback) },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { observers.push(this.callback); }
+    },
+  }, { timeout: 1000 });
+  const active = [];
+  const exceptions = new Set();
+  for (const rule of row.rules.trim().split("\n")) {
+    attributeParser.parse(rule);
+    assert.ok(attributeParser.isScriptletFilter() && !attributeParser.hasError(), rule);
+    const args = attributeParser.getScriptletArgs().slice(1);
+    if (rule.includes("#@#")) {
+      exceptions.add(JSON.stringify(args));
+    } else {
+      active.push(args);
+    }
+  }
+  active.filter(args => !exceptions.has(JSON.stringify(args))).forEach(args => setAttr(...args));
+  const late = new Element("before");
+  targets.push(late);
+  observers.forEach(callback => callback([{ addedNodes: [{ nodeType: 1 }] }]));
+  callbacks.splice(0).forEach(callback => callback());
+  const read = node => Object.fromEntries(["value", "count", "empty", "unsupported"].map(
+    key => [key, node.getAttribute("data-dryq-" + key)]));
+  const expected = { initial: read(initial), late: read(late), control: read(control), handler: initial.getAttribute("onclick") };
+  assert.deepEqual(row.page, expected, row.scenario);
+  return { scenario: row.scenario, expected };
+}) };
+
 await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
 assert.deepEqual(rows.filter(row => !row.agrees), [], "Nested text relation differs from pinned upstream tasks");
 console.log(`Matched ${rows.length} nested procedural snapshots with pinned upstream compiler and conditional/text tasks.`);

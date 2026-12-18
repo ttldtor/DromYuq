@@ -486,6 +486,22 @@ under the browser's usual origin rules and exception rules prevent future
 writes. Regex deletion, arbitrary trusted values and automatic reload are
 reported as skipped.
 
+### Setting selected attributes
+
+`set-attr` sets an attribute on matching HTML elements in the specified
+hostname or entity scope. The selector uses CSS syntax. Supported values
+include an empty string, `true`, `false`, and decimal integers from
+0 to 32,767. Omit the value to set an empty string. Matching exceptions
+apply to the same selector, attribute and value.
+
+DromYuq applies the rule when the document finishes loading and after later
+insertions. Accepted attributes are `class`, `id`, `title`, `hidden`,
+`disabled`, `checked`, `selected`, `readonly`, `required`, `multiple`,
+`open`, `tabindex`, `role`, and names with an `aria-` or `data-`
+prefix. Copied values and optional timing arguments are reported as skipped.
+Reload stops the old rule's observation. Attribute values already assigned
+to the document remain in place.
+
 ### Query parameter removal
 
 Imported rules can remove URL query parameters from explicit XHR and Fetch GET
