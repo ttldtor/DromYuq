@@ -97,7 +97,7 @@ inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_RULES = 320;
 /// Total pattern bytes in the scoped late fixed-host capacity.
 inline constexpr std::size_t MAX_LATE_SCOPED_FIXED_HOST_BYTES = 32 * 1024;
 /// Maximum number of normalized hostname scope groups in one imported list.
-inline constexpr std::size_t MAX_SOURCE_SCOPES = 448;
+inline constexpr std::size_t MAX_SOURCE_SCOPES = 640;
 /// Maximum exact opaque-scheme popup rules retained outside the shared scope table.
 inline constexpr std::size_t MAX_OPAQUE_POPUP_RULES = 16;
 /// Maximum source hostname memberships retained by opaque-scheme popup fallback rules.
@@ -786,7 +786,7 @@ private:
     ScopeMask negative{};
   };
 
-  static_assert(sizeof(ScopeEntry) <= 152);
+  static_assert(sizeof(ScopeEntry) <= 200);
 
   struct ScopeIndex {
     void add(const std::optional<HostScope> &scope, std::size_t index);
