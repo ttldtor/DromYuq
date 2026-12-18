@@ -1421,8 +1421,12 @@ bool validFragment(std::string_view pattern) noexcept {
   const auto initial = asciiLower(pattern.front());
   constexpr std::string_view LITERAL_PREFIXES = "/?&-._=";
   const bool pathInitial = digit(initial) || (initial >= 'a' && initial <= 'z');
-  const bool prefix = pattern.starts_with("://") ||
-                      LITERAL_PREFIXES.contains(initial) ||
+  const auto hexDigit = [](char character) noexcept {
+    const auto lower = asciiLower(character);
+    return digit(lower) || (lower >= 'a' && lower <= 'f');
+  };
+  const bool escapedInitial = initial == '%' && hexDigit(pattern[1]) && hexDigit(pattern[2]);
+  const bool prefix = escapedInitial || pattern.starts_with("://") || LITERAL_PREFIXES.contains(initial) ||
                       (pathInitial && pattern.contains('/'));
 
   if (!prefix) {
@@ -2060,6 +2064,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
 
   const bool literal = validFragment(pattern);
+  if (literal && pattern.starts_with('%') && priority && *priority == ImportPriority::BASE) {
+    *priority = ImportPriority::EXTENDED_NETWORK;
+  }
   const bool popupOnly = included == resourceBit(Resource::POPUP) && excluded == 0;
   const bool scopedPopup = popupOnly && scopes.source && !scopes.source->positive.empty();
   const auto syntax = pattern == "*" && scopes.hasHostnameScope() ? std::optional{NetworkSyntax{pattern}}
