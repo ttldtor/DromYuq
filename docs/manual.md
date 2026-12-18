@@ -1028,9 +1028,9 @@ hiding and `$elemhide` suppresses both. Their aliases are `ghide`,
 
 ## HTML filtering before parsing
 
-A scoped rule such as example.test##^#ad removes an eligible element
-with the literal ID ad before the browser parses the response.
-Use except.example.test#@#^#ad to keep the element on that host.
+A scoped rule such as `example.test##^#ad` removes an eligible element
+with the literal ID `ad` before the browser parses the response.
+Use `except.example.test#@#^#ad` to keep the element on that host.
 The destination hostname determines scope for pages and frames.
 
 This subset applies to successful UTF-8 HTML responses of up to 16 KiB
