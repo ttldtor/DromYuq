@@ -58,6 +58,9 @@ const TIMER_METHODS = new Map([
   ["prevent-setInterval", "setInterval"], ["no-setInterval-if", "setInterval"],
   ["setInterval-defuser", "setInterval"], ["nosiif", "setInterval"],
 ]);
+const ANIMATION_FRAME_ALIASES = new Set([
+  "prevent-requestAnimationFrame", "no-requestAnimationFrame-if", "norafif"
+]);
 const TIMER_ADJUSTMENTS = new Map([
   ["adjust-setTimeout", "setTimeout"], ["nano-setTimeout-booster", "setTimeout"], ["nano-stb", "setTimeout"],
   ["adjust-setInterval", "setInterval"], ["nano-setInterval-booster", "setInterval"], ["nano-sib", "setInterval"],
@@ -184,6 +187,7 @@ let seen = new WeakSet();
 let jsonPruneGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
+let animationFrameGeneration = 0;
 let stackSnapshots = new WeakMap();
 let stackPrototypes = new WeakMap();
 let stackInners = new Map();
@@ -570,6 +574,13 @@ function parseAction(body, exception, trustedSource) {
   }
   if (TIMER_METHODS.has(token)) {
     return parseTimer(args, TIMER_METHODS.get(token));
+  }
+  if (ANIMATION_FRAME_ALIASES.has(token)) {
+    const predicate = methodPredicate(args[1] || "");
+    // The upstream argument-free form is a logger, outside this prevention-only slice.
+    return args.length === 2 && predicate && hasPattern(predicate) ?
+      Object.assign(predicate, { family: "animationFrame", key: "animation-frame:" + JSON.stringify(args.slice(1)) }) :
+      null;
   }
   if (TIMER_ADJUSTMENTS.has(token)) {
     return parseTimerAdjustment(args, TIMER_ADJUSTMENTS.get(token));
@@ -1171,6 +1182,35 @@ function filterTimer(page, method, prevention, adjustments) {
     }
     return Reflect.apply(original, receiver, args);
   });
+}
+
+function filterAnimationFrames(page, rules) {
+  const generation = animationFrameGeneration;
+  const noop = Cu.exportFunction(() => undefined, page);
+  let record;
+  record = wrapPageMethod(page, "requestAnimationFrame", (original, receiver, args) => {
+    const callback = args[0];
+    let suppress = false;
+    try {
+      const current = record && Object.getOwnPropertyDescriptor(record.target, record.name);
+      const installed = record && record.installed;
+      if (generation === animationFrameGeneration && current && installed &&
+          current.configurable === installed.configurable && current.enumerable === installed.enumerable &&
+          current.writable === installed.writable && current.value === installed.value &&
+          current.get === installed.get && current.set === installed.set &&
+          typeof callback === "function" && !Cu.isProxy(callback)) {
+        // Never consult a page-defined callback.toString or coerce non-functions.
+        const source = Function.prototype.toString.call(callback);
+        suppress = source.length <= MAX_CALLBACK_SOURCE_LENGTH &&
+          rules.some(rule => patternMatches(rule, source) !== rule.negated);
+      }
+    } catch (_) {
+      // Unsupported source inspection keeps the original callback and its native error/scheduling path.
+    }
+    if (suppress) args[0] = noop;
+    return Reflect.apply(original, receiver, args);
+  });
+  return record;
 }
 
 function preventEventListeners(page, rules) {
@@ -1820,6 +1860,7 @@ function clear() {
   jsonPruneGeneration++;
   currentScriptGeneration++;
   stackGeneration++;
+  animationFrameGeneration++;
   AttributeScriptlets.clear();
   for (const reference of documents) {
     const document = reference.get();
@@ -2094,6 +2135,12 @@ const observer = {
         const before = records.length;
         installNestedReadAborts(page, nestedAbortSignal, nestedAbortRules, records, conflictingRoots);
         if (!hasAbortListener && records.length !== before) records.push(nestedAbortSignal.listen());
+      }
+      const animationRules = applicable.filter(rule => rule.family === "animationFrame");
+      if (animationRules.length) {
+        // Existing property traps retain ownership; wrapPageMethod declines their accessor descriptors.
+        const animation = filterAnimationFrames(page, animationRules);
+        if (animation) records.push(animation);
       }
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.

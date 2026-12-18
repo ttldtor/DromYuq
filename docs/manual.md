@@ -445,6 +445,15 @@ a page wrapper. Builds that add WebRTC require their own qualification.
 
 [Pale Moon 35.1.0 release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 
+### Filtering animation frame callbacks
+
+A scoped rule such as `example.test##+js(norafif, ()=>e())` suppresses a
+matching callback passed to `requestAnimationFrame`. The form also accepts
+the supported finite regex syntax and a leading `!` to invert the match.
+The browser still schedules a no-op and returns a native handle for
+`cancelAnimationFrame`. Existing registrations keep their scheduled
+behavior when rules are reloaded. Argument-free logging is unsupported.
+
 ### Preventing scripted window opens
 
 `prevent-window-open` (aliases `nowoif`, `no-window-open-if` and `window.open-defuser`)

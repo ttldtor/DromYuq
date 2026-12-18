@@ -1286,6 +1286,42 @@ window.addEventListener("load", ready, {once: true});
     }); }, 100);
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/raf-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  let matched = 0, passed = 0, cancelled = 0, typeError = false;
+  const savedRAF = window.requestAnimationFrame;
+  const e = () => { matched++; };
+  const matchId = requestAnimationFrame(()=>e());
+  const passId = requestAnimationFrame(() => { passed++; });
+  const cancelId = requestAnimationFrame(() => { cancelled++; });
+  cancelAnimationFrame(cancelId);
+  try { requestAnimationFrame(null); } catch (error) { typeError = error instanceof TypeError; }
+  function result() { return {matched, passed, cancelled, typeError,
+    nativeIds: [matchId, passId, cancelId].every(Number.isInteger)}; }
+  if (query.get('child') === '1') {
+    setTimeout(() => parent.postMessage({kind:'raf-proof-child', result:result()}, '*'), 400);
+    return;
+  }
+  const frame = document.createElement('iframe'); let child = null;
+  window.addEventListener('message', function(event) {
+    if (event.source === frame.contentWindow && event.data && event.data.kind === 'raf-proof-child') child = event.data.result;
+  });
+  frame.src = 'http://other.test:' + location.port + '/raf-proof/page?run=' + run + '&child=1';
+  document.documentElement.appendChild(frame);
+  const replacement = function() { return 73; };
+  setTimeout(() => { window.requestAnimationFrame = replacement;
+    fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({page:result(), child})}); }, 800);
+  let seen = false;
+  setInterval(() => fetch('/cosmetic-command?run=' + run).then(r => r.status === 200 ? r.json() : null).then(job => {
+    if (!job || seen) return; seen = true;
+    matched = 0; const id = savedRAF.call(window, ()=>e());
+    setTimeout(() => fetch('/cosmetic-observation?run=' + run, {method:'POST', body:JSON.stringify({index:job.index,
+      page:{matched, numericId:Number.isInteger(id), replacementKept:window.requestAnimationFrame === replacement}})}), 400);
+  }), 100);
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/nowebrtc/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const result = {rtc: typeof window.RTCPeerConnection, webkit: typeof window.webkitRTCPeerConnection,
@@ -4956,6 +4992,68 @@ def check_aopr_chain(args, stand, profile_root, probe, report):
                                   "sibling": "taken-sibling", "other": "taken-other"}
                 if observation != expected_after:
                     raise RuntimeError(f"Unexpected aopr cleanup: {observation!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_raf_scriptlet(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(norafif, ()=>e())\n"
+             "except.site.dromyuq.test#@#+js(norafif, ()=>e())\n")
+    row = report["raf_scriptlet"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "raf-scriptlet-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},other.test");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("raf-warm"), stand.new_run("raf-page")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/raf-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No RAF result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            base = {"matched": 1, "passed": 1, "cancelled": 0, "typeError": True, "nativeIds": True}
+            page = dict(base, matched=0 if host == "site.dromyuq.test" else 1)
+            if item["page"] != {"page": page, "child": base}:
+                raise RuntimeError(f"Unexpected RAF behavior for {host}: {item['page']!r}")
+            if host == "site.dromyuq.test":
+                stored.write_text("||unused-raf-reload.example^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"RAF reload failed: {item['reload']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        observation = case["cosmetic_observations"].get(1)
+                    if observation is not None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("No RAF cleanup observation")
+                item["after"] = observation
+                if observation != {"matched": 1, "numericId": True, "replacementKept": True}:
+                    raise RuntimeError(f"Unexpected RAF cleanup: {observation!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -9063,6 +9161,7 @@ def main():
             check_json_scriptlet(args, stand, profiles, report)
             check_current_script_abort(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
+            check_raf_scriptlet(args, stand, profiles, probe, report)
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -9096,6 +9195,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "raf_scriptlet" in report:
+        checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
     if "stack_abort" in report:
