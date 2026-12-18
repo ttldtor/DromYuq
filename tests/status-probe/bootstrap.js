@@ -15,6 +15,7 @@ let nonHttpPopupWindow = null;
 let nonHttpPopupListener = null;
 let nonHttpPopupProgress = null;
 let preloadPolicyFactory = null;
+let nonHttpTabOpen = null;
 const PRELOAD_POLICY_CLASS = Components.ID("{488dd9df-3f24-43b0-a132-a04638813900}");
 const PRELOAD_POLICY_CONTRACT = "@ttldtor/dromyuq-preload-probe;1";
 
@@ -333,6 +334,13 @@ function startup() {
     const observations = [];
     const safe = read => { try { return read(); } catch (_) { return null; } };
     const policyEvents = [];
+    const browserIds = new WeakMap();
+    let nextBrowserId = 1;
+    const browserId = browser => {
+      if (!browser) return null;
+      if (!browserIds.has(browser)) browserIds.set(browser, nextBrowserId++);
+      return browserIds.get(browser);
+    };
     const { XPCOMUtils: PolicyXPCOMUtils } = Cu.import("resource://gre/modules/XPCOMUtils.jsm", {});
     const policy = {
       QueryInterface: PolicyXPCOMUtils.generateQI([Ci.nsIContentPolicy]),
@@ -345,6 +353,7 @@ function startup() {
           const windowURL = safe(() => win.location.href);
           const openerURL = safe(() => win.opener.location.href);
           const name = safe(() => win.name);
+          const content = safe(() => context.contentWindow);
           const knownSource = [originURL, principalURL, windowURL, openerURL]
             .some(value => value && value.includes("/nonhttp129/opener?"));
           const knownTarget = url && (url.startsWith("blob:http://127.0.0.1:") ||
@@ -353,6 +362,10 @@ function startup() {
           if (policyEvents.length < 100 && (knownSource || knownTarget)) {
             policyEvents.push({type, url, originURL, principalURL, windowURL, openerURL, name,
               contextTag: safe(() => context.localName), contextType: safe(() => context.constructor.name),
+              contextBrowserId: browserId(context), contentName: safe(() => content.name),
+              contentURL: safe(() => content.location.href),
+              contentOpenerURL: safe(() => content.opener.location.href),
+              contextCurrentURI: safe(() => context.currentURI.spec),
               openerPresent: !!safe(() => win.opener), isTop: safe(() => win.top === win), mime});
             writeResult({policyEvents}, "nonhttp-popup-policy.json");
           }
@@ -402,6 +415,14 @@ function startup() {
         Services.obs.removeObserver(nonHttpPopupReady, BROWSER_READY);
         nonHttpPopupReady = null;
         nonHttpPopupWindow = subject;
+        nonHttpTabOpen = event => {
+          const target = safe(() => subject.gBrowser.getBrowserForTab(event.target));
+          if (!target || observations.length >= 100) return;
+          observations.push({topic: "TabOpen", browserId: browserId(target),
+            name: safe(() => target.contentWindow.name), url: safe(() => target.currentURI.spec)});
+          writeResult({observations}, "nonhttp-popup-observations.json");
+        };
+        subject.gBrowser.tabContainer.addEventListener("TabOpen", nonHttpTabOpen, false);
         nonHttpPopupListener = event => {
           const win = safe(() => event.originalTarget.defaultView);
           if (!win) return;
@@ -432,7 +453,7 @@ function startup() {
                 !(openerURL && openerURL.includes("/nonhttp129/opener?")) &&
                 !(url && url.includes("/nonhttp129/opener?"))) return;
             if (observations.length >= 100) return;
-            observations.push({topic: "onLocationChange", url, name, openerURL,
+            observations.push({topic: "onLocationChange", url, name, openerURL, browserId: browserId(browser),
               openerPresent: !!opener, isTop: safe(() => win.top === win)});
             writeResult({observations}, "nonhttp-popup-observations.json");
           },
@@ -484,6 +505,10 @@ function shutdown() {
     nonHttpPopupReady = null;
   }
   if (nonHttpPopupWindow && nonHttpPopupListener) {
+    if (nonHttpTabOpen) {
+      nonHttpPopupWindow.gBrowser.tabContainer.removeEventListener("TabOpen", nonHttpTabOpen, false);
+      nonHttpTabOpen = null;
+    }
     if (nonHttpPopupProgress) {
       nonHttpPopupWindow.gBrowser.removeTabsProgressListener(nonHttpPopupProgress);
       nonHttpPopupProgress = null;

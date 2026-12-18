@@ -1112,6 +1112,8 @@ class Handler(BaseHTTPRequestHandler):
                     'setTimeout(() => { result.sameTabURL = location.href;'
                     f'fetch("/result?run={run}", {{method:"POST", body:JSON.stringify(result)}});'
                     'setTimeout(() => { for (const win of opened) { try { win.close(); } catch (_) {} }'
+                    'location.href = blob; }, 250);'
+                    'setTimeout(() => { for (const win of opened) { try { win.close(); } catch (_) {} }'
                     'URL.revokeObjectURL(blob); }, 4000);'
                     '}, 2000); });</script>').encode("ascii")
             mime = "text/html; charset=utf-8"
