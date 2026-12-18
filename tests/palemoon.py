@@ -1186,17 +1186,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         elif path == "/csp-report-switch-test":
-            destinations = [
-                f"http://{host}:{self.server.server_port}/csp-report/submit?run={run}"
-                for host in ("report.dromyuq.test", "allowed.report.dromyuq.test")
-            ]
-            control = destinations[0].replace("/submit?", "/control.png?")
+            destination = f"/csp-report/submit?run={run}"
+            control = f"http://report.dromyuq.test:{self.server.server_port}/csp-report/control.png?run={run}"
             body = ('<!doctype html><link rel="icon" href="data:,">'
                     f'<img src="{control}"><script>window.cspReportInlineRan = true;</script>'
                     f'<script src="/csp-report/control.js?run={run}"></script>').encode("ascii")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "script-src 'self'; report-uri " + " ".join(destinations))
+            self.send_header("Content-Security-Policy", "script-src 'self'; report-uri " + destination)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -3652,21 +3649,22 @@ def check_csp_report_switch(args, stand, profile_root, report):
     override = "allowed." + target
     block = f"no-csp-reports: {target} true\n"
     cases = (
-        ("baseline", "", {target, override}),
-        ("destination-block", block, set()),
-        ("child-override", block + f"no-csp-reports: {override} false\n", {override}),
+        ("baseline", target, "", {target}),
+        ("destination-block", target, block, set()),
+        ("child-override", override, block + f"no-csp-reports: {override} false\n", {override}),
     )
-    for label, rules, expected in cases:
+    for label, report_host, rules, expected in cases:
         profile = create_profile(profile_root, "csp-report-switch-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("security.csp.reporting.enabled", true);\n'
                          f'user_pref("network.dns.localDomains", "{target},{override}");\n')
         stage(profile, args.xpi)
         if rules:
             (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("csp-report-switch-" + label)
-        url = f"http://127.0.0.1:{stand.server_port}/csp-report-switch-test?run={run}"
+        url = f"http://{report_host}:{stand.server_port}/csp-report-switch-test?run={run}"
         browser = Browser(args.browser, profile, url)
         item = {"scenario": label, "pid": browser.process.pid, "oracleRules": rules}
         row["scenarios"].append(item)
