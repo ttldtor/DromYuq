@@ -3737,21 +3737,34 @@ def check_no_scripting(args, stand, profile_root, report):
     rules = (f"no-scripting: {denied} true\nno-scripting: {allowed} false\n"
              f"no-scripting: {frame_host} false\n* * 1p-script allow\n* * 3p-script allow\n")
     port = stand.server_port
-    for host in (denied, allowed):
-        profile = create_profile(profile_root, "no-scripting-" + host)
+    static_rules = (f"$inline-script,domain={denied}|{frame_host}\n"
+                    f"@@||{allowed}^$inline-script\n")
+    row["inlineScriptRules"] = static_rules
+    scenarios = (("switch-block", denied, rules, "", {"top", "frame"}, True),
+                 ("switch-off", allowed, rules, "", set(), False),
+                 ("inline-both", denied, "", static_rules, {"top", "frame"}, False),
+                 ("inline-exception", allowed, "", static_rules, {"frame"}, False))
+    for label, host, dynamic, static, removed_inline, all_blocked in scenarios:
+        profile = create_profile(profile_root, "no-scripting-" + label)
         stage(profile, args.xpi)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host},{frame_host}");\n')
-        (profile / "dromyuq-dynamic-rules.txt").write_text(rules, encoding="utf-8")
-        run = stand.new_run("no-scripting-" + host)
-        browser = Browser(args.browser, profile, f"http://{host}:{port}/no-scripting/top?run={run}")
-        item = {"host": host}
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        if static:
+            (profile / "dromyuq-imported-filters.txt").write_text(static, encoding="utf-8")
+        run = stand.new_run("no-scripting-" + label)
+        documents = {"top": f"http://{host}:{port}/no-scripting/top?run={run}",
+                     "frame": f"http://{frame_host}:{port}/no-scripting/frame?run={run}"}
+        browser = Browser(args.browser, profile, documents["top"])
+        item = {"host": host, "scenario": label, "documents": documents}
         row["scenarios"].append(item)
         try:
-            expected = {(role, kind) for role in ("top", "frame")
-                        for kind in ("same-script", "cross-script", "inline", "data")} if host == allowed else set()
+            assets_allowed = {(role, kind) for role in ("top", "frame")
+                              for kind in ("same-script", "cross-script", "inline", "data")}
+            expected = set() if all_blocked else assets_allowed - {(role, "inline") for role in removed_inline}
             deadline = time.monotonic() + args.timeout
             stable_since = None
             while time.monotonic() < deadline and browser.process.poll() is None:

@@ -6,6 +6,7 @@ const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const REQUEST = "http-on-modify-request";
 const NO_SCRIPTING_CSP = "script-src http: https:";
+const NO_INLINE_SCRIPT_CSP = "script-src 'unsafe-eval' * blob: data:";
 // Replacements are code-owned. Imported rules select a token, never a URI.
 const SCRIPT_REPLACEMENT = "data:application/javascript,void%200;";
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
@@ -73,6 +74,7 @@ const RESOURCE_OBJECT = 12;
 const RESOURCE_PING = 13;
 const RESOURCE_WEBSOCKET = 14;
 const RESOURCE_OTHER = 15;
+const RESOURCE_INLINE_SCRIPT = 16;
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -269,12 +271,14 @@ function openNative(data) {
     const matchPopupURL = library.declare("dromyuqMatchPopupURL", abi, i32, pointer, chars, u32,
                                           chars, u32, i32.ptr, u32.ptr);
     const getCosmeticExceptions = library.declare("dromyuqCosmeticExceptions", abi, u32, pointer);
+    const getInlineScriptRules = library.declare("dromyuqHasInlineScriptRules", abi, u32, pointer);
     const addTextRegex = library.declare("dromyuqAddTextRegex", abi, i32, pointer,
                                         ctypes.uint8_t.ptr, u32, u32, u32.ptr);
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             matchPopupURL, getCosmeticExceptions, addTextRegex, matchTextRegex, cosmeticExceptionTypes: 0,
+             matchPopupURL, getCosmeticExceptions, getInlineScriptRules, addTextRegex, matchTextRegex,
+             cosmeticExceptionTypes: 0, hasInlineScriptRules: false,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, dynamic: null, dynamicRules: "Not loaded", dynamicDetail: "",
@@ -444,6 +448,7 @@ function loadImport(state, file, persist) {
     }
 
     const cosmeticExceptionTypes = state.getCosmeticExceptions(candidate.handle);
+    const hasInlineScriptRules = state.getInlineScriptRules(candidate.handle) !== 0;
     if (persist) {
       try {
         listTools.saveList(bytes);
@@ -466,6 +471,7 @@ function loadImport(state, file, persist) {
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
+    state.hasInlineScriptRules = hasInlineScriptRules;
     adopted = true;
     try {
       state.importDetail = persist ? "Filter list imported." : "Imported list restored.";
@@ -528,6 +534,7 @@ function removeImport() {
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
     state.cosmeticExceptionTypes = 0;
+    state.hasInlineScriptRules = false;
     state.importReport = null;
     try {
       state.importDetail = "Imported list removed.";
@@ -1002,7 +1009,8 @@ const responseObserver = {
     const state = engine;
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
-    if (!state || ((!state.imported || !state.csp.length) && !scriptingSwitch && !headerRules)) {
+    const inlineScriptRules = state && state.imported && state.hasInlineScriptRules;
+    if (!state || ((!state.imported || !state.csp.length) && !inlineScriptRules && !scriptingSwitch && !headerRules)) {
       return;
     }
     try {
@@ -1026,7 +1034,7 @@ const responseObserver = {
       const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
       const path = requestPath(uri);
       const spec = filterURL(uri);
-      if (!state.imported || !state.csp.length || !spec || !host ||
+      if (!state.imported || (!state.csp.length && !inlineScriptRules) || !spec || !host ||
           host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         appendCspPolicies(channel, policies, type, path);
         return;
@@ -1041,6 +1049,17 @@ const responseObserver = {
       const resource = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? RESOURCE_DOCUMENT : RESOURCE_SUBDOCUMENT;
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
+      if (inlineScriptRules && !scriptingDisabled) {
+        // Inline script filtering attributes the request to its own document, including a frame.
+        const result = state.matchWithSite(state.imported, scheme, scheme.length - 1,
+          destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
+          RESOURCE_INLINE_SCRIPT, url, url.length - 1, PARTY_FIRST, destination, destination.length - 1,
+          decision.address(), line.address());
+        if (result === 0 && decision.value === BLOCK) {
+          policies.push(NO_INLINE_SCRIPT_CSP);
+        }
+      }
+      const builtinPolicyCount = policies.length;
       for (const group of state.csp) {
         const result = state.matchWithSite(group.handle, scheme, scheme.length - 1,
           destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
@@ -1051,8 +1070,8 @@ const responseObserver = {
                        " line=" + line.value);
         }
         if (result !== 0) {
-          // A static matcher error cannot undo the independent tab switch.
-          policies.length = scriptingDisabled ? 1 : 0;
+          // A modifier matcher error cannot undo independently applied built-in policies.
+          policies.length = builtinPolicyCount;
           break;
         }
         if (decision.value === BLOCK && group.policy) {
@@ -1397,7 +1416,9 @@ function closeNative(state) {
     state.matchWithSite = null;
     state.matchPopupURL = null;
     state.getCosmeticExceptions = null;
+    state.getInlineScriptRules = null;
     state.cosmeticExceptionTypes = 0;
+    state.hasInlineScriptRules = false;
     state.match = null;
     state.release = null;
     state.library.close();

@@ -130,6 +130,18 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
+  const inlineScripts = matrix.no_scripting;
+  await engine.useLists([{ name: "DromYuq inline script", raw: inlineScripts.inlineScriptRules }]);
+  const inlineCases = inlineScripts.scenarios.filter(row => row.scenario.startsWith("inline-"));
+  assert.equal(inlineCases.length, 2);
+  const inlineDecisions = inlineCases.flatMap(row => Object.entries(row.documents).map(([role, url]) => {
+    const decision = engine.matchRequest({ originURL: url, url, type: "inline-script" });
+    const executed = row.assets.some(([actualRole, kind]) => actualRole === role && kind === "inline");
+    assert.equal(decision !== 1, executed, row.scenario + " " + role);
+    return { scenario: row.scenario, role, decision, executed };
+  }));
+  inlineScripts.inlineReference = { version: fixture.reference.version, decisions: inlineDecisions };
+
   const regexFixture = matrix.regex_import;
   await engine.useLists([{ name: "DromYuq regular expression fixtures", raw: regexFixture.oracle.rules }]);
   const regexDecisions = regexFixture.oracle.requests.filter(request => request.name !== "unsupported")

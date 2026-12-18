@@ -68,7 +68,8 @@ enum DromYuqResource {
   DROMYUQ_OBJECT = 12,       /**< Embedded object or its subrequest, contextual only. */
   DROMYUQ_PING = 13,         /**< HTTP anchor ping or Beacon request, contextual only. */
   DROMYUQ_WEBSOCKET = 14,    /**< WebSocket handshake with its logical URL, contextual only. */
-  DROMYUQ_OTHER = 15         /**< Other HTTP resource requests, contextual only. */
+  DROMYUQ_OTHER = 15,        /**< Other HTTP resource requests, contextual only. */
+  DROMYUQ_INLINE_SCRIPT = 16 /**< Explicit inline-script document context. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
@@ -189,6 +190,12 @@ DROMYUQ_API int32_t dromyuqMatchTextRegex(const DromYuqRules *rules,
  */
 DROMYUQ_API uint32_t dromyuqCosmeticExceptions(const DromYuqRules *rules)
   DROMYUQ_NOEXCEPT;
+
+/** Report whether a ruleset has an adopted inline-script rule.
+ * @param rules Live borrowed ruleset, or null.
+ * @return One if an inline-script rule is present, otherwise zero.
+ */
+DROMYUQ_API uint32_t dromyuqHasInlineScriptRules(const DromYuqRules *rules) DROMYUQ_NOEXCEPT;
 
 /**
  * Build an immutable ruleset from UTF-8.

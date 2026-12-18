@@ -307,6 +307,14 @@ count and a preview. **Save import report** writes skipped and cancelled line
 numbers with reasons and short excerpts. Skipped exceptions can change which
 requests are blocked compared with uBlock Origin.
 
+### Inline scripts
+
+An explicit `$inline-script` filter can disable inline scripts for a matching
+HTTP(S) document, including a frame. Its source hostname is that of the document
+being filtered. The applicable exception leaves inline scripts available under
+the website's policies. The filter keeps external, blob and data scripts eligible
+under the website's policies and the ordinary request rules.
+
 ### Constant scriptlets
 
 Imported filters can define a new page global with a fixed value before scripts run in new
