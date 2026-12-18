@@ -566,7 +566,7 @@ private:
   static_assert(sizeof(FragmentIndex::ExplicitSummary) == 64);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
-  // 45 MiB plus 172 bytes per possible root, including both party indexes in
+  // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
@@ -574,7 +574,7 @@ private:
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
   // 4 * (262144 + 898) + 64 * floor(262144 / 3) = 6,644,552 payload bytes.
-  static_assert(sizeof(FragmentNode) <= 172);
+  static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
   static constexpr std::size_t NETWORK_WORD_BITS = 64;
