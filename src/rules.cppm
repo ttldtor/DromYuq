@@ -411,7 +411,9 @@ public:
     return cosmeticExceptionKinds;
   }
 
-  /// Report whether an adopted rule can apply to the inline-script context.
+  /** Report whether an adopted rule can apply to the inline-script context.
+   * @return True when an inline-script rule was adopted.
+   */
   bool hasInlineScriptRules() const noexcept {
     return hasInlineScripts;
   }
