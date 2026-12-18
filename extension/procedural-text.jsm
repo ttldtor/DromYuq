@@ -19,6 +19,9 @@ const MAX_TEXT_UNITS = 512 * 1024;
 // Match the native text regex ABI limits for ASCII subjects.
 const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
+const MAX_ATTRIBUTES_PER_ELEMENT = 64;
+const MAX_COMPUTED_STYLE_READS = 256;
+const JS_WHITESPACE = /\s/;
 
 const sessions = new WeakMap();
 
@@ -33,6 +36,8 @@ function matchesText(document, element, rule, budget) {
   let beforePadding = "";
   const padded = alternatives && alternatives.padded;
   const exact = alternatives && alternatives.exact;
+  const whitespace = alternatives && alternatives.whitespace;
+  let trailingWhitespace = false;
   const tailLength = (alternatives ? alternatives.longest : (needle || "").length) - (padded ? 0 : 1);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -58,6 +63,21 @@ function matchesText(document, element, rule, budget) {
         return false;
       }
       tail += node.data;
+      continue;
+    }
+    if (whitespace) {
+      // Only a bounded literal survives between the leading and trailing JS-whitespace runs.
+      // State crosses text-node boundaries, including empty nodes and split UTF-16 literals.
+      const text = node.data;
+      for (let index = 0; index < text.length; index++) {
+        const character = text.charAt(index);
+        if (JS_WHITESPACE.test(character)) {
+          trailingWhitespace = trailingWhitespace || tail.length > 0;
+        } else {
+          if (trailingWhitespace || tail.length >= alternatives.longest) return false;
+          tail += character;
+        }
+      }
       continue;
     }
     if (exact) {
@@ -107,7 +127,58 @@ function matchesText(document, element, rule, budget) {
   return match ? match(tail, budget) : false;
 }
 
-function matchesRule(document, element, rule, budget) {
+function attributePredicate(text, predicate, budget) {
+  if (--budget.selectors < 0 || text.length > MAX_REGEX_TEXT_UNITS) return null;
+  budget.text -= text.length;
+  if (budget.text < 0) return null;
+  if (!predicate.match) return predicate.literal === "" || text === predicate.literal;
+  return /[^\x00-\x7F]/.test(text) ? false : predicate.match(text, budget);
+}
+
+function matchesAttributes(element, predicates, budget, ownedMarker) {
+  const attributes = Cu.unwaiveXrays(Cu.unwaiveXrays(element).attributes);
+  // One extra entry permits the owned hiding marker, which must not sustain its own predicate.
+  if (attributes.length > MAX_ATTRIBUTES_PER_ELEMENT + 1) return null;
+  const marker = attributes.getNamedItem(ownedMarker);
+  if (attributes.length > MAX_ATTRIBUTES_PER_ELEMENT + (marker ? 1 : 0)) return null;
+  let visited = 0;
+  for (let index = 0; index < attributes.length; index++) {
+    if (--budget.nodes < 0) return null;
+    const attribute = Cu.unwaiveXrays(attributes.item(index));
+    if (!attribute || Cu.waiveXrays(attribute.ownerElement) !== Cu.waiveXrays(element)) return null;
+    const name = attribute.name;
+    if (name === ownedMarker) continue;
+    if (++visited > MAX_ATTRIBUTES_PER_ELEMENT) return null;
+    const matchedName = attributePredicate(name, predicates.name, budget);
+    if (matchedName === null) return null;
+    if (!matchedName) continue;
+    // Both predicates apply to this same qualified Attr.name/value pair, never separate attributes.
+    const matchedValue = attributePredicate(attribute.value, predicates.value, budget);
+    if (matchedValue !== false) return matchedValue;
+  }
+  return false;
+}
+
+function matchesComputedContent(document, element, predicate, budget) {
+  if (--budget.styles < 0) return null;
+  let value;
+  try {
+    // Keep both DOM calls behind Xrays; page replacements of either binding are not consulted.
+    const window = Cu.unwaiveXrays(Cu.unwaiveXrays(document).defaultView);
+    const style = window && window.getComputedStyle(Cu.unwaiveXrays(element), predicate.pseudo);
+    if (!style) return null;
+    value = Cu.unwaiveXrays(style).getPropertyValue(predicate.name || "content");
+  } catch (_) { return null; }
+  if (typeof value !== "string" || value.length > MAX_REGEX_TEXT_UNITS) return null;
+  budget.text -= value.length;
+  if (budget.text < 0) return null;
+  if (!predicate.match) return value === predicate.literal;
+  return /[^\x00-\x7F]/.test(value) ? false : predicate.match(value, budget);
+}
+
+function matchesRule(document, element, rule, budget, ownedMarker) {
+  if (rule.computedContent) return matchesComputedContent(document, element, rule.computedContent, budget);
+  if (rule.attributes) return matchesAttributes(element, rule.attributes, budget, ownedMarker);
   if (rule.xpath) {
     return ProceduralXPath.matches(document, element, rule.xpath, budget);
   }
@@ -165,12 +236,43 @@ function matchesRelation(document, element, relation, rule, budget) {
   return false;
 }
 
+function selectAncestor(node, upward, budget) {
+  const selector = typeof upward === "string" ? upward : null;
+  let distance = 0;
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (--budget.nodes < 0 || (selector && --budget.selectors < 0)) {
+      return null;
+    }
+    if (selector ? parent.matches(selector) : ++distance === upward) {
+      return parent;
+    }
+  }
+  return undefined;
+}
+
 function collect(document, session) {
   const hidden = new Set();
   const removed = new Set();
   const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
-                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS, xpathRoots: new WeakMap() };
+                   text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS,
+                   styles: MAX_COMPUTED_STYLE_READS, xpathRoots: new WeakMap() };
+  let rules = session.rules;
+  if (session.hasPath) {
+    // The document and Location stay protected; page-defined properties and hash text are not consulted.
+    const location = Cu.unwaiveXrays(document).location;
+    const path = location.pathname + location.search;
+    if (path.length > MAX_REGEX_TEXT_UNITS || /[^\x00-\x7F]/.test(path)) return null;
+    rules = [];
+    for (const rule of session.rules) {
+      if (!rule.path) { rules.push(rule); continue; }
+      budget.text -= Math.max(1, path.length);
+      if (budget.text < 0) return null;
+      const matched = rule.path.match ? rule.path.match(path, budget) : path.includes(rule.path.needle);
+      if (matched === null) return null;
+      if (matched !== rule.path.negated) rules.push(rule);
+    }
+  }
   const walker = document.createTreeWalker(document, SHOW_ALL, null, false);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (--budget.nodes < 0) {
@@ -179,14 +281,14 @@ function collect(document, session) {
     if (node.nodeType !== ELEMENT_NODE) {
       continue;
     }
-    for (const rule of session.rules) {
+    for (const rule of rules) {
       if (--budget.selectors < 0) {
         return null;
       }
       if (!node.matches(rule.subject)) {
         continue;
       }
-      const match = matchesRule(document, node, rule, budget);
+      const match = matchesRule(document, node, rule, budget, session.attribute);
       if (match === null) {
         return null;
       }
@@ -196,7 +298,7 @@ function collect(document, session) {
       if (rule.remove) {
         removed.add(node);
         hidden.delete(node);
-        if (!session.hasSiblings) {
+        if (!session.hasRetargeting) {
           break;
         }
         continue;
@@ -206,7 +308,15 @@ function collect(document, session) {
         continue;
       }
       let target = node;
-      if (rule.sibling) {
+      if (rule.upward !== undefined) {
+        target = selectAncestor(node, rule.upward, budget);
+        if (target === null) {
+          return null;
+        }
+        if (!target) {
+          continue;
+        }
+      } else if (rule.sibling) {
         target = node.nextElementSibling;
         if (!target) {
           continue;
@@ -221,7 +331,7 @@ function collect(document, session) {
       if (!removed.has(target)) {
         hidden.add(target);
       }
-      if (!session.hasRemoval && !session.hasSiblings && !session.hasEdits) {
+      if (!session.hasRemoval && !session.hasRetargeting && !session.hasEdits) {
         break;
       }
     }
@@ -259,8 +369,15 @@ function stop(document) {
   }
   sessions.delete(document);
   session.observer.disconnect();
-  session.timer.cancel();
-  setHidden(session, new Set());
+  try {
+    if (session.onPopstate) {
+      const window = document.defaultView;
+      if (window) window.removeEventListener("popstate", session.onPopstate, true);
+    }
+  } finally {
+    session.timer.cancel();
+    setHidden(session, new Set());
+  }
 }
 
 function schedule(reference, session) {
@@ -278,6 +395,9 @@ function schedule(reference, session) {
       try {
         // Only a complete pass may apply effects. Stop stale hiding on exhaustion.
         const effects = collect(document, session);
+        if (sessions.get(document) !== session) {
+          return;
+        }
         setHidden(session, effects ? effects.hidden : new Set());
         if (effects) {
           for (const node of effects.removed) {
@@ -326,8 +446,9 @@ function start(document, rules) {
     const session = {
       rules, attribute, marked: new Set(), pending: false,
       hasRemoval: rules.some(rule => rule.remove),
-      hasSiblings: rules.some(rule => rule.sibling),
+      hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),
+      hasPath: rules.some(rule => rule.path),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {
@@ -340,6 +461,13 @@ function start(document, rules) {
     session.observer.observe(document, {
       subtree: true, childList: true, attributes: true, characterData: true,
     });
+    if (session.hasPath) {
+      session.onPopstate = () => {
+        const current = reference.deref();
+        if (current && sessions.get(current) === session) schedule(reference, session);
+      };
+      document.defaultView.addEventListener("popstate", session.onPopstate, true);
+    }
     schedule(reference, session);
     return "[" + attribute + "]";
   } catch (error) {

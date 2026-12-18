@@ -33,6 +33,8 @@ set(extension_files
   attribute-scriptlets.jsm
   xhr-scriptlets.jsm
   hostname-scopes.jsm
+  html-filters.jsm
+  html-response.jsm
   procedural-text.jsm
   procedural-xpath.jsm
   dynamic.jsm

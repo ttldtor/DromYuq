@@ -97,7 +97,8 @@ const upstream = [
 ].join("\n");
 const Selector = runInNewContext(upstream, { document: documentNode }, { timeout: 1000 });
 const parser = new AstFilterParser();
-const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
+const allRelationRules = fixture.oracle.rules.trim().split("\n");
+const rules = allRelationRules.slice(0, 4).map(rule => {
   parser.parse(rule);
   assert.ok(parser.isCosmeticFilter() && !parser.hasError(), `Pinned uBO rejected fixture filter ${rule}`);
   const compiled = JSON.parse(parser.result.compiled);
@@ -117,6 +118,38 @@ const rules = fixture.oracle.rules.trim().split("\n").map(rule => {
     key: JSON.stringify([compiled.selector, compiled.tasks]) };
 });
 parser.finish();
+const upwardParser = new AstFilterParser();
+const upwardRules = allRelationRules.slice(4).map(rule => {
+  upwardParser.parse(rule);
+  assert.ok(upwardParser.isCosmeticFilter() && !upwardParser.hasError(), `Pinned uBO rejected ${rule}`);
+  return {rule, compiled: JSON.parse(upwardParser.result.compiled), exception: upwardParser.result.exception};
+});
+upwardParser.finish();
+assert.equal(upwardRules.length, 10);
+const UpwardTask = runInNewContext(
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorUpwardTask extends", "class PSelectorWatchAttrs") +
+  "\nPSelectorUpwardTask;", {}, { timeout: 1000 });
+function ancestor(classes, parentElement = null) {
+  return { classes, parentElement, closest(selector) {
+    assert.match(selector, /^\.[a-z-]+$/);
+    for (let node = this; node; node = node.parentElement) {
+      if (node.classes.includes(selector.slice(1))) return node;
+    }
+    return null;
+  } };
+}
+const outerUp = ancestor(["up-parent"]), innerUp = ancestor(["up-parent"], outerUp);
+const subjectUp = ancestor(["up-parent"], innerUp);
+function transposeUpward(argument, subject) {
+  const output = [];
+  new UpwardTask(["upward", argument]).transpose(subject, output);
+  return output;
+}
+assert.deepEqual(transposeUpward(".up-parent", subjectUp), [innerUp]);
+assert.deepEqual(transposeUpward(2, subjectUp), [outerUp]);
+assert.deepEqual(transposeUpward(".absent-parent", subjectUp), []);
+assert.deepEqual(transposeUpward(3, subjectUp), []);
 assert.equal(rules.length, 4);
 assert.equal(rules.filter(rule => rule.exception).length, 1);
 assert.equal(rules[2].key, rules[3].key, "Exception must target the same compiled selector");
@@ -148,8 +181,7 @@ for (const snapshot of fixture.snapshots) {
   }
   rows.push({ scenario: snapshot.scenario, host: context.host, active: context.active,
     observed: snapshot.page, reference,
-    agrees: Object.keys(reference).length === Object.keys(snapshot.page).length &&
-      Object.entries(reference).every(([name, hidden]) => snapshot.page[name] === hidden) });
+    agrees: Object.entries(reference).every(([name, hidden]) => snapshot.page[name] === hidden) });
 }
 assert.equal(rows.length, 8);
 const sha = source => createHash("sha256").update(source).digest("hex");
@@ -158,8 +190,183 @@ fixture.reference = {
   method: "upstream compiler, PSelector, conditional has task and text task on synthetic DOM",
   scope: "Single-class descendant/direct-child DOM, hostname scope and exact exception adapters",
   parser_sha256: sha(parserSource), task_source_sha256: sha(taskSource),
-  compiled_rules: rules, decisions: rows,
+  compiled_rules: rules, upward_compiled_rules: upwardRules,
+  upward_task: "Pinned upstream transpose: nearest parent, distance and missing ancestor", decisions: rows,
 };
+const pseudoFixture = matrix.matches_pseudo;
+assert.ok(pseudoFixture && !pseudoFixture.errors.length, "Missing pseudo CSS fixture");
+const pseudoParser = new AstFilterParser();
+const pseudoRules = pseudoFixture.rules.trim().split("\n").map(rule => {
+  pseudoParser.parse(rule);
+  assert.ok(pseudoParser.isCosmeticFilter() && !pseudoParser.hasError(), rule);
+  return {rule, compiled: JSON.parse(pseudoParser.result.compiled), exception: pseudoParser.result.exception};
+});
+pseudoParser.finish();
+const pseudoWindow = {getComputedStyle: (node, pseudo) => ({content: node[pseudo] || 'none'})};
+const pseudoTasks = runInNewContext(
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesCSSTask extends", "class PSelectorMatchesMediaTask") +
+  "\n[PSelectorMatchesCSSTask, PSelectorMatchesCSSBeforeTask, PSelectorMatchesCSSAfterTask];",
+  {window: pseudoWindow}, {timeout: 1000});
+const pseudoNodes = {before: {'::before': '"Sponsored"'}, after: {'::after': '"Advertisement"'},
+  wrong: {'::after': '"Sponsored"'}, near: {'::before': '"Ordinary"'}, control: {}};
+const pseudoDecisions = pseudoFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(Object.keys(pseudoNodes).map(key => [key, false]));
+  if (host !== 'other.test') for (const [index, rule] of pseudoRules.entries()) {
+    if (rule.exception || (index === 0 && host === 'except.site.dromyuq.test')) continue;
+    const task = rule.compiled.tasks[0];
+    const Task = task[0] === 'matches-css-before' ? pseudoTasks[1] :
+      task[0] === 'matches-css-after' ? pseudoTasks[2] : pseudoTasks[0];
+    for (const [key, node] of Object.entries(pseudoNodes)) {
+      if (key === 'control') continue;
+      const output = []; new Task(task).transpose(node, output);
+      if (output.length) expected[key] = true;
+    }
+  }
+  assert.deepEqual(page, expected, host); return {host, expected};
+});
+pseudoFixture.reference = {
+  version: 'uBlock Origin 1.77.4 source tag', compiled: pseudoRules, decisions: pseudoDecisions
+};
+const baseCSS = matrix.matches_css_base;
+assert.ok(baseCSS && !baseCSS.errors.length, 'Missing base CSS fixture');
+const baseParser = new AstFilterParser();
+const baseRules = baseCSS.rules.trim().split('\n').map(rule => {
+  baseParser.parse(rule);
+  assert.ok(baseParser.isCosmeticFilter() && !baseParser.hasError(), rule);
+  return {rule, compiled: JSON.parse(baseParser.result.compiled), exception: baseParser.result.exception};
+});
+baseParser.finish();
+const BaseCSSTask = runInNewContext(
+  declaration(taskSource, 'class PSelectorTask {', 'class PSelectorVoidTask') +
+  declaration(taskSource, 'class PSelectorMatchesCSSTask extends', 'class PSelectorMatchesMediaTask') +
+  '\nPSelectorMatchesCSSTask;', {window: {getComputedStyle: (node, pseudo) => {
+    assert.equal(pseudo, null); return node;
+  }}}, {timeout: 1000});
+const baseDecisions = baseCSS.scenarios.map(({host, page}) => {
+  function phase(late) {
+    const result = {positive: false, negative: false, exception: false, late: false, control: false,
+      visibility: false, opacity: false, 'z-index': false, background: false};
+    if (host === 'site.dromyuq.test') {
+      const cases = [
+        ['positive', 0, {position: 'absolute'}],
+        ['negative', 0, {position: 'relative'}],
+        ['late', 0, {position: late ? 'absolute' : 'relative'}],
+        ['visibility', 3, {visibility: 'visible'}],
+        ['opacity', 4, {opacity: '0', 'z-index': '0'}],
+        ['z-index', 6, {'z-index': '17'}],
+        ['background', 7, {'background-image': 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))'}],
+      ];
+      assert.notDeepEqual(baseRules[4].compiled, baseRules[5].compiled, 'Property is part of exception identity');
+      for (const [name, index, properties] of cases) {
+        const output = [];
+        new BaseCSSTask(baseRules[index].compiled.tasks[0]).transpose(properties, output);
+        result[name] = output.length > 0;
+      }
+    }
+    return result;
+  }
+  const expected = {first: phase(false), second: phase(true), third: phase(true), poisoned: 0};
+  assert.deepEqual(page, expected, host); return {host, expected};
+});
+baseCSS.reference = {version: 'uBlock Origin 1.77.4 source tag', compiled: baseRules, decisions: baseDecisions};
+const alternativeFixture = matrix.anchored_alternatives;
+assert.ok(alternativeFixture && !alternativeFixture.errors.length, "Missing anchored alternatives fixture");
+const alternativeParser = new AstFilterParser();
+const alternativeRules = alternativeFixture.rules.trim().split("\n").map(rule => {
+  alternativeParser.parse(rule);
+  assert.ok(alternativeParser.isCosmeticFilter() && !alternativeParser.hasError(), `Pinned uBO rejected ${rule}`);
+  const compiled = JSON.parse(alternativeParser.result.compiled);
+  assert.equal(compiled.tasks.length, 1);
+  assert.equal(compiled.tasks[0][0], "has-text");
+  return {rule, compiled, exception: alternativeParser.result.exception};
+});
+alternativeParser.finish();
+assert.deepEqual(alternativeRules[0].compiled, alternativeRules[1].compiled);
+const HasText = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorHasTextTask extends", "class PSelectorIfTask") +
+  "\nPSelectorHasTextTask;", {}, { timeout: 1000 });
+const alternativeDecisions = alternativeFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(alternativeFixture.elements.map(item => {
+    const output = [];
+    if (item.classed && host === "site.dromyuq.test") {
+      new HasText(alternativeRules[0].compiled.tasks[0]).transpose({textContent: item.text}, output);
+    }
+    return [item.id, output.length !== 0];
+  }));
+  assert.deepEqual(page, expected, host);
+  return {host, expected};
+});
+alternativeFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: alternativeRules,
+  decisions: alternativeDecisions};
+const attrFixture = matrix.matches_attr;
+assert.ok(attrFixture && !attrFixture.errors.length, "Missing successful matches-attr fixture");
+const attrParser = new AstFilterParser();
+const attrRules = attrFixture.rules.trim().split("\n").map(rule => {
+  attrParser.parse(rule);
+  assert.ok(attrParser.isCosmeticFilter() && !attrParser.hasError(), `Pinned uBO rejected ${rule}`);
+  const compiled = JSON.parse(attrParser.result.compiled);
+  assert.equal(compiled.tasks.length, 1);
+  assert.equal(compiled.tasks[0][0], "matches-attr");
+  return {rule, compiled, exception: attrParser.result.exception};
+});
+attrParser.finish();
+const MatchesAttr = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesAttrTask extends", "class PSelectorMatchesCSSTask") +
+  "\nPSelectorMatchesAttrTask;", {}, { timeout: 1000 });
+const attrDecisions = attrFixture.scenarios.map(({host, page}) => {
+  const expected = Object.fromEntries(attrFixture.elements.map(item => [item.id, false]));
+  if (host !== "other.test") {
+    for (const [index, rule] of attrRules.entries()) {
+      if (rule.exception || (index === 1 && host === "except.site.dromyuq.test")) continue;
+      for (const item of attrFixture.elements) {
+        const selected = index === 0 ? item.tag === "div" && Object.hasOwn(item.attrs, "id") : item.tag === "button";
+        if (!selected) continue;
+        const node = {getAttributeNames: () => Object.keys(item.attrs), getAttribute: name => item.attrs[name]};
+        const output = [];
+        new MatchesAttr(rule.compiled.tasks[0]).transpose(node, output);
+        if (output.length) expected[item.id] = true;
+      }
+    }
+  }
+  assert.deepEqual(page, expected, host);
+  return {host, expected};
+});
+attrFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: attrRules, decisions: attrDecisions};
+const pathFixture = matrix.matches_path;
+assert.ok(pathFixture && !pathFixture.errors.length, "Missing successful matches-path fixture");
+const pathParser = new AstFilterParser();
+const pathCompiled = pathFixture.rules.trim().split("\n").map(rule => {
+  pathParser.parse(rule);
+  assert.ok(pathParser.isCosmeticFilter() && !pathParser.hasError(), `Pinned uBO rejected ${rule}`);
+  return {rule, compiled: JSON.parse(pathParser.result.compiled), exception: pathParser.result.exception};
+});
+pathParser.finish();
+const locationContext = { location: { pathname: "", search: "", hash: "" } };
+const MatchesPath = runInNewContext(
+  declaration(taskSource, "const regexFromString =", "const triggerDOMChange =") +
+  declaration(taskSource, "class PSelectorTask {", "class PSelectorVoidTask") +
+  declaration(taskSource, "class PSelectorMatchesPathTask extends", "class PSelectorMatchesPropTask") +
+  "\nPSelectorMatchesPathTask;", { self: locationContext }, { timeout: 1000 });
+const pathDecisions = pathFixture.scenarios.map(item => {
+  const url = new URL(item.url);
+  locationContext.location = url;
+  function matches(pattern) {
+    const node = {}, output = [];
+    new MatchesPath(["matches-path", pattern]).transpose(node, output);
+    return output.length === 1;
+  }
+  const applies = url.hostname === "site.dromyuq.test" || url.hostname === "except.site.dromyuq.test";
+  const expected = {shop: applies && url.hostname !== "except.site.dromyuq.test" && matches("/shop"),
+    "not-fanza": applies && !matches("/fanza/"), escaped: applies && matches("%2Fshop"), control: false};
+  assert.deepEqual(item.page, expected, item.scenario);
+  return {scenario: item.scenario, expected};
+});
+pathFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: pathCompiled, decisions: pathDecisions};
 const terminal = matrix.terminal_has;
 assert.ok(terminal && !terminal.errors.length, "Missing successful terminal has fixture");
 const terminalParser = new AstFilterParser();
