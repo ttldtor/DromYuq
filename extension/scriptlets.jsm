@@ -808,26 +808,29 @@ function parseJSONResponse(args, transport) {
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
-function parseJSONChildFilter(query, prefix) {
+function parseJSONChildFilter(query, prefix, allowStringSearch = false) {
   const at = query.indexOf(".*[?.");
   if (!query.startsWith(prefix) || at <= prefix.length) return null;
   const paths = jsonPaths(query.slice(prefix.length, at));
   if (!paths || paths.length !== 1 || paths[0].some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) return null;
-  const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)==/.exec(tail);
+  const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)(==|[\^$*]=)/.exec(tail);
   if (!field || field[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(field[1])) return null;
+  const operator = field[2];
+  if (operator !== "==" && !allowStringSearch) return null;
   const literal = tail.slice(field[0].length);
   const primitive = /^"(?:[^"\\]|\\.)*"/.exec(literal) ||
     /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(literal);
   if (!primitive || literal.slice(primitive[0].length) !== "]") return null;
   let value;
   try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
-  if (typeof value === "number" && !Number.isFinite(value)) return null;
-  return {selectionPath: paths[0], condition: {name: field[1], value}};
+  if ((operator !== "==" && typeof value !== "string") ||
+      (typeof value === "number" && !Number.isFinite(value))) return null;
+  return {selectionPath: paths[0], condition: {name: field[1], operator, value}};
 }
 
 function parseJSONFilterResponse(args, transport) {
   if (args.length !== 2 && args.length !== 4) return null;
-  const filter = parseJSONChildFilter(args[1] || "", ".");
+  const filter = parseJSONChildFilter(args[1] || "", ".", true);
   if (!filter) return null;
   const urlNeedle = jsonResponseURL(args, 2);
   if (urlNeedle === null) return null;
@@ -1305,6 +1308,15 @@ function isJSONResponse(rule) {
     "jsonFetchEditResponse", "jsonXHREditResponse"].includes(rule.family);
 }
 
+function matchesJSONResponseProperty(value, condition) {
+  if (condition.operator === "==") return value === condition.value;
+  // The response is an intrinsic JSON tree. Its scalar and array text is independent of page scripts.
+  const text = String(value);
+  if (condition.operator === "^=") return text.startsWith(condition.value);
+  if (condition.operator === "$=") return text.endsWith(condition.value);
+  return text.includes(condition.value);
+}
+
 function pruneJSONResponseChildren(root, rule, work) {
   const found = jsonPathTarget(root, rule.selectionPath);
   const container = found && found.descriptor.value;
@@ -1332,7 +1344,7 @@ function pruneJSONResponseChildren(root, rule, work) {
     if (child === null || typeof child !== "object") return true;
     const condition = Object.getOwnPropertyDescriptor(child, rule.condition.name);
     if (!condition || !Object.prototype.hasOwnProperty.call(condition, "value") ||
-        condition.value !== rule.condition.value) return true;
+        !matchesJSONResponseProperty(condition.value, rule.condition)) return true;
     if (targets.length >= MAX_JSON_DESCENDANT_TARGETS - work.changed) return false;
     const array = Array.isArray(owner), target = array ? Number(key) : key;
     if (array && (!Number.isSafeInteger(target) || target < 0 || String(target) !== key || target >= owner.length)) {

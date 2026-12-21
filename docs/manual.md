@@ -913,8 +913,11 @@ whose own property equals a JSON scalar.
 example.test##+js(json-edit-xhr-response, .result.timeline.*[?.type=="ad"], propsToMatch, /api/timeline)
 ~~~
 
-Use a direct dotted path followed by a wildcard and one scalar equality
-predicate. Matching array entries are removed and the remaining entries
+Use a direct dotted path followed by a wildcard and one predicate. Use
+`==` for strict scalar equality, `*=` for a substring, `^=` for a prefix,
+or `$=` for a suffix. These text operators compare the field converted
+to a string with a quoted string literal, using case-sensitive matching.
+Matching array entries are removed and the remaining entries
 keep their order. Matching object keys are removed. If a selected child
 is an array, the predicate tests its immediate entries. The response,
 URL substring, and exception rules follow the same limits as JSON

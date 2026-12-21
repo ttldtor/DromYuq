@@ -42,6 +42,15 @@ RESOURCES = {
     "/control.js": "control",
     "/promo/pixel.png": "pixel",
 }
+JSON_RESPONSE_TEXT_ROWS = [
+    {"type": "story", "id": 1},
+    {"type": "x'+'y", "id": 2},
+    {"type": ["x'+'y"], "id": 3},
+    {"prefix": "ad-title", "id": 4},
+    {"suffix": "topic-ad", "id": 5},
+    {"prefix": "x-ad-title", "suffix": "topic-ad-copy", "id": 6},
+    {"prefix": 123, "id": 7},
+]
 PAGE = """<!doctype html>
 <meta charset="UTF-8"><title>DromYuq loopback test</title>
 <link rel="icon" href="data:,">
@@ -1872,6 +1881,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             name = path.rsplit("/", 1)[-1]
             values = [{"type": "story", "id": 1}, {"type": "ad", "id": 2},
                       {"type": ["ad"], "id": 3}, {"type": "ad", "id": 4}, {"type": "AD", "id": 5}]
+            if case.get("response_text"):
+                values = JSON_RESPONSE_TEXT_ROWS
             timeline = {f"item{index}": value for index, value in enumerate(values)} if name == "eligible-object" else values
             data = {"result": {"timeline": timeline, "keep": "yes"}, "extra": "stay"}
             body, mime = json.dumps(data, separators=(",", ":")).encode("ascii"), "application/json; charset=utf-8"
@@ -8321,15 +8332,23 @@ def check_composed_json_boundaries(args, stand, profile_root, probe, report):
         if not browser.graceful:
             row["errors"].append("Composed JSON boundary browser did not quit gracefully")
 
-def check_filtered_json_response(args, stand, profile_root, probe, report):
-    selector = '.result.timeline.*[?.type=="ad"]'
+def check_filtered_json_response(args, stand, profile_root, probe, report, response_text=False):
+    selectors = ('.result.timeline.*[?.type*="\'+\'"]', '.result.timeline.*[?.prefix^="ad-"]',
+                 '.result.timeline.*[?.suffix$="-ad"]', '.result.timeline.*[?.prefix^="1"]') if response_text else (
+                 '.result.timeline.*[?.type=="ad"]',)
     suffix = ", propsToMatch, /filtered-json-response/eligible"
     tokens = ("json-edit-fetch-response", "json-edit-xhr-response")
-    rules = "".join(f"site.dromyuq.test##+js({token}, {selector}{suffix})\n" for token in tokens)
-    rules += "".join(f"except.site.dromyuq.test#@#+js({token}.js, {selector}{suffix})\n" for token in tokens)
-    row = report["filtered_json_response"] = {"scenarios": [], "errors": []}
+    rules = "".join(f"site.dromyuq.test##+js({token}, {selector}{suffix})\n"
+                    for token in tokens for selector in selectors)
+    rules += "".join(f"except.site.dromyuq.test#@#+js({token}.js, {selector}{suffix})\n"
+                     for token in tokens for selector in selectors)
+    if response_text:
+        rules += ('site.dromyuq.test##+js(json-edit-fetch-response, .result.timeline.*[?.type*=1])\n'
+                  'site.dromyuq.test##+js(json-edit, ..result.timeline.*[?.type*="ad"])\n')
+    section = "json_response_text" if response_text else "filtered_json_response"
+    row = report[section] = {"scenarios": [], "errors": []}
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
-        profile = create_profile(profile_root, "filtered-json-response-" + host)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
@@ -8339,6 +8358,8 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
         (profile / "import-probe").touch()
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("filtered-json-response-warm"), stand.new_run("filtered-json-response")
+        case = stand.runs[run]
+        case["response_text"] = response_text
         port = stand.server_port
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
         item = {"host": host}
@@ -8346,12 +8367,11 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
-                    status.get("import", {}).get("skipped") != "0"):
+            if ("error" in status or status.get("import", {}).get("imported") != f"{len(selectors) * 4} active rules" or
+                    status.get("import", {}).get("skipped") != ("2" if response_text else "0")):
                 raise RuntimeError(f"Unexpected filtered JSON response import: {status!r}")
             with stand.lock:
                 stand.runs[warm]["next"] = f"http://{host}:{port}/filtered-json-response/page?run={run}"
-            case = stand.runs[run]
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No filtered JSON response result for {host}")
             with stand.lock:
@@ -8360,6 +8380,10 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
                 raise RuntimeError(item["page"]["error"])
             values = [{"type": "story", "id": 1}, {"type": "ad", "id": 2},
                       {"type": ["ad"], "id": 3}, {"type": "ad", "id": 4}, {"type": "AD", "id": 5}]
+            removed_ids = {2, 4}
+            if response_text:
+                values = JSON_RESPONSE_TEXT_ROWS
+                removed_ids = {2, 3, 4, 5, 7}
             for name in ("eligible-array", "eligible-object", "nomatch"):
                 timeline = ({f"item{index}": value for index, value in enumerate(values)}
                             if name == "eligible-object" else values)
@@ -8367,8 +8391,9 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
                 source = json.dumps(original, separators=(",", ":"))
                 raw = source
                 if active and name != "nomatch":
-                    remaining = ({key: value for key, value in timeline.items() if value["type"] != "ad"}
-                                 if isinstance(timeline, dict) else [value for value in timeline if value["type"] != "ad"])
+                    remaining = ({key: value for key, value in timeline.items() if value["id"] not in removed_ids}
+                                 if isinstance(timeline, dict) else [value for value in timeline
+                                                                   if value["id"] not in removed_ids])
                     changed = {"result": {"timeline": remaining, "keep": "yes"}, "extra": "stay"}
                     compact = json.dumps(changed, separators=(",", ":"))
                     raw = compact + " " * (len(source) - len(compact))
@@ -14350,6 +14375,8 @@ def main():
                          help="run scoped native innerHTML prevention and reload controls")
     focused.add_argument("--json-response-reload-only", action="store_true",
                          help="run in-flight JSON response rule reload checks")
+    focused.add_argument("--json-response-text-only", action="store_true",
+                         help="run private JSON response text comparisons for native Fetch and XHR")
     focused.add_argument("--filtered-json-response-only", action="store_true",
                          help="run filtered JSON response array and object checks")
     focused.add_argument("--descendant-json-response-only", action="store_true",
@@ -14513,6 +14540,13 @@ def main():
                     package.write(fixture / name, name)
             check_composed_json_response(args, stand, profiles, probe, report)
             check_composed_json_boundaries(args, stand, profiles, probe, report)
+        elif args.json_response_text_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
         elif args.filtered_json_response_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14802,6 +14836,8 @@ def main():
         checks.append(report["descendant_json_response"])
     if "filtered_json_response" in report:
         checks.append(report["filtered_json_response"])
+    if "json_response_text" in report:
+        checks.append(report["json_response_text"])
     if "json_response_prune" in report:
         checks.append(report["json_response_prune"])
     if "prevent_innerhtml" in report:
