@@ -1155,6 +1155,8 @@ class Handler(BaseHTTPRequestHandler):
                  "query": urlsplit(self.path).query,
                  "referer": self.headers.get("Referer", ""),
                  "at": datetime.now(timezone.utc).isoformat()}
+        if path.startswith("/navigator-gpc/"):
+            event["sec_gpc"] = self.headers.get_all("Sec-GPC", [])
         case["requests"].append(event)
         self.server.log.write(json.dumps(event) + "\n")
         self.server.log.flush()
@@ -1163,6 +1165,86 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path == "/navigator-gpc/echo":
+            body = json.dumps({"sec_gpc": self.headers.get_all("Sec-GPC", [])}).encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "application/json")
+            return
+        if path == "/navigator-gpc/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
+        if path == "/navigator-gpc/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const first = {errors: []};
+let retained;
+function inspect(owner, key) {
+  if (!owner) return {available: false};
+  const slot = Object.getOwnPropertyDescriptor(owner, key);
+  if (!slot) return {available: true, present: false};
+  const data = Object.prototype.hasOwnProperty.call(slot, "value");
+  return {available: true, present: true, kind: data ? "data" : "accessor",
+    configurable: slot.configurable, enumerable: slot.enumerable,
+    writable: data ? slot.writable : null, valueType: data ? typeof slot.value : null,
+    getterType: typeof slot.get, setterType: typeof slot.set};
+}
+try {
+  first.navigatorType = typeof navigator;
+  first.navigatorClass = Object.prototype.toString.call(navigator);
+  first.constructorType = typeof Navigator;
+  first.windowNavigator = inspect(window, "navigator");
+  first.ownGPC = inspect(navigator, "globalPrivacyControl");
+  const actual = Object.getPrototypeOf(navigator);
+  const exposed = typeof Navigator !== "undefined" && Navigator ? Navigator.prototype : null;
+  first.navigatorPrototype = inspect(exposed, "globalPrivacyControl");
+  first.actualPrototype = inspect(actual, "globalPrivacyControl");
+  first.actualPrototypeMatchesNavigator = exposed ? actual === exposed : null;
+  const value = navigator.globalPrivacyControl;
+  first.effective = {type: typeof value, value: typeof value === "boolean" ? value : null};
+  const slot = (exposed && Object.getOwnPropertyDescriptor(exposed, "globalPrivacyControl")) ||
+    (actual && Object.getOwnPropertyDescriptor(actual, "globalPrivacyControl"));
+  first.prototypeGetter = {available: !!slot && typeof slot.get === "function"};
+  if (first.prototypeGetter.available) {
+    try {
+      const nativeValue = Reflect.apply(slot.get, navigator, []);
+      first.prototypeGetter.type = typeof nativeValue;
+      first.prototypeGetter.value = typeof nativeValue === "boolean" ? nativeValue : null;
+    } catch (error) { first.prototypeGetter.error = String(error).slice(0, 160); }
+  }
+  const effectiveSlot = Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") || slot;
+  if (effectiveSlot && typeof effectiveSlot.get === "function") {
+    retained = effectiveSlot.get;
+    try { Reflect.apply(effectiveSlot.get, {}, []); first.foreignReceiver = {name: "accepted"}; }
+    catch (error) {
+      first.foreignReceiver = {name: error.name, pageOwned: error instanceof TypeError,
+        scrubbed: error.fileName === "" && error.lineNumber === 0 && !error.stack.includes("chrome://")};
+    }
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    document.documentElement.appendChild(frame);
+    try { first.foreignNavigator = Reflect.apply(effectiveSlot.get, frame.contentWindow.navigator, []); }
+    finally { frame.remove(); }
+  }
+} catch (error) { first.errors.push(String(error).slice(0, 160)); }
+function report(echo, error) {
+  const after = {value: navigator.globalPrivacyControl,
+    own: Object.prototype.hasOwnProperty.call(navigator, "globalPrivacyControl")};
+  try { after.retained = Reflect.apply(retained, navigator, []); }
+  catch (err) { after.error = String(err); }
+  return fetch("/result?run=" + run, {method: "POST",
+    body: JSON.stringify({firstInline: first, fetchEcho: echo, fetchError: error || null, after})});
+}
+fetch("/navigator-gpc/echo?run=" + run).then(response => response.json())
+  .then(echo => fetch("/navigator-gpc/hold?run=" + run).then(() => report(echo, null)),
+        error => report(null, String(error).slice(0, 160)));
+</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "text/html; charset=utf-8")
             return
         if path == "/websocket-resource/asset" and self.headers.get("Upgrade", "").lower() == "websocket":
             key = self.headers.get("Sec-WebSocket-Key", "")
@@ -1511,6 +1593,26 @@ const replacement = function() {};
 window.RTCPeerConnection = replacement;
 result.replacementKept = window.RTCPeerConnection === replacement;
 fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-current-ordered/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {};
+function sample() {
+  try { return window.decodeURI("%41"); }
+  catch (error) { return error.name; }
+}
+</script>
+<script>/* Array.isArrayX.unshift */ result.gap = sample();</script>
+<script>/* Array.isArray.unshift */ result.noGap = sample();</script>
+<script>/* Array.isArray
+X.unshift */ result.lineBreak = sample();</script>
+<script>/* .unshiftXArray.isArray */ result.reverse = sample();</script>
+<script>/* |pubads */ result.pubads = sample();</script>
+<script>/* pubads */ result.pubadsNear = sample();</script>
+<script>/* blocker */ result.other = sample();</script>
+<script>
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
@@ -2070,6 +2172,56 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-admiral/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run"), output = {};
+function load(name) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-admiral/" + name + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    const initiallyUndefined = window.admiral === undefined;
+    await load("control");
+    await load("admiral.js");
+    const current = Object.getOwnPropertyDescriptor(window, "admiral");
+    const retained = current.get;
+    output.before = {initiallyUndefined, value: window.admiral, read: window.matchingAdmiralRead,
+      write: window.matchingAdmiralWrite, errors: window.admiralErrors, getter: typeof retained};
+    await fetch("/stack-admiral/hold?run=" + run);
+    const after = Object.getOwnPropertyDescriptor(window, "admiral");
+    output.after = {value: after.value, writable: after.writable, enumerable: after.enumerable,
+      configurable: after.configurable, retained: retained ? Reflect.apply(retained, window, []) : null};
+  } catch (error) { output.error = String(error); }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(output)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/stack-admiral/control":
+            body = b'window.admiral = "ordinary";'
+            mime = "application/javascript"
+        elif path == "/stack-admiral/admiral.js":
+            body = b'''window.admiralErrors = [];
+function observe(operation) {
+  try { return operation(); }
+  catch (error) {
+    window.admiralErrors.push({name:error.name, scrubbed:error.fileName === "" &&
+      error.lineNumber === 0 && !error.stack.includes("chrome://")});
+    return null;
+  }
+}
+window.matchingAdmiralRead = observe(() => window.admiral);
+window.matchingAdmiralWrite = observe(() => { window.admiral = "matching"; return true; });'''
+            mime = "application/javascript"
+        elif path == "/stack-admiral/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path == "/native-static-stack/conflict":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 function dryqRootConflictNeedle() {
@@ -7380,6 +7532,64 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_admiral_stack_abort(args, stand, profile_root, probe, report):
+    row = report["admiral_stack_abort"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(aost, admiral, .js?)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-stack-trace.js, admiral, .js?)\n"
+             "unrelated.dromyuq.test##+js(set, admiral, noopFunc)\n")
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "admiral-stack-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("admiral-stack-warm"), stand.new_run("admiral-stack")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/stack-admiral/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{host}: no stack abort reload checkpoint")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{host}: unexpected reload status {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{host}: no stack abort report")
+            with stand.lock:
+                result = item["page"] = case["result"]
+            value = "ordinary" if active else "matching"
+            errors = [{"name": "ReferenceError", "scrubbed": True}] * 2 if active else []
+            before = {"initiallyUndefined": True, "value": value, "read": None if active else "ordinary",
+                      "write": None if active else True, "errors": errors, "getter": "function" if active else "undefined"}
+            after = {"value": value, "writable": True, "enumerable": True, "configurable": True,
+                     "retained": value if active else None}
+            if result != {"before": before, "after": after}:
+                raise RuntimeError(f"{host}: unexpected stack abort result {result!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_stack_abort(args, stand, profile_root, report):
     row = report["stack_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(aost, Promise, dryqStackReadNeedle)\n"
@@ -7670,6 +7880,107 @@ def check_cookie_remover(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_navigator_gpc(args, stand, profile_root, probe, report):
+    row = report["navigator_gpc"] = {"scenarios": [], "errors": []}
+    rule_host = "site.dromyuq.test"
+    instance = "navigator.globalPrivacyControl"
+    prototype = "Navigator.prototype.globalPrivacyControl"
+    scenarios = (
+        ("native-enabled", True, rule_host, (), False),
+        ("instance", True, rule_host, (instance,), False),
+        ("prototype", True, rule_host, (prototype,), False),
+        ("both", True, rule_host, (instance, prototype), False),
+        ("exception", True, rule_host, (prototype,), True),
+        ("out-of-scope", True, "other.dromyuq.test", (prototype,), False),
+        ("native-disabled", False, rule_host, (), False),
+    )
+    for label, enabled, host, targets, excepted in scenarios:
+        profile = create_profile(profile_root, "navigator-gpc-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n'
+                         f'user_pref("privacy.GPCheader.enabled", {json.dumps(enabled)});\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "navigator-gpc-reload").touch()
+        if targets:
+            rule = "".join(f"{rule_host}##+js(set-constant, {target}, false)\n" for target in targets)
+            if excepted:
+                rule += "".join(f"{host}#@#+js(set.js, {target}, false)\n" for target in targets)
+            (profile / "dromyuq-imported-filters.txt").write_text(rule, encoding="utf-8")
+        warm, run = stand.new_run("navigator-gpc-warm"), stand.new_run("navigator-gpc-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "native_pref": enabled, "rule_targets": targets}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            item["initial_status"] = status
+            if targets:
+                item["import"] = status.get("import", {})
+                count = len(targets) * (2 if excepted else 1)
+                wanted = (f"{count} active {'rule' if count == 1 else 'rules'}", "0")
+                actual = (item["import"].get("imported"), item["import"].get("skipped"))
+                if actual != wanted:
+                    raise RuntimeError(f"{label}: import counters expected {wanted!r}, got {actual!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/navigator-gpc/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No navigator GPC reload checkpoint for {label}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{label}: reload did not restore native bindings: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No navigator GPC report for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["requests"] = list(case["requests"])
+            page = item["page"]
+            first = page["firstInline"]
+            if first.get("errors") or page.get("fetchError"):
+                raise RuntimeError(f"{label}: fixture errors: {page!r}")
+            effective = first.get("effective", {})
+            if effective.get("type") != "boolean" or not isinstance(effective.get("value"), bool):
+                raise RuntimeError(f"{label}: native GPC API was not a boolean: {first!r}")
+            active = bool(targets and host == rule_host and not excepted)
+            if effective["value"] != (enabled and not active):
+                raise RuntimeError(f"{label}: unexpected page GPC value: {effective!r}")
+            foreign = first.get("foreignReceiver", {})
+            if (foreign.get("name") != "TypeError" or not foreign.get("pageOwned") or
+                    (active and not foreign.get("scrubbed")) or first.get("foreignNavigator") is not enabled):
+                raise RuntimeError(f"{label}: unexpected behavior for a foreign receiver: {first!r}")
+            getter = first.get("prototypeGetter", {})
+            if (getter.get("error") or getter.get("type") != "boolean" or
+                    getter.get("value") != (enabled and not (active and prototype in targets)) or
+                    first.get("ownGPC", {}).get("present") != (active and instance in targets)):
+                raise RuntimeError(f"{label}: unexpected GPC descriptor or getter: {first!r}")
+            expected_header = ["1"] if enabled else []
+            for path in ("/navigator-gpc/page", "/navigator-gpc/echo"):
+                events = [event for event in item["requests"] if event["method"] == "GET" and event["path"] == path]
+                if len(events) != 1 or events[0].get("sec_gpc") != expected_header:
+                    raise RuntimeError(f"{label}: {path} native Sec-GPC mismatch: {events!r}")
+            if page.get("fetchEcho", {}).get("sec_gpc") != expected_header:
+                raise RuntimeError(f"{label}: fetch header echo differs: {page.get('fetchEcho')!r}")
+            if page.get("after") != {"value": enabled, "own": False, "retained": enabled}:
+                raise RuntimeError(f"{label}: original native API did not return after reload: {page.get('after')!r}")
+        except (OSError, RuntimeError, KeyError, TypeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_nowebrtc(args, stand, profile_root, probe, report):
     row = report["nowebrtc"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(nowebrtc)\n"
@@ -7716,6 +8027,42 @@ def check_nowebrtc(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_current_script_ordered(args, stand, profile_root, report):
+    row = report["current_script_ordered"] = {"scenarios": [], "errors": []}
+    pattern = r"/Array\.isArray.+?\.unshift|\|pubads|blocker/"
+    for excepted in (False, True):
+        label = "exception" if excepted else "active"
+        profile = create_profile(profile_root, "current-script-ordered-" + label)
+        stage(profile, args.xpi)
+        rules = f"127.0.0.1##+js(acs, decodeURI, {pattern})\n"
+        if excepted:
+            rules += f"127.0.0.1#@#+js(abort-current-script.js, decodeURI, {pattern})\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("current-script-ordered-" + label)
+        browser = Browser(args.browser, profile,
+                          f"http://127.0.0.1:{stand.server_port}/scriptlet-current-ordered/page?run={run}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no current-script ordered pattern result")
+            with stand.lock:
+                item["page"] = case["result"]
+            matched = "A" if excepted else "ReferenceError"
+            expected = {"gap": matched, "noGap": "A", "lineBreak": "A", "reverse": "A",
+                        "pubads": matched, "pubadsNear": "A", "other": matched}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_current_script_abort(args, stand, profile_root, report):
@@ -14357,6 +14704,10 @@ def main():
                          help="run trusted JSON edits and trust revocation browser checks")
     focused.add_argument("--easyprivacy-five-only", action="store_true",
                          help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--admiral-stack-only", action="store_true",
+                         help="run the scoped admiral page-global stack abort and reload check")
+    focused.add_argument("--current-script-ordered-only", action="store_true",
+                         help="verify bounded ordered literals in current-script rules")
     focused.add_argument("--native-static-stack-only", action="store_true",
                          help="run native static stack guards and reload checks")
     focused.add_argument("--fetch-mode-and-finite-url-only", action="store_true",
@@ -14403,6 +14754,8 @@ def main():
                          help="run implicit query pruning and typed request controls")
     focused.add_argument("--document-query-prune-only", action="store_true",
                          help="run top-level document query pruning and navigation controls")
+    focused.add_argument("--navigator-gpc-only", action="store_true",
+                         help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -14577,6 +14930,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_descendant_filter(args, stand, profiles, probe, report)
+        elif args.navigator_gpc_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_navigator_gpc(args, stand, profiles, probe, report)
         elif args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14634,6 +14994,15 @@ def main():
                     package.write(fixture / name, name)
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.admiral_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_admiral_stack_abort(args, stand, profiles, probe, report)
+        elif args.current_script_ordered_only:
+            check_current_script_ordered(args, stand, profiles, report)
         elif args.native_static_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14784,10 +15153,13 @@ def main():
             check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
             check_prevent_innerhtml(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_current_script_ordered(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
             check_raf_scriptlet(args, stand, profiles, probe, report)
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
+            check_admiral_stack_abort(args, stand, profiles, probe, report)
+            check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -14824,6 +15196,8 @@ def main():
         checks.append(report["storage_scriptlet"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
+    if "current_script_ordered" in report:
+        checks.append(report["current_script_ordered"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
     if "ima_resource" in report:
@@ -14894,6 +15268,8 @@ def main():
         checks.append(report["native_static_conflict"])
     if "native_static_stack" in report:
         checks.append(report["native_static_stack"])
+    if "admiral_stack_abort" in report:
+        checks.append(report["admiral_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
@@ -15036,6 +15412,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "json_descendant_filter" in report:
         checks.append(report["json_descendant_filter"])
+    if "navigator_gpc" in report:
+        checks.append(report["navigator_gpc"])
     if "document_query_prune" in report:
         checks.append(report["document_query_prune"])
     if "document_filter" in report:

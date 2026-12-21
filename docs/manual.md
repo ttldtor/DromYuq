@@ -478,6 +478,13 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
+For a scoped site, `set` and `set-constant` can expose `false` through
+`navigator.globalPrivacyControl` or `Navigator.prototype.globalPrivacyControl`.
+Each target has its own exception. This affects the page's JavaScript
+property. The browser's Global Privacy Control setting still determines
+the HTTP `Sec-GPC` header. Reloading the rules restores the captured
+native property on the current page.
+
 The native handler subset supports `undefined` on
 `HTMLScriptElement.prototype.onerror` and `HTMLImageElement.prototype.onerror`.
 It also supports `noopFunc` on `HTMLScriptElement.prototype.onload` and
@@ -813,12 +820,18 @@ apply.
 The filter observes the current script in the top-level document. It excludes
 external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
 code units per inline script and shares a bounded inspection budget per document.
+Unflagged patterns can also use literal alternatives with a single `.+?`
+between two literals in a branch. The gap matches at least one character
+within the same line.
 
 ### Aborting property access by call stack
 
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
 writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals
 and the native static methods <code>Math.floor</code> and <code>Promise.all</code>.
+The <code>admiral</code> page global is also eligible when it is absent at
+document start. A value assigned from an unrelated stack remains available
+after the rules are reloaded.
 The second argument is a nonempty literal of up to 128 characters. For example,
 <code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
 content stack that includes <code>checkBait</code>.
