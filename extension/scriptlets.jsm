@@ -668,7 +668,7 @@ function readArgument(body, from, delimiter) {
   return { value: value + body.slice(segment), end: body.length };
 }
 
-function scriptletArguments(body) {
+function scriptletArguments(body, mustQuote) {
   const args = [];
   let from = 0;
   while (from < body.length) {
@@ -680,12 +680,14 @@ function scriptletArguments(body) {
         const after = field.end + 1;
         const next = after + /^\s*/.exec(body.slice(after))[0].length;
         if (next === body.length || body[next] === ",") {
+          if (mustQuote && next < body.length && !body.slice(next + 1).trim()) return null;
           args.push(field.value);
           from = next + 1;
           continue;
         }
       }
     }
+    if (mustQuote) return null;
     const field = readArgument(body, start, ",");
     args.push(field.value.trimEnd());
     from = field.end + 1;
@@ -1093,11 +1095,12 @@ function parseSelectorArgument(args) {
     key: "selector-argument:" + JSON.stringify(args.slice(1)) };
 }
 
-function parseAction(body, exception, trustedSource) {
-  if (exception && !body.trim()) {
+function parseAction(body, exception, trustedSource, mustQuote) {
+  if (exception && !mustQuote && !body.trim()) {
     return { family: "all", broad: true };
   }
-  const args = scriptletArguments(body);
+  const args = scriptletArguments(body, mustQuote);
+  if (!args) return null;
   const token = (args[0] || "").replace(/\.js$/, "");
   if (token === "trusted-replace-argument") {
     return trustedSource || exception ? parseSelectorArgument(args) : null;
@@ -1303,13 +1306,14 @@ function limitedScope(action, exception, text) {
 }
 
 function parse(source, trustedSource) {
-  const match = /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
+  const quoted = /^([^#]*)(#@?%#)\/\/scriptlet\((.*)\)$/.exec(source);
+  const match = quoted || /^([^#]*)(#@?#)\+js\((.*)\)$/.exec(source);
   if (!match || match[3].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) {
     return null;
   }
-  const exception = match[2] === "#@#";
+  const exception = match[2].startsWith("#@");
   const global = match[1] === "";
-  const action = parseAction(match[3], exception, trustedSource);
+  const action = parseAction(match[3], exception, trustedSource, Boolean(quoted));
   if (!action || (global && !exception)) {
     return null;
   }

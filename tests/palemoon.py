@@ -2700,7 +2700,9 @@ fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const values = {now:localStorage.getItem('ts-now'), iso:sessionStorage.getItem('ts-iso'),
   date:localStorage.getItem('ts-date'), embedded:sessionStorage.getItem('ts-embedded'),
-  literal:localStorage.getItem('ts-literal')};
+  literal:localStorage.getItem('ts-literal'), alias:sessionStorage.getItem('ts-alias'),
+  malformed:localStorage.getItem('ts-malformed'), unquoted:localStorage.getItem('ts-unquoted'),
+  trailing:localStorage.getItem('ts-trailing')};
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify({values, observed:Date.now(),
   isoParsed:values.iso === null ? null : Date.parse(values.iso),
   dateParsed:values.date === null ? null : Date.parse(values.date)})});
@@ -8537,20 +8539,29 @@ def check_json_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
-def check_trusted_storage_timestamps(args, stand, profile_root, report):
+def check_trusted_storage_timestamps(args, stand, profile_root, report, quoted_alias=False):
     rules = ("site.dromyuq.test##+js(trusted-set-local-storage-item, ts-now, $now$)\n"
              "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-iso, $currentISODate$)\n"
              "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-date, $currentDate$)\n"
              "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-embedded, prefix$now$/$now$suffix)\n"
              "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-literal, fixed-value)\n")
     exception = "except.site.dromyuq.test#@#+js(trusted-set-local-storage-item, ts-now, $now$)\n"
-    row = report["trusted_storage_timestamps"] = {"scenarios": [], "errors": []}
+    section = "trusted_storage_timestamps"
+    if quoted_alias:
+        section = "quoted_storage_scriptlets"
+        rules += ("site.dromyuq.test#%#//scriptlet('trusted-set-session-storage-item', 'ts-alias', '9999999999999')\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-unquoted', invalid)\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-malformed', 'bad'x)\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-trailing', 'bad',)\n")
+        exception = ("except.site.dromyuq.test#@%#//scriptlet('trusted-set-local-storage-item', 'ts-now', '$now$')\n"
+                     "except.site.dromyuq.test#@#+js(trusted-set-session-storage-item, ts-alias, 9999999999999)\n")
+    row = report[section] = {"scenarios": [], "errors": []}
     cases = (("trusted", "site.dromyuq.test", True, False),
              ("untrusted", "site.dromyuq.test", False, False),
              ("exception", "except.site.dromyuq.test", True, True),
              ("out-of-scope", "other.test", True, False))
     for label, host, trusted, excepted in cases:
-        profile = create_profile(profile_root, "trusted-storage-time-" + label)
+        profile = create_profile(profile_root, section + "-" + label)
         encoded = (rules + (exception if excepted else "")).encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -8583,6 +8594,10 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
             near = lambda value: isinstance(value, (int, float)) and abs(observed - value) <= 30000
             embedded = re.fullmatch(r"prefix([0-9]+)/\1suffix", values["embedded"] or "")
             iso = values["iso"] or ""
+            expected_alias = "9999999999999" if quoted_alias and not excepted else None
+            if values["alias"] != expected_alias or any(values[key] is not None
+                                                        for key in ("malformed", "unquoted", "trailing")):
+                raise RuntimeError(f"Unexpected quoted storage values for {label}: {values!r}")
             if (values["literal"] != "fixed-value" or not embedded or not near(int(embedded.group(1))) or
                     not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", iso) or
                     not near(page["isoParsed"]) or not near(page["dateParsed"]) or
@@ -14959,6 +14974,8 @@ def main():
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
                          help="run trusted storage timestamp expansion checks only")
+    focused.add_argument("--quoted-storage-scriptlets-only", action="store_true",
+                         help="verify scoped quoted storage scriptlets, exceptions and trust")
     focused.add_argument("--trusted-selector-arguments-only", action="store_true",
                          help="run trusted DOM selector argument checks only")
     focused.add_argument("--text-removal-targets-only", action="store_true",
@@ -15328,6 +15345,8 @@ def main():
             check_abp_properties_lifecycle(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
+        elif args.quoted_storage_scriptlets_only:
+            check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.trusted_node_text_only:
@@ -15431,6 +15450,7 @@ def main():
             check_header_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
             check_attribute_scriptlet(args, stand, profiles, report)
             check_trusted_set_attr(args, stand, profiles, probe, report)
             check_trusted_set_attr_adoption(args, stand, profiles, report)
@@ -15547,6 +15567,8 @@ def main():
         checks.append(report["text_removal_targets"])
     if "trusted_storage_timestamps" in report:
         checks.append(report["trusted_storage_timestamps"])
+    if "quoted_storage_scriptlets" in report:
+        checks.append(report["quoted_storage_scriptlets"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:

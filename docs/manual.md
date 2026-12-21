@@ -742,6 +742,12 @@ local date and time string) or <code>$currentISODate$</code> (UTC ISO 8601).
 Every marker in an assignment uses the same clock reading. The expanded
 value is limited to 4,096 UTF-16 code units.
 
+Supported scriptlets also accept the quoted compatibility form
+`example.test#%#//scriptlet('trusted-set-local-storage-item', 'key', 'value')`.
+Each argument must be quoted. Its exact exception can use
+`#@%#//scriptlet(...)` or the equivalent `#@#+js(...)` form.
+The same supported names, scope rules, argument limits and source trust apply.
+
 [uBlock Origin's trusted storage syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-set-local-storage-itemjs-)
 
 [uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
