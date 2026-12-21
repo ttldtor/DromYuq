@@ -290,7 +290,8 @@ function nativeJSONMarker() {
     const marker = JSON.parse(reader.readBytes(file.fileSize));
     return marker && typeof marker.run === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(marker.run) &&
       Number.isInteger(marker.port) &&
-      marker.port > 0 && marker.port <= 65535 ? marker : null;
+      marker.port > 0 && marker.port <= 65535 &&
+      (marker.mode === undefined || marker.mode === "resize") ? marker : null;
   } finally { input.close(); }
 }
 
@@ -310,10 +311,12 @@ function startNativeJSONProbe() {
     writeResult({ready: false, error: "Invalid native JSON fixture marker"}, "native-json-stream-ready.json");
     return;
   }
-  const expected = '{"value":0}', changed = '{"value":1}';
+  const resize = marker.mode === "resize";
+  const expected = '{"value":0}', changed = resize ? '{"value":10}' : '{"value":1}';
   const url = "http://127.0.0.1:" + marker.port + "/native-json-stream/edit?run=" + marker.run;
   const session = { active: new Set(), entries: [] };
-  const publish = () => writeResult({run: marker.run, entries: session.entries}, "native-json-stream-probe.json");
+  const mode = resize ? "resize" : "same-size";
+  const publish = () => writeResult({run: marker.run, mode, entries: session.entries}, "native-json-stream-probe.json");
   const observer = {
     observe(subject) {
       try {
@@ -326,10 +329,11 @@ function startNativeJSONProbe() {
             channel.contentType !== "application/json" || channel.contentCharset.toLowerCase() !== "utf-8" ||
             (encoding !== "" && encoding !== "identity") || channel.contentLength !== expected.length ||
             channel.getResponseHeader("Content-Length").trim() !== String(expected.length)) return;
-        const entry = {edited: false, stopped: false};
+        const entry = {edited: false, stopped: false, reason: "pending", events: []};
         session.entries.push(entry);
         let original = null, records = [], offset = 0;
         let started = false, stopped = false, invalid = false, fatal = false, readFailed = false;
+        let startRecord = null, deliveredStart = false;
         let downstreamStatus = Cr.NS_OK;
         const active = request => {
           if (!original) return false;
@@ -337,8 +341,41 @@ function startNativeJSONProbe() {
           if (!Components.isSuccessCode(status)) downstreamStatus = status;
           return Components.isSuccessCode(downstreamStatus);
         };
+        const event = name => { if (entry.events.length < 20) entry.events.push(name); };
+        const deliverStart = () => {
+          if (deliveredStart) return;
+          if (!startRecord) throw Cr.NS_ERROR_UNEXPECTED;
+          deliveredStart = true;
+          entry.startLength = channel.contentLength;
+          entry.startHeader = channel.getResponseHeader("Content-Length");
+          event("start");
+          original.onStartRequest(startRecord.request, startRecord.context);
+        };
+        const headerLengthIs = length => channel.contentLength === length &&
+          channel.getResponseHeader("Content-Length").trim() === String(length);
+        const resizeHeader = () => {
+          try {
+            channel.setResponseHeader("Content-Length", String(changed.length), false);
+            if (headerLengthIs(changed.length)) return true;
+            entry.reason = "header-verification-failed";
+          } catch (error) {
+            entry.reason = "header-operation-unsupported";
+            entry.headerError = error.result || String(error);
+          }
+          try {
+            if (!headerLengthIs(expected.length)) {
+              channel.setResponseHeader("Content-Length", String(expected.length), false);
+            }
+            if (headerLengthIs(expected.length)) return false;
+          } catch (_) { }
+          entry.reason = "header-restore-failed";
+          channel.cancel(Cr.NS_ERROR_FAILURE);
+          throw Cr.NS_ERROR_FAILURE;
+        };
         const forward = (record, bytes = record.bytes) => {
+          deliverStart();
           if (!active(record.request)) return false;
+          event("data");
           original.onDataAvailable(record.request, record.context, nativeJSONInput(bytes), record.offset, record.count);
           return active(record.request);
         };
@@ -360,7 +397,11 @@ function startNativeJSONProbe() {
           onStartRequest(request, context) {
             if (started || stopped) throw Cr.NS_ERROR_UNEXPECTED;
             started = true;
-            try { original.onStartRequest(request, context); } catch (error) { fatal = true; throw error; }
+            startRecord = {request, context};
+            // Resize mode must know both the body and native header outcome before exposing response headers.
+            if (!resize) {
+              try { deliverStart(); } catch (error) { fatal = true; throw error; }
+            }
           },
           onDataAvailable(request, context, input, position, count) {
             if (!started || stopped || fatal) throw Cr.NS_ERROR_UNEXPECTED;
@@ -368,8 +409,10 @@ function startNativeJSONProbe() {
                 count > expected.length - offset || records.length >= 16) {
               invalid = true;
               try {
+                deliverStart();
                 flush();
                 if (active(request)) {
+                  event("data");
                   original.onDataAvailable(request, context, input, position, count);
                   active(request);
                 }
@@ -391,25 +434,43 @@ function startNativeJSONProbe() {
             let finalStatus = status;
             try {
               if ((status >>> 0) === (Cr.NS_BINDING_ABORTED >>> 0)) {
+                entry.reason = "aborted";
                 records = [];
               } else if (!fatal) {
                 const bytes = records.map(record => record.bytes).join("");
                 if (started && !invalid && status === Cr.NS_OK && offset === expected.length &&
                     nativeJSONProbe === session && bytes === expected) {
-                  const record = records[0];
-                  records = [];
-                  entry.edited = forward({request, context: record.context, offset: 0, count: changed.length}, changed);
-                } else flush();
-              } else if (readFailed) flush();
-            } catch (_) { fatal = true; }
+                  if (!resize || resizeHeader()) {
+                    const record = records[0];
+                    records = [];
+                    entry.edited = forward({request, context: record.context, offset: 0,
+                      count: changed.length}, changed);
+                    entry.reason = entry.edited ? (resize ? "resized" : "same-size") : "downstream-inactive";
+                  } else flush();
+                } else {
+                  entry.reason = status !== Cr.NS_OK ? "transport-status" : invalid ? "stream-ineligible" :
+                    nativeJSONProbe !== session ? "session-inactive" : "body-mismatch";
+                  flush();
+                }
+              } else if (readFailed) {
+                entry.reason = "read-failed";
+                flush();
+              }
+            } catch (_) {
+              fatal = true;
+              if (entry.reason === "pending") entry.reason = "stream-forward-failed";
+            }
             finally {
+              try { deliverStart(); } catch (_) { fatal = true; entry.reason = "downstream-start-failed"; }
               if (fatal && status === Cr.NS_OK) finalStatus = Cr.NS_ERROR_FAILURE;
               else if (status === Cr.NS_OK && !Components.isSuccessCode(downstreamStatus)) {
                 finalStatus = downstreamStatus;
               }
+              event("stop");
               try { original.onStopRequest(request, context, finalStatus); } catch (_) { }
               records = [];
               original = null;
+              startRecord = null;
               session.active.delete(listener);
               entry.stopped = true;
               entry.status = finalStatus;
@@ -427,7 +488,7 @@ function startNativeJSONProbe() {
   session.observer = observer;
   Services.obs.addObserver(observer, "http-on-examine-response", false);
   nativeJSONProbe = session;
-  writeResult({ready: true, run: marker.run, port: marker.port}, "native-json-stream-ready.json");
+  writeResult({ready: true, run: marker.run, port: marker.port, mode}, "native-json-stream-ready.json");
 }
 
 // Observer-only fixture: record the load context of its own loopback targets.

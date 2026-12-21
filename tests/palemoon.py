@@ -7538,10 +7538,11 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
-def check_native_json_stream(args, stand, profile_root, probe, report):
-    row = report["native_json_stream"] = {"scenarios": [], "errors": []}
+def check_native_json_stream(args, stand, profile_root, probe, report, *, resize=False):
+    key = "native_json_resize" if resize else "native_json_stream"
+    row = report[key] = {"scenarios": [], "errors": []}
     for enabled in (True, False):
-        label = "marked" if enabled else "unmarked"
+        label = ("resize-" if resize else "") + ("marked" if enabled else "unmarked")
         profile = create_profile(profile_root, "native-json-stream-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -7549,6 +7550,8 @@ def check_native_json_stream(args, stand, profile_root, probe, report):
         port = stand.server_port
         if enabled:
             marker = {"run": run, "port": port}
+            if resize:
+                marker["mode"] = "resize"
             (profile / "dromyuq-native-json-stream-probe.json").write_text(json.dumps(marker), encoding="utf-8")
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
         item = {"scenario": label}
@@ -7557,7 +7560,8 @@ def check_native_json_stream(args, stand, profile_root, probe, report):
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             if enabled:
                 ready = read_status_probe(browser, args.timeout, "native-json-stream-ready.json")
-                if ready != {"ready": True, "run": run, "port": port}:
+                if ready != {"ready": True, "run": run, "port": port,
+                             "mode": "resize" if resize else "same-size"}:
                     raise RuntimeError(f"Unexpected native stream observer readiness: {ready!r}")
             else:
                 status = read_status_probe(browser, args.timeout)
@@ -7572,11 +7576,30 @@ def check_native_json_stream(args, stand, profile_root, probe, report):
                 item["page"], item["http"] = case["result"], list(case["requests"])
             if "error" in item["page"]:
                 raise RuntimeError(item["page"]["error"])
+            resized = False
+            if enabled and resize:
+                diagnostic = read_status_probe(browser, args.timeout, "native-json-stream-probe.json")
+                item["diagnostic"] = diagnostic
+                entries = diagnostic.get("entries", [])
+                if (diagnostic.get("run") != run or len(entries) != 1 or
+                        not entries[0].get("stopped") or entries[0].get("status") != 0):
+                    raise RuntimeError(f"Unexpected resize diagnostic: {diagnostic!r}")
+                entry = entries[0]
+                if entry.get("edited") and entry.get("reason") == "resized":
+                    resized = True
+                elif not entry.get("edited") and entry.get("reason") in (
+                        "header-operation-unsupported", "header-verification-failed"):
+                    item["limitation"] = entry["reason"]
+                else:
+                    raise RuntimeError(f"Unexpected resize outcome: {entry!r}")
             for name in ("edit", "control"):
                 url = f"http://127.0.0.1:{port}/native-json-stream/{name}?run={run}"
-                body = '{"value":1}' if enabled and name == "edit" else '{"value":0}'
+                body = '{"value":0}'
+                if enabled and name == "edit":
+                    body = '{"value":10}' if resized else ('{"value":0}' if resize else '{"value":1}')
+                length = "12" if resized and name == "edit" else "11"
                 expected = {"before": {"url": url, "type": "basic", "status": 200, "statusText": "OK",
-                                       "length": "11", "mime": "application/json; charset=UTF-8",
+                                       "length": length, "mime": "application/json; charset=UTF-8",
                                        "used": False, "cloneUrl": url, "cloneType": "basic", "cloneUsed": False},
                             "during": {"used": False, "cloneUsed": True}, "body": body, "cloneBody": body,
                             "after": {"used": True, "cloneThrows": True}}
@@ -12912,6 +12935,8 @@ def main():
                          help="run trusted filtered JSON editing controls")
     focused.add_argument("--native-json-stream-only", action="store_true",
                          help="run the local native JSON stream experiment")
+    focused.add_argument("--native-json-resize-only", action="store_true",
+                         help="run the experimental resized native JSON stream and same-size controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13015,6 +13040,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_json_resize_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_json_stream(args, stand, profiles, probe, report)
+            check_native_json_stream(args, stand, profiles, probe, report, resize=True)
         elif args.native_json_stream_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13226,6 +13259,8 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "filtered_json" in report:
         checks.append(report["filtered_json"])
+    if "native_json_resize" in report:
+        checks.append(report["native_json_resize"])
     if "native_json_stream" in report:
         checks.append(report["native_json_stream"])
     if "json_descendants" in report:
