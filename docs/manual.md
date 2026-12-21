@@ -777,6 +777,14 @@ Replacing or removing the imported list stops the old rule's observation.
 Attribute values already assigned
 to the document remain in place.
 
+`trusted-set-attr` also accepts literal values such as
+`example.test##+js(trusted-set-attr, body, data-ready, yes)` when the imported
+list's SHA-256 is trusted. The passive attribute allowlist still applies.
+Literal values are limited to 1,024 UTF-16 code units. Control characters
+and bracketed copy-from-attribute values are outside this subset. Revoking
+trust stops further trusted writes in existing documents. Values already
+written remain in the page.
+
 ### Aborting selected inline script accesses
 
 `abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)

@@ -814,6 +814,11 @@ function parseAction(body, exception, trustedSource) {
     return attribute ? Object.assign(attribute, { family: "attribute",
       key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
+  if (token === "trusted-set-attr") {
+    const attribute = (trustedSource || exception) && AttributeScriptlets.parseTrusted(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute", requiresTrust: true,
+      key: "trusted-attribute:" + JSON.stringify(args.slice(1)) }) : null;
+  }
   if (token === "remove-attr" || token === "ra") {
     const attribute = AttributeScriptlets.parseRemoval(args.slice(1));
     return attribute ? Object.assign(attribute, { family: "attribute",
@@ -2831,7 +2836,11 @@ const observer = {
       }
       const attributeRules = applicable.filter(rule => rule.family === "attribute");
       if (attributeRules.length) {
-        const stop = AttributeScriptlets.start(document, attributeRules);
+        const generation = currentScriptGeneration;
+        const digest = trustedDigest;
+        const stillTrusted = () => generation === currentScriptGeneration && digest !== null &&
+          digest === trustedDigest && digest === configuredTrustDigest();
+        const stop = AttributeScriptlets.start(document, attributeRules, stillTrusted);
         if (stop) {
           records.push({ stop });
         }

@@ -10,6 +10,7 @@ const MAX_SELECTOR_LENGTH = 512;
 const MAX_ATTRIBUTE_LENGTH = 64;
 const MAX_REMOVED_ATTRIBUTES = 8;
 const MAX_ATTRIBUTE_INTEGER = 32767;
+const MAX_TRUSTED_VALUE_LENGTH = 1024;
 const MAX_VISITED_ELEMENTS = 8192;
 const MAX_MUTATION_RECORDS = 256;
 const MAX_ADDED_NODE_CHECKS = 1024;
@@ -46,6 +47,16 @@ function parse(args) {
 function validAttribute(attr) {
   return attr.length <= MAX_ATTRIBUTE_LENGTH &&
     (SAFE_ATTRIBUTES.has(attr) || /^(?:aria|data)-[a-z0-9][a-z0-9_.-]*$/.test(attr));
+}
+
+function parseTrusted(args) {
+  if (args.length < 2 || args.length > 3) return null;
+  const selector = args[0];
+  const attr = args[1].toLowerCase();
+  const value = args.length === 3 ? args[2] : "";
+  if (!validAttribute(attr) || !validSelector(selector) || value.length > MAX_TRUSTED_VALUE_LENGTH ||
+      /[\x00-\x1f\x7f]/.test(value) || /^\[.*\]$/.test(value)) return null;
+  return { selector, attr, value, requiresTrust: true };
 }
 
 function validSelector(selector) {
@@ -106,7 +117,7 @@ function parseClassRemoval(args) {
     stay: behavior.includes("stay") } : null;
 }
 
-function start(document, rules) {
+function start(document, rules, stillTrusted = () => false) {
   const window = document.defaultView;
   if (!window) {
     return null;
@@ -178,6 +189,7 @@ function start(document, rules) {
         if (!live()) {
           return;
         }
+        if (rule.requiresTrust && !stillTrusted()) continue;
         // Snapshot each rule before writing: an attribute write can change later selector matches.
         // A fresh bounded walk preserves rule order; at most MAX_VISITED_ELEMENTS references survive a pass.
         const targets = [];
@@ -199,6 +211,7 @@ function start(document, rules) {
           if (!live()) {
             return;
           }
+          if (rule.requiresTrust && !stillTrusted()) break;
           if (rule.classes) {
             const list = Reflect.apply(classList, element, []);
             Reflect.apply(removeClass, list, rule.classes);
@@ -215,7 +228,7 @@ function start(document, rules) {
               }
             }
           } else if (Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
-            Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
+            if (!rule.requiresTrust || stillTrusted()) Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
           }
         }
       }
@@ -389,4 +402,4 @@ function clear() {
   generation++;
 }
 
-var AttributeScriptlets = { parse, parseRemoval, parseClassRemoval, start, clear };
+var AttributeScriptlets = { parse, parseTrusted, parseRemoval, parseClassRemoval, start, clear };

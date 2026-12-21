@@ -1836,6 +1836,39 @@ fetch("/native-static-stack/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-set-attr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script class="slot"></script><script>
+(function() {
+  const revoke = new URLSearchParams(location.search).get('revoke') === '1';
+  const read = node => ({trusted:node.getAttribute('data-loaded'), ordinary:node.getAttribute('data-normal'),
+    unsafe:node.hasAttribute('onerror') || node.hasAttribute('src') || node.hasAttribute('style'),
+    copy:node.getAttribute('data-copy')});
+  function insert() { const node = document.createElement('script'); node.className = 'slot';
+    document.body.appendChild(node); return node; }
+  window.addEventListener('load', () => setTimeout(() => {
+    const initial = document.querySelector('script.slot'), late = insert();
+    setTimeout(() => {
+      const before = {body:document.body.getAttribute('data-allok'), initial:read(initial), late:read(late)};
+      function finish() {
+        if (!revoke) {
+          fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before})}); return;
+        }
+        late.setAttribute('data-loaded', 'changed');
+        const afterNode = insert();
+        setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before,
+          after:{body:document.body.getAttribute('data-allok'), late:read(late), newNode:read(afterNode)}})}), 500);
+      }
+      if (revoke) fetch('/trusted-set-attr/hold' + location.search).then(finish); else finish();
+    }, 500);
+  }, 500), {once:true});
+})();</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-set-attr/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/trusted-selectors/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <main id="replacement" class="rewritten" data-role="new"></main>
@@ -7785,6 +7818,90 @@ def check_trusted_json_edit(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_trusted_set_attr(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js("
+    trusted = ("trusted-set-attr, body, data-allok, y", "trusted-set-attr, script.slot, data-loaded, 'loaded'")
+    rules = ("".join(prefix + rule + ")\n" for rule in trusted) +
+             prefix + "set-attr, script.slot, data-normal, true)\n" +
+             "".join(prefix + "trusted-set-attr, script.slot, " + attr + ")\n"
+                     for attr in ("onerror, x", "src, x", "style, x", "data-copy, [title]")))
+    exceptions = ("except.site.dromyuq.test#@#+js(trusted-set-attr.js, body, data-allok, y)\n"
+                  "except.site.dromyuq.test#@#+js(trusted-set-attr.js, script.slot, data-loaded, 'loaded')\n")
+    encoded = (rules + exceptions).encode("utf-8")
+    row = report["trusted_set_attr"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", "correct"), ("trusted-import", "site.dromyuq.test", "correct"),
+             ("untrusted", "site.dromyuq.test", "absent"),
+             ("wrong-pin", "site.dromyuq.test", "wrong"), ("exception", "except.site.dromyuq.test", "correct"),
+             ("out-of-scope", "other.test", "correct"))
+    for label, host, trust in cases:
+        profile = create_profile(profile_root, "trusted-set-attr-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trust != "absent":
+                pin = hashlib.sha256(encoded).hexdigest() if trust == "correct" else "0" * 64
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{pin}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        revoke = label == "trusted"
+        (profile / ("reload-probe" if revoke else "import-probe")).touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("trusted-set-attr-warm"), stand.new_run("trusted-set-attr")
+        case = stand.runs[run]
+        if revoke:
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if not revoke:
+                expected_count, expected_skipped = (("5 active rules", "4") if trust == "correct" else
+                                                     ("3 active rules", "6"))
+                if (status.get("import", {}).get("imported") != expected_count or
+                        status.get("import", {}).get("skipped") != expected_skipped):
+                    raise RuntimeError(f"Unexpected trusted attribute import for {label}: {status!r}")
+            with stand.lock:
+                suffix = "&revoke=1" if revoke else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-set-attr/page?run={run}{suffix}"
+            if revoke:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No trusted attribute revocation checkpoint")
+                (profile / "revoke-trust-1.go").touch()
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Trusted attribute reload failed: {item['reload']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No trusted attribute result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = trust == "correct" and host == "site.dromyuq.test"
+            ordinary = host != "other.test"
+            attrs = {"trusted": "loaded" if active else None, "ordinary": "true" if ordinary else None,
+                     "unsafe": False, "copy": None}
+            expected = {"before": {"body": "y" if active else None, "initial": attrs, "late": attrs}}
+            if revoke:
+                expected["after"] = {"body": "y", "late": {**attrs, "trusted": "changed"},
+                                     "newNode": {**attrs, "trusted": None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected trusted attribute result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if revoke:
+                case["hold_release"].set()
+            (profile / ("reload-stop" if revoke else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
     query = 'document.querySelector, 0, json:"main", condition, ads-original)'
@@ -13055,6 +13172,8 @@ def main():
                          help="run scoped native script event noop controls")
     focused.add_argument("--json-prune-wildcard-only", action="store_true",
                          help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--trusted-set-attr-only", action="store_true",
+                         help="run trusted passive attribute and trust revocation checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13210,6 +13329,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_fetch_mode_and_finite_url(args, stand, profiles, probe, report)
+        elif args.trusted_set_attr_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_set_attr(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13387,6 +13513,8 @@ def main():
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
+    if "trusted_set_attr" in report:
+        checks.append(report["trusted_set_attr"])
     if "trusted_selector_arguments" in report:
         checks.append(report["trusted_selector_arguments"])
     if "text_removal_targets" in report:
