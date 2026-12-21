@@ -5339,6 +5339,16 @@ void lateLiteralForms() {
   check(dispositions == std::vector<std::uint8_t>({7, 8}), "Late literal badfilter identity remains exact");
   expectContext(cancelled, Decision::NO_MATCH, 0, "https://site.test/?endpoint=track", Party::THIRD, "site.test",
                 Resource::IMAGE);
+  const auto anchoredCancelled = importFilters("||img.promio-connect.com^$image\n"
+                                                "img.promio-connect.com$image,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Bare badfilter cancels equivalent anchored hostname");
+  expectContext(anchoredCancelled, Decision::NO_MATCH, 0, "https://img.promio-connect.com/a", Party::THIRD,
+                "img.promio-connect.com", Resource::IMAGE);
+  const auto bareCancelled = importFilters("img.promio-connect.com$image\n"
+                                            "||img.promio-connect.com^$image,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Anchored badfilter cancels equivalent bare hostname");
+  expectContext(bareCancelled, Decision::NO_MATCH, 0, "https://img.promio-connect.com/a", Party::THIRD,
+                "img.promio-connect.com", Resource::IMAGE);
   const auto priority = importFilters("^endpoint=track^$image\n@@^endpoint=track^$image\n"
                                      "^endpoint=track^$image,important\n", dispositions);
   expectContext(priority, Decision::BLOCK, 3, "https://site.test/?endpoint=track", Party::THIRD, "site.test",

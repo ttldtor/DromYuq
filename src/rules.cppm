@@ -2263,7 +2263,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                       : included != 0 ? included
                                       : TYPELESS_ATOM;
     std::array<char, 39> address;
-    if (pattern.starts_with("||[") && pattern.ends_with("]^") &&
+    if (scopes.lateLiteralSyntax == 3) {
+      const auto hostnamePattern = "||" + std::string(pattern) + "^";
+      identity->key = cancellationPattern(hostnamePattern, false);
+    } else if (pattern.starts_with("||[") && pattern.ends_with("]^") &&
         canonicalIPv6(pattern.substr(2, pattern.size() - 3), address)) {
       identity->key = std::string("ipv6:") + std::string(address.data(), address.size());
     } else {
