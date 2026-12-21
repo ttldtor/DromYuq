@@ -1104,6 +1104,24 @@ keeps the destination origin and fragment and applies the same matching rules
 as for the document. Popup attribution, frames, redirect chains, and
 navigations covered by a strict-blocking bypass remain outside this subset.
 
+### Trusted navigation path transforms
+
+A list trusted by its SHA-256 digest can use
+`||example.test/watch.php?$doc,uritransform=/watch\.php/video.php/`
+to replace the first exact occurrence in a direct top-level HTTP(S) GET path.
+Use an empty replacement to delete the matched text. The pattern is a literal
+with escaped dots or slashes, and the replacement is literal path text.
+The destination keeps its authority, query and fragment. The browser handles
+the redirect and applies its normal policy to the new URL.
+
+Use a matching `@@` rule with the same full modifier to exempt that transform,
+or a bare `uritransform` exception to exempt all matching transforms. Strict
+document blocking takes precedence, and query removal is considered only
+when no URI transform is applied. Frame navigations and requests already
+redirected are outside this subset.
+
+[uBlock Origin URI transform syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#uritransform)
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
