@@ -291,7 +291,8 @@ function nativeJSONMarker() {
     return marker && typeof marker.run === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(marker.run) &&
       Number.isInteger(marker.port) &&
       marker.port > 0 && marker.port <= 65535 &&
-      (marker.mode === undefined || marker.mode === "resize" || marker.mode === "prune") ? marker : null;
+      (marker.mode === undefined || marker.mode === "resize" || marker.mode === "prune" ||
+       marker.mode === "origin") ? marker : null;
   } finally { input.close(); }
 }
 
@@ -309,6 +310,10 @@ function startNativeJSONProbe() {
   try { marker = nativeJSONMarker(); } catch (_) { }
   if (!marker) {
     writeResult({ready: false, error: "Invalid native JSON fixture marker"}, "native-json-stream-ready.json");
+    return;
+  }
+  if (marker.mode === "origin") {
+    startNativeJSONOrigin(marker);
     return;
   }
   const resize = marker.mode === "resize";
@@ -493,9 +498,61 @@ function startNativeJSONProbe() {
     },
   };
   session.observer = observer;
+  session.topic = "http-on-examine-response";
   Services.obs.addObserver(observer, "http-on-examine-response", false);
   nativeJSONProbe = session;
   writeResult({ready: true, run: marker.run, port: marker.port, mode}, "native-json-stream-ready.json");
+}
+
+function startNativeJSONOrigin(marker) {
+  const prefix = "http://127.0.0.1:" + marker.port + "/native-json-origin/";
+  const names = ["fetch", "xhr", "frame-fetch", "redirect", "redirect-target"];
+  const urls = new Map(names.map(name => [prefix + name + "?run=" + marker.run, name]));
+  const safe = read => { try { return read(); } catch (_) { return null; } };
+  const session = { active: new Set(), entries: [], topics: ["http-on-modify-request", "http-on-examine-response"] };
+  const observer = { observe(subject, topic) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+      const url = channel.URI.asciiSpec;
+      const name = urls.get(url);
+      if (nativeJSONProbe !== session || !name || channel.requestMethod !== "GET" || session.entries.length >= 16) return;
+      const info = channel.loadInfo;
+      const callbacks = safe(() => channel.notificationCallbacks);
+      const group = safe(() => channel.loadGroup.notificationCallbacks);
+      const context = (callbacks && safe(() => callbacks.getInterface(Ci.nsILoadContext))) ||
+        (group && safe(() => group.getInterface(Ci.nsILoadContext)));
+      const associated = context && safe(() => context.associatedWindow);
+      const top = context && safe(() => context.topWindow);
+      const entry = { name, phase: topic === "http-on-modify-request" ? "request" : "response",
+        url, originalURI: safe(() => channel.originalURI.asciiSpec),
+        externalType: info ? safe(() => info.externalContentPolicyType) : null,
+        internalType: info ? safe(() => info.internalContentPolicyType) : null,
+        typeFetch: safe(() => Ci.nsIContentPolicy.TYPE_FETCH),
+        typeXHR: safe(() => Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST),
+        loadingPrincipal: info ? safe(() => info.loadingPrincipal.URI.spec) : null,
+        associated: associated ? safe(() => associated.location.href) : null,
+        top: top ? safe(() => top.location.href) : null,
+        associatedIsTop: associated && top ? associated === top : null };
+      session.entries.push(entry);
+      writeResult({run: marker.run, mode: "origin", entries: session.entries}, "native-json-origin-probe.json");
+    } catch (_) { }
+  } };
+  session.observer = observer;
+  nativeJSONProbe = session;
+  const registered = [];
+  try {
+    for (const topic of session.topics) {
+      Services.obs.addObserver(observer, topic, false);
+      registered.push(topic);
+    }
+  } catch (error) {
+    for (const topic of registered) {
+      try { Services.obs.removeObserver(observer, topic); } catch (_) { }
+    }
+    nativeJSONProbe = null;
+    throw error;
+  }
+  writeResult({ready: true, run: marker.run, port: marker.port, mode: "origin"}, "native-json-stream-ready.json");
 }
 
 // Observer-only fixture: record the load context of its own loopback targets.
@@ -587,8 +644,11 @@ function shutdown() {
   const session = nativeJSONProbe;
   nativeJSONProbe = null;
   if (session) {
-    try { Services.obs.removeObserver(session.observer, "http-on-examine-response"); }
-    finally { for (const listener of session.active) listener.invalidate(); }
+    try {
+      for (const topic of session.topics || [session.topic || "http-on-examine-response"]) {
+        try { Services.obs.removeObserver(session.observer, topic); } catch (_) { }
+      }
+    } finally { for (const listener of session.active) listener.invalidate(); }
   }
 }
 

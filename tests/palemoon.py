@@ -1708,6 +1708,42 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/native-json-origin/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async () => {
+  try {
+    const fetchResult = await (await fetch('/native-json-origin/fetch' + location.search)).text();
+    const xhrResult = await new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('GET', '/native-json-origin/xhr' + location.search);
+      request.onload = () => resolve(request.responseText); request.onerror = reject; request.send();
+    });
+    const frameResult = await new Promise(resolve => {
+      addEventListener('message', event => { if (event.origin === location.origin && event.data === 'frame-ok') resolve(event.data); });
+      const frame = document.createElement('iframe'); frame.src = '/native-json-origin/frame' + location.search;
+      document.body.appendChild(frame);
+    });
+    const redirected = await (await fetch('/native-json-origin/redirect' + location.search)).text();
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({fetchResult,xhrResult,frameResult,redirected})});
+  } catch (error) { await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({error:String(error)})}); }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-json-origin/frame":
+            body = b'''<!doctype html><script>fetch('/native-json-origin/frame-fetch' + location.search)
+              .then(r => r.text()).then(() => parent.postMessage('frame-ok', location.origin));</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-json-origin/redirect":
+            with self.server.lock:
+                self.record("GET", path, run, case, 302, 0)
+            self.send_response(302)
+            self.send_header("Location", "/native-json-origin/redirect-target?run=" + run)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif path in ("/native-json-origin/fetch", "/native-json-origin/xhr", "/native-json-origin/frame-fetch",
+                      "/native-json-origin/redirect-target"):
+            body, mime = b'{"value":0}', "application/json; charset=UTF-8"
         elif path == "/native-json-stream/prune-page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
@@ -7649,6 +7685,72 @@ def check_native_json_stream(args, stand, profile_root, probe, report, *, resize
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_native_json_origin(args, stand, profile_root, probe, report):
+    row = report["native_json_origin"] = {"errors": []}
+    profile = create_profile(profile_root, "native-json-origin")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    warm, run = stand.new_run("native-json-origin-warm"), stand.new_run("native-json-origin")
+    port = stand.server_port
+    (profile / "dromyuq-native-json-stream-probe.json").write_text(
+        json.dumps({"run": run, "port": port, "mode": "origin"}), encoding="utf-8")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        ready = read_status_probe(browser, args.timeout, "native-json-stream-ready.json")
+        if ready != {"ready": True, "run": run, "port": port, "mode": "origin"}:
+            raise RuntimeError(f"Unexpected origin observer readiness: {ready!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://127.0.0.1:{port}/native-json-origin/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native JSON origin result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        expected_page = {"fetchResult": '{"value":0}', "xhrResult": '{"value":0}',
+                         "frameResult": "frame-ok", "redirected": '{"value":0}'}
+        if row["page"] != expected_page:
+            raise RuntimeError(f"Unexpected native origin page result: {row['page']!r}")
+        names = {"fetch", "xhr", "frame-fetch", "redirect", "redirect-target"}
+        deadline = time.monotonic() + args.timeout
+        diagnostic = {}
+        while time.monotonic() < deadline:
+            diagnostic = read_status_probe(browser, args.timeout, "native-json-origin-probe.json")
+            if len(diagnostic.get("entries", [])) >= 2 * len(names) - 1:
+                break
+            time.sleep(0.1)
+        row["diagnostic"] = diagnostic
+        entries = diagnostic.get("entries", [])
+        request_names = [entry.get("name") for entry in entries if entry.get("phase") == "request"]
+        response_names = [entry.get("name") for entry in entries if entry.get("phase") == "response"]
+        required_responses = names - {"redirect"}
+        if (diagnostic.get("run") != run or diagnostic.get("mode") != "origin" or
+                len(request_names) != len(names) or set(request_names) != names or
+                len(response_names) not in (len(required_responses), len(names)) or
+                set(response_names) not in (required_responses, names) or
+                len(entries) != len(request_names) + len(response_names)):
+            raise RuntimeError(f"Unexpected origin observation set: {diagnostic!r}")
+        for entry in entries:
+            name = entry["name"]
+            expected_url = f"http://127.0.0.1:{port}/native-json-origin/{name}?run={run}"
+            if entry.get("url") != expected_url or any(key not in entry for key in (
+                    "originalURI", "externalType", "internalType", "typeFetch", "typeXHR",
+                    "loadingPrincipal", "associated", "top", "associatedIsTop")):
+                raise RuntimeError(f"Invalid origin observation: {entry!r}")
+        for name in names:
+            hits = [event for event in row["http"] if event["method"] == "GET" and
+                    event["path"] == "/native-json-origin/" + name]
+            if len(hits) != 1 or hits[0]["status"] != (302 if name == "redirect" else 200):
+                raise RuntimeError(f"Unexpected origin requests for {name}: {hits!r}")
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Origin proof browser did not quit gracefully")
+
+
 def check_native_json_prune(args, stand, profile_root, probe, report):
     row = report["native_json_prune"] = {"scenarios": [], "errors": []}
     original = '{"value":0,"discard":true}'
@@ -13052,6 +13154,8 @@ def main():
                          help="run the experimental resized native JSON stream and same-size controls")
     focused.add_argument("--native-json-prune-only", action="store_true",
                          help="run the isolated same-length native JSON pruning proof")
+    focused.add_argument("--native-json-origin-only", action="store_true",
+                         help="observe isolated native JSON request origin and ownership")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13155,6 +13259,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_json_origin_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_json_origin(args, stand, profiles, probe, report)
         elif args.native_json_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13385,6 +13496,8 @@ def main():
         checks.append(report["native_json_resize"])
     if "native_json_prune" in report:
         checks.append(report["native_json_prune"])
+    if "native_json_origin" in report:
+        checks.append(report["native_json_origin"])
     if "native_json_stream" in report:
         checks.append(report["native_json_stream"])
     if "json_descendants" in report:
