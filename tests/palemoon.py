@@ -1787,9 +1787,16 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   async function phase(index) { return {fetch:await fetchCase(index), xhr:await xhrCase(index)}; }
   try {
     const before = await phase(1);
+    const checks = {};
+    if (new URLSearchParams(location.search).get('descendant') === '1') {
+      const budget = await phase('budget');
+      const original = JSON.stringify({rows:Array.from({length:257}, () => ({timeline:{first:{type:'story'}}})), extra:1});
+      checks.budgetFetch = budget.fetch.raw === original && budget.fetch.clone === original;
+      checks.budgetXHR = budget.xhr.raw === original;
+    }
     await fetch('/composed-json-response/hold?run=' + run);
     const after = await phase(2);
-    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before, after})});
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before, after, checks})});
   } catch (error) {
     await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
   }
@@ -1827,6 +1834,12 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
         elif path == "/composed-json-response/data":
             data = {"result": {"timeline": {"first": {"type": "story"}, "second": {"type": "ad"},
                                             "third": {"type": "story"}}}, "extra": 1}
+            if case.get("descendant"):
+                data["backup"] = [{"timeline": {"first": {"type": "story"}}},
+                                  {"timeline": {"first": {"other": 1}}}]
+                data["overlap"] = {"marker": {"marker": 1}}
+                if parse_qs(urlsplit(self.path).query).get("phase") == ["budget"]:
+                    data = {"rows": [{"timeline": {"first": {"type": "story"}}} for _ in range(257)], "extra": 1}
             body, mime = json.dumps(data, separators=(",", ":")).encode("ascii"), "application/json; charset=utf-8"
         elif path == "/filtered-json-response/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
@@ -8148,18 +8161,25 @@ def check_json_response_reload(args, stand, profile_root, probe, report):
             row["errors"].append("JSON response reload browser did not quit gracefully")
 
 
-def check_composed_json_response(args, stand, profile_root, probe, report):
-    row = report["composed_json_response"] = {"scenarios": [], "errors": []}
+def check_composed_json_response(args, stand, profile_root, probe, report, descendant=False):
+    section = "descendant_json_response" if descendant else "composed_json_response"
+    row = report[section] = {"scenarios": [], "errors": []}
     for reverse in (False, True):
         label = "filter-first" if reverse else "trusted-first"
-        profile = create_profile(profile_root, "composed-json-response-" + label)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + label)
         rules = []
         for api in ("fetch", "xhr"):
-            trusted = f'trusted-json-edit-{api}-response, .result.timeline.first.type="ad"'
+            query = '$..timeline.first.type="ad"' if api == "fetch" else '..timeline.first.type="ad"'
+            if descendant:
+                trusted = f"trusted-json-edit-{api}-response, {query}, propsToMatch, /composed-json-response/data"
+            else:
+                trusted = f'trusted-json-edit-{api}-response, .result.timeline.first.type="ad"'
             filtered = f'json-edit-{api}-response, .result.timeline.*[?.type=="ad"]'
             prune = f'json-prune-{api}-response, extra'
             ordered = (filtered, trusted, prune) if reverse else (trusted, filtered, prune)
             rules.extend(f"site.dromyuq.test##+js({rule})\n" for rule in ordered)
+            if descendant:
+                rules.append(f"site.dromyuq.test##+js(trusted-json-edit-{api}-response, ..marker=0)\n")
         encoded = "".join(rules).encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -8172,6 +8192,7 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
         (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         warm, run = stand.new_run("composed-json-response-warm"), stand.new_run("composed-json-response")
         case = stand.runs[run]
+        case["descendant"] = descendant
         case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
         port = stand.server_port
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
@@ -8183,7 +8204,8 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
             if "error" in status:
                 raise RuntimeError(status["error"])
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://site.dromyuq.test:{port}/composed-json-response/page?run={run}"
+                stand.runs[warm]["next"] = (f"http://site.dromyuq.test:{port}/composed-json-response/page"
+                                           f"?run={run}&descendant={int(descendant)}")
             if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No composed JSON revocation checkpoint for {label}")
             (profile / "revoke-trust-only.go").touch()
@@ -8197,14 +8219,25 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
                 item["page"], item["http"] = case["result"], list(case["requests"])
             if "error" in item["page"]:
                 raise RuntimeError(item["page"]["error"])
+            if descendant and item["page"].get("checks") != {"budgetFetch": True, "budgetXHR": True}:
+                raise RuntimeError(f"Unexpected descendant budget fallback for {label}: {item['page'].get('checks')!r}")
             source = {"result": {"timeline": {"first": {"type": "story"}, "second": {"type": "ad"},
                                                "third": {"type": "story"}}}, "extra": 1}
+            if descendant:
+                source["backup"] = [{"timeline": {"first": {"type": "story"}}},
+                                    {"timeline": {"first": {"other": 1}}}]
+                source["overlap"] = {"marker": {"marker": 1}}
             original = json.dumps(source, separators=(",", ":"))
             for phase in (1, 2):
                 timeline = {"third": {"type": "story"}}
                 if phase == 2 or reverse:
                     timeline = {"first": {"type": "ad" if phase == 1 else "story"}, **timeline}
-                compact = json.dumps({"result": {"timeline": timeline}}, separators=(",", ":"))
+                transformed = {"result": {"timeline": timeline}}
+                if descendant:
+                    transformed["backup"] = [{"timeline": {"first": {"type": "ad" if phase == 1 else "story"}}},
+                                             {"timeline": {"first": {"other": 1}}}]
+                    transformed["overlap"] = {"marker": 0} if phase == 1 else source["overlap"]
+                compact = json.dumps(transformed, separators=(",", ":"))
                 raw = compact + " " * (len(original) - len(compact))
                 for api in ("fetch", "xhr"):
                     url = f"http://site.dromyuq.test:{port}/composed-json-response/data?run={run}&api={api}&phase={phase}"
@@ -14319,6 +14352,8 @@ def main():
                          help="run in-flight JSON response rule reload checks")
     focused.add_argument("--filtered-json-response-only", action="store_true",
                          help="run filtered JSON response array and object checks")
+    focused.add_argument("--descendant-json-response-only", action="store_true",
+                         help="run trusted descendant response edits, composition and trust revocation")
     focused.add_argument("--composed-json-response-only", action="store_true",
                          help="run composed JSON response source order and trust revocation checks")
     focused.add_argument("--implicit-query-prune-only", action="store_true",
@@ -14463,6 +14498,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_response_reload(args, stand, profiles, probe, report)
+        elif args.descendant_json_response_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_composed_json_response(args, stand, profiles, probe, report, descendant=True)
         elif args.composed_json_response_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14756,6 +14798,8 @@ def main():
         checks.append(report["composed_json_boundaries"])
     if "composed_json_response" in report:
         checks.append(report["composed_json_response"])
+    if "descendant_json_response" in report:
+        checks.append(report["descendant_json_response"])
     if "filtered_json_response" in report:
         checks.append(report["filtered_json_response"])
     if "json_response_prune" in report:

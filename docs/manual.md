@@ -929,10 +929,13 @@ eligible response. Use `trusted-json-edit-fetch-response` for Fetch or
 
 ~~~text
 example.test##+js(trusted-json-edit-fetch-response, .features.showAds=false, propsToMatch, /api/config)
+example.test##+js(trusted-json-edit-xhr-response, ..features.showAds=false, propsToMatch, /api/config)
 ~~~
 
-This subset uses direct dotted paths and accepts JSON Booleans, finite
-numbers, strings, and null. The response and optional URL substring use
+Start a dotted path with `.` to select from the root, or with `..` or
+`$..` to try the path at the root and each descendant. The matched field
+must already exist. Values can be JSON Booleans, finite numbers, strings,
+or null. The response and optional URL substring use
 the same limits as JSON pruning. Trust is checked when the response is
 transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change
