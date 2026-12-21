@@ -5157,6 +5157,22 @@ void disjointWildcardIndexRanges() {
                 "site.test", Resource::POPUP);
 }
 
+void dddataPopupRules() {
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("|dddata:text$popup\n@@|dddata:text$popup\n"
+                                   "|dddata:text$popup,important\n|dddata:text$popup,badfilter\n"
+                                   "|dddata:other$popup\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 1, 1, 8, 2}),
+        "Exact dddata prefix has independent cancellation and priority");
+  check(rules.matchOpaquePopup("DDDAtA:TEXT payload", "owner.test").decision == Decision::BLOCK,
+        "Popup scheme and prefix matching ignore ASCII case");
+  check(rules.matchOpaquePopup("dddata:other", "owner.test").decision == Decision::NO_MATCH,
+        "Other dddata prefixes remain unsupported");
+  check(rules.matchOpaquePopup("unknown:text", "owner.test").decision == Decision::NO_MATCH,
+        "Other opaque schemes remain unsupported");
+}
+
 void opaquePopupRules() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters("|about:blank$popup,domain=owner.test\n"
@@ -6674,6 +6690,7 @@ int main() {
   directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();
+  dddataPopupRules();
   popupIndexedOverflow();
   pingFilters();
   slashSuffixFilters();
