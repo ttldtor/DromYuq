@@ -904,6 +904,40 @@ timing. It pads shortened JSON with whitespace to preserve the original
 length. Invalid JSON, larger output, unsupported options, and work budget
 overflows leave the original bytes intact.
 
+### Pruning selected entries from a JSON response
+
+`json-edit-fetch-response` and `json-edit-xhr-response` can remove children
+whose own property equals a JSON scalar.
+
+~~~text
+example.test##+js(json-edit-xhr-response, .result.timeline.*[?.type=="ad"], propsToMatch, /api/timeline)
+~~~
+
+Use a direct dotted path followed by a wildcard and one scalar equality
+predicate. Matching array entries are removed and the remaining entries
+keep their order. Matching object keys are removed. If a selected child
+is an array, the predicate tests its immediate entries. The response,
+URL substring, and exception rules follow the same limits as JSON
+response pruning. Rules run in list order with JSON normalization after
+each rule that changes the response.
+
+### Editing trusted JSON responses
+
+A SHA-256-trusted list can set a JSON scalar in an existing field of an
+eligible response. Use `trusted-json-edit-fetch-response` for Fetch or
+`trusted-json-edit-xhr-response` for XHR.
+
+~~~text
+example.test##+js(trusted-json-edit-fetch-response, .features.showAds=false, propsToMatch, /api/config)
+~~~
+
+This subset uses direct dotted paths and accepts JSON Booleans, finite
+numbers, strings, and null. The response and optional URL substring use
+the same limits as JSON pruning. Trust is checked when the response is
+transformed. Ordinary pruning rules continue to apply after trust is revoked.
+A response retains its original bytes if trust is lost after a trusted change
+is prepared, or if the transformed JSON exceeds the original byte length.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
