@@ -291,7 +291,7 @@ function nativeJSONMarker() {
     return marker && typeof marker.run === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(marker.run) &&
       Number.isInteger(marker.port) &&
       marker.port > 0 && marker.port <= 65535 &&
-      (marker.mode === undefined || marker.mode === "resize") ? marker : null;
+      (marker.mode === undefined || marker.mode === "resize" || marker.mode === "prune") ? marker : null;
   } finally { input.close(); }
 }
 
@@ -312,17 +312,22 @@ function startNativeJSONProbe() {
     return;
   }
   const resize = marker.mode === "resize";
-  const expected = '{"value":0}', changed = resize ? '{"value":10}' : '{"value":1}';
-  const url = "http://127.0.0.1:" + marker.port + "/native-json-stream/edit?run=" + marker.run;
+  const prune = marker.mode === "prune";
+  const expected = prune ? '{"value":0,"discard":true}' : '{"value":0}';
+  const changed = prune ? '{"value":0}'.padEnd(expected.length, " ") : resize ? '{"value":10}' : '{"value":1}';
+  const paths = prune ? ["edit", "xhr-text", "xhr-json"] : ["edit"];
+  const urls = new Map(paths.map(name =>
+    ["http://127.0.0.1:" + marker.port + "/native-json-stream/" + name + "?run=" + marker.run, name]));
   const session = { active: new Set(), entries: [] };
-  const mode = resize ? "resize" : "same-size";
+  const mode = marker.mode || "same-size";
   const publish = () => writeResult({run: marker.run, mode, entries: session.entries}, "native-json-stream-probe.json");
   const observer = {
     observe(subject) {
       try {
         const channel = subject.QueryInterface(Ci.nsIHttpChannel);
-        if (nativeJSONProbe !== session || channel.URI.asciiSpec !== url || session.entries.length >= 16 ||
-            session.active.size >= 16) return;
+        const name = urls.get(channel.URI.asciiSpec);
+        if (nativeJSONProbe !== session || !name || session.entries.length >= 16 || session.active.size >= 16) return;
+        if (prune && channel.getResponseHeader("Cache-Control").trim().toLowerCase() !== "no-store") return;
         let encoding = "";
         try { encoding = channel.getResponseHeader("Content-Encoding").trim().toLowerCase(); } catch (_) { }
         if (channel.status !== Cr.NS_OK || channel.responseStatus !== 200 || channel.requestMethod !== "GET" ||
@@ -330,6 +335,7 @@ function startNativeJSONProbe() {
             (encoding !== "" && encoding !== "identity") || channel.contentLength !== expected.length ||
             channel.getResponseHeader("Content-Length").trim() !== String(expected.length)) return;
         const entry = {edited: false, stopped: false, reason: "pending", events: []};
+        if (prune) entry.name = name;
         session.entries.push(entry);
         let original = null, records = [], offset = 0;
         let started = false, stopped = false, invalid = false, fatal = false, readFailed = false;
@@ -445,7 +451,8 @@ function startNativeJSONProbe() {
                     records = [];
                     entry.edited = forward({request, context: record.context, offset: 0,
                       count: changed.length}, changed);
-                    entry.reason = entry.edited ? (resize ? "resized" : "same-size") : "downstream-inactive";
+                    const success = prune ? "pruned" : resize ? "resized" : "same-size";
+                    entry.reason = entry.edited ? success : "downstream-inactive";
                   } else flush();
                 } else {
                   entry.reason = status !== Cr.NS_OK ? "transport-status" : invalid ? "stream-ineligible" :

@@ -1708,6 +1708,36 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/native-json-stream/prune-page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  async function sample(name) {
+    const response = await fetch('/native-json-stream/' + name + location.search);
+    const clone = response.clone();
+    return {url:response.url, status:response.status, mime:response.headers.get('content-type'),
+      length:response.headers.get('content-length'), body:await response.text(), json:await clone.json()};
+  }
+  function xhr(name, type) {
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('GET', '/native-json-stream/' + name + location.search);
+      if (type) request.responseType = type;
+      request.onload = () => resolve({url:request.responseURL, status:request.status,
+        mime:request.getResponseHeader('content-type'), length:request.getResponseHeader('content-length'),
+        responseType:request.responseType, response:request.response, responseText:type === 'json' ? null : request.responseText});
+      request.onerror = () => reject(new Error('xhr error: ' + name));
+      request.send();
+    });
+  }
+  try {
+    const result = {edit:await sample('edit'), control:await sample('control-prune'),
+      xhrText:await xhr('xhr-text', ''), xhrJson:await xhr('xhr-json', 'json')};
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/native-json-stream/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
@@ -1732,8 +1762,10 @@ fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)})
   }
 })();</script>'''
             mime = "text/html; charset=utf-8"
-        elif path in ("/native-json-stream/edit", "/native-json-stream/control"):
-            body, mime = b'{"value":0}', "application/json; charset=UTF-8"
+        elif path in ("/native-json-stream/edit", "/native-json-stream/control", "/native-json-stream/control-prune",
+                      "/native-json-stream/xhr-text", "/native-json-stream/xhr-json"):
+            body = (b'{"value":0,"discard":true}' if case["label"] == "native-json-prune" else b'{"value":0}')
+            mime = "application/json; charset=UTF-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7617,6 +7649,87 @@ def check_native_json_stream(args, stand, profile_root, probe, report, *, resize
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_native_json_prune(args, stand, profile_root, probe, report):
+    row = report["native_json_prune"] = {"scenarios": [], "errors": []}
+    original = '{"value":0,"discard":true}'
+    pruned = '{"value":0}'.ljust(len(original))
+    for enabled in (True, False):
+        label = "marked" if enabled else "unmarked"
+        profile = create_profile(profile_root, "native-json-prune-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        warm, run = stand.new_run("native-json-prune-warm"), stand.new_run("native-json-prune")
+        port = stand.server_port
+        if enabled:
+            marker = {"run": run, "port": port, "mode": "prune"}
+            (profile / "dromyuq-native-json-stream-probe.json").write_text(json.dumps(marker), encoding="utf-8")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            if enabled:
+                ready = read_status_probe(browser, args.timeout, "native-json-stream-ready.json")
+                if ready != {"ready": True, "run": run, "port": port, "mode": "prune"}:
+                    raise RuntimeError(f"Unexpected prune observer readiness: {ready!r}")
+            else:
+                status = read_status_probe(browser, args.timeout)
+                if "error" in status:
+                    raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://127.0.0.1:{port}/native-json-stream/prune-page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native JSON prune result for {label}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            if "error" in item["page"]:
+                raise RuntimeError(item["page"]["error"])
+            if enabled:
+                deadline = time.monotonic() + args.timeout
+                diagnostic = {}
+                while time.monotonic() < deadline:
+                    diagnostic = read_status_probe(browser, args.timeout, "native-json-stream-probe.json")
+                    if len(diagnostic.get("entries", [])) >= 3:
+                        break
+                    time.sleep(0.1)
+                item["diagnostic"] = diagnostic
+                entries = diagnostic.get("entries", [])
+                if diagnostic.get("run") != run or {entry.get("name") for entry in entries} != {
+                        "edit", "xhr-text", "xhr-json"} or len(entries) != 3:
+                    raise RuntimeError(f"Unexpected prune diagnostics: {diagnostic!r}")
+                for entry in entries:
+                    if (not entry.get("edited") or not entry.get("stopped") or entry.get("reason") != "pruned" or
+                            entry.get("status") != 0 or entry.get("events") != ["start", "data", "stop"] or
+                            entry.get("startLength") != len(original) or entry.get("startHeader") != str(len(original))):
+                        raise RuntimeError(f"Unexpected prune terminal entry: {entry!r}")
+            for name in ("edit", "control-prune", "xhr-text", "xhr-json"):
+                hits = [event for event in item["http"] if event["method"] == "GET" and
+                        event["path"] == "/native-json-stream/" + name]
+                if len(hits) != 1:
+                    raise RuntimeError(f"Expected one origin request for {label} {name}, got {len(hits)}")
+                expected_body = pruned if enabled and name != "control-prune" else original
+                expected_json = json.loads(expected_body)
+                expected_url = f"http://127.0.0.1:{port}/native-json-stream/{name}?run={run}"
+                key = {"control-prune": "control", "xhr-text": "xhrText", "xhr-json": "xhrJson"}.get(name, name)
+                actual = item["page"].get(key)
+                common = {"url": expected_url, "status": 200, "mime": "application/json; charset=UTF-8",
+                          "length": str(len(original))}
+                expected = (dict(common, body=expected_body, json=expected_json) if name in ("edit", "control-prune")
+                            else dict(common, responseType="json" if name == "xhr-json" else "",
+                                      response=expected_json if name == "xhr-json" else expected_body,
+                                      responseText=None if name == "xhr-json" else expected_body))
+                if actual != expected:
+                    raise RuntimeError(f"Unexpected {label} {name} response: {actual!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -12937,6 +13050,8 @@ def main():
                          help="run the local native JSON stream experiment")
     focused.add_argument("--native-json-resize-only", action="store_true",
                          help="run the experimental resized native JSON stream and same-size controls")
+    focused.add_argument("--native-json-prune-only", action="store_true",
+                         help="run the isolated same-length native JSON pruning proof")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13040,6 +13155,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_json_prune_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_json_prune(args, stand, profiles, probe, report)
         elif args.native_json_resize_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13261,6 +13383,8 @@ def main():
         checks.append(report["filtered_json"])
     if "native_json_resize" in report:
         checks.append(report["native_json_resize"])
+    if "native_json_prune" in report:
+        checks.append(report["native_json_prune"])
     if "native_json_stream" in report:
         checks.append(report["native_json_stream"])
     if "json_descendants" in report:
