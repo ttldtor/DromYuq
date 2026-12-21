@@ -4001,13 +4001,18 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
       continue;
     const auto pattern = line.text.substr(0, at);
     const auto positivePattern = pattern.starts_with("@@") ? pattern.substr(2) : pattern;
-    if (!positivePattern.starts_with("||") || positivePattern.contains('*') || line.text.ends_with(','))
+    const bool hostPattern = positivePattern.starts_with("||") && !positivePattern.contains('*');
+    const auto star = positivePattern.find('*');
+    const bool pathPattern = positivePattern.starts_with('/') && !positivePattern.ends_with('/') &&
+                             positivePattern.find_first_of("^|") == positivePattern.npos &&
+                             (star == positivePattern.npos || star == positivePattern.size() - 1);
+    if ((!hostPattern && !pathPattern) || line.text.ends_with(','))
       continue;
     auto options = line.text.substr(at + 1);
     std::string stripped(pattern);
     // The source option makes a bare domain anchor an exact hostname filter. Keep that boundary after stripping it.
     const auto bareHost = positivePattern.substr(2);
-    if (validTargetHost(bareHost)) {
+    if (hostPattern && validTargetHost(bareHost)) {
       const auto dot = bareHost.rfind('.');
       // The reference hostname fast path requires a final label with at least two characters.
       if (dot == bareHost.npos || bareHost.size() - dot <= 2)

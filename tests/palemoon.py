@@ -5789,6 +5789,69 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         }
 
 
+def check_entity_path(args, stand, profile_root, probe, report):
+    rules = ("/entity391-script.js$script,domain=sample.*\n"
+             "/entity391-prefix/*$image,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
+             "/entity391-regex.*/$script,domain=sample.*\n")
+    row = report["entity_path"] = {"rules": rules, "scenarios": [], "errors": []}
+    hosts = ("sample.org", "www.sample.co.uk", "blocked.sample.co.uk", "child.blocked.sample.co.uk",
+             "notsample.org", "sample.other.test", "partner.example", "other.test", "asset.other.test")
+    for host in hosts[:-1]:
+        profile = create_profile(profile_root, "entity-path-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("entity-path-warm"), stand.new_run("entity-path")
+        port = stand.server_port
+        definitions = (("script", "/entity391-script.js", False),
+                       ("script-near", "/entity391-script-js", False),
+                       ("image", "/entity391-prefix/banner", True),
+                       ("image-near", "/entity391-prefixx/banner", True),
+                       ("image-script", "/entity391-prefix/script", False))
+        requests = [{"name": name, "url": f"http://asset.other.test:{port}{path}?run={run}&pattern={name}",
+                     "image": image}
+                    for name, path, image in definitions]
+        stand.runs[run]["pattern_cases"] = requests
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "2 active rules" or
+                    status.get("import", {}).get("skipped") != "1"):
+                raise RuntimeError(f"Unexpected entity path import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No entity path result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            script_blocked = host in ("sample.org", "www.sample.co.uk", "blocked.sample.co.uk",
+                                      "child.blocked.sample.co.uk")
+            image_blocked = host in ("sample.org", "www.sample.co.uk", "partner.example")
+            for name, _, _ in definitions:
+                allowed = not ((name == "script" and script_blocked) or (name == "image" and image_blocked))
+                hits = sum(e["method"] == "GET" and parse_qs(e["query"]).get("pattern") == [name]
+                           for e in item["http"])
+                if item["page"].get(name) != {"loaded": allowed, "executed": allowed} or hits != int(allowed):
+                    raise RuntimeError(f"{host} {name}: result {item['page'].get(name)!r}, GETs={hits}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_source_entities(args, stand, profile_root, probe, report):
     destination = f"||asset.other.test:{stand.server_port}"
     rules = (f"{destination}/entity381-domain.js$script,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
@@ -12461,6 +12524,8 @@ def main():
                          help="run source entity and exclusion network controls")
     focused.add_argument("--json-descendants-only", action="store_true",
                          help="run bounded trusted JSON descendant editing checks")
+    focused.add_argument("--entity-path-only", action="store_true",
+                         help="run source entity literal and wildcard path network controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12523,6 +12588,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_easyprivacy_five(args, stand, profiles, probe, report)
+        elif args.entity_path_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_entity_path(args, stand, profiles, probe, report)
         elif args.source_entities_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12864,6 +12936,8 @@ def main():
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:
         checks.append(report["remote_font_switch"])
+    if "entity_path" in report:
+        checks.append(report["entity_path"])
     if "source_entities" in report:
         checks.append(report["source_entities"])
     if "source_domain_filter" in report:

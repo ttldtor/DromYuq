@@ -2051,11 +2051,15 @@ void sourceGrammarAndLimits() {
     "ad.js$domain=other.test\n!#endif\n",
     dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 1, 2, 2, 2,
                                                    2, 2, 2, 2, 3, 3, 3, 3, 3}),
         "Malformed, unsupported and conditional domain syntax stays skipped");
   expectSite(unsupported, Decision::NO_MATCH, 0, "https://site.test/ad.js",
              Party::THIRD, "site.test");
+  check(unsupported.matchRequestWithSiteAndEntity({"https", "site.test", "/ad.js", Resource::SCRIPT},
+                                                   "https://site.test/ad.js", Party::THIRD, "site.test", "site")
+          .line == 7,
+        "A slash path with an entity scope uses the authoritative source entity");
 
   const auto legacy = importHosts(
     "||ads.test^$domain=site.test\n/ad.js$domain=~site.test", dispositions);
@@ -5157,6 +5161,31 @@ void disjointWildcardIndexRanges() {
                 "site.test", Resource::POPUP);
 }
 
+void sourceEntityPaths() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/script.js$script,domain=shop.*\n/prefix/*$image,domain=shop.*|partner.example|~blocked.shop.co.uk\n"
+                                   "/api/events$xmlhttprequest,domain=shop.*\n/api/monkey$ping,domain=shop.*\n"
+                                   "/cancel.js$script,domain=shop.*\n/cancel.js$script,from=shop.*,badfilter\n"
+                                   "/abc/def/$script,domain=shop.*\n/a*b/c$script,domain=shop.*\n"
+                                   "/a^b$script,domain=shop.*\n/path|$script,domain=shop.*\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 2, 2, 2, 2}),
+        "Entity paths admit literals and one trailing wildcard, preserving controls and exclusions");
+  const auto match = [&](std::string_view path, Resource type, std::string_view source, std::string_view entity) {
+    return rules.matchRequestWithSiteAndEntity({"https", "assets.test", path, type},
+                                               "https://assets.test" + std::string(path), Party::THIRD, source, entity);
+  };
+  check(match("/script.js", Resource::SCRIPT, "shop.org", "shop").line == 1 &&
+          match("/prefix/a", Resource::IMAGE, "shop.org", "shop").line == 2 &&
+          match("/api/events", Resource::XMLHTTPREQUEST, "shop.org", "shop").line == 3 &&
+          match("/api/monkey", Resource::PING, "shop.org", "shop").line == 4,
+        "Entity paths preserve resource matching");
+  check(match("/prefix/a", Resource::IMAGE, "blocked.shop.co.uk", "blocked.shop").decision == Decision::NO_MATCH &&
+          match("/prefix/a", Resource::IMAGE, "shop.org", "").decision == Decision::NO_MATCH &&
+          match("/cancel.js", Resource::SCRIPT, "shop.org", "shop").decision == Decision::NO_MATCH,
+        "Veto, unknown entity and badfilter stay effective");
+}
+
 void sourceEntityScopes() {
   using dromyuq::Party;
 
@@ -6852,6 +6881,7 @@ int main() {
   disjointWildcardIndexRanges();
   opaquePopupRules();
   sourceEntityScopes();
+  sourceEntityPaths();
   dddataPopupRules();
   popupIndexedOverflow();
   pingFilters();
