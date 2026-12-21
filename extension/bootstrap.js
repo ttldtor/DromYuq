@@ -1351,14 +1351,22 @@ function requestPath(uri) {
 const MAX_QUERY_PARAMETERS = 128;
 const MAX_QUERY_REGEX_OPERATIONS = 1000000;
 
-function canPruneQuery(channel, resource) {
-  return QUERY_PRUNE_RESOURCES.has(resource) && channel.requestMethod === "GET" && channel.status === Cr.NS_OK &&
-    (channel.URI.scheme === "http" || channel.URI.scheme === "https");
+function canPruneQuery(channel, resource, navigation) {
+  const uri = channel.URI;
+  if (channel.requestMethod !== "GET" || channel.status !== Cr.NS_OK ||
+      (uri.scheme !== "http" && uri.scheme !== "https")) return false;
+  if (resource === RESOURCE_DOCUMENT) {
+    // Only the existing strict-document owner can authorize a direct top-level navigation rewrite.
+    return Boolean(navigation && navigation.method === "GET" && navigation.url === uri.spec &&
+      channel.originalURI.spec === uri.spec &&
+      channel.loadInfo.externalContentPolicyType === Ci.nsIContentPolicy.TYPE_DOCUMENT);
+  }
+  return QUERY_PRUNE_RESOURCES.has(resource);
 }
 
-function pruneQuery(state, channel, request, spec, context) {
-  // Only supported HTTP(S) GET subresources are rewritten; no request body is replayed.
-  if (!state.queryRules.length || !spec || !canPruneQuery(channel, request[request.length - 1])) {
+function pruneQuery(state, channel, request, spec, context, navigation) {
+  // Only supported GET subresources or owned direct strict navigations are rewritten; no body is replayed.
+  if (!state.queryRules.length || !spec || !canPruneQuery(channel, request[request.length - 1], navigation)) {
     return;
   }
   const original = channel.URI.asciiSpec;
@@ -1977,8 +1985,9 @@ const observer = {
 
       if (!redirected && !dynamicBlocked && result === 0 && decision.value !== BLOCK) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
-        const sourceHost = loadingHost(info);
-        pruneQuery(state, channel, request, spec, nativeSourceContext(state, host, sourceHost));
+        const sourceHost = navigation ? host : loadingHost(info);
+        const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
+        pruneQuery(state, channel, request, spec, context, navigation);
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&

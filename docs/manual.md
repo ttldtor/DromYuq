@@ -1036,6 +1036,12 @@ joined by an equals sign to the percent-decoded value. The expression can be
 negated or use the case-insensitive flag. Each query occurrence is evaluated
 independently, including repeated parameter names.
 
+Untyped modifiers can also remove query parameters from a direct top-level
+HTTP(S) GET navigation after the document blocking check allows it. DromYuq
+keeps the destination origin and fragment and applies the same matching rules
+as for the document. Popup attribution, frames, redirect chains, and
+navigations covered by a strict-blocking bypass remain outside this subset.
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
