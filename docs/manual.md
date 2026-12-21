@@ -819,6 +819,24 @@ conditions and additional options are outside this subset. Calls that
 supply a reviver keep their ordinary browser path. Scope and scriptlet
 exceptions apply.
 
+### Editing trusted JSON values
+
+In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
+own property in the result of `JSON.parse`. For example:
+
+~~~text
+example.test##+js(trusted-json-edit, .features.showAds=false)
+~~~
+
+Use a direct dotted path and a JSON Boolean, finite number, string, or null.
+Each path component starts with an ASCII letter or underscore, and the path
+can contain at most eight components. The editor keeps native errors and
+parsing with a reviver. Exact exceptions and live trust revocation apply.
+Recursive paths, bracket selectors, clock templates, and response rewriting
+are outside this subset.
+
+[uBlock Origin's JSONPath syntax](https://github.com/gorhill/uBlock/wiki/uBO-flavored-JSONPath)
+
 ### Local replacements
 
 Use an imported rule such as <code>/banner.png$image,redirect=2x2.png</code>

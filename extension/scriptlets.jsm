@@ -628,6 +628,29 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function parseJsonEdit(args) {
+  if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
+  const query = args[1];
+  const equal = query.indexOf("=");
+  if (equal < 2 || query[0] !== ".") return null;
+  const paths = jsonPaths(query.slice(1, equal));
+  if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
+    return null;
+  }
+  let value;
+  try {
+    value = JSON.parse(query.slice(equal + 1));
+  } catch (_) {
+    return null;
+  }
+  if ((value !== null && typeof value === "object") || (typeof value === "number" && !Number.isFinite(value)) ||
+      (typeof value === "string" && value.includes("${now}"))) {
+    return null;
+  }
+  return { family: "jsonEdit", path: paths[0], value, steps: paths[0].length, requiresTrust: true,
+    key: "json-edit:" + JSON.stringify(args.slice(1)) };
+}
+
 function browserHasNoWebRTC() {
   try {
     // The official Pale Moon 35.1.0 main build omits WebRTC. This identity gate does not attest custom rebuilds.
@@ -738,6 +761,9 @@ function parseAction(body, exception, trustedSource) {
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     const request = parseFetch(args);
     return request ? Object.assign(request, { family: "xhr", key: "xhr:" + args[1] }) : null;
+  }
+  if (token === "trusted-json-edit") {
+    return trustedSource || exception ? parseJsonEdit(args) : null;
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
@@ -1572,6 +1598,9 @@ function pruneJSON(page, rules) {
     return null;
   }
   const generation = jsonPruneGeneration;
+  const digest = trustedDigest;
+  const mayEdit = () => generation === jsonPruneGeneration && digest !== null && digest === trustedDigest &&
+    digest === configuredTrustDigest();
   return wrapPageMethod(page, "parse", (original, receiver, args) => {
     // The original call owns argument conversion, receiver handling, reviver calls and exceptions.
     const result = Reflect.apply(original, receiver, args);
@@ -1588,6 +1617,15 @@ function pruneJSON(page, rules) {
           break;
         }
         remaining -= rule.steps;
+        if (rule.family === "jsonEdit") {
+          if (!mayEdit()) continue;
+          const found = jsonPathTarget(result, rule.path);
+          if (found && found.descriptor.writable && found.descriptor.enumerable && mayEdit()) {
+            // Updating a guarded own data slot preserves its flags and never creates missing keys.
+            Object.defineProperty(found.target, found.name, { value: rule.value });
+          }
+          continue;
+        }
         if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) {
           continue;
         }
@@ -2417,7 +2455,7 @@ const observer = {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
-      const jsonRules = applicable.filter(rule => rule.family === "jsonPrune");
+      const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit");
       if (jsonRules.length) {
         try {
           const json = pruneJSON(page, jsonRules);
