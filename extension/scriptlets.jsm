@@ -1289,14 +1289,20 @@ function installSelectorArguments(page, window, document, rules, records) {
     if (!original) continue;
     try {
       const record = wrapPageMethod(page, method, (native, receiver, args) => {
-        if (receiver === element && typeof args[0] === "string" && args[0].length <= MAX_SELECTOR_INPUT &&
+        if (typeof args[0] === "string" && args[0].length <= MAX_SELECTOR_INPUT &&
+            receiver && typeof receiver === "object" && Cu.waiveXrays(receiver) === element &&
             generation === currentScriptGeneration && digest !== null && digest === trustedDigest &&
             digest === configuredTrustDigest()) {
-          const value = args[0];
-          const rule = selectors.find(({ condition }) => !condition ||
-            (condition.asciiLength ? value.length === condition.asciiLength && /^[A-Za-z]+$/.test(value) :
-                                     patternMatches(condition, value)));
-          if (rule) args[0] = rule.replacement;
+          // A later wrapper receives the call before the binding it wrapped.
+          for (let index = selectors.length - 1; index >= 0; index--) {
+            const { condition, replacement } = selectors[index];
+            const value = args[0];
+            if (!condition || (condition.asciiLength ?
+                value.length === condition.asciiLength && /^[A-Za-z]+$/.test(value) :
+                patternMatches(condition, value))) {
+              args[0] = replacement;
+            }
+          }
         }
         return Reflect.apply(native, receiver, args);
       }, owner, original);

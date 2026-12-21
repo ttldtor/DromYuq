@@ -1712,7 +1712,9 @@ const result = {
   classes: role(document.getElementsByClassName("legacy")[0]),
   otherReceiver: role(Document.prototype.getElementById.call(detached, "AbCdEfGh")),
   nonString: role(document.querySelector({toString() { return "#ads-original"; }})),
-  ordinary: role(document.querySelector("main")), syntaxError, receiverError
+  ordinary: role(document.querySelector("main")), syntaxError, receiverError,
+  own: ["querySelector", "getElementById", "getElementsByClassName"]
+    .map(name => Object.prototype.hasOwnProperty.call(document, name))
 };
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
@@ -6626,6 +6628,7 @@ def check_trusted_selector_arguments(args, stand, profile_root, report):
                 "otherReceiver": "detached", "nonString": "query-original",
                 "ordinary": "new", "syntaxError": True, "receiverError": True,
             }
+            expected["own"] = [enabled and not excepted, enabled, enabled]
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected DOM selector arguments for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
