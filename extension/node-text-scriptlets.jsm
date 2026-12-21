@@ -58,6 +58,8 @@ function start(document, rules, isTrusted) {
     filters.get(rule.nodeName).push(rule);
   }
 
+  const includesTextNodes = filters.has("#TEXT");
+  const includesNoscript = filters.has("NOSCRIPT");
   let pending = [];
   let timer = null;
   let budget = MAX_ADDED_NODES;
@@ -96,13 +98,13 @@ function start(document, rules, isTrusted) {
     return parts.join("");
   }
 
-  function removes(node, text) {
-    return text !== null && text.length !== 0 && filters.has(node.nodeName) && filters.get(node.nodeName)
+  function removes(name, text) {
+    return text !== null && text.length !== 0 && filters.has(name) && filters.get(name)
       .some(rule => matchesPredicate(rule, text) && (!rule.excludes || !matchesPredicate(rule.excludes, text)));
   }
 
   function matches(node) {
-    return filters.has(node.nodeName) && removes(node, readText(node));
+    return filters.has(node.nodeName) && removes(node.nodeName, readText(node));
   }
 
   function trusted() {
@@ -181,7 +183,16 @@ function start(document, rules, isTrusted) {
       return false;
     }
     --budget;
-    if (node.ownerDocument === document && matches(node) && observing) {
+    if (node.ownerDocument !== document) return true;
+    if (includesTextNodes && node.nodeType === window.Node.TEXT_NODE) {
+      const parent = node.parentNode;
+      if (parent && parent.namespaceURI === HTML_NAMESPACE &&
+          parent.nodeName !== "SCRIPT" && parent.nodeName !== "STYLE" && parent.nodeName !== "NOSCRIPT" &&
+          node.length && node.length <= MAX_NODE_TEXT && node.length <= textBudget) {
+        textBudget -= node.length;
+        if (removes("#TEXT", node.data) && observing) node.data = "";
+      }
+    } else if (matches(node) && observing) {
       node.textContent = "";
     }
     return true;
@@ -195,6 +206,10 @@ function start(document, rules, isTrusted) {
     }
     budget -= records.length;
     for (const record of records) {
+      // The parser can append raw noscript text after the element was first observed.
+      const owner = record.type === "characterData" ? record.target.parentNode : record.target;
+      if (includesNoscript && owner && owner.nodeName === "NOSCRIPT" && !applyNode(owner)) return;
+      if (record.type === "characterData" && includesTextNodes && !applyNode(record.target)) return;
       for (const node of record.addedNodes) {
         if (!applyNode(node)) {
           return;
@@ -256,7 +271,7 @@ function start(document, rules, isTrusted) {
     else --replacementBudget;
     const text = readText(node, !removal);
     if (text === null) return;
-    const remove = removes(node, text);
+    const remove = removes(node.nodeName, text);
     if (!remove && !substitution) return;
 
     // Dynamic inline scripts run before their insertion is delivered to the observer.
@@ -328,13 +343,14 @@ function start(document, rules, isTrusted) {
       apply(records);
     }
   });
-  observer.observe(document, { childList: true, subtree: true });
+  observer.observe(document, { childList: true, subtree: true, characterData: includesTextNodes || includesNoscript });
   if (filters.has("SCRIPT") || replacements.length) {
     document.addEventListener(SCRIPT_EVENT, before, true);
   }
   document.addEventListener("readystatechange", ready);
   if (document.documentElement && filters.size) {
-    const walker = document.createTreeWalker(document.documentElement, window.NodeFilter.SHOW_ELEMENT);
+    const visible = window.NodeFilter.SHOW_ELEMENT | (includesTextNodes ? window.NodeFilter.SHOW_TEXT : 0);
+    const walker = document.createTreeWalker(document.documentElement, visible);
     for (let node = walker.nextNode(); node && applyNode(node); node = walker.nextNode()) {
       // The tree walker sees nodes that were inserted before the observer started.
     }

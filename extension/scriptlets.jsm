@@ -447,7 +447,7 @@ function parseNodeText(args) {
   const nodeName = args[1] || "";
   const optionCount = args.length - 3;
   if (optionCount < 0 || optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2 ||
-      !/^(?:script|style)$/i.test(nodeName)) return null;
+      !/^(?:script|style|noscript|#text)$/i.test(nodeName)) return null;
   const options = new Map();
   for (let index = 3; index < args.length; index += 2) {
     if (args[index] !== "includes" && args[index] !== "excludes") return null;
