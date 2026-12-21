@@ -1106,9 +1106,13 @@ navigations covered by a strict-blocking bypass remain outside this subset.
 
 ### Trusted navigation path transforms
 
-A list trusted by its SHA-256 digest can use
-`||example.test/watch.php?$doc,uritransform=/watch\.php/video.php/`
-to replace the first exact occurrence in a direct top-level HTTP(S) GET path.
+A list trusted by its SHA-256 digest can replace the first exact occurrence in a
+direct top-level HTTP(S) GET path with a rule like this one.
+
+```text
+||example.test/watch.php?$doc,uritransform=/watch\.php/video.php/
+```
+
 Use an empty replacement to delete the matched text. The pattern is a literal
 with escaped dots or slashes, and the replacement is literal path text.
 The destination keeps its authority, query and fragment. The browser handles
@@ -1411,9 +1415,13 @@ computed content. Literal matching includes the quotation marks in the
 CSSOM value. The supported finite ASCII regex syntax also accepts the
 optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
 
-The case-sensitive form `/^\s*\"(Advertis.+|Werbung|广告)\"\s*$/` also
-matches a single quoted CSSOM string against bounded literal alternatives
-when a branch contains non-ASCII text.
+This case-sensitive form matches a single quoted CSSOM string against bounded
+literal alternatives when a branch contains non-ASCII text.
+
+```text
+/^\s*\"(Advertis.+|Werbung|广告)\"\s*$/
+```
+
 A branch ending in `.+` requires a nonempty suffix on the same line.
 The matcher reads the serialized CSSOM text as supplied by Pale Moon.
 
