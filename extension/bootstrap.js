@@ -381,6 +381,7 @@ const POPUP_POLICY_MODULE = "chrome://dromyuq/content/popup-policy.jsm";
 const HTML_FILTERS_MODULE = "chrome://dromyuq/content/html-filters.jsm";
 const HTML_RESPONSE_MODULE = "chrome://dromyuq/content/html-response.jsm";
 const MAX_ACTIVE_HTML_RESPONSES = 8;
+const MAX_ACTIVE_JSON_RESPONSES = 8;
 const MAX_RULE_BYTES = 64 * 1024;
 const MAX_HOST_BYTES = 254;
 const MAX_PATH_BYTES = 16 * 1024;
@@ -432,6 +433,7 @@ let popupPolicy = null;
 let htmlFilters = null;
 let htmlResponse = null;
 const activeHTMLResponses = new Set();
+const activeJSONResponses = new Set();
 let effectiveTLD = null;
 let diagnostics = false;
 let statusRegistered = false;
@@ -1572,6 +1574,7 @@ function blockLargeMediaResponse(state, channel) {
 function replaceHTMLIndex(state, index) {
   state.html = index;
   for (const response of activeHTMLResponses) response.invalidate();
+  for (const response of activeJSONResponses) response.invalidate();
 }
 
 function installHTMLResponse(state, channel, host, topHost) {
@@ -1595,6 +1598,56 @@ function installHTMLResponse(state, channel, host, topHost) {
   if (response && !released) activeHTMLResponses.add(response);
 }
 
+function installJSONResponse(state, channel, info, type) {
+  if (!htmlResponse || !scriptletTools || !scriptletTools.hasJSONResponses() ||
+      activeJSONResponses.size >= MAX_ACTIVE_JSON_RESPONSES || !htmlResponse.acceptJSON(channel)) return;
+  try {
+    const uri = channel.URI;
+    if (channel.originalURI.spec !== uri.spec) return;
+    let owner = null;
+    for (const callbacks of [channel.notificationCallbacks, channel.loadGroup && channel.loadGroup.notificationCallbacks]) {
+      if (!callbacks) continue;
+      let context;
+      try { context = callbacks.getInterface(Ci.nsILoadContext); } catch (_) { continue; }
+      const associated = context.associatedWindow;
+      const top = context.topWindow;
+      if (!associated || !top || associated !== top || (owner && owner !== top)) return;
+      owner = top;
+    }
+    if (!owner || owner.closed) return;
+    const document = owner.document;
+    if (!document || info.loadingDocument !== document) return;
+    const principal = document.nodePrincipal;
+    if (!principal || !info.loadingPrincipal || !info.loadingPrincipal.equals(principal) ||
+        !principal.URI || principal.URI.prePath !== uri.prePath) return;
+    const host = pageHost(principal.URI);
+    if (!host || (state.dynamic && dynamicTools.disablesCosmetics(state.dynamic, host))) return;
+    const fetchType = Ci.nsIContentPolicy.TYPE_FETCH;
+    const xhrType = Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST;
+    if (typeof fetchType !== "number" || typeof xhrType !== "number" || fetchType === xhrType) return;
+    let internal;
+    try { internal = info.internalContentPolicyType; } catch (_) { }
+    if (typeof internal === "number" && internal !== type) return;
+    const kind = type === fetchType ? "fetch" : type === xhrType ? "xhr" : null;
+    if (!kind) return;
+    const plan = scriptletTools.selectJSONResponse(host, kind, uri.spec);
+    if (!plan) return;
+    let response = null, released = false;
+    response = htmlResponse.installJSON(channel, plan, () => {
+      try {
+        return engine === state && !owner.closed && owner.document === document &&
+          document.nodePrincipal.equals(principal) && (!state.dynamic || !dynamicTools.disablesCosmetics(state.dynamic, host));
+      } catch (_) { return false; }
+    }, () => {
+      released = true;
+      if (response) activeJSONResponses.delete(response);
+    });
+    if (response && !released) activeJSONResponses.add(response);
+  } catch (_) {
+    // Unknown or changed ownership leaves the native response intact.
+  }
+}
+
 const responseObserver = {
   observe(subject, topic) {
     const state = engine;
@@ -1604,8 +1657,9 @@ const responseObserver = {
     const inlinePolicies = state && state.imported && state.inlinePolicyTypes;
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
     const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
+    const jsonRules = state && topic === "http-on-examine-response" && scriptletTools && scriptletTools.hasJSONResponses();
     if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
-                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules)) {
+                   !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules && !jsonRules)) {
       return;
     }
     try {
@@ -1622,7 +1676,9 @@ const responseObserver = {
         return;
       }
       if (type === Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST || type === Ci.nsIContentPolicy.TYPE_FETCH) {
+        const eligibleJSON = jsonRules && htmlResponse && htmlResponse.acceptJSON(channel);
         filterResponseHeaders(state, channel, uri, info);
+        if (eligibleJSON && channel.status === Cr.NS_OK) installJSONResponse(state, channel, info, type);
         return;
       }
       if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT && type !== Ci.nsIContentPolicy.TYPE_SUBDOCUMENT) {

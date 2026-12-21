@@ -1730,6 +1730,70 @@ const result = {array, object, props, terminal, absent, needle, needleAbsent,
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/json-response/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const params = new URLSearchParams(location.search), run = params.get('run'), child = params.has('child');
+  const names = child ? ['eligible-normal'] : ['eligible-normal', 'eligible-no-needle', 'nomatch',
+    'eligible-nostore', 'eligible-oversize', 'eligible-redirect'];
+  function url(name, api) { return '/json-response/' + name + '?run=' + run + '&api=' + api +
+    (child ? '&child=1' : ''); }
+  async function fetchCase(name) {
+    const response = await fetch(url(name, 'fetch')), copy = response.clone();
+    const metadata = {status:response.status, url:response.url, type:response.type,
+      length:response.headers.get('content-length'), mime:response.headers.get('content-type')};
+    const clone = await copy.text(), raw = await response.text();
+    return {metadata, raw, clone, parsed:JSON.parse(raw)};
+  }
+  function xhrCase(name) { return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(); xhr.open('GET', url(name, 'xhr'));
+    xhr.onload = () => resolve({metadata:{status:xhr.status, url:xhr.responseURL,
+      length:xhr.getResponseHeader('content-length'), mime:xhr.getResponseHeader('content-type')},
+      raw:xhr.responseText, parsed:JSON.parse(xhr.responseText)});
+    xhr.onerror = () => reject(new Error('XHR failed: ' + name)); xhr.send();
+  }); }
+  try {
+    const result = {};
+    for (const name of names) result[name] = {fetch:await fetchCase(name), xhr:await xhrCase(name)};
+    if (child) { parent.postMessage({kind:'json-response-child', result}, '*'); return; }
+    result.child = await new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      window.addEventListener('message', function receive(event) {
+        if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'json-response-child') return;
+        window.removeEventListener('message', receive); resolve(event.data.result);
+      });
+      frame.src = '/json-response/page?run=' + run + '&child=1'; document.body.appendChild(frame);
+    });
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/json-response/"):
+            name = path.rsplit("/", 1)[-1]
+            if name == "eligible-redirect":
+                target = "/json-response/eligible-target?" + urlsplit(self.path).query
+                with self.server.lock:
+                    self.record("GET", path, run, case, 302, 0)
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers(); return
+            data = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
+            if name == "eligible-no-needle":
+                data["meta"] = {}
+            if name == "eligible-oversize":
+                data["padding"] = "x" * (16 * 1024)
+            body = json.dumps(data, separators=(",", ":")).encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if name != "eligible-nostore":
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7709,6 +7773,98 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_json_response_prune(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js("
+    fetch_rule = "json-prune-fetch-response, ads.banner, meta.enabled, propsToMatch, /json-response/eligible"
+    xhr_rule = "json-prune-xhr-response, ads.keep, meta.enabled, propsToMatch, /json-response/eligible"
+    rules = (prefix + fetch_rule + ")\n" + prefix + xhr_rule + ")\n" +
+             "except.site.dromyuq.test#@#+js(" + fetch_rule.replace("json-prune-fetch-response,", "json-prune-fetch-response.js,") + ")\n" +
+             "except.site.dromyuq.test#@#+js(" + xhr_rule.replace("json-prune-xhr-response,", "json-prune-xhr-response.js,") + ")\n" +
+             prefix + "json-prune-fetch-response, __proto__.polluted)\n" +
+             prefix + "json-prune-xhr-response, ads.*)\n")
+    row = report["json_response_prune"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "json-response-prune-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("json-response-prune-warm"), stand.new_run("json-response-prune")
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
+                    status.get("import", {}).get("skipped") != "2"):
+                raise RuntimeError(f"Unexpected JSON response import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-response/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON response result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            if "error" in item["page"]:
+                raise RuntimeError(item["page"]["error"])
+            names = ("eligible-normal", "eligible-no-needle", "nomatch", "eligible-nostore",
+                     "eligible-oversize", "eligible-redirect")
+            for child in (False, True):
+                values = item["page"]["child"] if child else item["page"]
+                for name in (("eligible-normal",) if child else names):
+                    for api in ("fetch", "xhr"):
+                        original = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
+                        if name == "eligible-no-needle":
+                            original["meta"] = {}
+                        if name == "eligible-oversize":
+                            original["padding"] = "x" * (16 * 1024)
+                        raw = json.dumps(original, separators=(",", ":"))
+                        parsed = json.loads(raw)
+                        if active and not child and name == "eligible-normal":
+                            del parsed["ads"]["banner" if api == "fetch" else "keep"]
+                            compact = json.dumps(parsed, separators=(",", ":"))
+                            raw = compact + " " * (len(raw) - len(compact))
+                        path = "eligible-target" if name == "eligible-redirect" else name
+                        url = f"http://{host}:{port}/json-response/{path}?run={run}&api={api}"
+                        if child:
+                            url += "&child=1"
+                        metadata = {"status": 200, "url": url, "length": str(len(raw)),
+                                    "mime": "application/json; charset=utf-8"}
+                        if api == "fetch":
+                            metadata["type"] = "basic"
+                        expected = {"metadata": metadata, "raw": raw, "parsed": parsed}
+                        if api == "fetch":
+                            expected["clone"] = raw
+                        observed = values[name][api]
+                        if observed != expected:
+                            raise RuntimeError(f"Unexpected {host} child={child} {name} {api}: {observed!r}")
+                        requested = [event for event in item["http"] if event["method"] == "GET" and
+                                     event["path"] == "/json-response/" + name and
+                                     parse_qs(event["query"]).get("api") == [api] and
+                                     ("child" in parse_qs(event["query"])) == child]
+                        if len(requested) != 1:
+                            raise RuntimeError(f"Unexpected origin GET count for {name} {api}: {len(requested)}")
+                        if name == "eligible-redirect":
+                            targets = [event for event in item["http"] if event["method"] == "GET" and
+                                       event["path"] == "/json-response/eligible-target" and
+                                       parse_qs(event["query"]).get("api") == [api]]
+                            if len(targets) != 1:
+                                raise RuntimeError(f"Unexpected redirected GET count for {api}: {len(targets)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -13231,6 +13387,8 @@ def main():
                          help="run scoped JSON prune wildcard and bounded deletion checks")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
                          help="run trusted passive attribute and trust revocation checks")
+    focused.add_argument("--json-response-prune-only", action="store_true",
+                         help="run imported JSON response pruning and pass-through checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13349,6 +13507,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_prune_wildcard(args, stand, profiles, probe, report)
+        elif args.json_response_prune_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_response_prune(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13572,6 +13737,8 @@ def main():
         checks.append(report["native_script_noop"])
     if "json_prune_wildcard" in report:
         checks.append(report["json_prune_wildcard"])
+    if "json_response_prune" in report:
+        checks.append(report["json_response_prune"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
