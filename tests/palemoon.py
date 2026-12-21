@@ -13539,6 +13539,16 @@ def check_native_local_response(args, stand, profile_root, report):
                             row["errors"].append(f"Interception preparation was late for {kind}")
                     if observed.get("synthesized", {}).get(kind) is True and "intercept" not in phases:
                         row["errors"].append(f"Synthesized {kind} has no native interception callback")
+                    dispatch = observed.get("finishDispatch", {}).get(kind)
+                    if observed.get("synthesized", {}).get(kind) is True:
+                        if (not dispatch or dispatch.get("queued") != 1 or dispatch.get("ran") != 1 or
+                                dispatch.get("outsideCallback") is not True or dispatch.get("cancelledOnStop") or
+                                dispatch.get("staleReset") or not dispatch.get("scope") or
+                                not all(dispatch["scope"].values())):
+                            row["errors"].append(f"Native {kind} finish was not deferred outside its callback")
+                        if ("dispatch" not in phases or "callback-exit" not in phases or "finish" not in phases or
+                                not phases.index("dispatch") < phases.index("callback-exit") < phases.index("finish")):
+                            row["errors"].append(f"Native {kind} callback/finish ordering was not proved")
         except (OSError, RuntimeError, KeyError, TypeError) as error:
             row["errors"].append(str(error))
         finally:

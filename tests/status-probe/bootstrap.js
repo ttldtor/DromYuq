@@ -300,7 +300,8 @@ function observeNativeLocalResponse(parent) {
     checked: {fetch: 0, xhr: 0}, nonSubresource: {fetch: null, xhr: null},
     currentAtPrepare: {fetch: null, xhr: null}, qualified: {fetch: null, xhr: null},
     reset: {fetch: false, xhr: false}, synthesisStep: {fetch: "none", xhr: "none"}, installStep: "none",
-    listeners: {fetch: null, xhr: null}, assigned: false, restored: false, ownerLost: false};
+    listeners: {fetch: null, xhr: null}, finishDispatch: {fetch: null, xhr: null},
+    assigned: false, restored: false, ownerLost: false};
   const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
   const registered = [], pending = new Set(), claims = new Set();
   let config, document, window, group, previous, installed, adapter, originalController, inner;
@@ -424,6 +425,10 @@ function observeNativeLocalResponse(parent) {
     if (finished) return;
     armed = false;
     if (timer !== null) { try { parent.clearTimeout(timer); } catch (_) { } }
+    for (const kind of ["fetch", "xhr"]) {
+      const dispatch = result.finishDispatch[kind];
+      if (dispatch && dispatch.queued === 1 && dispatch.ran === 0) dispatch.cancelledOnStop = true;
+    }
     for (const intercepted of pending) reset(intercepted, null);
     if (group && installed) {
       try {
@@ -540,7 +545,7 @@ function observeNativeLocalResponse(parent) {
                     ? delegatedController.shouldPrepareForIntercept(uri, nonSubresource) : false;
                 },
                 channelIntercepted(intercepted) {
-                  let kind = null;
+                  let kind = null, callbackActive = true, dispatchState = null;
                   try {
                     const channel = intercepted.channel.QueryInterface(Ci.nsIHttpChannel);
                     kind = kindFor(channel.URI);
@@ -571,13 +576,42 @@ function observeNativeLocalResponse(parent) {
                     result.synthesisStep[kind] = "body";
                     const count = intercepted.responseBody.write(body, body.length);
                     if (count !== body.length) throw new Error("short fixed write");
-                    result.synthesisStep[kind] = "finish";
-                    intercepted.finishSynthesizedResponse("");
-                    result.synthesisStep[kind] = "complete";
-                    result.synthesized[kind] = true;
-                    event(kind, "finish");
-                    pending.delete(intercepted);
+                    dispatchState = {queued: 0, ran: 0, outsideCallback: null, cancelledOnStop: false,
+                      scope: null, staleReset: false, atQueue: nativeStatus(() => channel.status)};
+                    result.finishDispatch[kind] = dispatchState;
+                    const state = dispatchState;
+                    result.synthesisStep[kind] = "queued-finish";
+                    Services.tm.mainThread.dispatch({run() {
+                      ++state.ran;
+                      state.outsideCallback = !callbackActive;
+                      if (state.cancelledOnStop || !pending.has(intercepted)) return;
+                      try {
+                        const scope = {current: Boolean(current()), uri: kindFor(channel.URI) === kind,
+                          get: channel.requestMethod === "GET", group: channel.loadGroup === group,
+                          document: channel.loadInfo.loadingDocument === document};
+                        state.scope = scope;
+                        if (!state.outsideCallback || !Object.keys(scope).every(name => scope[name])) {
+                          state.staleReset = true;
+                          reset(intercepted, kind);
+                          return;
+                        }
+                        state.beforeFinish = nativeStatus(() => channel.status);
+                        result.synthesisStep[kind] = "finish";
+                        intercepted.finishSynthesizedResponse("");
+                        state.afterFinish = nativeStatus(() => channel.status);
+                        result.synthesisStep[kind] = "complete";
+                        result.synthesized[kind] = true;
+                        event(kind, "finish");
+                        pending.delete(intercepted);
+                      } catch (_) { failure("deferred-finish-" + kind); reset(intercepted, kind); }
+                    }}, Ci.nsIThread.DISPATCH_NORMAL);
+                    ++state.queued;
+                    event(kind, "dispatch");
                   } catch (_) { failure(kind ? "synthesize-" + kind : "intercept"); reset(intercepted, kind); }
+                  finally {
+                    callbackActive = false;
+                    if (dispatchState && dispatchState.queued === 1) event(kind, "callback-exit");
+                  }
                 },
               };
               result.installStep = "assign";
