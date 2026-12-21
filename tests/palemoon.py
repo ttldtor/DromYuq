@@ -3246,6 +3246,11 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   const present = Object.prototype.hasOwnProperty.call(window, "__dryqConstant");
   const first = window.__dryqConstant === true;
   const empty = window.__dryqEmpty === "";
+  window.__dryqOmittedConstant = {inside: {exact: "unchanged", explicit: "unchanged"}};
+  const omittedConstant = {
+    exact: window.__dryqOmittedConstant.inside.exact === "",
+    explicit: window.__dryqOmittedConstant.inside.explicit === ""
+  };
   const undef = Object.prototype.hasOwnProperty.call(window, "__dryqUndefined") && window.__dryqUndefined === undefined;
   const lower = window.__dryqLower === -32767;
   const upper = window.__dryqUpper === 32767;
@@ -3456,7 +3461,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   clearTimeout(adjustedTimeout);
   clearInterval(adjustedInterval);
   fetch("/result?run=" + run, {method: "POST",
-    body: JSON.stringify({present, first, empty, undef, remained, ignoredNull, surrendered, ordinary, strictError,
+    body: JSON.stringify({present, first, empty, omittedConstant, undef, remained, ignoredNull, surrendered, ordinary,
+                          strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
                           listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts})});
@@ -10613,6 +10619,10 @@ def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
              "site.dromyuq.test##+js(set-constant, __dryqEmpty, '')\n"
+             "site.dromyuq.test##+js(set, __dryqOmittedConstant.inside.exact)\n"
+             "site.dromyuq.test##+js(set, __dryqOmittedConstant.inside.explicit)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqOmittedConstant.inside.exact)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, __dryqOmittedConstant.inside.explicit, '')\n"
              "site.dromyuq.test##+js(set-constant, __dryqUndefined, undefined)\n"
              "except.site.dromyuq.test#@#+js(set-constant, __dryqConstant, true)\n"
              "broad.site.dromyuq.test#@#+js()\n"
@@ -10714,6 +10724,7 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                 "site.notdromyuq.co.uk": {"_blank", "dryq-keep", "dryq-control"},
             }.get(host, set())
             expected = {"present": constant, "first": constant, "empty": additional, "undef": additional,
+                        "omittedConstant": {"exact": constant, "explicit": additional},
                         "remained": constant, "ignoredNull": constant, "surrendered": True,
                         "ordinary": True, "strictError": False, "lower": constant, "upper": additional,
                         "rejectedInteger": True, "containers": additional, "referenceStays": additional,
