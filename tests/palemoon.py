@@ -7535,7 +7535,8 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
 def check_admiral_stack_abort(args, stand, profile_root, probe, report):
     row = report["admiral_stack_abort"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(aost, admiral, .js?)\n"
-             "except.site.dromyuq.test#@#+js(abort-on-stack-trace.js, admiral, .js?)\n")
+             "except.site.dromyuq.test#@#+js(abort-on-stack-trace.js, admiral, .js?)\n"
+             "unrelated.dromyuq.test##+js(set, admiral, noopFunc)\n")
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
         profile = create_profile(profile_root, "admiral-stack-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
