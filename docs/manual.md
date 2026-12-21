@@ -624,8 +624,9 @@ A nonempty literal replaces all its occurrences, up to 128 per script.
 A supported finite regular expression replaces its first match. The
 replacement is literal text, and omitting it removes the match. The
 optional <code>includes</code> and <code>excludes</code> predicates restrict
-the script body. Use <code>sedCount</code> from 1 to 128 to limit how many
-scripts a rule changes. The default is 128.
+the script body. <code>condition</code> supplies the inclusion predicate when
+<code>includes</code> has no value. Use <code>sedCount</code> from 1 to 128
+to limit how many scripts a rule changes. The default is 128.
 
 The observer applies bounded work while the page loads and checks that the
 trusted digest still matches before writing. Scripts covered by hash-based
@@ -991,6 +992,14 @@ applies to scoped top-level documents where DromYuq captured the original
 parser before page scripts ran. Revivers and inputs outside the traversal
 limits keep their native behavior.
 
+`..playGateQueue` removes every matching own property, including at the
+root and inside array elements. `.bannerConfig..advertise.*` limits the
+search to `bannerConfig` and clears the immediate children of matching
+`advertise` containers. The containers remain as empty objects or arrays.
+These forms accept a single descendant step, up to eight literal property
+names, and an optional terminal wildcard. Use the same selector for an
+exact scriptlet exception.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
@@ -1103,6 +1112,19 @@ substring in its first received value. A named exception can suppress an
 otherwise matching header filter. A bare `$header` exception is unsupported,
 as in the pinned uBlock Origin 1.77.4 compiler. These rules cancel the response
 after the request has reached the server.
+
+### Request Cookie conditions
+
+`||example.test/script.js$script,3p,requestheader=Cookie:*tracking.example*`
+checks for an ASCII substring in a script's Cookie header, ignoring case.
+The matching response is cancelled after the request reaches the server.
+Use an exact modifier with `@@` for an exception. Ordinary network
+exceptions also apply. The first received Cookie header takes precedence
+over the sent Cookie header, matching the pinned uBlock Origin header lookup.
+
+DromYuq evaluates this subset on fresh script responses. Cached responses
+keep their normal behavior. If an unsupported header exception could apply
+to scripts in the imported list, the request Cookie rules are withheld.
 
 ### Regular expressions
 
@@ -1383,6 +1405,11 @@ Use `example.test##:matches-path(/shop) .promo` to hide the selector on a
 matching path or query. Use `example.test##:not(:matches-path(/fanza/)) .promo`
 to apply the selector outside the matching path. This subset also accepts
 a terminal guard such as `example.test##.promo:matches-path(/shop)`.
+
+A leading path guard can also qualify a structural selector. For example,
+`example.test##:not(:matches-path(/shop/)) .card:has(> .slot > a[href^="/sponsor/"])`
+hides a matching card outside those paths. The child chain uses the same
+depth and scanning limits as other procedural selectors.
 
 The guard matches the escaped path and query without the fragment. It
 supports literal text and the finite regular-expression subset described

@@ -407,14 +407,15 @@ function parseHasRelation(relative, fragment, level) {
   return relation ? { subject, direct, relation } : null;
 }
 
-function parseNestedHas(selector, fragment) {
+function parseNestedHas(selector, fragment, allowChildChain = false) {
   const position = selectorTokenAt(selector, HAS_OPERATOR, true);
   const subject = selector.slice(0, position);
   if (position <= 0 || !selector.endsWith(")") || !isTextSubject(fragment, subject)) {
     return null;
   }
-  const relation = parseHasRelation(
-    selector.slice(position + HAS_OPERATOR.length, -1).trim(), fragment, 1);
+  const relative = selector.slice(position + HAS_OPERATOR.length, -1).trim();
+  const relation = parseHasRelation(relative, fragment, 1) ||
+    (allowChildChain && relative.startsWith(">") ? parseTextRelation(fragment, relative) : null);
   return relation ? { subject, relation } : null;
 }
 
@@ -627,7 +628,10 @@ function parsePathSelector(selector, fragment) {
   }
   if (end < 0 || (negated && selector[end + 1] !== ")")) return null;
   const subject = (leading ? selector.slice(end + (negated ? 2 : 1)) : selector.slice(0, position)).trim();
-  if ((!leading && end !== selector.length - 1) || !isTextSubject(fragment, subject)) return null;
+  if (!leading && end !== selector.length - 1) return null;
+  const structural = isTextSubject(fragment, subject) ? { subject } :
+    leading ? parseNestedHas(subject, fragment, true) : null;
+  if (!structural) return null;
   const argument = selector.slice(start, end).trim();
   if (argument.length > MAX_TEXT_ARGUMENT_LENGTH) return null;
   const decoded = argument === "" ? "" : parseTextArgument(argument);
@@ -642,7 +646,7 @@ function parsePathSelector(selector, fragment) {
   const regexForm = /^\/(.+)\/([imu]*)$/.exec(needle);
   const regex = regexForm ? parseTextRegex(needle) : null;
   if (regexForm && !regex) return null;
-  return { subject, path: regex ? { regex, negated } : { needle, negated } };
+  return { ...structural, path: regex ? { regex, negated } : { needle, negated } };
 }
 
 function parseAttributePredicate(value, name, wholeQuoted = false) {

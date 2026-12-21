@@ -387,15 +387,51 @@ function parseHeaderRule(source) {
            rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
 }
 
-function compileHeaderRules(engine, bytes, dispositions, lines) {
-  const candidates = [];
+function parseRequestHeaderRule(source) {
+  if (source.length > MAX_HEADER_RULE_BYTES || /[^\x20-\x7E]/.test(source)) return null;
+  const at = queryOptionStart(source);
+  if (at < 0) return null;
+  const options = source.slice(at + 1).split(",");
+  const headers = options.filter(option => option.startsWith("requestheader="));
+  if (headers.length !== 1) return null;
+  const argument = headers[0].slice("requestheader=".length);
+  const colon = argument.indexOf(":");
+  if (colon < 0 || argument.slice(0, colon).toLowerCase() !== "cookie") return null;
+  const pattern = argument.slice(colon + 1);
+  if (pattern.length < 3 || pattern.length > 256 || pattern[0] !== "*" || !pattern.endsWith("*")) return null;
+  const value = pattern.slice(1, -1);
+  if (/[*?\\]/.test(value)) return null;
+  const conditions = options.filter(option => option !== headers[0]);
+  if (conditions.filter(option => option === "script").length !== 1 || conditions.some(option =>
+      !["script", "third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"]
+        .includes(option) && !option.startsWith("domain=") && !option.startsWith("from=") &&
+      !option.startsWith("to="))) return null;
+  const exception = source.startsWith("@@");
+  let urlPattern = source.slice(exception ? 2 : 0, at);
+  if (!urlPattern || urlPattern === "*") urlPattern = "|http*://";
+  return {name: "cookie", value: value.toLowerCase(), key: "cookie:" + value.toLowerCase(), exception,
+    request: true, rule: (exception ? "@@" : "") + urlPattern + "$" + conditions.join(",")};
+}
+
+function headerExceptionMayMatchScript(source) {
+  if (!source.startsWith("@@") || !/(?:^|,|\$)~?(?:requestheader|responseheader|header)(?:=|,|$)/.test(source)) {
+    return false;
+  }
+  const at = queryOptionStart(source);
+  if (at < 0) return true;
+  const options = source.slice(at + 1).split(",");
+  const conditions = options.filter(option => !/^~?(?:requestheader|responseheader|header)(?:=|$)/.test(option));
+  // Only a proven explicit XHR-only condition can exclude this new script slice from an unknown exception.
+  return conditions.filter(option => option === "xhr" || option === "xmlhttprequest").length !== 1 ||
+    conditions.some(option => !["xhr", "xmlhttprequest", "third-party", "first-party", "~third-party",
+      "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) && !option.startsWith("domain=") &&
+      !option.startsWith("from=") && !option.startsWith("to="));
+}
+
+function compileHeaderCandidates(engine, candidates, dispositions) {
   const predicates = new Map();
-  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
-    const parsed = parseHeaderRule(source.text);
-    if (parsed) {
-      candidates.push({ ...parsed, line: source.line });
-      predicates.set(parsed.key, { name: parsed.name, value: parsed.value });
-    }
+  for (const parsed of candidates) {
+    predicates.set(parsed.key, {name: parsed.name, value: parsed.value, request: Boolean(parsed.request)});
   }
   if (candidates.length > MAX_HEADER_RULES || predicates.size > MAX_HEADER_PREDICATES) {
     for (const row of candidates) {
@@ -442,6 +478,30 @@ function compileHeaderRules(engine, bytes, dispositions, lines) {
         engine.release(handle);
       }
     }
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
+
+function compileHeaderRules(engine, bytes, dispositions, lines) {
+  const response = [], request = [];
+  let unsupportedHeaderException = false;
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseHeaderRule(source.text);
+    if (parsed) response.push({...parsed, line: source.line});
+    const requestRule = parseRequestHeaderRule(source.text);
+    if (requestRule) {
+      request.push({...requestRule, line: source.line});
+    } else if (headerExceptionMayMatchScript(source.text)) {
+      // An unrepresentable exception must not silently narrow protection from this new predicate family.
+      unsupportedHeaderException = true;
+    }
+  }
+  const groups = compileHeaderCandidates(engine, response, dispositions);
+  try {
+    if (!unsupportedHeaderException) groups.push(...compileHeaderCandidates(engine, request, dispositions));
     return groups;
   } catch (error) {
     releaseCsp(engine, groups);

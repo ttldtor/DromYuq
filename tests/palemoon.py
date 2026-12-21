@@ -1148,6 +1148,73 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass
 
+    def serve_request_cookie_filter(self, path, run, case):
+        base = "/request-cookie-filter/"
+        route = path[len(base):]
+        config = case.get("request_cookie_filter")
+        if not config:
+            self.send(404)
+            return
+        suffix = "?run=" + run
+        if route in ("seed-third", "seed-first"):
+            if route == "seed-third":
+                cookies = (("blocked.js", "marker.DOUBLECLICK.net"), ("nonmatch.js", "other.test"),
+                           ("header-except.js", "marker.DOUBLECLICK.net"),
+                           ("ordinary-except.js", "marker.DOUBLECLICK.net"),
+                           ("response-override.js", "marker.DOUBLECLICK.net"))
+                next_page = "seed-first"
+            else:
+                cookies, next_page = (("first.js", "marker.DOUBLECLICK.net"),), "page"
+            self.send_response(302)
+            for name, value in cookies:
+                self.send_header("Set-Cookie", f"d469_cookie={value}; Path={base}{name}; HttpOnly")
+            self.send_header("Location", config["origin"] + base + next_page + suffix)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if route in config["scripts"]:
+            cookie = self.headers.get("Cookie")
+            with self.server.lock:
+                case["request_cookie_wire"].append({"kind": route, "headerPresent": cookie is not None,
+                                                    "matched": bool(cookie and "doubleclick.net" in cookie.lower())})
+            script = ("window.d469Seen.push(" + json.dumps(route) + ");").encode("ascii")
+            response_cookie = {"response-match.js": "marker.DOUBLECLICK.net",
+                               "response-override.js": "other.test"}.get(route)
+            if response_cookie is None:
+                self.send(200, script, "application/javascript")
+            else:
+                self.send_response(200)
+                self.send_header("Cookie", response_cookie)
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(script)))
+                self.end_headers()
+                self.wfile.write(script)
+            return
+        if route != "page":
+            self.send(404)
+            return
+        body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const fixture = D469_CONFIG, base = "/request-cookie-filter/", suffix = location.search;
+window.d469Seen = [];
+async function load(kind) {
+  const origin = kind === "first.js" ? fixture.origin : fixture.thirdOrigin;
+  return new Promise(resolve => {
+    const script = document.createElement("script");
+    script.onload = () => resolve("load");
+    script.onerror = () => resolve("error");
+    script.src = origin + base + kind + suffix;
+    document.head.appendChild(script);
+  });
+}
+(async () => {
+  const outcomes = {};
+  for (const kind of fixture.scripts) outcomes[kind] = await load(kind);
+  await fetch("/result" + suffix, {method:"POST", body: JSON.stringify({outcomes, seen: window.d469Seen})});
+})();
+</script>'''.replace(b"D469_CONFIG", json.dumps(config).encode("ascii"))
+        self.send(200, body, "text/html; charset=utf-8")
+
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
@@ -1165,6 +1232,9 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path.startswith("/request-cookie-filter/"):
+            self.serve_request_cookie_filter(path, run, case)
             return
         if path == "/navigator-gpc/echo":
             body = json.dumps({"sec_gpc": self.headers.get_all("Sec-GPC", [])}).encode("ascii")
@@ -2114,6 +2184,29 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/json-descendant-delete/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const source = {playGateQueue:["root"], outside:{advertise:["outside"], playGateQueue:"outside-queue"},
+  bannerConfig:{advertise:{a:1,b:2}, nested:[{advertise:[3,4], playGateQueue:"array-row"},
+    {advertise:17, load:true}, {advertise:{x:{advertise:[5]}}}]}};
+const input = JSON.stringify(source), run = new URLSearchParams(location.search).get("run");
+const result = {}, saved = JSON.parse;
+(async () => {
+  try {
+    result.active = JSON.parse(input);
+    result.reviver = JSON.parse(input, (_, value) => value);
+    const large = JSON.stringify(Array.from({length:257}, () => ({playGateQueue:1})));
+    result.limit = JSON.parse(large).filter(entry => Object.prototype.hasOwnProperty.call(entry, "playGateQueue")).length;
+    const tooManyChildren = JSON.stringify({bannerConfig:{advertise:Array.from({length:257}, (_, index) => index)}});
+    result.childLimit = JSON.parse(tooManyChildren).bannerConfig.advertise.length;
+    const checkpoint = await fetch("/trusted-json-edit/hold?run=" + run);
+    if (!checkpoint.ok) throw new Error("Reload checkpoint failed");
+    result.after = JSON.parse(input);
+    result.stale = saved(input);
+  } catch (error) { result.error = String(error); }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendant-filter/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = JSON.stringify({props: {children: [
@@ -4352,14 +4445,33 @@ setTimeout(function() {
 <div id="not-fanza" class="path-not-fanza">Other</div>
 <div id="escaped" class="path-escaped">Escaped</div>
 <div id="control" class="path-control">Control</div>
+<section id="chain"><div class="c-section-title-button"><a href="/fanza/card">Match</a></div></section>
+<section id="chain-near">
+  <div class="c-section-title-button"><div><a href="/fanza/card">Too deep</a></div></div>
+</section>
+<section id="chain-wrong">
+  <div class="c-section-title-button"><a href="/other/card">Wrong attribute</a></div>
+</section>
+<div id="card" class="p-image-cards__item"><a class="gtm-event-click">Match</a></div>
+<div id="card-near" class="p-image-cards__item"><div><a class="gtm-event-click">Too deep</a></div></div>
+<div id="late" class="p-image-cards__item"><a>Matches after mutation</a></div>
+<div id="positive" class="positive-path"><span class="target">Positive path</span></div>
 <script>
-setTimeout(function() {
+function snapshot() {
   const page = {};
-  ['shop', 'not-fanza', 'escaped', 'control'].forEach(function(id) {
+  ['shop', 'not-fanza', 'escaped', 'control', 'chain', 'chain-near', 'chain-wrong',
+   'card', 'card-near', 'late', 'positive'].forEach(function(id) {
     const style = getComputedStyle(document.getElementById(id));
     page[id] = style.display === 'none' || style.visibility === 'hidden';
   });
-  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(page)});
+  return page;
+}
+setTimeout(function() {
+  const initial = snapshot();
+  document.getElementById('late').firstElementChild.className = 'gtm-event-click';
+  setTimeout(function() {
+    fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({initial, after: snapshot()})});
+  }, 500);
 }, 1000);
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -6494,15 +6606,20 @@ def check_matches_attr(args, stand, profile_root, report):
 
 
 def check_matches_path(args, stand, profile_root, report):
+    chain = ':not(:matches-path(/fanza/)) section:has(> div.c-section-title-button > a[href^="/fanza/"])'
+    card = ":not(:matches-path(/fanza/)) .p-image-cards__item:has(> a.gtm-event-click)"
     rules = ("site.dromyuq.test##:matches-path(/shop) .path-shop\n"
              "site.dromyuq.test##:not(:matches-path(/fanza/)) .path-not-fanza\n"
              "site.dromyuq.test##:matches-path(%2Fshop) .path-escaped\n"
-             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n")
+             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n" +
+             f"site.dromyuq.test##{chain}\nsite.dromyuq.test##{card}\nexcept.site.dromyuq.test#@#{chain}\n" +
+             "site.dromyuq.test##:matches-path(/shop) .positive-path:has(> span.target)\n")
     row = report["matches_path"] = {"rules": rules, "scenarios": [], "errors": []}
     cases = (("path", "site.dromyuq.test", "shop", "", (True, True, False)),
              ("escaped-query", "site.dromyuq.test", "other", "&q=%2Fshop", (False, True, True)),
              ("hash-only", "site.dromyuq.test", "other", "#shop-fanza", (False, True, False)),
              ("fanza-path", "site.dromyuq.test", "fanza", "", (False, False, False)),
+             ("fanza-query", "site.dromyuq.test", "other", "&q=/fanza/", (False, False, False)),
              ("exception", "except.site.dromyuq.test", "shop", "", (False, True, False)),
              ("out-of-scope", "other.test", "shop", "", (False, False, False)))
     for label, host, path, suffix, values in cases:
@@ -6526,7 +6643,11 @@ def check_matches_path(args, stand, profile_root, report):
                     raise RuntimeError(f"No matches-path result for {label}")
             with stand.lock:
                 item["page"] = case["result"]
-            expected = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            initial = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            initial.update(chain=values[1] and label != "exception", card=values[1], late=False,
+                           positive=host.endswith("site.dromyuq.test") and path == "shop")
+            initial.update({"chain-near": False, "chain-wrong": False, "card-near": False})
+            expected = {"initial": initial, "after": {**initial, "late": values[1]}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -9257,6 +9378,77 @@ def check_json_wildcard_alias(args, stand, profile_root, probe, report):
             row["errors"].append("Wildcard alias proof browser did not quit gracefully")
 
 
+def check_json_descendant_delete(args, stand, profile_root, probe, report):
+    row = report["json_descendant_delete"] = {"scenarios": [], "errors": []}
+    queries = ("..playGateQueue", ".bannerConfig..advertise.*")
+    rules = ("".join(f"site.dromyuq.test##+js(json-edit, {query})\n" for query in queries) +
+             "".join(f"except.site.dromyuq.test#@#+js(json-edit.js, {query})\n" for query in queries) +
+             "site.dromyuq.test##+js(json-edit, ..__proto__)\n"
+             "site.dromyuq.test##+js(json-edit, ..playGateQueue=true)\n")
+    original = {"playGateQueue": ["root"],
+                "outside": {"advertise": ["outside"], "playGateQueue": "outside-queue"},
+                "bannerConfig": {"advertise": {"a": 1, "b": 2},
+                                 "nested": [{"advertise": [3, 4], "playGateQueue": "array-row"},
+                                            {"advertise": 17, "load": True},
+                                            {"advertise": {"x": {"advertise": [5]}}}]}}
+    filtered = {"outside": {"advertise": ["outside"]},
+                "bannerConfig": {"advertise": {}, "nested": [{"advertise": []}, {"advertise": 17, "load": True},
+                                                              {"advertise": {}}]}}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.dromyuq.test")):
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        profile = create_profile(profile_root, "json-descendant-delete-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "json-descendant-filter-reload").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("json-descendant-delete-warm"), stand.new_run("json-descendant-delete")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            imported = item["status"].get("import", {})
+            if imported.get("imported") != "4 active rules" or imported.get("skipped") != "2":
+                raise RuntimeError(f"Unexpected JSON descendant delete import: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-delete/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                with stand.lock:
+                    item["pageBeforeReload"] = case["result"]
+                raise RuntimeError(f"No JSON descendant delete reload checkpoint for {label}: "
+                                   f"{item['pageBeforeReload']!r}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Unexpected JSON descendant delete reload: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No JSON descendant delete result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"active": filtered if label == "active" else original, "limit": 257, "childLimit": 257,
+                        "reviver": original, "after": original, "stale": original}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON descendant deletion for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_json_descendant_filter(args, stand, profile_root, probe, report):
     row = report["json_descendant_filter"] = {"scenarios": [], "errors": []}
     first = 'json-edit, ..props.children.*[?.key=="admiral-script"]'
@@ -10362,6 +10554,73 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
+def check_request_cookie_filter(args, stand, profile_root, probe, report):
+    row = report["request_cookie_filter"] = {"scenarios": [], "errors": []}
+    base = "/request-cookie-filter/"
+    # The fixture has an explicit port between the host and path. Scope the path with to=.
+    target = "$script,3p,to=asset.other.test"
+    first = "$script,3p,to=first.dromyuq.test"
+    condition = ",requestheader=Cookie:*doubleclick.net*"
+    active_rules = (f"{base}{target}{condition}\n{base}{first}{condition}\n"
+                    f"@@{base}header-except.js{target}{condition}\n@@{base}ordinary-except.js{target}\n")
+    expected_wire = {"blocked.js": (True, True), "nonmatch.js": (True, False), "missing.js": (False, False),
+                     "header-except.js": (True, True), "ordinary-except.js": (True, True), "first.js": (True, True),
+                     "response-match.js": (False, False), "response-override.js": (True, True)}
+    scripts = list(expected_wire)
+    for label, rules, blocked in (
+            ("enabled", active_rules, {"blocked.js", "response-match.js"}),
+            ("unavailable-exception", active_rules + f"@@{base}{target},requestheader=Cookie:/excluded/i\n", set()),
+            ("cross-token-exception", active_rules + f"@@{base}{target},responseheader=Cookie:other.test\n", set()),
+            ("no-list", "", set())):
+        profile = create_profile(profile_root, "request-cookie-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+            preferences.write('\nuser_pref("network.proxy.type", 0);\n'
+                              'user_pref("network.dns.disableIPv6", true);\n'
+                              'user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("request-cookie-filter-warm"), stand.new_run("request-cookie-filter-" + label)
+        origin, third = f"http://first.dromyuq.test:{stand.server_port}", f"http://asset.other.test:{stand.server_port}"
+        case = stand.runs[run]
+        case["request_cookie_filter"] = {"origin": origin, "thirdOrigin": third, "scripts": scripts}
+        case["request_cookie_wire"] = []
+        browser = Browser(args.browser, profile, stand.url(warm))
+        scenario = {"scenario": label}
+        row["scenarios"].append(scenario)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            scenario["status"] = read_status_probe(browser, args.timeout)
+            if rules:
+                imported = scenario["status"].get("import", {})
+                expected_import = ("4 active rules", "0") if label == "enabled" else ("1 active rule", "4")
+                if (imported.get("imported"), imported.get("skipped")) != expected_import:
+                    raise RuntimeError(f"Unexpected request Cookie import for {label}: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{third}{base}seed-third?run={run}"
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No request Cookie result for {label}")
+            with stand.lock:
+                scenario["page"], scenario["wire"] = case["result"], list(case["request_cookie_wire"])
+            expected_page = {"outcomes": {kind: "error" if kind in blocked else "load" for kind in scripts},
+                             "seen": [kind for kind in scripts if kind not in blocked]}
+            if scenario["page"] != expected_page:
+                raise RuntimeError(f"Unexpected request Cookie filter behavior for {label}: {scenario['page']!r}")
+            wire = {event["kind"]: (event["headerPresent"], event["matched"]) for event in scenario["wire"]}
+            if wire != expected_wire or len(scenario["wire"]) != len(expected_wire):
+                raise RuntimeError(f"Unexpected outgoing request Cookie controls for {label}: {wire!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            scenario["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_header_filter(args, stand, profile_root, report):
     row = report["header_filter"] = {"errors": []}
     profile = create_profile(profile_root, "header-filter")
@@ -10902,13 +11161,21 @@ def check_trusted_node_text(args, stand, profile_root, report):
              ("exception", "except.site.dromyuq.test", True, True),
              ("out-of-scope", "other.test", True, False),
              ("options", "site.dromyuq.test", True, False),
-             ("options-excluded", "site.dromyuq.test", True, False))
+             ("options-excluded", "site.dromyuq.test", True, False),
+             ("condition", "site.dromyuq.test", True, False),
+             ("condition-missed", "site.dromyuq.test", True, False),
+             ("condition-precedence", "site.dromyuq.test", True, False))
     for label, host, trusted, excepted in cases:
         profile = create_profile(profile_root, "trusted-node-text-" + label)
         if label in ("options", "options-excluded"):
             veto = "VETO343" if label == "options" else "D343_ORIGINAL"
             source = ("site.dromyuq.test##+js(trusted-rpnt, script, /D343_ORIGINAL/i, D343_MODIFIED, "
                       f"includes, D343_ORIGINAL, excludes, {veto}, sedCount, 1)\n")
+        elif label.startswith("condition"):
+            condition = "window.value343" if label == "condition" else "VETO343"
+            includes = ", includes, window.value343" if label == "condition-precedence" else ""
+            source = ("site.dromyuq.test##+js(rpnt, script, D343_ORIGINAL, D343_MODIFIED, "
+                      f"condition, {condition}{includes})\n")
         else:
             source = positive + (exception if excepted else "")
         rules = source.encode("utf-8")
@@ -10936,7 +11203,8 @@ def check_trusted_node_text(args, stand, profile_root, report):
                 item["page"] = case["result"]
                 item["http"] = list(case["requests"])
             page = item["page"]
-            target = "D343_MODIFIED" if label in ("trusted", "options") else "D343_ORIGINAL"
+            target = ("D343_MODIFIED" if label in ("trusted", "options", "condition", "condition-precedence")
+                      else "D343_ORIGINAL")
             second = "D343_MODIFIED" if label == "trusted" else "D343_ORIGINAL"
             external_gets = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/trusted-node-text/external.js"]
             if (page.get("value") != target or page.get("seen") != target or
@@ -14926,6 +15194,8 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--request-cookie-filter-only", action="store_true",
+                         help="exercise Cookie request predicates and replay the related response-header control")
     focused.add_argument("--filter-list-only", action="store_true",
                          help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
@@ -14964,6 +15234,8 @@ def main():
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
+    focused.add_argument("--matches-path-only", action="store_true",
+                         help="verify scoped path guards, structural selectors and mutations")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
@@ -15022,6 +15294,8 @@ def main():
                          help="run scoped JSON prune wildcard and bounded deletion checks")
     focused.add_argument("--json-descendant-filter-only", action="store_true",
                          help="check scoped delete-only JSON.parse descendant filters")
+    focused.add_argument("--json-descendant-delete-only", action="store_true",
+                         help="verify native deletion of named JSON descendants and their children")
     focused.add_argument("--json-wildcard-alias-only", action="store_true",
                          help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
@@ -15086,13 +15360,23 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.filter_list_only:
+        if args.request_cookie_filter_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "request-cookie-status-probe.xpi"
+            with zipfile.ZipFile(probe, "w", zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_request_cookie_filter(args, stand, profiles, probe, report)
+            check_header_filter(args, stand, profiles, report)
+        elif args.filter_list_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_real_list(args, profiles, probe, report)
+        elif args.matches_path_only:
+            check_matches_path(args, stand, profiles, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15213,12 +15497,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
-        elif args.json_descendant_filter_only:
+        elif args.json_descendant_delete_only or args.json_descendant_filter_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
+            if args.json_descendant_delete_only:
+                check_json_descendant_delete(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.navigator_gpc_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -15447,7 +15733,9 @@ def main():
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
+            check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
+            check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
@@ -15480,6 +15768,7 @@ def main():
             check_native_script_noop(args, stand, profiles, report)
             check_native_script_noop_reload(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
+            check_trusted_node_text(args, stand, profiles, report)
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
@@ -15681,6 +15970,8 @@ def main():
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "request_cookie_filter" in report:
+        checks.append(report["request_cookie_filter"])
     if "http_methods" in report:
         checks.append(report["http_methods"])
     if "dddata_popup_filter" in report:
@@ -15737,6 +16028,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "json_descendant_filter" in report:
         checks.append(report["json_descendant_filter"])
+    if "json_descendant_delete" in report:
+        checks.append(report["json_descendant_delete"])
     if "navigator_gpc" in report:
         checks.append(report["navigator_gpc"])
     if "document_query_prune" in report:

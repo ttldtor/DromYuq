@@ -772,9 +772,11 @@ function parseReplaceNodeText(args) {
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
   const options = new Map();
   for (let index = 4; index < args.length; index += 2) {
-    if (!["includes", "excludes", "sedCount"].includes(args[index])) return null;
+    if (!["includes", "condition", "excludes", "sedCount"].includes(args[index])) return null;
     options.set(args[index], args[index + 1]);
   }
+  // The pinned scriptlet uses condition as a fallback for includes.
+  if (options.has("condition") && !options.get("includes")) options.set("includes", options.get("condition"));
   const predicates = {};
   for (const name of ["includes", "excludes"]) {
     if (!options.has(name)) continue;
@@ -993,6 +995,14 @@ function parseJSONChildFilter(query, prefix, allowStringSearch = false) {
   return {selectionPath: paths[0], condition: {name: field[1], operator, value}};
 }
 
+function parseJSONDescendantDelete(query) {
+  const match = /^((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\.\.([A-Za-z_][A-Za-z0-9_]*)(\.\*)?$/.exec(query);
+  if (!match || match[2].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(match[2])) return null;
+  const paths = match[1] ? jsonPaths(match[1].slice(1)) : [[]];
+  if (!paths || paths.length !== 1 || paths[0].length + 1 > MAX_JSON_PATH_DEPTH) return null;
+  return {prefixPath: paths[0], descendantName: match[2], children: Boolean(match[3])};
+}
+
 function parseJSONFilterResponse(args, transport) {
   if (args.length !== 2 && args.length !== 4) return null;
   const filter = parseJSONChildFilter(args[1] || "", ".", true);
@@ -1184,8 +1194,11 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "json-edit") {
     if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
     const filter = parseJSONChildFilter(args[1], "..");
-    return filter ? {family: "jsonDescendantFilter", selectionPath: filter.selectionPath,
-      condition: filter.condition, steps: 0, key: "json-descendant-filter:" + JSON.stringify(args.slice(1))} : null;
+    if (filter) return {family: "jsonDescendantFilter", selectionPath: filter.selectionPath,
+      condition: filter.condition, steps: 0, key: "json-descendant-filter:" + JSON.stringify(args.slice(1))};
+    const deletion = parseJSONDescendantDelete(args[1]);
+    return deletion ? Object.assign(deletion, {family: "jsonDescendantDelete", steps: 0,
+      key: "json-descendant-delete:" + JSON.stringify(args.slice(1))}) : null;
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
@@ -2602,6 +2615,63 @@ function planNativeJSONDescendantFilter(root, rule, work) {
   return planNativeJSONDeletions(targets, work);
 }
 
+function planNativeJSONDescendantDelete(root, rule, work) {
+  // The authenticated no-reviver parse tree is private and unaliased until the wrapper returns.
+  // Select every own target before descriptor/array preflight, including targets below a selected ancestor.
+  let subtree = nativeJSONContainer(root);
+  for (const name of rule.prefixPath) {
+    if (!subtree) return [];
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    subtree = nativeJSONContainer(nativeJSONSlot(subtree, name)?.value);
+  }
+  if (!subtree) return [];
+  const targets = [], pending = [{value: subtree, depth: rule.prefixPath.length}];
+  const keysFor = owner => {
+    const keys = Object.keys(owner);
+    if (keys.length >= work.remaining) throw new Error("JSON deletion step limit");
+    work.remaining -= keys.length + 1;
+    return keys;
+  };
+  const record = (owner, key) => {
+    if (work.remaining < 1) throw new Error("JSON deletion step limit");
+    --work.remaining;
+    const slot = nativeJSONSlot(owner, key);
+    if (!slot || !slot.enumerable) return;
+    if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) throw new Error("JSON deletion target limit");
+    targets.push({owner, key});
+  };
+  let nodes = 0;
+  while (pending.length) {
+    const current = pending.pop(), owner = nativeJSONContainer(current.value);
+    if (++nodes > MAX_JSON_DESCENDANT_NODES || current.depth > MAX_JSON_DESCENDANT_DEPTH || work.remaining < 1) {
+      return null;
+    }
+    --work.remaining;
+    const selected = nativeJSONSlot(owner, rule.descendantName);
+    if (selected && selected.enumerable) {
+      if (rule.children) {
+        const container = nativeJSONContainer(selected.value);
+        if (container) {
+          // Wildcards delete immediate own slots, including harmless special-name data slots, never prototypes.
+          for (const key of keysFor(container)) record(container, key);
+        }
+      } else record(owner, rule.descendantName);
+    }
+    const keys = keysFor(owner);
+    // Select root first, then descendants in native-key pre-order; the shared planner reverses their effects.
+    for (let index = keys.length - 1; index >= 0; --index) {
+      const key = keys[index];
+      if (UNSAFE_JSON_NAMES.has(key)) continue;
+      const child = nativeJSONSlot(owner, key).value;
+      if (child === null || typeof child !== "object") continue;
+      if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+      pending.push({value: child, depth: current.depth + 1});
+    }
+  }
+  return planNativeJSONDeletions(targets, work);
+}
+
 function nativeJSONContainer(value) {
   if (value === null || typeof value !== "object") return null;
   if (Cu.isProxy(value)) throw new Error("Proxy in native JSON result");
@@ -2718,11 +2788,12 @@ function pruneJSON(page, document, window, rules) {
           break;
         }
         work.remaining -= rule.steps;
-        if (rule.family === "jsonDescendantFilter") {
+        if (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete") {
           if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || !capturedParseStillOwned(original)) continue;
           let operations;
           try {
-            operations = planNativeJSONDescendantFilter(result, rule, work);
+            operations = rule.family === "jsonDescendantDelete"
+              ? planNativeJSONDescendantDelete(result, rule, work) : planNativeJSONDescendantFilter(result, rule, work);
           } catch (_) {
             continue;
           }
@@ -3837,7 +3908,7 @@ const observer = {
         }
       }
       const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit" ||
-        rule.family === "jsonDescendantFilter");
+        rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete");
       if (jsonRules.length) {
         try {
           const json = pruneJSON(page, document, window, jsonRules);
@@ -3980,7 +4051,8 @@ function replace(rules, sourceDigest = null) {
   if (active.length || next.length) clear();
   active = next;
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
-  descendantJSONActive = active.some(rule => !rule.exception && rule.family === "jsonDescendantFilter");
+  descendantJSONActive = active.some(rule => !rule.exception &&
+    (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete"));
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
