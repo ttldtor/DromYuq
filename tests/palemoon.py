@@ -1715,6 +1715,44 @@ setTimeout(() => {
 }, 1200);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/delayed":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="target" class="delayed"></div><div id="classic" class="classic"></div>
+<script>
+const q = location.search;
+const hidden = id => getComputedStyle(document.getElementById(id)).display === "none";
+setTimeout(() => {
+  const before = hidden("target");
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "/abp-properties/delayed.css" + q;
+  link.onload = () => setTimeout(() => {
+    fetch("/result" + q, {method:"POST", body:JSON.stringify({before, after:hidden("target"), classic:hidden("classic")})});
+  }, 700);
+  document.head.appendChild(link);
+}, 400);
+let seen = 0;
+setInterval(() => fetch("/cosmetic-command" + q).then(r => r.status === 200 ? r.json() : null).then(c => {
+  if (!c || c.index <= seen) return;
+  seen = c.index;
+  setTimeout(() => fetch("/cosmetic-observation" + q, {method:"POST",
+    body:JSON.stringify({index:seen, page:{target:hidden("target"), classic:hidden("classic")}})}), 500);
+}), 100);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/delayed.css":
+            time.sleep(0.3)
+            body, mime = b".delayed { padding-left: 37px; }", "text/css"
+        elif path == "/abp-properties/overflow":
+            css = "".join(f".unused{i} {{ color: red; }}" for i in range(2050))
+            body = (f'<!doctype html><link rel="icon" href="data:,"><style>{css}'
+                    '.overflow { padding-left: 37px; }</style>'
+                    '<div id="target" class="overflow"></div><div id="classic" class="classic"></div>'
+                    '<script>setTimeout(() => fetch("/result" + location.search, {method:"POST",'
+                    'body:JSON.stringify({target:getComputedStyle(document.getElementById("target")).display === "none",'
+                    'classic:getComputedStyle(document.getElementById("classic")).display === "none"})}), 1200);'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
         elif path == "/abp-properties/style.css":
             body, mime = b".external { padding-left: 37px; }", "text/css"
         elif path == "/xhr-abort/warm":
@@ -4943,6 +4981,70 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_abp_properties_lifecycle(args, stand, profile_root, report):
+    rules = ("127.0.0.1##:-abp-properties(padding-left: 37px;)\n"
+             "127.0.0.1##.classic\n"
+             "127.0.0.1##:-abp-properties(padding-left: 37px;):remove()\n")
+    row = report["abp_properties_lifecycle"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "abp-properties-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for label in ("delayed", "overflow"):
+        profile = create_profile(profile_root, "abp-properties-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("abp-lifecycle-warm"), stand.new_run("abp-lifecycle")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        case = stand.runs[run]
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected ABP import report: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/abp-properties/{label}?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No ABP lifecycle result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = ({"before": False, "after": True, "classic": True} if label == "delayed"
+                        else {"target": False, "classic": True})
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected ABP {label} result: {item['page']!r}")
+            if label == "delayed":
+                (profile / "import-2.remove").touch()
+                (profile / "import-2.go").touch()
+                item["removed"] = read_status_probe(browser, args.timeout, "import-2.json")
+                if item["removed"].get("imported") != "None":
+                    raise RuntimeError(f"Could not remove ABP rules: {item['removed']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        item["after_removal"] = case["cosmetic_observations"].get(1)
+                    if item["after_removal"] is not None:
+                        break
+                    time.sleep(0.1)
+                if item.get("after_removal") != {"target": False, "classic": False}:
+                    raise RuntimeError(f"ABP styles survived removal: {item.get('after_removal')!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_abp_properties(args, stand, profile_root, report):
@@ -11403,6 +11505,7 @@ def main():
             check_set_cookie_reload(args, stand, profiles, report)
         elif args.abp_properties_only:
             check_abp_properties(args, stand, profiles, report)
+            check_abp_properties_lifecycle(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
@@ -11607,6 +11710,8 @@ def main():
         checks.append(report["matches_media"])
     if "matches_pseudo" in report:
         checks.append(report["matches_pseudo"])
+    if "abp_properties_lifecycle" in report:
+        checks.append(report["abp_properties_lifecycle"])
     if "abp_properties" in report:
         checks.append(report["abp_properties"])
     if "matches_css_base" in report:
