@@ -791,6 +791,93 @@ function compileURITransforms(engine, bytes, dispositions, lines, trustedSource)
   }
 }
 
+const MAX_URL_SKIP_TYPES = 32;
+const MAX_URL_SKIP_RULES = 128;
+const MAX_URL_SKIP_RULE_BYTES = 4096;
+const MAX_URL_SKIP_PARAMETER = 128;
+
+function parseURLSkip(source) {
+  if (source.length > MAX_URL_SKIP_RULE_BYTES || /[^\x20-\x7E]/.test(source)) return null;
+  const at = queryOptionStart(source);
+  if (at < 0) return null;
+  const options = source.slice(at + 1).split(",");
+  const modifiers = options.filter(option => option === "urlskip" || option.startsWith("urlskip="));
+  if (modifiers.length !== 1) return null;
+  const exception = source.startsWith("@@"), modifier = modifiers[0];
+  const raw = modifier === "urlskip" ? "" : modifier.slice("urlskip=".length);
+  let parameter = null, base64 = false;
+  if (raw) {
+    const steps = /^\?([A-Za-z0-9_.:-]+)( -base64)?$/.exec(raw);
+    if (!steps || steps[1].length > MAX_URL_SKIP_PARAMETER) return null;
+    parameter = steps[1];
+    base64 = Boolean(steps[2]);
+  } else if (!exception || modifier !== "urlskip") return null;
+  const conditions = options.filter(option => option !== modifier);
+  const types = conditions.filter(option => option === "doc" || option === "document");
+  if (types.length > 1 || conditions.some(option =>
+      !["doc", "document", "third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"]
+        .includes(option) && !option.startsWith("domain=") && !option.startsWith("from=") &&
+      !option.startsWith("to="))) return null;
+  let pattern = source.slice(exception ? 2 : 0, at);
+  if (!pattern || pattern === "*") pattern = "|http*://";
+  // Even typeless upstream rules belong only to the qualified top-level navigation slice here.
+  return {raw, parameter, base64, exception, rule: (exception ? "@@" : "") + pattern + "$" +
+    conditions.filter(option => !types.includes(option)).concat("document").join(",")};
+}
+
+function compileURLSkips(engine, bytes, dispositions, lines, trustedSource) {
+  const candidates = [], skips = new Map();
+  let uncertain = false;
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseURLSkip(source.text);
+    if (parsed && (parsed.exception || trustedSource)) {
+      candidates.push({...parsed, line: source.line});
+      if (parsed.raw) skips.set(parsed.raw, {parameter: parsed.parameter, base64: parsed.base64});
+    } else if ((source.text.startsWith("@@") && /(?:\$|,)~?urlskip(?:=|,|$)/i.test(source.text)) ||
+        (/(?:\$|,)urlskip=/i.test(source.text) && /(?:\$|,)badfilter(?:,|$)/i.test(source.text))) {
+      uncertain = true;
+    }
+  }
+  // Unknown exceptions and badfilter identities cannot authorize a redirect by omission.
+  if (uncertain) return [];
+  if (candidates.length > MAX_URL_SKIP_RULES || skips.size > MAX_URL_SKIP_TYPES) {
+    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
+    return [];
+  }
+  if (!candidates.length) return [];
+  if (!skips.size) skips.set("", {parameter: null, base64: false});
+  const groups = [], accepted = new Set();
+  try {
+    for (const [raw, skip] of skips) {
+      const selected = candidates.filter(row => row.raw === raw || (row.exception && !row.raw));
+      const text = selected.map(row => row.rule).join("\n") + "\n";
+      const buffer = asciiBuffer(engine, text), outcomes = engine.ctypes.uint8_t.array(selected.length)();
+      const handle = engine.pointer(), actual = engine.ctypes.uint32_t();
+      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+        handle.address(), actual.address());
+      if (!handle.isNull()) groups.push({raw, ...skip, handle});
+      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+        throw new ImportError("Could not compile URL skip filters.");
+      }
+      if (selected.some((row, index) => row.exception && outcomes[index] !== IMPORTED)) {
+        releaseCsp(engine, groups);
+        return [];
+      }
+      let any = false;
+      selected.forEach((row, index) => {
+        if (outcomes[index] === IMPORTED) { accepted.add(row.line); any = true; }
+        else if (outcomes[index] === NETWORK_LIMIT) dispositions[row.line - 1] = NETWORK_LIMIT;
+      });
+      if (!any) { groups.pop(); engine.release(handle); }
+    }
+    for (const line of accepted) dispositions[line - 1] = IMPORTED;
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
+
 const MAX_REDIRECT_RULES = 128;
 const MAX_REDIRECT_RULE_BYTES = 4096;
 const REDIRECT_RESOURCES = new Map([
@@ -1156,6 +1243,7 @@ function compile(engine, bytes) {
   let redirects = [];
   let queryRules = [];
   let uriTransforms = [];
+  let urlSkips = [];
   let headerRules = [];
   try {
     if (actualLines.value !== lines) {
@@ -1187,6 +1275,7 @@ function compile(engine, bytes) {
     redirects = compileRedirects(engine, bytes, dispositions, lines);
     queryRules = compileQueryRules(engine, handle, bytes, dispositions, lines);
     uriTransforms = compileURITransforms(engine, bytes, dispositions, lines, trustedSource);
+    urlSkips = compileURLSkips(engine, bytes, dispositions, lines, trustedSource);
     headerRules = compileHeaderRules(engine, bytes, dispositions, lines);
     if (archive) {
       for (let index = 0; index < lines; ++index) {
@@ -1205,9 +1294,10 @@ function compile(engine, bytes) {
     report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount - report.htmlCount;
     report.preview = preview(report);
     return { handle, report, trustedDigest: digest, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
-             csp, redirects, queryRules, uriTransforms, headerRules, html: html.index };
+             csp, redirects, queryRules, uriTransforms, urlSkips, headerRules, html: html.index };
   } catch (error) {
     releaseCsp(engine, headerRules);
+    releaseCsp(engine, urlSkips);
     releaseCsp(engine, uriTransforms);
     releaseCsp(engine, queryRules);
     releaseCsp(engine, redirects);

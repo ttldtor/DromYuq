@@ -1228,10 +1228,88 @@ async function load(kind) {
         self.server.log.write(json.dumps(event) + "\n")
         self.server.log.flush()
 
+    def serve_urlskip(self, path, run, case):
+        origin, target = case["urlskip_origins"]
+        base, query = "/urlskip/", f"?run={run}"
+        route = path.removeprefix(base)
+        host = self.headers.get("Host", "")
+        expected = target if route in ("seed", "destination") else origin
+        if host != urlsplit(expected).netloc:
+            self.send(404)
+            return
+        if route == "seed":
+            self.send_response(302)
+            self.send_header("Location", origin + base + "start" + query)
+            self.send_header("Set-Cookie", "dryq486_target=1; Path=/; HttpOnly")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if route == "start":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+async function poll() {
+  const response = await fetch('/next' + location.search);
+  if (response.status === 200) location.assign(await response.text());
+  else setTimeout(poll, 100);
+}
+poll();
+</script>'''
+            self.send_response(200)
+            self.send_header("Set-Cookie", "dryq486_source=1; Path=/; HttpOnly")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if route == "server-hop":
+            self.send_response(302)
+            self.send_header("Location", case["urlskip_source"])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if route == "frame-source":
+            self.send(200, case["urlskip_source"].encode("ascii"))
+            return
+        if route == "frame":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+window.addEventListener("message", event => {
+  if (event.source !== document.querySelector("iframe").contentWindow || event.origin !== location.origin) return;
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify({href:event.data})});
+});
+fetch("/urlskip/frame-source" + location.search).then(response => response.text()).then(url => {
+  const frame = document.createElement("iframe");
+  frame.src = url;
+  document.body.appendChild(frame);
+});
+</script>'''
+            self.send(200, body, "text/html; charset=utf-8")
+            return
+        if route not in ("destination", "tracker/watch.php", "tracker/video.php"):
+            self.send(404)
+            return
+        if route == "destination":
+            cookies = self.headers.get("Cookie", "").split("; ")
+            with self.server.lock:
+                case["urlskip_wire"] = {"target_cookie": "dryq486_target=1" in cookies,
+                                        "source_cookie": "dryq486_source=1" in cookies,
+                                        "referrer": bool(self.headers.get("Referer")),
+                                        "authorization": bool(self.headers.get("Authorization"))}
+        body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+if (parent !== window) parent.postMessage(location.href, location.origin);
+else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:location.href})});
+</script>'''
+        with self.server.lock:
+            self.record("GET", path, run, case, 200, len(body))
+        self.send(200, body, "text/html; charset=utf-8")
+
     def do_GET(self):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path.startswith("/urlskip/") and "urlskip_origins" in case:
+            self.serve_urlskip(path, run, case)
             return
         if path.startswith("/request-cookie-filter/"):
             self.serve_request_cookie_filter(path, run, case)
@@ -14227,6 +14305,139 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_urlskip(args, stand, profile_root, probe, report):
+    row = report["urlskip"] = {"scenarios": [], "errors": []}
+    port = stand.server_port
+    origin, target = f"http://first.dromyuq.test:{port}", f"http://asset.other.test:{port}"
+    base = "/urlskip/"
+    source_path, target_path = base + "tracker/watch.php", base + "destination"
+    source_pattern = f"|{origin}{source_path}?"
+    plain_rule = source_pattern + "$urlskip=?url\n"
+    encoded_rule = source_pattern + "$doc,urlskip=?token -base64\n"
+    variants = {
+        "plain": plain_rule,
+        "base64": encoded_rule,
+        "invalid-base64": encoded_rule,
+        "credentials": plain_rule,
+        "unsupported-scheme": plain_rule,
+        "exact-exception": plain_rule + f"@@{source_pattern}$document,urlskip=?url\n",
+        "bare-exception": plain_rule + f"@@{source_pattern}$urlskip\n",
+        "unknown-exception": plain_rule + f"@@{source_pattern}$xmlhttprequest,urlskip=?url\n",
+        "untrusted": plain_rule,
+        "revoked": plain_rule,
+        "source-blocked": plain_rule + source_pattern + "$document\n",
+        "target-blocked": plain_rule + f"|{target}{target_path}?$document\n",
+        "query-first": plain_rule + source_pattern + "$removeparam=track\n",
+        "transform-first": plain_rule + source_pattern + r"$doc,uritransform=/watch\.php/video.php/" + "\n",
+        "frame": plain_rule,
+        "server-hop": plain_rule,
+    }
+    fixture = Path(__file__).with_name("blocked-document-probe")
+    blocked_probe = args.evidence / "urlskip-blocked-probe.xpi"
+    with zipfile.ZipFile(blocked_probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for label, rules in variants.items():
+        blocked = label in ("source-blocked", "target-blocked")
+        skips = label in ("plain", "base64")
+        run = stand.new_run("urlskip-" + label)
+        query = f"?run={run}"
+        destination = target + target_path + query + "#fixture"
+        embedded = destination
+        if label == "plain":
+            embedded = destination.replace("#fixture", "&label=a b#fixture")
+            destination = embedded.replace(" ", "%20")
+        elif label == "credentials":
+            embedded = embedded.replace("http://", "http://fixture@", 1)
+        elif label == "unsupported-scheme":
+            embedded = "data:text/plain,fixture"
+        if label in ("base64", "invalid-base64"):
+            token = base64.b64encode(embedded.encode("ascii")).decode("ascii") if label == "base64" else "###"
+            option = "&token=" + quote(token, safe="")
+        elif label == "plain":
+            option = "&%75rl=" + quote(embedded, safe="").replace("%20", "+") + "&url=ignored"
+        else:
+            option = "&url=" + quote(embedded, safe="")
+        query += option
+        source = origin + source_path + query + ("&track=old" if label == "query-first" else "")
+        outgoing = destination if skips else source
+        if label == "query-first":
+            outgoing = source.removesuffix("&track=old")
+        if label == "transform-first":
+            outgoing = source.replace(source_path, base + "tracker/video.php", 1)
+        profile = create_profile(profile_root, "urlskip-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
+            if label != "untrusted":
+                digest = hashlib.sha256(rules.encode("ascii")).hexdigest()
+                prefs.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="ascii")
+        stage(profile, args.xpi)
+        stage(profile, blocked_probe if blocked else probe,
+              "blocked-document-probe" if blocked else "dromyuq-status-probe")
+        if not blocked:
+            (profile / ("reload-probe" if label == "revoked" else "import-probe")).touch()
+        case = stand.runs[run]
+        with stand.lock:
+            case["urlskip_origins"] = (origin, target)
+            case["urlskip_source"] = source
+        initial = "about:blank" if blocked else target + base + "seed?run=" + run
+        browser = Browser(args.browser, profile, initial)
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            if blocked:
+                if not read_status_probe(browser, args.timeout, "document-ready.json").get("ready"):
+                    raise RuntimeError("Blocked document probe did not start")
+                start = origin + base + "start?run=" + run
+                publish_document_command(profile, 1, {"action": "navigate", "url": start})
+                if read_status_probe(browser, args.timeout, "document-result-1.json").get("url") != start:
+                    raise RuntimeError("Blocked document baseline did not reach its owning page")
+                expected = source if label == "source-blocked" else destination
+                publish_document_command(profile, 2, {"action": "block", "url": source, "expectedTarget": expected})
+                item["block"] = read_status_probe(browser, args.timeout, "document-result-2.json")
+                if not item["block"].get("url", "").startswith("chrome://dromyuq/content/blocked-document.xul#"):
+                    raise RuntimeError(f"Expected a strict document block: {item['block']!r}")
+            else:
+                item["status"] = read_status_probe(browser, args.timeout)
+                if "error" in item["status"]:
+                    raise RuntimeError(f"Could not read import status: {item['status']!r}")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError("Trust revocation did not reach the browser")
+                with stand.lock:
+                    intermediate = origin + base + label + "?run=" + run
+                    case["next"] = intermediate if label in ("frame", "server-hop") else source
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Missing final navigation report")
+                with stand.lock:
+                    item["page"] = case["result"]
+                    item["wire"] = case.get("urlskip_wire")
+                if item["page"] != {"href": outgoing}:
+                    raise RuntimeError(f"Unexpected final document: {item['page']!r}")
+                if skips and item["wire"] != {"target_cookie": True, "source_cookie": False, "referrer": False,
+                                               "authorization": False}:
+                    raise RuntimeError(f"Unexpected destination headers: {item['wire']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            stop = "document-stop" if blocked else "reload-stop" if label == "revoked" else "import-stop"
+            (profile / stop).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser failed to exit normally")
+        with stand.lock:
+            hits = [(event["host"], event["path"]) for event in case["requests"] if event["method"] == "GET" and
+                    (event["path"].startswith(base + "tracker/") or event["path"] == target_path)]
+        item["get_hits"] = hits
+        expected_hits = [] if blocked else [(urlsplit(outgoing).netloc, urlsplit(outgoing).path)]
+        if hits != expected_hits:
+            row["errors"].append(f"{label}: unexpected tracker or destination GETs: {hits!r}")
+
+
 def check_document_query_prune(args, stand, profile_root, probe, report):
     row = report["document_query_prune"] = {"scenarios": [], "errors": []}
     port = stand.server_port
@@ -15573,6 +15784,8 @@ def main():
                          help="run top-level document query pruning and navigation controls")
     focused.add_argument("--trusted-uri-transform-only", action="store_true",
                          help="verify literal URI transforms, native redirects, trust and document controls")
+    focused.add_argument("--urlskip-only", action="store_true",
+                         help="verify trusted URL skipping and native navigation between two local origins")
     focused.add_argument("--navigator-gpc-only", action="store_true",
                          help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
@@ -15772,6 +15985,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_navigator_gpc(args, stand, profiles, probe, report)
+        elif args.urlskip_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_urlskip(args, stand, profiles, probe, report)
+            check_document_query_prune(args, stand, profiles, probe, report)
+            check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
         elif args.trusted_uri_transform_only or args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -16301,6 +16523,8 @@ def main():
         checks.append(report["document_query_prune"])
     if "trusted_uri_transform" in report:
         checks.append(report["trusted_uri_transform"])
+    if "urlskip" in report:
+        checks.append(report["urlskip"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
     if "regex_import" in report:

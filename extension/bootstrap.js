@@ -412,6 +412,7 @@ const QUERY_PRUNE_RESOURCES = new Set([
   RESOURCE_XMLHTTPREQUEST, RESOURCE_SCRIPT, RESOURCE_IMAGE, RESOURCE_STYLESHEET, RESOURCE_FONT, RESOURCE_MEDIA
 ]);
 const URI_TRANSFORM_ATTEMPT_PROPERTY = "dromyuq.uriTransformAttempted";
+const URL_SKIP_ATTEMPT_PROPERTY = "dromyuq.urlSkipAttempted";
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -644,7 +645,8 @@ function openNative(data) {
              matchWithSiteAndMethod, matchWithSiteAndMethodAndSourceEntity, httpMethodBuffers, matchPopupURL,
              getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
-             handle: null, imported: null, csp: [], redirects: [], queryRules: [], uriTransforms: [], headerRules: [],
+             handle: null, imported: null, csp: [], redirects: [], queryRules: [], uriTransforms: [], urlSkips: [],
+             headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, html: null, dynamic: null, dynamicEditor: null,
              dynamicRules: "Not loaded", dynamicDetail: "",
@@ -879,6 +881,7 @@ function loadImport(state, file, mode) {
     const previousRedirects = state.redirects;
     const previousQueryRules = state.queryRules;
     const previousURITransforms = state.uriTransforms;
+    const previousURLSkips = state.urlSkips;
     const previousHeaderRules = state.headerRules;
     state.imported = candidate.handle;
     state.trustedImportDigest = candidate.trustedDigest;
@@ -886,6 +889,7 @@ function loadImport(state, file, mode) {
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
     state.uriTransforms = candidate.uriTransforms;
+    state.urlSkips = candidate.urlSkips;
     state.headerRules = candidate.headerRules;
     replaceHTMLIndex(state, candidate.html);
     state.importedCount = candidate.report.accepted;
@@ -905,6 +909,7 @@ function loadImport(state, file, mode) {
       listTools.releaseCsp(state, previousRedirects);
       listTools.releaseCsp(state, previousQueryRules);
       listTools.releaseCsp(state, previousURITransforms);
+      listTools.releaseCsp(state, previousURLSkips);
       listTools.releaseCsp(state, previousHeaderRules);
       if (previous) {
         state.release(previous);
@@ -923,6 +928,7 @@ function loadImport(state, file, mode) {
       listTools.releaseCsp(state, candidate.redirects);
       listTools.releaseCsp(state, candidate.queryRules);
       listTools.releaseCsp(state, candidate.uriTransforms);
+      listTools.releaseCsp(state, candidate.urlSkips);
       listTools.releaseCsp(state, candidate.headerRules);
       state.release(candidate.handle);
     }
@@ -974,12 +980,14 @@ function removeImport() {
     const previousRedirects = state.redirects;
     const previousQueryRules = state.queryRules;
     const previousURITransforms = state.uriTransforms;
+    const previousURLSkips = state.urlSkips;
     const previousHeaderRules = state.headerRules;
     state.imported = null;
     state.csp = [];
     state.redirects = [];
     state.queryRules = [];
     state.uriTransforms = [];
+    state.urlSkips = [];
     state.headerRules = [];
     replaceHTMLIndex(state, null);
     state.importedCount = 0;
@@ -999,6 +1007,7 @@ function removeImport() {
       listTools.releaseCsp(state, previousRedirects);
       listTools.releaseCsp(state, previousQueryRules);
       listTools.releaseCsp(state, previousURITransforms);
+      listTools.releaseCsp(state, previousURLSkips);
       listTools.releaseCsp(state, previousHeaderRules);
       state.release(previous);
     }
@@ -1433,13 +1442,13 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
 function pruneQuery(state, channel, request, spec, context, navigation) {
   // Only supported GET subresources or owned direct strict navigations are rewritten; no body is replayed.
   if (!state.queryRules.length || !spec || !canPruneQuery(channel, request[request.length - 1], navigation)) {
-    return;
+    return false;
   }
   const original = channel.URI.asciiSpec;
   const queryAt = original.indexOf("?");
   const firstFragment = original.indexOf("#");
   if (queryAt < 0 || (firstFragment >= 0 && firstFragment < queryAt)) {
-    return;
+    return false;
   }
   const fragmentAt = original.indexOf("#", queryAt + 1);
   const end = fragmentAt < 0 ? original.length : fragmentAt;
@@ -1455,7 +1464,7 @@ function pruneQuery(state, channel, request, spec, context, navigation) {
     parameters.push({ key: separator < 0 ? pair : pair.slice(0, separator),
                       value: separator < 0 ? "" : pair.slice(separator + 1) });
     if (parameters.length > MAX_QUERY_PARAMETERS) {
-      return;
+      return true;
     }
     start = next + 1;
   }
@@ -1476,7 +1485,7 @@ function pruneQuery(state, channel, request, spec, context, navigation) {
     const result = matchImportedWithContext(state, group.handle, request, url, context,
       [decision.address(), line.address()]);
     if (result !== 0) {
-      return;
+      return true;
     }
     if (decision.value === BLOCK) {
       if (group.match) {
@@ -1493,7 +1502,7 @@ function pruneQuery(state, channel, request, spec, context, navigation) {
           }
           const matched = group.match(text, regexBudget);
           if (matched === null) {
-            return;
+            return true;
           }
           if (matched !== negated) {
             removedEntries.add(index);
@@ -1513,7 +1522,7 @@ function pruneQuery(state, channel, request, spec, context, navigation) {
     }
   }
   if (!removed.size && !removedEntries.size) {
-    return;
+    return false;
   }
   // Rebuild only after actual removal. uBO omits '=' for empty retained values.
   const retained = parameters.filter((pair, index) => !removed.has(pair.key) && !removedEntries.has(index))
@@ -1523,6 +1532,63 @@ function pruneQuery(state, channel, request, spec, context, navigation) {
   const target = Services.io.newURI(transformed, null, null);
   if (target.prePath === channel.URI.prePath && target.scheme === channel.URI.scheme) {
     channel.redirectTo(target);
+  }
+  return true;
+}
+
+function parseURLSkipDestination(parameters, {parameter, base64}) {
+  let value = parameters.get(parameter);
+  if (!value || value.length > MAX_FILTER_URL_BYTES) return null;
+  try {
+    value = value.replace(/ /g, "%20");
+    if (base64) value = atob(value);
+    const authority = /^https?:\/\/([^/?#]+)/i.exec(value);
+    if (!authority || authority[1].includes("@") || /[\x00-\x20\x7F\\]/.test(value)) return null;
+    const target = Services.io.newURI(new URL(value).href, null, null);
+    if ((target.scheme !== "http" && target.scheme !== "https") || target.userPass || !target.asciiHost ||
+        target.asciiSpec.length > MAX_FILTER_URL_BYTES) return null;
+    return target;
+  } catch (_) {
+    return null;
+  }
+}
+
+function skipNavigationURL(state, channel, request, spec, context, navigation) {
+  const snapshot = state.urlSkips, digest = state.trustedImportDigest;
+  if (!snapshot.length || !digest || !spec || request[request.length - 1] !== RESOURCE_DOCUMENT ||
+      !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation)) return;
+  try {
+    const owner = navigation.previousDocument.deref();
+    const current = () => engine === state && snapshot === state.urlSkips && digest === state.trustedImportDigest &&
+      digest === scriptletTools.configuredTrustDigest() && owner && owner === navigation.browser.contentDocument &&
+      navigation.previousURI === navigation.browser.currentURI.spec;
+    if (!current() || channel.QueryInterface(Ci.nsIUploadChannel).uploadStream) return;
+    const attempts = channel.QueryInterface(Ci.nsIWritablePropertyBag2);
+    if (attempts.hasKey(URL_SKIP_ATTEMPT_PROPERTY) || attempts.hasKey(URI_TRANSFORM_ATTEMPT_PROPERTY)) return;
+    const original = channel.URI.asciiSpec;
+    if (!spec.includes("?") || original.length > MAX_FILTER_URL_BYTES) return;
+    if (typeof URL !== "function" || typeof atob !== "function") Cu.importGlobalProperties(["URL", "atob"]);
+    const parameters = new URL(original).searchParams;
+    const {ctypes} = state, url = ctypes.char.array()(spec);
+    const decision = ctypes.int32_t(), line = ctypes.uint32_t();
+    let destination = null;
+    for (const group of snapshot) {
+      const result = matchImportedWithContext(state, group.handle, request, url, context,
+        [decision.address(), line.address()]);
+      if (result !== 0) return;
+      if (decision.value !== BLOCK || !group.parameter) continue;
+      const target = parseURLSkipDestination(parameters, group);
+      if (!target || target.asciiSpec.split("#", 1)[0] === spec) continue;
+      if (destination && target.asciiSpec !== destination.asciiSpec) return;
+      destination = target;
+    }
+    if (!destination || !current() || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation) ||
+        channel.URI.asciiSpec !== original) return;
+    // Keep credentials and referrer handling on the original native redirect path.
+    attempts.setPropertyAsBool(URL_SKIP_ATTEMPT_PROPERTY, true);
+    if (attempts.getPropertyAsBool(URL_SKIP_ATTEMPT_PROPERTY)) channel.redirectTo(destination);
+  } catch (_) {
+    // Leave the original navigation intact if any native guard or redirect operation fails.
   }
 }
 
@@ -2068,8 +2134,9 @@ const observer = {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = navigation ? host : loadingHost(info);
         const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
-        if (!transformNavigationURI(state, channel, request, spec, context, navigation)) {
-          pruneQuery(state, channel, request, spec, context, navigation);
+        if (!transformNavigationURI(state, channel, request, spec, context, navigation) &&
+            !pruneQuery(state, channel, request, spec, context, navigation)) {
+          skipNavigationURL(state, channel, request, spec, context, navigation);
         }
       }
 
@@ -2170,11 +2237,13 @@ function closeNative(state) {
     listTools.releaseCsp(state, state.redirects);
     listTools.releaseCsp(state, state.queryRules);
     listTools.releaseCsp(state, state.uriTransforms);
+    listTools.releaseCsp(state, state.urlSkips);
     listTools.releaseCsp(state, state.headerRules);
     state.csp = [];
     state.redirects = [];
     state.queryRules = [];
     state.uriTransforms = [];
+    state.urlSkips = [];
     state.headerRules = [];
     replaceHTMLIndex(state, null);
     try {
