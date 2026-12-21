@@ -1023,9 +1023,11 @@ as unsupported.
 
 ### Query parameter removal
 
-Imported rules can remove URL query parameters from explicit XHR and Fetch GET
-requests. The `removeparam` and `queryprune` names are equivalent. A literal
-value removes every matching raw parameter name. A value beginning with `~`
+Imported `removeparam` and `queryprune` rules are equivalent. An explicit
+`xhr` or `xmlhttprequest` modifier selects XHR and Fetch GET requests. A rule
+without a type modifier can also apply to GET scripts, images, stylesheets,
+fonts and media. This subset uses same-origin HTTP(S) redirects for those
+subresources. A literal value removes every matching raw parameter name. A value beginning with `~`
 removes all names except the named literal. Omitting the value removes the entire
 query. A literal exception targets the same modifier value. An exception without
 a value covers matching query removals. Parameters that remain keep their order

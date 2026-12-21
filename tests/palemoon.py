@@ -3041,6 +3041,67 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             mime = "application/javascript"
         elif path == "/csp-report/control.png":
             body, mime = pixel(), "image/png"
+        elif path == "/implicit-query/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const url = (name, kind) => '/implicit-query/' + run + '/' + name + '?run=' + run + '&track=remove&keep=1' +
+    (kind ? '&kind=' + kind : '');
+  function node(name, tag) { return new Promise(resolve => {
+    const element = document.createElement(tag);
+    element.onload = () => resolve(true); element.onerror = () => resolve(false);
+    if (tag === 'link') { element.rel = 'stylesheet'; element.href = url(name); }
+    else element.src = url(name, tag === 'script' ? 'script' : '');
+    document.head.appendChild(element);
+  }); }
+  function font() {
+    const style = document.createElement('style');
+    style.textContent = '@font-face{font-family:DryqImplicit;src:url("' + url('font') + '")}';
+    document.head.appendChild(style);
+    return document.fonts.load('20px DryqImplicit', 'ABC').then(faces => faces.length > 0, () => false);
+  }
+  function media() { return new Promise(resolve => {
+    const audio = document.createElement('audio'); let done = false;
+    function finish(value) { if (!done) { done = true; resolve(value); } }
+    audio.preload = 'auto'; audio.onloadeddata = () => finish(true); audio.onerror = () => finish(false);
+    audio.src = url('media'); document.body.appendChild(audio); setTimeout(() => finish(false), 5000);
+  }); }
+  function xhr(name) { return new Promise(resolve => {
+    const request = new XMLHttpRequest(); request.open('GET', url(name));
+    request.onload = () => resolve(request.responseText); request.onerror = () => resolve(null); request.send();
+  }); }
+  async function fetchText(name, options) {
+    try { const response = await fetch(url(name), options); return await response.text(); } catch (_) { return null; }
+  }
+  try {
+    const result = {fetch:await fetchText('fetch'), xhr:await xhr('xhr'),
+      script:await node('script', 'script'), image:await node('image', 'img'),
+      stylesheet:await node('stylesheet', 'link'), font:await font(), media:await media(),
+      typedScript:await node('typed', 'script'),
+      typedXHR:await xhr('typed'), exact:await fetchText('exact'), ordinary:await fetchText('ordinary'),
+      blocked:await fetchText('blocked'), post:await fetchText('post', {method:'POST', body:'payload-427'})};
+    const head = await fetch(url('head'), {method:'HEAD'}); result.head = head.status;
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/implicit-query/"):
+            name = path.rsplit("/", 1)[-1]
+            if name in ("script", "typed") and parse_qs(urlsplit(self.path).query).get("kind") == ["script"]:
+                body, mime = b"void 0;", "application/javascript"
+            elif name == "image":
+                body, mime = pixel(), "image/png"
+            elif name == "stylesheet":
+                body, mime = b"body { color: rgb(1, 2, 3); }", "text/css"
+            elif name == "font":
+                body = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
+                mime = "font/ttf"
+            elif name == "media":
+                body, mime = audio_wave(), "audio/wav"
+            else:
+                body, mime = urlsplit(self.path).query.encode("ascii"), "application/javascript"
         elif path == "/query-prune-test":
             cases = case["query_prune_cases"]
             body = ('<!doctype html><link rel="icon" href="data:,"><script>'
@@ -4012,6 +4073,13 @@ setTimeout(function() {
 
     def do_HEAD(self):
         path, run, case = self.route()
+        if case is not None and path == f"/implicit-query/{run}/head":
+            with self.server.lock:
+                self.record("HEAD", path, run, case, 200, 0)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
             return
@@ -4050,6 +4118,17 @@ setTimeout(function() {
             with self.server.lock:
                 self.record("POST", path, run, case, 204, length)
             self.send(204)
+            return
+        if case is not None and path == f"/implicit-query/{run}/post" and length == len(b"payload-427"):
+            received = self.rfile.read(length)
+            if received != b"payload-427":
+                self.send(400)
+                return
+            body = urlsplit(self.path).query.encode("ascii")
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(received))
+                case["implicit_query_post_body"] = received.decode("ascii")
+            self.send(200, body)
             return
         if case is not None and path == f"/query-prune/{run}/post" and length == 1:
             if self.rfile.read(length) != b"x":
@@ -9715,6 +9794,67 @@ def check_csp_report_switch(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: {browser.close_message}")
 
 
+def check_implicit_query_prune(args, stand, profile_root, probe, report):
+    row = report["implicit_query_prune"] = {"errors": []}
+    profile = create_profile(profile_root, "implicit-query-prune")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    warm, run = stand.new_run("implicit-query-warm"), stand.new_run("implicit-query")
+    port = stand.server_port
+    origin = f"http://127.0.0.1:{port}"
+    base = f"{origin}/implicit-query/{run}/"
+    implicit = ("fetch", "xhr", "script", "image", "stylesheet", "font", "media", "exact", "ordinary",
+                "blocked", "post", "head")
+    rules = "".join(f"|{base}{name}?$removeparam=track\n" for name in implicit)
+    rules += (f"|{base}typed?$xhr,removeparam=track\n" + f"@@|{base}exact?$removeparam=track\n" +
+              f"@@|{base}ordinary?\n" + f"|{base}blocked?\n" +
+              f"|{base}unsupported?$script,removeparam=track\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if ("error" in status or status.get("import", {}).get("imported") != "16 active rules" or
+                status.get("import", {}).get("skipped") != "1"):
+            raise RuntimeError(f"Unexpected implicit query import: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{origin}/implicit-query/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No implicit query prune result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+            row["post_body"] = case.get("implicit_query_post_body")
+        original = f"run={run}&track=remove&keep=1"
+        stripped = f"run={run}&keep=1"
+        expected = {"fetch": stripped, "xhr": stripped, "script": True, "image": True, "stylesheet": True,
+                    "font": True, "media": True, "typedScript": True, "typedXHR": stripped,
+                    "exact": original, "ordinary": stripped, "blocked": None, "post": original, "head": 200}
+        if row["page"] != expected or row["post_body"] != "payload-427":
+            raise RuntimeError(f"Unexpected implicit query result: {row['page']!r}, POST={row['post_body']!r}")
+        expected_http = Counter()
+        for name in ("fetch", "xhr", "image", "stylesheet", "font", "media", "ordinary"):
+            expected_http[("GET", name, stripped)] += 1
+        expected_http[("GET", "script", stripped + "&kind=script")] += 1
+        expected_http[("GET", "typed", original + "&kind=script")] += 1
+        expected_http[("GET", "typed", stripped)] += 1
+        expected_http[("GET", "exact", original)] += 1
+        expected_http[("POST", "post", original)] += 1
+        expected_http[("HEAD", "head", original)] += 1
+        actual = Counter((event["method"], event["path"].rsplit("/", 1)[-1], event["query"])
+                         for event in row["http"] if event["path"].startswith(f"/implicit-query/{run}/"))
+        if actual != expected_http:
+            raise RuntimeError(f"Unexpected implicit query origin traffic: {dict(actual)!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Implicit query browser did not quit gracefully")
+
 def check_query_prune(args, stand, profile_root, report):
     row = report["query_prune"] = {"errors": []}
     profile = create_profile(profile_root, "query-prune")
@@ -13955,6 +14095,8 @@ def main():
                          help="run filtered JSON response array and object checks")
     focused.add_argument("--composed-json-response-only", action="store_true",
                          help="run composed JSON response source order and trust revocation checks")
+    focused.add_argument("--implicit-query-prune-only", action="store_true",
+                         help="run implicit query pruning and typed request controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -14095,6 +14237,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
+        elif args.implicit_query_prune_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_implicit_query_prune(args, stand, profiles, probe, report)
         elif args.json_response_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14482,6 +14631,8 @@ def main():
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:
         checks.append(report["csp_report_switch"])
+    if "implicit_query_prune" in report:
+        checks.append(report["implicit_query_prune"])
     if "query_prune" in report:
         checks.append(report["query_prune"])
     if "local_replacements" in report:
