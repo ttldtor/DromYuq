@@ -6,7 +6,7 @@
 import argparse
 import base64
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import gzip
@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -1120,6 +1121,26 @@ class IPv6Stand(Stand):
     bind_host = "::1"
 
 
+class TLSStand(Stand):
+    def __init__(self, evidence, certificate_directory, runs):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate_directory / "leaf.pem", certificate_directory / "leaf.key")
+        evidence.mkdir()
+        super().__init__(evidence)
+        try:
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+        except BaseException:
+            self.server_close()
+            self.log.close()
+            raise
+        self.lock = runs.lock
+        self.runs = runs.runs
+
+    @property
+    def origin(self):
+        return f"https://127.0.0.1:{self.server_port}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def route(self):
         url = urlsplit(self.path)
@@ -1148,6 +1169,73 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass
 
+    def serve_tls_provenance(self, path, run, case):
+        if not case or "tls" not in case:
+            self.send(404)
+            return
+        base = "/native-tls-provenance/"
+        route = path[len(base):]
+        config = case["tls"]
+        mime = "text/plain; charset=utf-8"
+        if route == "ready":
+            if not case.get("tls_probe_ready"):
+                self.send(404)
+                return
+            body, mime = pixel(), "image/png"
+        elif route in ("fetch", "xhr", "cross", "wrong-host", "untrusted"):
+            body = ("D467 TLS " + route).encode("ascii")
+        elif route in ("page", "untrusted-page"):
+            spec = {**config, "untrusted": route == "untrusted-page"}
+            body = b'''<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><script>
+const spec = TLS_CONFIG, base = "/native-tls-provenance/", suffix = location.search;
+const requestURL = (origin, route) => origin + base + route + suffix;
+const image = path => new Promise((resolve, reject) => {
+  const marker = new Image();
+  marker.onload = resolve; marker.onerror = reject; marker.src = path;
+});
+async function read(origin, route) {
+  const response = await fetch(requestURL(origin, route));
+  return {status: response.status, url: response.url, type: response.type, body: await response.text()};
+}
+async function denied(origin, route) {
+  try { await read(origin, route); return false; }
+  catch (error) { return error instanceof TypeError; }
+}
+function xhr() {
+  return new Promise(resolve => {
+    const request = new XMLHttpRequest();
+    request.onloadend = () => resolve({status: request.status, url: request.responseURL,
+      body: request.responseText});
+    request.open("GET", requestURL(spec.origin, "xhr")); request.send();
+  });
+}
+(async () => {
+  let result;
+  try {
+    if (spec.untrusted) result = {untrustedDenied: await denied(spec.origin, "untrusted")};
+    else {
+      let ready = false;
+      for (let attempt = 0; attempt < 300; ++attempt) {
+        try { await image(base + "ready" + suffix); ready = true; break; } catch (_) { }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!ready) throw new Error("TLS observer unavailable");
+      result = {fetch: await read(spec.origin, "fetch"), xhr: await xhr(),
+        crossDenied: await denied(spec.crossOrigin, "cross"),
+        wrongHostDenied: await denied(spec.wrongHostOrigin, "wrong-host")};
+    }
+  } catch (_) { result = {fixtureFailed: true}; }
+  await fetch("/result" + suffix, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>'''.replace(b"TLS_CONFIG", json.dumps(spec).encode("ascii"))
+            mime = "text/html; charset=utf-8"
+        else:
+            self.send(404)
+            return
+        with self.server.lock:
+            self.record("GET", path, run, case, 200, len(body))
+        self.send(200, body, mime)
+
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
@@ -1163,6 +1251,9 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path.startswith("/native-tls-provenance/"):
+            self.serve_tls_provenance(path, run, case)
             return
         if path.startswith("/native-local-response/"):
             bodies = {"/native-local-response/fetch": b"D457 origin Fetch bytes\n",
@@ -13436,6 +13527,112 @@ def check_document_filter(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_native_tls_provenance(args, stand, profile_root, report):
+    row = report["native_tls_provenance"] = {"errors": [], "profiles": []}
+    base = "/native-tls-provenance/"
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "native-tls-provenance-probe.xpi"
+    with zipfile.ZipFile(probe, "w", zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    try:
+        with ExitStack() as servers:
+            tls_stands = []
+            for name in ("https-origin", "https-cross"):
+                tls = TLSStand(args.evidence / name, args.tls_provenance_certificates, stand)
+                worker = threading.Thread(target=tls.serve_forever)
+                worker.start()
+                servers.callback(worker.join)
+                servers.callback(tls.close)
+                tls_stands.append(tls)
+            origin, cross = tls_stands
+            case_config = {"origin": origin.origin, "crossOrigin": cross.origin,
+                           "wrongHostOrigin": f"https://localhost:{origin.server_port}"}
+            profile = create_profile(profile_root, "native-tls-provenance")
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                preferences.write('\nuser_pref("network.proxy.type", 0);\n'
+                                  'user_pref("network.dns.disableIPv6", true);\n')
+            untrusted_run = stand.new_run("native-tls-untrusted")
+            untrusted = stand.runs[untrusted_run]
+            untrusted["tls"] = case_config
+            seed = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}{base}untrusted-page"
+                                                  f"?run={untrusted_run}")
+            try:
+                if not untrusted["ready"].wait(args.timeout):
+                    raise RuntimeError("No browser result for the untrusted test chain")
+                with stand.lock:
+                    row["untrusted"] = {"page": untrusted["result"], "http": list(untrusted["requests"])}
+                if (row["untrusted"]["page"] != {"untrustedDenied": True} or
+                        any(entry["path"] == base + "untrusted" for entry in row["untrusted"]["http"])):
+                    raise RuntimeError("The untrusted TLS peer reached the HTTP fixture")
+            finally:
+                seed.close()
+                if not seed.graceful:
+                    row["errors"].append("Untrusted TLS profile did not shut down gracefully")
+            nss = next((name for name, file in (("sql", "cert9.db"), ("dbm", "cert8.db"))
+                        if (profile / file).is_file()), None)
+            if nss is None:
+                raise RuntimeError("Could not identify the browser-created NSS database")
+            row["nss"] = nss
+            subprocess.run(["certutil", "-A", "-d", f"{nss}:{profile}", "-n", "DromYuq TLS test CA",
+                            "-t", "C,,", "-i", str(args.tls_provenance_certificates / "ca.pem")],
+                           check=True, timeout=15)
+            stage(profile, args.xpi)
+            stage(profile, probe, "dromyuq-status-probe")
+            run = stand.new_run("native-tls-verified")
+            case = stand.runs[run]
+            case["tls"] = case_config
+            (profile / "native-tls-provenance.json").write_text(
+                json.dumps({**case_config, "run": run}), encoding="utf-8")
+            browser = Browser(args.browser, profile, f"{origin.origin}{base}page?run={run}")
+            entry = {"mode": "trusted-test-chain"}
+            row["profiles"].append(entry)
+            try:
+                entry["ready"] = read_status_probe(browser, args.timeout, "native-tls-provenance-ready.json")
+                if not entry["ready"].get("ready"):
+                    raise RuntimeError(f"TLS observer did not arm: {entry['ready']!r}")
+                with stand.lock:
+                    case["tls_probe_ready"] = True
+                if not case["ready"].wait(args.timeout):
+                    raise RuntimeError("No native TLS browser report")
+                with stand.lock:
+                    entry["page"], entry["http"] = case["result"], list(case["requests"])
+                (profile / "native-tls-provenance-stop").touch()
+                entry["observations"] = read_status_probe(browser, args.timeout, "native-tls-provenance-observed.json")
+                page, observed = entry["page"], entry["observations"]
+                expected = {kind: {"status": 200, "body": "D467 TLS " + kind,
+                                   "url": f"{origin.origin}{base}{kind}?run={run}"} for kind in ("fetch", "xhr")}
+                expected["fetch"]["type"] = "basic"
+                if page != {**expected, "crossDenied": True, "wrongHostDenied": True}:
+                    raise RuntimeError(f"Unexpected TLS/CORS controls: {page!r}")
+                counts = Counter(item["path"][len(base):] for item in entry["http"]
+                                 if item["method"] == "GET" and item["path"].startswith(base))
+                if any(counts[key] != 1 for key in ("page", "fetch", "xhr", "cross")) or counts["wrong-host"]:
+                    raise RuntimeError(f"Unexpected HTTP requests after certificate validation: {counts!r}")
+                if (observed["errors"] or observed["timedOut"] or observed["entryOverflow"] or
+                        not observed["observerEarly"] or not observed["cleanupComplete"]):
+                    raise RuntimeError("Native TLS observer failed or did not clean up")
+                phases = {(channel["kind"], channel["phase"]): channel for channel in observed["entries"]}
+                for kind in ("page", "fetch", "xhr"):
+                    tls = phases[(kind, "response")]["tls"]
+                    if not tls["measured"] or not tls["present"] or not tls["certificatePresent"]:
+                        raise RuntimeError(f"{kind} had no validated certificate at the response phase")
+                for kind in ("fetch", "xhr"):
+                    for phase in ("opening", "modify"):
+                        channel = phases[(kind, phase)]
+                        if (not channel["nativeHTTP"] or not channel["get"] or not channel["tls"]["measured"] or
+                                not channel["source"]["currentDocument"] or not channel["group"]["sameAsDocument"]):
+                            raise RuntimeError(f"Could not observe {kind} TLS provenance at {phase}")
+            finally:
+                (profile / "native-tls-provenance-stop").touch()
+                browser.close()
+                entry["graceful_exit"] = browser.graceful
+                if not browser.graceful:
+                    row["errors"].append("Trusted TLS profile did not shut down gracefully")
+    except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        row["errors"].append(str(error))
+
+
 def check_native_local_response(args, stand, profile_root, report):
     fixture = Path(__file__).with_name("status-probe")
     probe = args.evidence / "native-local-response-probe.xpi"
@@ -14656,7 +14853,7 @@ def exercise(args, stand, profile_root, report):
 def main():
     parser = argparse.ArgumentParser(
         description="Exercise an installed DromYuq XPI in a separate Pale Moon 64-bit profile.",
-        epilog=("Creates new evidence and browser profile directories, uses only a local HTTP "
+        epilog=("Creates new evidence and browser profile directories, uses only local HTTP(S) "
                 "test server, and closes its own browser instances. Exit 0 means every "
                 "selected check passed; exit 1 is a test/runtime failure; exit 2 is invalid input."))
     parser.add_argument("--browser", type=Path, required=True, help="stock Pale Moon executable for Windows, Linux or macOS")
@@ -14676,7 +14873,11 @@ def main():
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
+    parser.add_argument("--tls-provenance-certificates", type=Path,
+                        help="Linux TLS fixture directory with ca.pem, leaf.pem and leaf.key")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--native-tls-provenance-only", action="store_true",
+                         help="observe real TLS provenance and certificate/CORS controls in a disposable NSS profile")
     focused.add_argument("--native-local-response-only", action="store_true",
                          help="prove loopback loadGroup native response synthesis and unchanged CSP controls only")
     focused.add_argument("--network-intercept-capability-only", action="store_true",
@@ -14786,6 +14987,13 @@ def main():
     focused.add_argument("--document-query-prune-only", action="store_true",
                          help="run top-level document query pruning and navigation controls")
     args = parser.parse_args()
+    if args.native_tls_provenance_only:
+        certs = args.tls_provenance_certificates
+        if platform.system() != "Linux" or not certs or not shutil.which("certutil") or not all(
+                (certs / name).is_file() for name in ("ca.pem", "leaf.pem", "leaf.key")):
+            parser.error("native TLS provenance requires Linux certutil and --tls-provenance-certificates")
+    elif args.tls_provenance_certificates:
+        parser.error("--tls-provenance-certificates requires --native-tls-provenance-only")
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
@@ -14825,7 +15033,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.native_local_response_only:
+        if args.native_tls_provenance_only:
+            check_native_tls_provenance(args, stand, profiles, report)
+        elif args.native_local_response_only:
             check_native_local_response(args, stand, profiles, report)
         elif args.network_intercept_capability_only:
             check_network_intercept_capability(args, stand, profiles, report)
@@ -15198,6 +15408,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "native_tls_provenance" in report:
+        checks.append(report["native_tls_provenance"])
     if "native_local_response" in report:
         checks.append(report["native_local_response"])
     if "network_intercept_capability" in report:

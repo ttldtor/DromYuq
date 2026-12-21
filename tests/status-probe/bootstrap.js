@@ -11,6 +11,7 @@ const ADDON = "dromyuq@ttldtor";
 let waiting = false;
 let networkCapabilityStop = null;
 let networkResponseStop = null;
+let nativeTLSStop = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -292,6 +293,208 @@ const ready = {
     }
   }
 };
+
+// Observe actual TLS provenance; the optional group adapter only delegates the browser's own controller.
+function observeNativeTLSProvenance() {
+  const result = {observerEarly: true, entries: [], entryOverflow: false, errors: [], document: null,
+    restored: false, ownerLost: false,
+    adapter: {stage: "waiting-document", installed: false, recognized: false, originalControllerPresent: null,
+      forwarded: 0, delegations: [], delegationOverflow: false, interceptedDelegated: 0}};
+  const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
+  const phases = ["opening", "modify", "response"], registered = [];
+  const attempt = read => { try { return {measured: true, value: read()}; } catch (_) { return {measured: false}; } };
+  const failure = stage => { if (result.errors.length < 8) result.errors.push(stage); };
+  let config, timer, document, window, group, previous, installed;
+  let done = false, readyWritten = false, callbackOwned = false, interfaceQueries = 0;
+  const deadline = Date.now() + 60000;
+  const expectedPage = () => config.origin + "/native-tls-provenance/page?run=" + config.run;
+  const kindFor = uri => {
+    if (!config || uri.scheme !== "https") return null;
+    for (const kind of ["page", "fetch", "xhr", "cross"]) {
+      const origin = kind === "cross" ? config.crossOrigin : config.origin;
+      if (uri.spec === origin + "/native-tls-provenance/" + kind + "?run=" + config.run) return kind;
+    }
+    return null;
+  };
+  const documentState = () => {
+    const top = attempt(() => Boolean(window && window.top === window));
+    const current = attempt(() => Boolean(document && window && window.top === window &&
+      window.document === document && document.documentURI === expectedPage()));
+    return {present: Boolean(document), topLevel: top.measured ? top.value : null,
+      groupPresent: Boolean(group), current: current.measured ? current.value : null};
+  };
+  const tlsState = channel => {
+    const state = {measured: false, present: null, transportMeasured: false, transportPresent: null,
+      certificateMeasured: false, certificatePresent: null};
+    const security = attempt(() => channel.securityInfo);
+    state.measured = security.measured;
+    if (!security.measured) return state;
+    state.present = Boolean(security.value);
+    if (!security.value) {
+      state.transportMeasured = state.certificateMeasured = true;
+      state.transportPresent = state.certificatePresent = false;
+      return state;
+    }
+    const transport = attempt(() => security.value.QueryInterface(Ci.nsITransportSecurityInfo));
+    state.transportMeasured = transport.measured;
+    state.transportPresent = transport.measured ? Boolean(transport.value) : null;
+    const certificate = attempt(() => security.value.QueryInterface(Ci.nsISSLStatusProvider).SSLStatus.serverCert);
+    state.certificateMeasured = certificate.measured;
+    state.certificatePresent = certificate.measured ? Boolean(certificate.value) : null;
+    return state;
+  };
+  const observer = {observe(subject, topic) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel), kind = kindFor(channel.URI);
+      if (!kind) return;
+      if (result.entries.length >= 16) { result.entryOverflow = true; return; }
+      const source = attempt(() => channel.loadInfo.loadingDocument);
+      const top = attempt(() => Boolean(source.value && source.value.defaultView.top === source.value.defaultView));
+      const expected = attempt(() => Boolean(source.value && source.value.documentURI === expectedPage()));
+      const sameDocument = source.measured && document ? source.value === document : null;
+      const requestGroup = attempt(() => channel.loadGroup);
+      const type = attempt(() => channel.loadInfo.externalContentPolicyType);
+      result.entries.push({kind, phase: phases[topics.indexOf(topic)], nativeHTTP: true,
+        get: channel.requestMethod === "GET", externalType: type.measured ? type.value : null, tls: tlsState(channel),
+        source: {measured: source.measured, present: source.measured ? Boolean(source.value) : null,
+          topLevel: top.measured ? top.value : null, expectedPage: expected.measured ? expected.value : null,
+          currentDocument: sameDocument},
+        group: {measured: requestGroup.measured, present: requestGroup.measured ? Boolean(requestGroup.value) : null,
+          sameAsDocument: requestGroup.measured && group ? requestGroup.value === group : null}});
+    } catch (_) { failure("observe"); }
+  }};
+  const restore = () => {
+    if (!callbackOwned) return;
+    if (!installed) { failure("restore-unverified"); return; }
+    try {
+      if (group.notificationCallbacks === installed) {
+        group.notificationCallbacks = previous;
+        result.restored = group.notificationCallbacks === previous;
+      } else result.ownerLost = true;
+      callbackOwned = !result.restored && !result.ownerLost;
+    } catch (_) { failure("restore"); }
+  };
+  const stop = timedOut => {
+    if (done) return;
+    done = true;
+    if (timer) { try { timer.cancel(); } catch (_) { } }
+    result.document = documentState();
+    restore();
+    let removed = 0;
+    for (const topic of registered) {
+      try { Services.obs.removeObserver(observer, topic); ++removed; } catch (_) { }
+    }
+    result.timedOut = Boolean(timedOut);
+    result.cleanupComplete = removed === registered.length && !callbackOwned;
+    try { writeResult(result, "native-tls-provenance-observed.json"); }
+    finally {
+      document = window = group = previous = installed = timer = null;
+      nativeTLSStop = null;
+    }
+  };
+  nativeTLSStop = () => stop(false);
+  const installAdapter = () => {
+    let stage = "load-group";
+    try {
+      group = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIWebNavigation)
+        .QueryInterface(Ci.nsIDocumentLoader).loadGroup;
+      stage = "callbacks";
+      previous = group.notificationCallbacks;
+      if (!previous) { result.adapter.stage = "no-callbacks"; return; }
+      previous.QueryInterface(Ci.nsIInterfaceRequestor);
+      stage = "original-controller";
+      let originalController;
+      try { originalController = previous.getInterface(Ci.nsINetworkInterceptController); }
+      catch (error) {
+        if (error.result !== Components.results.NS_ERROR_NO_INTERFACE) throw error;
+      }
+      result.adapter.originalControllerPresent = Boolean(originalController);
+      if (!originalController) { result.adapter.stage = "no-original-controller"; return; }
+      const originalCallbacks = previous;
+      const adapter = {
+        QueryInterface(iid) {
+          if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIInterfaceRequestor) ||
+              iid.equals(Ci.nsINetworkInterceptController)) return this;
+          return originalCallbacks.QueryInterface(iid);
+        },
+        getInterface(iid) {
+          if (iid.equals(Ci.nsINetworkInterceptController)) { ++interfaceQueries; return this; }
+          ++result.adapter.forwarded;
+          return originalCallbacks.getInterface(iid);
+        },
+        shouldPrepareForIntercept(uri, nonSubresource) {
+          const kind = kindFor(uri);
+          let record = null;
+          if (!done && kind) {
+            if (result.adapter.delegations.length < 16) {
+              record = {kind, nonSubresource: Boolean(nonSubresource), returned: false, decision: null};
+              result.adapter.delegations.push(record);
+            } else result.adapter.delegationOverflow = true;
+          }
+          // Preserve the exact native decision; this adapter never claims any channel of its own.
+          const decision = originalController.shouldPrepareForIntercept(uri, nonSubresource);
+          if (record) { record.returned = true; record.decision = decision; }
+          return decision;
+        },
+        channelIntercepted(channel) {
+          if (!done) ++result.adapter.interceptedDelegated;
+          return originalController.channelIntercepted(channel);
+        },
+      };
+      stage = "assign";
+      group.notificationCallbacks = adapter;
+      callbackOwned = true;
+      stage = "readback";
+      installed = group.notificationCallbacks;
+      stage = "recognize";
+      const before = interfaceQueries;
+      const recognized = installed.getInterface(Ci.nsINetworkInterceptController);
+      result.adapter.recognized = Boolean(recognized) && interfaceQueries === before + 1;
+      result.adapter.installed = result.adapter.recognized;
+      result.adapter.stage = result.adapter.recognized ? "delegating" : "unrecognized";
+      if (!result.adapter.recognized) restore();
+    } catch (_) {
+      result.adapter.stage = "unavailable-" + stage;
+      restore();
+    }
+  };
+  try {
+    const file = profileFile("native-tls-provenance.json");
+    if (file.fileSize > 512) throw new Error("bounded configuration required");
+    const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+    input.init(file, 0x01, 0, 0);
+    try {
+      const text = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+      text.init(input);
+      config = JSON.parse(text.read(512));
+    } finally { input.close(); }
+    const origin = value => typeof value === "string" && /^https:\/\/127\.0\.0\.1:\d{1,5}$/.test(value);
+    if (!origin(config.origin) || !origin(config.crossOrigin) || config.origin === config.crossOrigin ||
+        !/^[a-f0-9]{32}$/.test(config.run)) throw new Error("invalid loopback configuration");
+    for (const topic of topics) { Services.obs.addObserver(observer, topic, false); registered.push(topic); }
+    timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback({notify() {
+      try {
+        if (profileFile("native-tls-provenance-stop").exists() || Date.now() >= deadline) {
+          stop(Date.now() >= deadline);
+          return;
+        }
+        if (readyWritten) return;
+        const parent = Services.wm.getMostRecentWindow("navigator:browser");
+        const candidate = parent && parent.gBrowser && parent.gBrowser.selectedBrowser.contentDocument;
+        if (!candidate || candidate.documentURI !== expectedPage()) return;
+        document = candidate;
+        window = document.defaultView;
+        if (!window || window.top !== window || document.nodePrincipal.URI.prePath !== config.origin) return;
+        installAdapter();
+        result.document = documentState();
+        writeResult({ready: true, observerEarly: true, document: result.document, adapter: result.adapter},
+          "native-tls-provenance-ready.json");
+        readyWritten = true;
+      } catch (_) { failure("poll"); stop(false); }
+    }}, 50, Ci.nsITimer.TYPE_REPEATING_SLACK);
+  } catch (_) { failure("setup"); stop(false); }
+}
 
 // Isolated native-channel proof: only this file-backed loopback configuration can authorize fixed responses.
 function observeNativeLocalResponse(parent) {
@@ -856,11 +1059,16 @@ function observePopupFixture(parent) {
 }
 
 function startup() {
+  if (profileFile("native-tls-provenance.json").exists()) {
+    observeNativeTLSProvenance();
+    return;
+  }
   Services.obs.addObserver(ready, BROWSER_READY, false);
   waiting = true;
 }
 
 function shutdown() {
+  if (nativeTLSStop) { try { nativeTLSStop(); } catch (_) { } }
   if (networkResponseStop) { try { networkResponseStop(); } catch (_) { } }
   if (networkCapabilityStop) { try { networkCapabilityStop(); } catch (_) { } }
   if (waiting) {
