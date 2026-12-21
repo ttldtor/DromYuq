@@ -1,0 +1,85 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-393 Pinned entity denyallow oracle
+on:
+  push:
+    branches:
+      - task/DRYQ-393-CI-oracle-entity-denyallow
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Measure pinned reference decisions
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+          cd "$reference"
+          node --input-type=module - <<'JS' | tee "$RUNNER_TEMP/entity-denyallow-oracle.json"
+          import { pslInit, StaticNetFilteringEngine } from "./index.js";
+          const engine = await StaticNetFilteringEngine.create({ noPSL: true });
+          const cases = [
+            { name: "source entity and destination exception",
+              filter: "*$frame,denyallow=safe.test,domain=shop.*|mall.*",
+              requests: [
+                ["https://ads.test/frame", "sub_frame", "https://shop.org/"],
+                ["https://ads.test/frame", "sub_frame", "https://sub.mall.co.uk/"],
+                ["https://safe.test/frame", "sub_frame", "https://shop.org/"],
+                ["https://sub.safe.test/frame", "sub_frame", "https://shop.org/"],
+                ["https://ads.test/frame", "sub_frame", "https://other.test/"],
+                ["https://ads.test/frame", "script", "https://shop.org/"],
+              ] },
+            { name: "third party and multi-type",
+              filter: "*$xhr,frame,3p,domain=shop.*,denyallow=safe.test",
+              requests: [
+                ["https://ads.test/value", "xmlhttprequest", "https://shop.org/"],
+                ["https://ads.test/frame", "sub_frame", "https://shop.org/"],
+                ["https://shop.org/frame", "sub_frame", "https://shop.org/"],
+                ["https://safe.test/value", "xmlhttprequest", "https://shop.org/"],
+                ["https://ads.test/frame", "image", "https://shop.org/"],
+              ] },
+            { name: "badfilter with domain and from",
+              filter: "*$frame,denyallow=safe.test,domain=shop.*\n*$frame,denyallow=safe.test,from=shop.*,badfilter",
+              requests: [["https://ads.test/frame", "sub_frame", "https://shop.org/"]] },
+            { name: "hostname control", filter: "||assets.test^$script,domain=shop.co.uk",
+              requests: [
+                ["https://assets.test/track.js", "script", "https://shop.co.uk/"],
+                ["https://assets.test/track.js", "script", "https://shop.org/"],
+              ] },
+          ];
+          try {
+            pslInit("com\norg\nnet\nexample\ntest\nuk\nco.uk\n");
+            for (const test of cases) {
+              await engine.useLists([{ name: "Pinned source entity isolated case", raw: test.filter + "\n" }]);
+              test.observed = test.requests.map(([url, type, originURL]) =>
+                ({ url, type, decision: engine.matchRequest({ originURL, url, type }) }));
+            }
+            if (cases.at(-1).observed[0].decision !== 1 || cases.at(-1).observed[1].decision !== 0) {
+              throw new Error("Oracle controls failed");
+            }
+            process.stdout.write(JSON.stringify({ version: "1.77.4", cases }, null, 2));
+          } finally {
+            await engine.release();
+          }
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entity-denyallow-oracle
+          path: ${{ runner.temp }}/entity-denyallow-oracle.json
+          if-no-files-found: error
