@@ -1740,6 +1740,33 @@ if (new URLSearchParams(location.search).has("revoke")) {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/text-targets/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<p id="remove">REMOVE354</p><p id="keep">KEEP354</p><p id="changed">initial</p>
+<noscript id="fallback">FALLBACK354</noscript><noscript id="other">KEEP354</noscript>
+<script>
+window.inline354 = "REMOVE354";
+document.getElementById("changed").firstChild.data = "REMOVE354";
+</script>
+<script src="/text-targets/wait.js"></script>
+<script>
+window.addEventListener("load", () => {
+  const values = {};
+  for (const id of ["remove", "keep", "changed", "fallback", "other"]) {
+    values[id] = document.getElementById(id).textContent;
+  }
+  values.inline = window.inline354;
+  document.getElementById("changed").textContent = "REMOVE354";
+  setTimeout(() => {
+    values.afterLoad = document.getElementById("changed").textContent;
+    fetch("/result" + location.search, {method: "POST", body: JSON.stringify(values)});
+  }, 50);
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/text-targets/wait.js":
+            time.sleep(0.1)
+            body, mime = b"", "application/javascript"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -6859,6 +6886,45 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(browser.close_message)
 
 
+def check_text_removal_targets(args, stand, profile_root, report):
+    row = report["text_removal_targets"] = {"scenarios": [], "errors": []}
+    rules = ("127.0.0.1##+js(rmnt, #text, /remove354/i)\n"
+             "127.0.0.1##+js(remove-node-text, noscript, FALLBACK354)\n")
+    for label in ("active", "exception"):
+        profile = create_profile(profile_root, "text-targets-" + label)
+        stage(profile, args.xpi)
+        source = rules
+        if label == "exception":
+            source += rules.replace("##", "#@#").replace("rmnt, #text", "remove-node-text, #text")
+        (profile / "dromyuq-imported-filters.txt").write_text(source, encoding="utf-8")
+        warm, run = stand.new_run("text-targets-warm"), stand.new_run("text-targets")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/text-targets/page?run={run}"
+            if not stand.runs[run]["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No text target result for {label}")
+            with stand.lock:
+                item["page"] = stand.runs[run]["result"]
+            text = "" if label == "active" else "REMOVE354"
+            fallback = "" if label == "active" else "FALLBACK354"
+            expected = {"remove": text, "keep": "KEEP354", "changed": text, "fallback": fallback,
+                        "other": "KEEP354", "inline": "REMOVE354", "afterLoad": "REMOVE354"}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected text targets for {label}: {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_rmnt_scriptlet(args, stand, profile_root, report):
     row = report["rmnt_scriptlet"] = {"scenarios": [], "errors": []}
     script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
@@ -11406,6 +11472,8 @@ def main():
                          help="run trusted storage timestamp expansion checks only")
     focused.add_argument("--trusted-selector-arguments-only", action="store_true",
                          help="run trusted DOM selector argument checks only")
+    focused.add_argument("--text-removal-targets-only", action="store_true",
+                         help="run removal of ordinary text and noscript nodes and the existing rmnt checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11474,6 +11542,9 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_selector_arguments(args, stand, profiles, probe, report)
+        elif args.text_removal_targets_only:
+            check_text_removal_targets(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
@@ -11620,6 +11691,8 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "trusted_selector_arguments" in report:
         checks.append(report["trusted_selector_arguments"])
+    if "text_removal_targets" in report:
+        checks.append(report["text_removal_targets"])
     if "trusted_storage_timestamps" in report:
         checks.append(report["trusted_storage_timestamps"])
     if "cookie_remover" in report:
