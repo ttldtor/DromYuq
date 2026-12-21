@@ -1708,6 +1708,28 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/json-prune-wildcard/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const array = JSON.parse('{"messages":[{"ads":1,"renderedAdsHtml":"a","keep":1},' +
+  '{"ads":2,"renderedAdsHtml":"b","keep":2}]}');
+const object = JSON.parse('{"messages":{"first":{"ads":1,"renderedAdsHtml":"a","keep":1},' +
+  '"second":{"ads":2,"renderedAdsHtml":"b","keep":2}}}');
+const props = JSON.parse('{"one":{"props":{"videoPlayerAds":1,"keep":2}},' +
+  '"two":{"props":{"videoPlayerAds":3,"keep":4}}}');
+const terminal = JSON.parse('{"rot_url":"ad","safe":1,"__proto__":{"keep":1},' +
+  '"constructor":{"keep":2},"prototype":{"keep":3}}');
+const absent = JSON.parse('{"safe":1,"__proto__":{"keep":1}}');
+const needle = JSON.parse('{"*":true,"guard":{"*":true,"prune":1}}');
+const needleAbsent = JSON.parse('{"guard":{"*":true,"prune":1}}');
+const sparse = JSON.parse('{"entries":["a","b","c"]}');
+const tooMany = JSON.parse('{"entries":[' + Array(257).fill('"x"').join(',') + ']}');
+const result = {array, object, props, terminal, absent, needle, needleAbsent,
+  sparse:{length:sparse.entries.length, keys:Object.keys(sparse.entries), values:sparse.entries},
+  tooMany:{length:tooMany.entries.length, keys:Object.keys(tooMany.entries).length},
+  prototypeClean:({}).keep === undefined};
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7565,6 +7587,68 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_json_prune_wildcard(args, stand, profile_root, probe, report):
+    queries = ("messages.*.ads messages.*.renderedAdsHtml", "*.props.videoPlayerAds", "*, rot_url", "entries.*",
+               "guard.prune, guard.* *")
+    rules = "".join(f"site.dromyuq.test##+js(json-prune, {query})\n" for query in queries)
+    exceptions = "".join(f"except.site.dromyuq.test#@#+js(json-prune, {query})\n" for query in queries)
+    row = report["json_prune_wildcard"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "json-prune-wildcard-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("json-prune-wildcard-warm"), stand.new_run("json-prune-wildcard")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "10 active rules" or
+                    status.get("import", {}).get("skipped") != "0"):
+                raise RuntimeError(f"Unexpected JSON wildcard import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/json-prune-wildcard/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON wildcard result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def message(index):
+                value = {"keep": index}
+                if not active:
+                    value.update({"ads": index, "renderedAdsHtml": "a" if index == 1 else "b"})
+                return value
+            props = lambda ad, keep: {"keep": keep} if active else {"videoPlayerAds": ad, "keep": keep}
+            terminal = {"__proto__": {"keep": 1}, "constructor": {"keep": 2}, "prototype": {"keep": 3}}
+            if not active:
+                terminal.update({"rot_url": "ad", "safe": 1})
+            expected = {"array": {"messages": [message(1), message(2)]},
+                        "object": {"messages": {"first": message(1), "second": message(2)}},
+                        "props": {"one": {"props": props(1, 2)}, "two": {"props": props(3, 4)}},
+                        "terminal": terminal, "absent": {"safe": 1, "__proto__": {"keep": 1}},
+                        "needle": {"*": True, "guard": {"*": True} if active else {"*": True, "prune": 1}},
+                        "needleAbsent": {"guard": {"*": True, "prune": 1}},
+                        "sparse": {"length": 3, "keys": [] if active else ["0", "1", "2"],
+                                   "values": [None, None, None] if active else ["a", "b", "c"]},
+                        "tooMany": {"length": 257, "keys": 257}, "prototypeClean": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON wildcard result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -12965,6 +13049,8 @@ def main():
                          help="run trusted filtered JSON editing controls")
     focused.add_argument("--native-script-noop-only", action="store_true",
                          help="run scoped native script event noop controls")
+    focused.add_argument("--json-prune-wildcard-only", action="store_true",
+                         help="run scoped JSON prune wildcard and bounded deletion checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13076,6 +13162,13 @@ def main():
                     package.write(fixture / name, name)
             check_native_script_noop(args, stand, profiles, report)
             check_native_script_noop_reload(args, stand, profiles, probe, report)
+        elif args.json_prune_wildcard_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_prune_wildcard(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13284,6 +13377,8 @@ def main():
         checks.append(report["native_script_noop_reload"])
     if "native_script_noop" in report:
         checks.append(report["native_script_noop"])
+    if "json_prune_wildcard" in report:
+        checks.append(report["json_prune_wildcard"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:

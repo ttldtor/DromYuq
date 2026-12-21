@@ -637,11 +637,11 @@ function parseTimerAdjustment(args, method) {
     key: "adjust:" + method + ":" + JSON.stringify(args.slice(1)) });
 }
 
-function jsonPaths(text) {
+function jsonPaths(text, allowWildcard = false) {
   if (text === "") {
     return [];
   }
-  // Only ASCII spaces separate paths; wildcard and array traversal operators are not literal names.
+  // Only json-prune enables standalone wildcard segments; other traversal operators remain unsupported.
   const paths = text.split(/ +/);
   if (paths.length > MAX_JSON_PATHS_PER_LIST) {
     return null;
@@ -651,7 +651,8 @@ function jsonPaths(text) {
     const segments = path.split(".");
     if (segments.length > MAX_JSON_PATH_DEPTH || segments.some(segment =>
         !segment || segment.length > MAX_JSON_PATH_SEGMENT_LENGTH ||
-        !/^[A-Za-z0-9_$-]+$/.test(segment) || UNSAFE_JSON_NAMES.has(segment))) {
+        (!(allowWildcard && segment === "*") && !/^[A-Za-z0-9_$-]+$/.test(segment)) ||
+        UNSAFE_JSON_NAMES.has(segment))) {
       return null;
     }
     parsed.push(segments);
@@ -663,13 +664,14 @@ function parseJsonPrune(args) {
   if (args.length < 2 || args.length > 3) {
     return null;
   }
-  const prunePaths = jsonPaths(args[1]);
-  const requiredPaths = jsonPaths(args[2] || "");
+  const prunePaths = jsonPaths(args[1], true);
+  const requiredPaths = jsonPaths(args[2] || "", true);
   if (!prunePaths || !prunePaths.length || !requiredPaths) {
     return null;
   }
   const steps = prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0);
-  return { family: "jsonPrune", prunePaths, requiredPaths, steps,
+  const wildcard = prunePaths.concat(requiredPaths).some(path => path.includes("*"));
+  return { family: "jsonPrune", prunePaths, requiredPaths, wildcard, steps: wildcard ? 0 : steps,
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
@@ -1728,7 +1730,7 @@ function jsonPathTarget(root, path) {
   return null;
 }
 
-function jsonPairedSlot(value, shape, name, work) {
+function jsonPairedSlot(value, shape, name, work, enumerable = true) {
   if (work.remaining < 1) return false;
   --work.remaining;
   if (shape === null || typeof shape !== "object" || !Object.prototype.hasOwnProperty.call(shape, name) ||
@@ -1738,8 +1740,71 @@ function jsonPairedSlot(value, shape, name, work) {
   const target = Cu.waiveXrays(value);
   if (Cu.isProxy(target)) return null;
   const descriptor = Object.getOwnPropertyDescriptor(target, name);
-  return descriptor && descriptor.enumerable && Object.prototype.hasOwnProperty.call(descriptor, "value")
+  return descriptor && (!enumerable || descriptor.enumerable) &&
+    Object.prototype.hasOwnProperty.call(descriptor, "value")
     ? { target, name, descriptor, shape: shape[name] } : null;
+}
+
+function jsonWildcardPruneTargets(root, shape, rule, work) {
+  const targets = [], seen = new WeakMap();
+  const visit = (path, prune) => {
+    const pending = [{value: root, shape, index: 0}];
+    let nodes = 0;
+    while (pending.length) {
+      if (work.remaining < 1 || ++nodes > MAX_JSON_DESCENDANT_NODES) return null;
+      --work.remaining;
+      const current = pending.pop();
+      // Earlier paths and earlier sibling visits remove edges virtually until this whole rule can commit.
+      const removed = current.owner && seen.get(current.owner);
+      if (removed && removed.has(current.name)) continue;
+      const name = path[current.index], final = current.index === path.length - 1;
+      const wildcard = name === "*" && (!final || prune);
+      let keys = [name];
+      if (wildcard) {
+        if (current.shape === null || typeof current.shape !== "object") continue;
+        if (work.remaining < 1) return null;
+        --work.remaining;
+        // Only the private intrinsic shape owns enumeration, including final array-index deletion.
+        keys = Object.keys(current.shape);
+        if (keys.length > work.remaining) return null;
+        work.remaining -= keys.length;
+      }
+      for (let offset = 0; offset < keys.length; ++offset) {
+        // Reverse-push intermediate frames so the stack visits native Object.keys order.
+        const key = keys[final ? offset : keys.length - 1 - offset];
+        if (UNSAFE_JSON_NAMES.has(key)) continue;
+        const found = jsonPairedSlot(current.value, current.shape, key, work, wildcard);
+        if (found === false) return null;
+        if (!found) continue;
+        let names = seen.get(found.target);
+        if (names && names.has(key)) continue;
+        if (!final) {
+          if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+          pending.push({value: found.descriptor.value, shape: found.shape, index: current.index + 1,
+            owner: found.target, name: key});
+          continue;
+        }
+        // A final required '*' is an ordinary own key, not an enumeration instruction.
+        if (!prune) return true;
+        if (!found.descriptor.enumerable || !found.descriptor.configurable) continue;
+        if (!names) { names = new Map(); seen.set(found.target, names); }
+        if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) return null;
+        const target = {target: found.target, name: key, depth: current.index + 1};
+        names.set(key, target);
+        targets.push(target);
+      }
+    }
+    return false;
+  };
+  for (const path of rule.requiredPaths) {
+    const found = visit(path, false);
+    if (found === null) return null;
+    if (!found) return [];
+  }
+  for (const path of rule.prunePaths) {
+    if (visit(path, true) === null) return null;
+  }
+  return targets.sort((left, right) => right.depth - left.depth);
 }
 
 function jsonPredicateTargets(root, shape, rule, work) {
@@ -1868,20 +1933,24 @@ function pruneJSON(page, rules) {
           break;
         }
         work.remaining -= rule.steps;
+        if (rule.family === "jsonEdit" && !mayEdit()) continue;
+        const needsShape = rule.wildcard || (rule.family === "jsonEdit" && (rule.descendant || rule.predicate));
+        if (needsShape) {
+          if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
+          if (!shapeReady) {
+            shapeReady = true;
+            try {
+              // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
+              shape = JSON_SHAPE_PARSE(args[0]);
+            } catch (_) {
+              shapeFailed = true;
+            }
+          }
+          if (shapeFailed) continue;
+        }
         if (rule.family === "jsonEdit") {
           if (!mayEdit()) continue;
           if (rule.descendant || rule.predicate) {
-            if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
-            if (!shapeReady) {
-              shapeReady = true;
-              try {
-                // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
-                shape = JSON_SHAPE_PARSE(args[0]);
-              } catch (_) {
-                shapeFailed = true;
-              }
-            }
-            if (shapeFailed) continue;
             const targets = rule.predicate ? jsonPredicateTargets(result, shape, rule, work) :
               jsonDescendantTargets(result, shape, rule.path[0], work);
             if (targets && mayEdit()) {
@@ -1897,6 +1966,13 @@ function pruneJSON(page, rules) {
           if (found && found.descriptor.writable && found.descriptor.enumerable && mayEdit()) {
             // Updating a guarded own data slot preserves its flags and never creates missing keys.
             Object.defineProperty(found.target, found.name, { value: rule.value });
+          }
+          continue;
+        }
+        if (rule.wildcard) {
+          const targets = jsonWildcardPruneTargets(result, shape, rule, work);
+          if (targets && generation === jsonPruneGeneration) {
+            for (const found of targets) Reflect.deleteProperty(found.target, found.name);
           }
           continue;
         }
