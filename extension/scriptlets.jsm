@@ -830,6 +830,36 @@ function parseFinitePattern(pattern, singleDot = false) {
   return { regex: new RegExp(body, flags) };
 }
 
+function parseCurrentScriptPattern(pattern) {
+  const finite = parseFinitePattern(pattern);
+  if (finite) return finite;
+  const expression = /^\/(.+)\/$/.exec(pattern);
+  if (!expression || expression[1].length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const body = expression[1], branches = body.match(/(?:\\.|[^\\|])+/g) || [];
+  if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body) return null;
+  const literals = [], ordered = [];
+  for (const branch of branches) {
+    const parts = branch.split(".+?");
+    if (parts.length > 2 || parts.some(part => !/^(?:[A-Za-z0-9_ -]|\\[\\^$.*+?()[\]{}|/-])+$/.test(part))) {
+      return null;
+    }
+    const decoded = parts.map(part => part.replace(/\\(.)/g, "$1"));
+    if (decoded.length === 1) literals.push(decoded[0]);
+    else ordered.push(decoded);
+  }
+  return ordered.length ? {literals, ordered} : null;
+}
+
+function matchesCurrentScript(rule, text) {
+  if (!rule.ordered) return patternMatches(rule, text);
+  if (rule.literals.some(value => text.includes(value))) return true;
+  // The gap can contain one or more characters except ECMAScript line terminators.
+  return text.split(/[\n\r\u2028\u2029]/).some(line => rule.ordered.some(([prefix, suffix]) => {
+    const start = line.indexOf(prefix);
+    return start >= 0 && line.includes(suffix, start + prefix.length + 1);
+  }));
+}
+
 function parseStorage(args, storage, trusted) {
   const name = args[1];
   if (args.length < 2 || args.length > 3 || !name || name.length > MAX_STORAGE_KEY_LENGTH) {
@@ -1197,8 +1227,8 @@ function parseAction(body, exception, trustedSource) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
     const name = documentProperty ? target.slice("document.".length) : target;
-    const pattern = parseFinitePattern(args[2] || "");
-    if (args.length !== 3 || !pattern || !hasPattern(pattern) ||
+    const pattern = parseCurrentScriptPattern(args[2] || "");
+    if (args.length !== 3 || !pattern || (!pattern.ordered && !hasPattern(pattern)) ||
         (documentProperty ? !CURRENT_DOCUMENT_METHODS.has(name) : !validPropertyName(name))) {
       return null;
     }
@@ -3179,6 +3209,8 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
     patterns: MAX_CURRENT_SCRIPT_PATTERN_WORK };
   for (const group of grouped.values()) {
     const { name, documentProperty } = group[0];
+    const scans = group.reduce((total, rule) => total +
+      (rule.ordered ? rule.literals.length + rule.ordered.length + 1 : 1), 0);
     const target = documentProperty ? Cu.waiveXrays(document) : page;
     if (records.some(record => (record.target || page) === target && record.name === name)) {
       continue;
@@ -3205,12 +3237,12 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
         if (text === null) {
           return;
         }
-        const cost = Math.max(1, text.length) * group.length;
+        const cost = Math.max(1, text.length) * scans;
         if (cost > work.patterns) {
           return;
         }
         work.patterns -= cost;
-        if (group.some(rule => patternMatches(rule, text))) {
+        if (group.some(rule => matchesCurrentScript(rule, text))) {
           signal.throwError();
         }
       }

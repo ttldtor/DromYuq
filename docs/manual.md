@@ -820,6 +820,9 @@ apply.
 The filter observes the current script in the top-level document. It excludes
 external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
 code units per inline script and shares a bounded inspection budget per document.
+Unflagged patterns can also use literal alternatives with a single `.+?`
+between two literals in a branch. The gap matches at least one character
+within the same line.
 
 ### Aborting property access by call stack
 
