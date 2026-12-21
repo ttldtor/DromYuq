@@ -1692,6 +1692,18 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/json-descendants/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
+const normal = JSON.parse(input);
+const revived = JSON.parse(input, (key, value) => value);
+const many = JSON.parse('{"rows":[' + Array(300).fill('{"flag":false}').join(",") + ']}');
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify({
+  normal, revived, manyChanged:many.rows.filter(item => item.flag === true).length,
+  prototypeClean:({}).flag === undefined
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-json-edit/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const original = '{"config":{"flag":false,"number":2,"text":"old","foo-bar":false,"0":false,"$flag":false},' +
@@ -6922,6 +6934,65 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
 
 
 
+def check_json_descendants(args, stand, profile_root, probe, report):
+    edit = "trusted-json-edit, ..flag=true)"
+    rules = ("site.dromyuq.test##+js(" + edit + "\n"
+             "site.dromyuq.test##+js(trusted-json-edit, ..__proto__=true)\n"
+             "site.dromyuq.test##+js(trusted-json-edit, ..flag[0]=true)\n")
+    exception = "except.site.dromyuq.test#@#+js(trusted-json-edit.js, ..flag=true)\n"
+    row = report["json_descendants"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "json-descendants-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("json-descendants-warm"), stand.new_run("json-descendants")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/json-descendants/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendants result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = trusted and not excepted and host == "site.dromyuq.test"
+            expected = {"flag": active, "nested": {"flag": True if active else {"prior": 1},
+                        "list": [{"flag": True if active else [1, 2]}, {"other": 1}]},
+                        "__proto__": {"flag": False}}
+            original = {"flag": False, "nested": {"flag": {"prior": 1}, "list": [{"flag": [1, 2]}, {"other": 1}]},
+                        "__proto__": {"flag": False}}
+            if (item["page"]["normal"] != expected or item["page"]["revived"] != original or
+                    not item["page"]["prototypeClean"] or item["page"]["manyChanged"] != 0):
+                raise RuntimeError(f"Unexpected JSON descendants for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_json_edit(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-json-edit, "
     edit = '.config.flag=true)'
@@ -11959,6 +12030,8 @@ def main():
                          help="run custom-scheme popup filtering controls")
     focused.add_argument("--trusted-json-edit-only", action="store_true",
                          help="run trusted JSON edits and trust revocation browser checks")
+    focused.add_argument("--json-descendants-only", action="store_true",
+                         help="run bounded trusted JSON descendant editing checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12020,6 +12093,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.json_descendants_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_descendants(args, stand, profiles, probe, report)
         elif args.trusted_json_edit_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12190,6 +12270,8 @@ def main():
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
         checks.append(report["trusted_node_text_revocation"])
+    if "json_descendants" in report:
+        checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
     if "trusted_selector_arguments" in report:

@@ -10,6 +10,7 @@ const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.j
 const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scriptlets.jsm", {});
 const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
+const JSON_SHAPE_PARSE = JSON.parse;
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
 const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
@@ -63,6 +64,10 @@ const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
 const MAX_JSON_DESCRIPTOR_STEPS = 8192;
+const MAX_JSON_DESCENDANT_TEXT_LENGTH = 256 * 1024;
+const MAX_JSON_DESCENDANT_NODES = 1024;
+const MAX_JSON_DESCENDANT_DEPTH = 64;
+const MAX_JSON_DESCENDANT_TARGETS = 256;
 const UNSAFE_JSON_NAMES = new Set(["__proto__", "prototype", "constructor"]);
 const FETCH_INIT_KEYS = ["method", "headers", "body", "referrer", "referrerPolicy", "mode", "credentials",
                          "cache", "redirect", "integrity", "keepalive", "signal", "window", "duplex", "priority", "url"];
@@ -633,10 +638,12 @@ function parseJsonEdit(args) {
   const query = args[1];
   const equal = query.indexOf("=");
   if (equal < 2 || query[0] !== ".") return null;
-  const paths = jsonPaths(query.slice(1, equal));
+  const descendant = query.startsWith("..");
+  const paths = jsonPaths(query.slice(descendant ? 2 : 1, equal));
   if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
     return null;
   }
+  if (descendant && paths[0].length !== 1) return null;
   let value;
   try {
     value = JSON.parse(query.slice(equal + 1));
@@ -647,7 +654,8 @@ function parseJsonEdit(args) {
       (typeof value === "string" && value.includes("${now}"))) {
     return null;
   }
-  return { family: "jsonEdit", path: paths[0], value, steps: paths[0].length, requiresTrust: true,
+  return { family: "jsonEdit", path: paths[0], value, descendant, steps: descendant ? 0 : paths[0].length,
+    requiresTrust: true,
     key: "json-edit:" + JSON.stringify(args.slice(1)) };
 }
 
@@ -1581,6 +1589,54 @@ function jsonPathTarget(root, path) {
   return null;
 }
 
+function jsonDescendantTargets(root, shape, name, work) {
+  if (shape === null || typeof shape !== "object") return [];
+  const pending = [{ value: root, shape, depth: 0 }];
+  const seen = new WeakSet();
+  const targets = [];
+  let nodes = 0;
+  while (pending.length) {
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    const { value, shape: node, depth } = pending.pop();
+    if (value === null || typeof value !== "object" || Cu.isProxy(value)) continue;
+    const kind = Cu.getClassName(value, true);
+    if (kind !== "Object" && kind !== "Array") continue;
+    const target = Cu.waiveXrays(value);
+    if (Cu.isProxy(target) || seen.has(target)) continue;
+    seen.add(target);
+    if (++nodes > MAX_JSON_DESCENDANT_NODES || depth > MAX_JSON_DESCENDANT_DEPTH || work.remaining < 1) {
+      return null;
+    }
+    --work.remaining;
+    // Enumerate only the private native-JSON shape: a page-supplied parser may return unrelated large objects.
+    const keys = Object.keys(node);
+    if (keys.length > work.remaining) return null;
+    work.remaining -= keys.length;
+    for (let index = keys.length - 1; index >= 0; --index) {
+      const key = keys[index];
+      if (UNSAFE_JSON_NAMES.has(key)) continue;
+      if (work.remaining < 1) return null;
+      --work.remaining;
+      const descriptor = Object.getOwnPropertyDescriptor(target, key);
+      if (!descriptor || !descriptor.enumerable || !Object.prototype.hasOwnProperty.call(descriptor, "value")) {
+        continue;
+      }
+      if (key === name && descriptor.writable) {
+        if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) return null;
+        targets.push({ target, name, descriptor });
+      }
+      const child = node[key];
+      if (child !== null && typeof child === "object" &&
+          descriptor.value !== null && typeof descriptor.value === "object") {
+        if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+        pending.push({ value: descriptor.value, shape: child, depth: depth + 1 });
+      }
+    }
+  }
+  return targets;
+}
+
 function pruneJSON(page, rules) {
   const owner = Object.getOwnPropertyDescriptor(page, "JSON");
   if (!owner || !Object.prototype.hasOwnProperty.call(owner, "value") || owner.value === null ||
@@ -1610,15 +1666,38 @@ function pruneJSON(page, rules) {
       return result;
     }
     try {
-      let remaining = MAX_JSON_DESCRIPTOR_STEPS;
+      const work = { remaining: MAX_JSON_DESCRIPTOR_STEPS };
+      let shape, shapeReady = false, shapeFailed = false;
       for (const rule of rules) {
         // Reserve the entire rule before mutating, so the step budget cannot interrupt its deletions.
-        if (rule.steps > remaining) {
+        if (rule.steps > work.remaining) {
           break;
         }
-        remaining -= rule.steps;
+        work.remaining -= rule.steps;
         if (rule.family === "jsonEdit") {
           if (!mayEdit()) continue;
+          if (rule.descendant) {
+            if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
+            if (!shapeReady) {
+              shapeReady = true;
+              try {
+                // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
+                shape = JSON_SHAPE_PARSE(args[0]);
+              } catch (_) {
+                shapeFailed = true;
+              }
+            }
+            if (shapeFailed) continue;
+            const targets = jsonDescendantTargets(result, shape, rule.path[0], work);
+            if (targets && mayEdit()) {
+              // Collect the complete result before writing; replace children before any matched parent slot.
+              for (let index = targets.length - 1; index >= 0; --index) {
+                const found = targets[index];
+                Object.defineProperty(found.target, found.name, { value: rule.value });
+              }
+            }
+            continue;
+          }
           const found = jsonPathTarget(result, rule.path);
           if (found && found.descriptor.writable && found.descriptor.enumerable && mayEdit()) {
             // Updating a guarded own data slot preserves its flags and never creates missing keys.
