@@ -1436,9 +1436,11 @@ function compile(sources, trustedSource = false) {
   const rules = [];
   const acceptedLines = [];
   // This initial stack slice never silently replaces another property's trapping contract.
-  const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
-    ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
-    .map(({ rule }) => rule.root || rule.name));
+  const competingTraps = candidates.filter(({ rule }) => !rule.exception &&
+    ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family));
+  const conflictingStackNames = new Set(competingTraps.map(({ rule }) => rule.root || rule.name));
+  const competingPageGlobal = competingTraps.map(({ rule }) => rule)
+    .filter(rule => (rule.root || rule.name) === STACK_EMPTY_PAGE_GLOBAL);
   const conflictingStackRoots = new Set(conflictingStackNames);
   const stackRoots = new Map();
   const scopesOverlap = stackScopeOverlap();
@@ -1452,6 +1454,9 @@ function compile(sources, trustedSource = false) {
   }
   const hasStackConflict = rule => {
     if (rule.family !== "stackAbort" || rule.exception) return false;
+    if (rule.name === STACK_EMPTY_PAGE_GLOBAL) {
+      return competingPageGlobal.some(other => scopesOverlap(rule, other));
+    }
     if (conflictingStackNames.has(rule.name)) return true;
     const dot = rule.name.indexOf(".");
     if (dot < 0) return false;
