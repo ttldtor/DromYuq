@@ -1701,7 +1701,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
 .wild { background-image:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"); }
 .except { position:absolute; margin-left:123px; }
 </style>
-<link rel="stylesheet" href="/abp-properties/style.css">
+<link rel="stylesheet" href="/abp-properties/style.css?run=RUNID">
 <div id="pair" class="pair"></div><div id="split" class="split"></div>
 <div id="inline" style="width:315px;height:300px"></div>
 <div id="wild" class="wild"></div><div id="external" class="external"></div>
@@ -1713,7 +1713,7 @@ setTimeout(() => {
     values[id] = getComputedStyle(document.getElementById(id)).display === "none";
   fetch("/result" + location.search, {method:"POST", body:JSON.stringify(values)});
 }, 1200);
-</script>'''
+</script>'''.replace(b"RUNID", run.encode("ascii"))
             mime = "text/html; charset=utf-8"
         elif path == "/abp-properties/delayed":
             body = b'''<!doctype html><link rel="icon" href="data:,">
@@ -5072,6 +5072,10 @@ def check_abp_properties(args, stand, profile_root, report):
                 raise RuntimeError(f"No ABP properties result for {host}")
             with stand.lock:
                 item["page"] = case["result"]
+            stylesheet = next((request for request in case["requests"]
+                               if request["path"] == "/abp-properties/style.css"), None)
+            if not stylesheet or stylesheet["status"] != 200:
+                raise RuntimeError(f"Missing same-origin stylesheet response for {host}")
             active = host != "other.test"
             expected = {"pair": active, "split": False, "inline": False, "wild": active,
                         "external": active, "except": host == "site.dromyuq.test", "control": False}
