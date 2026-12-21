@@ -2294,6 +2294,59 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/native-script-noop/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  function inspect(event) {
+    const node = document.createElement('script');
+    const initial = node['on' + event];
+    const callable = typeof initial === 'function';
+    const returnsUndefined = callable && initial.call(node, new Event(event)) === undefined;
+    let assigned = false, listener = false;
+    node['on' + event] = () => { assigned = true; };
+    node.addEventListener(event, () => { listener = true; });
+    node.dispatchEvent(new Event(event));
+    let inlineCalled = false;
+    window.dryqNoopInline = () => { inlineCalled = true; };
+    const inline = document.createElement('script');
+    inline.setAttribute('on' + event, 'dryqNoopInline()');
+    inline.dispatchEvent(new Event(event));
+    const div = document.createElement('div'); let divCalled = false;
+    div['on' + event] = () => { divCalled = true; }; div.dispatchEvent(new Event(event));
+    const nativeNode = document.createElement('script'); let baseCalled = false;
+    const base = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'on' + event);
+    if (base && base.set) base.set.call(nativeNode, () => { baseCalled = true; });
+    nativeNode.dispatchEvent(new Event(event));
+    return {callable, returnsUndefined, assigned, listener, inlineCalled, divCalled, baseCalled};
+  }
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+    load:inspect('load'), error:inspect('error'), clean:!Object.prototype.hasOwnProperty('onerror') &&
+      !Object.prototype.hasOwnProperty('onload')})});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-script-noop/reload":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const node = document.createElement('script');
+const descriptor = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'onload');
+const retained = descriptor && descriptor.get;
+const initial = retained && retained.call(node);
+const before = {callable:typeof initial === 'function', returnsUndefined:initial && initial.call(node) === undefined};
+fetch('/native-script-noop/hold' + location.search).then(() => {
+  const handler = () => {};
+  node.onload = handler;
+  let fakeTypeError = false;
+  try { retained.call({}); } catch (error) { fakeTypeError = error instanceof TypeError; }
+  const after = {nativeValue:retained.call(node) === handler, fakeTypeError};
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before, after})});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-script-noop/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/constant-handlers/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (function() {
@@ -8097,6 +8150,88 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
             row["errors"].append("sentinel script browser did not quit gracefully")
 
 
+def check_native_script_noop(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(set, HTMLScriptElement.prototype.onload, noopFunc)\n"
+             "site.dromyuq.test##+js(set, HTMLScriptElement.prototype.onerror, noopFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onload, noopFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onerror, noopFunc)\n")
+    row = report["native_script_noop"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "native-script-noop-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("native-script-noop-warm"), stand.new_run("native-script-noop")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-script-noop/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native script noop result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected_handler = {"callable": active, "returnsUndefined": active, "assigned": not active,
+                                "listener": True, "inlineCalled": True, "divCalled": True, "baseCalled": True}
+            expected = {"load": expected_handler, "error": expected_handler, "clean": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected native script noop result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+def check_native_script_noop_reload(args, stand, profile_root, probe, report):
+    row = report["native_script_noop_reload"] = {"errors": []}
+    profile = create_profile(profile_root, "native-script-noop-reload")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    stored = profile / "dromyuq-imported-filters.txt"
+    stored.write_text("127.0.0.1##+js(set, HTMLScriptElement.prototype.onload, noopFunc)\n", encoding="utf-8")
+    warm, run = stand.new_run("native-script-noop-reload-warm"), stand.new_run("native-script-noop-reload")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/native-script-noop/reload?run={run}"
+        if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native script noop reload checkpoint")
+        stored.write_text("||noop-reload-control.invalid^\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"Native script noop reload failed: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native script noop reload result")
+        with stand.lock:
+            row["page"] = case["result"]
+        expected = {"before": {"callable": True, "returnsUndefined": True},
+                    "after": {"nativeValue": True, "fakeTypeError": True}}
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected native script noop cleanup: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Native script noop reload browser did not quit gracefully")
+
 def check_constant_handlers(args, stand, profile_root, report):
     row = report["constant_handlers"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set-constant, HTMLScriptElement.prototype.onerror, undefined)\n"
@@ -12828,6 +12963,8 @@ def main():
                          help="run empty text image redirects and import controls")
     focused.add_argument("--filtered-json-only", action="store_true",
                          help="run trusted filtered JSON editing controls")
+    focused.add_argument("--native-script-noop-only", action="store_true",
+                         help="run scoped native script event noop controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12931,6 +13068,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_script_noop_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_script_noop(args, stand, profiles, report)
+            check_native_script_noop_reload(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13135,6 +13280,10 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "filtered_json" in report:
         checks.append(report["filtered_json"])
+    if "native_script_noop_reload" in report:
+        checks.append(report["native_script_noop_reload"])
+    if "native_script_noop" in report:
+        checks.append(report["native_script_noop"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:

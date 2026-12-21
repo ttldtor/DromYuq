@@ -17,6 +17,7 @@ const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
 const NO_WEBRTC_APP_VERSION = "35.1.0";
 const NATIVE_HANDLER_PATHS = new Map([
   ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
+  ["HTMLScriptElement.prototype.onload", "HTMLScriptElement"],
   ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
 ]);
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
@@ -297,16 +298,23 @@ const handlerGlobalObserver = {
       const page = Cu.waiveXrays(window);
       const base = handlerConstructor(page, "HTMLElement");
       const inherited = base && handlerAccessor(base.target, "onerror");
-      if (!base || !inherited || !inherited.configurable || handlerBaseSnapshots.has(base.target)) return;
+      if (!base || handlerBaseSnapshots.has(base.target)) return;
       const targets = new Map();
-      for (const name of NATIVE_HANDLER_PATHS.values()) {
-        const target = handlerConstructor(page, name);
-        if (target && handlerParent(target.target, base.target) &&
-            !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+      if (inherited && inherited.configurable) {
+        for (const name of NATIVE_HANDLER_PATHS.values()) {
+          const target = handlerConstructor(page, name);
+          if (target && handlerParent(target.target, base.target) &&
+              !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+        }
       }
-      if (!targets.size) return;
+      const loadInherited = handlerAccessor(base.target, "onload");
+      const scriptTarget = handlerConstructor(page, "HTMLScriptElement");
+      const loadTarget = loadInherited && loadInherited.configurable && scriptTarget &&
+        handlerParent(scriptTarget.target, base.target) &&
+        !Object.getOwnPropertyDescriptor(scriptTarget.target, "onload") ? scriptTarget : null;
+      if (!targets.size && !loadTarget) return;
       const reference = Cu.getWeakReference(document);
-      const snapshot = { document: reference, inner, base, inherited, targets };
+      const snapshot = { document: reference, inner, base, inherited, targets, loadInherited, loadTarget };
       handlerSnapshots.set(document, snapshot);
       handlerBaseSnapshots.set(base.target, snapshot);
       handlerDocuments.add(reference);
@@ -329,13 +337,13 @@ function installNativeHandlers(page, document, window, rules, records) {
     if (!snapshot || !referent || Cu.waiveXrays(referent) !== key || Cu.waiveXrays(window.document) !== key ||
         snapshot.inner !== handlerInner(window) ||
         handlerBaseSnapshots.get(snapshot.base.target) !== snapshot ||
-        !sameHandlerConstructor(page, "HTMLElement", snapshot.base) ||
-        !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited)) return;
-    const names = new Set(rules.map(rule => rule.constructorName));
+        !sameHandlerConstructor(page, "HTMLElement", snapshot.base)) return;
+    const names = new Set(rules.filter(rule => rule.valueToken !== "noopFunc").map(rule => rule.constructorName));
     for (const name of names) {
       try {
         const captured = snapshot.targets.get(name);
-        if (!captured || !sameHandlerConstructor(page, name, captured) ||
+        if (!captured || !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited) ||
+            !sameHandlerConstructor(page, name, captured) ||
             !handlerParent(captured.target, snapshot.base.target) ||
             Object.getOwnPropertyDescriptor(captured.target, "onerror")) continue;
         const target = captured.target;
@@ -353,6 +361,32 @@ function installNativeHandlers(page, document, window, rules, records) {
             sameHandlerDescriptor(handlerAccessor(target, "onerror"), descriptor)) installed = descriptor;
       } catch (_) {
         // Reject one changed derived slot without touching its siblings or the inherited native handler.
+      }
+    }
+    for (const rule of rules.filter(item => item.valueToken === "noopFunc")) {
+      try {
+        const event = rule.event;
+        const captured = event === "onload" ? snapshot.loadTarget : snapshot.targets.get("HTMLScriptElement");
+        const inherited = event === "onload" ? snapshot.loadInherited : snapshot.inherited;
+        if (!captured || !inherited || !sameHandlerConstructor(page, "HTMLScriptElement", captured) ||
+            !handlerParent(captured.target, snapshot.base.target) ||
+            !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, event), inherited) ||
+            Object.getOwnPropertyDescriptor(captured.target, event)) continue;
+        const target = captured.target;
+        const noop = Cu.exportFunction(() => undefined, page);
+        let installed = null, live = true;
+        Object.defineProperty(target, event, { configurable: true, enumerable: false,
+          get: Cu.exportFunction(function () {
+            if (live && sameHandlerDescriptor(handlerAccessor(target, event), installed)) return noop;
+            return Reflect.apply(inherited.get, this, []);
+          }, page), set: Cu.exportFunction(() => {}, page) });
+        records.push({ stop() {
+          live = false;
+          if (sameHandlerDescriptor(handlerAccessor(target, event), installed)) Reflect.deleteProperty(target, event);
+        } });
+        installed = handlerAccessor(target, event);
+      } catch (_) {
+        // A changed or unavailable handler slot is left native.
       }
     }
   } catch (_) {
@@ -846,10 +880,12 @@ function parseAction(body, exception, trustedSource) {
       leaf: segments.length > 1 ? segments[segments.length - 1] : null,
       intermediate: segments.length === 3 ? segments[1] : null };
   }
-  if (["set-constant", "set"].includes(token) && args.length === 3 &&
-      NATIVE_HANDLER_PATHS.has(args[1]) && args[2] === "undefined") {
+  if (["set-constant", "set"].includes(token) && args.length === 3 && NATIVE_HANDLER_PATHS.has(args[1]) &&
+      ((args[2] === "undefined" && args[1].endsWith(".onerror")) ||
+       (args[2] === "noopFunc" && args[1].startsWith("HTMLScriptElement.")))) {
     return { family: "nativeHandler", constructorName: NATIVE_HANDLER_PATHS.get(args[1]),
-      key: "set:" + args[1] + ":undefined" };
+      event: args[1].endsWith(".onload") ? "onload" : "onerror", valueToken: args[2],
+      key: "set:" + args[1] + ":" + args[2] };
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
