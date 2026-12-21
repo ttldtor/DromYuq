@@ -222,6 +222,13 @@ embedded documents, XHR and Fetch, audio or video (`$media`), and remote
 fonts (`$font`). The tilde
 excludes the indicated resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
+Supported EasyPrivacy patterns include an initial `=` with one wildcard and
+a final `=` for first-party scripts, and a literal image pattern between two
+`^` separators. For example, `^endpoint=track^$image` also matches an image URL
+ending at `endpoint=track`. An unanchored hostname with at least three DNS
+labels and `$image` matches that hostname and its subdomains. A matching
+`$badfilter` may use the equivalent `||hostname^` form.
+
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.

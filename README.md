@@ -71,6 +71,8 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
+The corresponding [EasyPrivacy audit](https://github.com/ttldtor/DromYuq/actions/runs/50820923416)
+imported 57,082 rules and reported 14 skipped lines.
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
