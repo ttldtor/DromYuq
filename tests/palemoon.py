@@ -1233,6 +1233,39 @@ async function load(kind) {
         if case is None:
             self.send(404)
             return
+        if path == "/html-head-proof/document":
+            head = (f'<head><link rel="preload" as="script" href="/html-head-proof/preload.js?run={run}"></head>')
+            body = ("<!doctype html><html>" + head + '''<body><span id="kept">fixture</span><script>
+const query = location.search;
+addEventListener("load", () => setTimeout(() => {
+  const preload = document.querySelector('link[rel="preload"]');
+  const timing = performance.getEntriesByName(location.origin + '/html-head-proof/preload.js' + query);
+  fetch('/result' + query, {method:'POST',body:JSON.stringify({
+    preload:!!preload, kept:document.getElementById('kept').textContent,
+    timing:timing.length, charset:document.characterSet, mode:document.compatMode
+  })});
+}, 250));
+</script></body></html>''').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+                case["html_head_bytes"] = len(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                             "base-uri 'none'; frame-ancestors 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/html-head-proof/preload.js":
+            body = b"/* stock browser preload control */"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "application/javascript")
+            return
         if path.startswith("/request-cookie-filter/"):
             self.serve_request_cookie_filter(path, run, case)
             return
@@ -14227,6 +14260,73 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_html_head_proof(args, stand, profile_root, probe, report):
+    row = report["html_head_proof"] = {"scenarios": [], "errors": []}
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    for mode in ("baseline", "space", "short"):
+        warm = stand.new_run("html-head-proof-warm-" + mode)
+        run = stand.new_run("html-head-proof-" + mode)
+        case = stand.runs[run]
+        profile = create_profile(profile_root, "html-head-proof-" + mode)
+        config = {"origin": origin, "run": run, "mode": mode}
+        (profile / "html-head-proof.json").write_text(json.dumps(config), encoding="utf-8")
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"mode": mode}
+        row["scenarios"].append(item)
+        try:
+            if read_status_probe(browser, args.timeout, "html-head-proof-ready.json").get("ready") is not True:
+                raise RuntimeError("Native HTML response probe did not start")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/html-head-proof/document?run={run}"
+            observed = read_status_probe(browser, args.timeout, "html-head-proof-observed.json")
+            item["observer"] = observed
+            if (observed.get("done") is not True or observed.get("mode") != mode or observed.get("run") != run or
+                    observed.get("validSyntheticBody") is not True or observed.get("headersPreserved") is not True or
+                    observed.get("inputStatus") != 0 or observed.get("outputStatus") != 0 or
+                    observed.get("proofFailure") or observed.get("errors")):
+                raise RuntimeError(f"Unexpected native response observation: {observed!r}")
+            for key in ("inputCounts", "outputCounts"):
+                counts = observed[key]
+                if counts["start"] != 1 or counts["data"] < 1 or counts["stop"] != 1:
+                    raise RuntimeError(f"Unexpected {key} for {mode}: {counts!r}")
+            if not all(observed["cleanup"].get(key) is True for key in ("observerRemoved", "listenerClosed",
+                                                                        "timerCancelled")):
+                raise RuntimeError(f"Incomplete probe cleanup: {observed['cleanup']!r}")
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("The stock browser did not render the fixture")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["origin_bytes"] = case.get("html_head_bytes")
+                item["preload_gets"] = sum(event["method"] == "GET" and event["path"] == "/html-head-proof/preload.js"
+                                           for event in case["requests"])
+            page = item["page"]
+            if page.get("kept") != "fixture" or page.get("charset") != "UTF-8" or page.get("mode") != "CSS1Compat":
+                raise RuntimeError(f"The preserved document did not render as expected: {page!r}")
+            short_supported = mode == "short" and observed.get("capability") is True
+            transformed = mode == "space" or short_supported
+            if observed.get("transformed") != transformed or page.get("preload") != (not transformed):
+                raise RuntimeError(f"Preload element disagrees with {mode} mode: {page!r}")
+            if (observed.get("originalBytes") != item["origin_bytes"] or
+                    observed.get("declaredBefore") != item["origin_bytes"] or
+                    observed.get("observedBytes") != observed.get("declaredAfter") or
+                    (short_supported and observed["observedBytes"] >= item["origin_bytes"]) or
+                    (not short_supported and observed["observedBytes"] != item["origin_bytes"])):
+                raise RuntimeError("The native advertised length and delivered bytes disagree")
+            if mode == "short" and not observed.get("attempts"):
+                raise RuntimeError("No native Content-Length setter was tested")
+            if page.get("preload") is False and item["preload_gets"] != 0:
+                raise RuntimeError("The browser requested the removed preload resource")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{mode}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{mode}: browser failed to exit normally")
+
+
 def check_document_query_prune(args, stand, profile_root, probe, report):
     row = report["document_query_prune"] = {"scenarios": [], "errors": []}
     port = stand.server_port
@@ -15573,6 +15673,8 @@ def main():
                          help="run top-level document query pruning and navigation controls")
     focused.add_argument("--trusted-uri-transform-only", action="store_true",
                          help="verify literal URI transforms, native redirects, trust and document controls")
+    focused.add_argument("--html-head-proof-only", action="store_true",
+                         help="observe native HTML response length and preload behavior on a local fixture")
     focused.add_argument("--navigator-gpc-only", action="store_true",
                          help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
@@ -15772,6 +15874,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_navigator_gpc(args, stand, profiles, probe, report)
+        elif args.html_head_proof_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_html_head_proof(args, stand, profiles, probe, report)
         elif args.trusted_uri_transform_only or args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -16301,6 +16410,8 @@ def main():
         checks.append(report["document_query_prune"])
     if "trusted_uri_transform" in report:
         checks.append(report["trusted_uri_transform"])
+    if "html_head_proof" in report:
+        checks.append(report["html_head_proof"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
     if "regex_import" in report:

@@ -9,6 +9,7 @@ const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {}
 const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
+let stopHTMLHeadProof = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -279,7 +280,9 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    if (profileFile("json-wildcard-alias-probe").exists()) {
+    if (profileFile("html-head-proof.json").exists()) {
+      observeHTMLHeadProof(subject);
+    } else if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
     } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
@@ -288,6 +291,326 @@ const ready = {
     }
   }
 };
+
+// Invoked only by the disposable --html-head-proof harness. The JSON config supplies an exact
+// loopback origin, UUID run and baseline/space/short mode. Results contain synthetic headers and
+// event metadata only. A failed native length capability keeps the original response intact.
+function observeHTMLHeadProof(parent) {
+  const result = {events: [], attempts: [], errors: [], cleanup: {}, capability: false,
+    done: false, originalBytes: 0, observedBytes: 0, inputCounts: {start: 0, data: 0, stop: 0},
+    outputCounts: {start: 0, data: 0, stop: 0}};
+  const MAX_BYTES = 16 * 1024, MAX_CHUNKS = 64, MAX_HEADER_BYTES = 8192;
+  let config, expectedURL, tag, timer = null, observing = false, active = null, finished = false;
+  const publish = () => writeResult(result, "html-head-proof-observed.json");
+  const code = error => typeof error.result === "number" ? error.result >>> 0 : String(error);
+  const event = (side, name, details = {}) => {
+    if (result.events.length < 160) result.events.push({side, name, ...details});
+    else result.eventOverflow = true;
+  };
+  const removeObserver = () => {
+    if (observing) {
+      observing = false;
+      Services.obs.removeObserver(observer, "http-on-examine-response");
+    }
+    result.cleanup.observerRemoved = !observing;
+  };
+  const cleanup = () => {
+    removeObserver();
+    if (timer !== null) parent.clearTimeout(timer);
+    timer = null;
+    result.cleanup.timerCancelled = true;
+    parent.removeEventListener("unload", stop, false);
+    if (stopHTMLHeadProof === stop) stopHTMLHeadProof = null;
+  };
+  const stop = () => {
+    cleanup();
+    if (active && !finished) {
+      result.interrupted = true;
+      try { active.cancel(Components.results.NS_BINDING_ABORTED); }
+      catch (error) { result.errors.push("cancel:" + code(error)); }
+    }
+    publish();
+  };
+  function headers(channel) {
+    const values = [];
+    let bytes = 0;
+    channel.visitResponseHeaders({visitHeader(name, value) {
+      bytes += name.length + value.length;
+      if (values.length >= 64 || bytes > MAX_HEADER_BYTES) throw new Error("header limit");
+      values.push({name, value});
+    }});
+    return values;
+  }
+  const sameHeaders = (left, right, omitLength = false) => {
+    const selected = values => values.filter(item => !omitLength || item.name.toLowerCase() !== "content-length");
+    return JSON.stringify(selected(left)) === JSON.stringify(selected(right));
+  };
+  function inputFor(bytes) {
+    const storage = Cc["@mozilla.org/storagestream;1"].createInstance(Ci.nsIStorageStream);
+    storage.init(4096, bytes.length, null);
+    const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+    output.setOutputStream(storage.getOutputStream(0));
+    try { output.writeBytes(bytes, bytes.length); } finally { output.close(); }
+    return storage.newInputStream(0);
+  }
+  function owned(channel) {
+    const browser = parent.gBrowser && parent.gBrowser.selectedBrowser;
+    if (!browser) return false;
+    for (const callbacks of [channel.notificationCallbacks,
+      channel.loadGroup && channel.loadGroup.notificationCallbacks]) {
+      if (!callbacks) continue;
+      try {
+        const window = callbacks.getInterface(Ci.nsILoadContext).topWindow;
+        if (window && window === browser.contentWindow && window.top === window) return true;
+      } catch (_) { }
+    }
+    return false;
+  }
+  function install(channel) {
+    const before = headers(channel), declared = channel.getResponseHeader("Content-Length");
+    const expected = channel.contentLength;
+    if (channel.requestMethod !== "GET" || channel.status !== Components.results.NS_OK ||
+        channel.responseStatus !== 200 || channel.URI.spec !== expectedURL ||
+        channel.originalURI.spec !== expectedURL || !owned(channel) ||
+        channel.loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT ||
+        channel.contentType !== "text/html" || channel.contentCharset.toLowerCase() !== "utf-8" ||
+        !Number.isSafeInteger(expected) || expected <= 0 || expected > MAX_BYTES || declared !== String(expected)) {
+      throw new Error("ineligible document");
+    }
+    const rawLength = [];
+    channel.getOriginalResponseHeader("Content-Length", {visitHeader(name, value) { rawLength.push(value); }});
+    if (rawLength.length !== 1 || rawLength[0] !== declared) throw new Error("ambiguous length");
+    const security = {"content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+      "base-uri 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer"};
+    for (const [name, value] of Object.entries(security)) {
+      if (channel.getResponseHeader(name) !== value) throw new Error("unexpected security header:" + name);
+    }
+    if (channel.getResponseHeader("Cache-Control").toLowerCase().trim() !== "no-store") {
+      throw new Error("cache policy");
+    }
+    for (const name of ["Content-Encoding", "Transfer-Encoding", "ETag", "Last-Modified", "Digest", "Content-Digest",
+      "Content-MD5", "Content-Range", "Accept-Ranges", "Integrity", "Link", "Refresh"]) {
+      let value = null;
+      try { value = channel.getResponseHeader(name); }
+      catch (error) { if (error.result !== Components.results.NS_ERROR_NOT_AVAILABLE) throw error; }
+      if (value && !(name === "Content-Encoding" && value.toLowerCase() === "identity")) {
+        throw new Error("unsupported metadata:" + name);
+      }
+    }
+    result.headersBefore = before;
+    result.declaredBefore = expected;
+    result.mode = config.mode;
+    result.startDelayed = config.mode === "short";
+    let downstream, start = null, records = [], offset = 0, invalid = false, outputStarted = false, stopped = false;
+    function forwardStart() {
+      if (outputStarted || !start) return;
+      outputStarted = true;
+      ++result.outputCounts.start;
+      event("output", "START", {length: channel.contentLength});
+      downstream.onStartRequest(start.request, start.context);
+    }
+    function forward(record) {
+      if (!Components.isSuccessCode(channel.status)) {
+        result.downstreamCancelled = true;
+        return false;
+      }
+      ++result.outputCounts.data;
+      result.observedBytes += record.bytes.length;
+      event("output", "DATA", {offset: record.offset, count: record.bytes.length});
+      downstream.onDataAvailable(record.request, record.context, inputFor(record.bytes), record.offset, record.bytes.length);
+      return true;
+    }
+    function flush() {
+      forwardStart();
+      const held = records;
+      records = [];
+      for (const record of held) if (!forward(record)) break;
+    }
+    function lengthMatches(length) {
+      return channel.contentLength === length && channel.getResponseHeader("Content-Length") === String(length);
+    }
+    function setLength(length, api) {
+      if (api === "setResponseHeader") channel.setResponseHeader("Content-Length", String(length), false);
+      else channel.contentLength = length;
+    }
+    function shorten(length) {
+      for (const api of ["setResponseHeader", "contentLength"]) {
+        const attempt = {api, requested: length, set: false, readback: false, restored: false};
+        result.attempts.push(attempt);
+        try {
+          setLength(length, api);
+          attempt.set = true;
+          attempt.readback = lengthMatches(length) && sameHeaders(before, headers(channel), true);
+          if (attempt.readback) return true;
+        } catch (error) { attempt.error = code(error); }
+        if (!lengthMatches(expected) || !sameHeaders(before, headers(channel))) {
+          try { setLength(expected, api); }
+          catch (error) { attempt.restoreError = code(error); }
+        }
+        attempt.restored = lengthMatches(expected) && sameHeaders(before, headers(channel));
+        if (!attempt.restored) throw new Error("native length restoration failed");
+      }
+      return false;
+    }
+    const listener = {
+      QueryInterface(iid) {
+        if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIStreamListener) || iid.equals(Ci.nsIRequestObserver)) return this;
+        throw Components.results.NS_ERROR_NO_INTERFACE;
+      },
+      onStartRequest(request, context) {
+        ++result.inputCounts.start;
+        event("input", "START", {length: channel.contentLength});
+        if (start || stopped) throw Components.results.NS_ERROR_UNEXPECTED;
+        start = {request, context};
+        if (config.mode !== "short") forwardStart();
+      },
+      onDataAvailable(request, context, input, position, count) {
+        ++result.inputCounts.data;
+        event("input", "DATA", {offset: position, count});
+        if (!start || stopped) throw Components.results.NS_ERROR_UNEXPECTED;
+        if (invalid || position !== offset || !Number.isSafeInteger(count) || count <= 0 ||
+            count > expected - offset || records.length >= MAX_CHUNKS) {
+          invalid = true;
+          flush();
+          result.originalBytes += count;
+          if (!Components.isSuccessCode(channel.status)) {
+            result.downstreamCancelled = true;
+            return;
+          }
+          ++result.outputCounts.data;
+          result.observedBytes += count;
+          event("output", "DATA", {offset: position, count, passthrough: true});
+          downstream.onDataAvailable(request, context, input, position, count);
+          return;
+        }
+        try {
+          const reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+          reader.setInputStream(input);
+          const bytes = reader.readBytes(count);
+          if (bytes.length !== count) throw Components.results.NS_ERROR_FAILURE;
+          result.originalBytes += count;
+          records.push({request, context, offset: position, bytes});
+          offset += count;
+        } catch (error) {
+          result.errors.push("DATA:" + code(error));
+          result.proofFailure = invalid = true;
+          throw error;
+        }
+      },
+      onStopRequest(request, context, status) {
+        if (stopped) return;
+        stopped = true;
+        ++result.inputCounts.stop;
+        result.inputStatus = status >>> 0;
+        event("input", "STOP", {status: status >>> 0});
+        let finalStatus = status;
+        try {
+          const bytes = records.map(record => record.bytes).join("");
+          const head = "<head>" + tag + "</head>";
+          const valid = !invalid && status === Components.results.NS_OK && offset === expected &&
+            channel.status === Components.results.NS_OK && owned(channel) && channel.URI.spec === expectedURL &&
+            bytes.startsWith("<!doctype html><html>" + head + "<body>") && bytes.endsWith("</body></html>") &&
+            !/[^\x20-\x7E\t\r\n]/.test(bytes) && bytes.indexOf(tag) === bytes.lastIndexOf(tag) &&
+            sameHeaders(before, headers(channel)) && lengthMatches(expected);
+          result.validSyntheticBody = valid;
+          let changed = null;
+          if (valid && config.mode === "baseline") result.capability = true;
+          if (valid && config.mode === "space") {
+            changed = bytes.replace(tag, " ".repeat(tag.length));
+            result.capability = true;
+            result.whitespaceDiagnosticOnly = true;
+          } else if (valid && config.mode === "short") {
+            const candidate = bytes.replace(tag, "");
+            result.capability = shorten(candidate.length);
+            if (result.capability) changed = candidate;
+          }
+          result.transformed = changed !== null;
+          result.headersAfter = headers(channel);
+          result.headersPreserved = sameHeaders(before, result.headersAfter, result.transformed && config.mode === "short");
+          result.declaredAfter = channel.contentLength;
+          if (changed !== null) {
+            records = [];
+            forwardStart();
+            forward({request, context, offset: 0, bytes: changed});
+          } else if ((status >>> 0) === (Components.results.NS_BINDING_ABORTED >>> 0)) {
+            records = [];
+            result.cancelled = true;
+            forwardStart();
+          } else flush();
+        } catch (error) {
+          result.errors.push("STOP:" + code(error));
+          result.proofFailure = true;
+          finalStatus = Components.results.NS_ERROR_FAILURE;
+          records = [];
+          try { forwardStart(); } catch (_) { }
+        } finally {
+          if (finalStatus === Components.results.NS_OK && !Components.isSuccessCode(channel.status)) {
+            finalStatus = channel.status;
+          }
+          result.outputStatus = finalStatus >>> 0;
+          ++result.outputCounts.stop;
+          event("output", "STOP", {status: finalStatus >>> 0});
+          try { downstream.onStopRequest(request, context, finalStatus); }
+          catch (error) { result.errors.push("downstream STOP:" + code(error)); }
+          records = [];
+          downstream = null;
+          active = null;
+          finished = true;
+          result.done = true;
+          result.cleanup.listenerClosed = true;
+          cleanup();
+          publish();
+        }
+      },
+    };
+    downstream = channel.QueryInterface(Ci.nsITraceableChannel).setNewListener(listener);
+    active = channel;
+    result.installed = true;
+    removeObserver();
+  }
+  const observer = {observe(subject) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+      if (channel.URI.spec !== expectedURL) return;
+      install(channel);
+    } catch (error) {
+      result.errors.push("response:" + code(error));
+      cleanup();
+      publish();
+    }
+  }};
+  try {
+    const file = profileFile("html-head-proof.json");
+    if (file.fileSize > 2048) throw new Error("config limit");
+    const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+    input.init(file, 1, 0, 0);
+    try {
+      const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+      binary.setInputStream(input);
+      config = JSON.parse(binary.readBytes(file.fileSize));
+    } finally { input.close(); }
+    const origin = /^http:\/\/127\.0\.0\.1:([0-9]{1,5})$/.exec(config.origin || "");
+    if (!origin || Number(origin[1]) < 1 || Number(origin[1]) > 65535 ||
+        !/^[a-f0-9]{32}$/.test(config.run || "") || !["baseline", "space", "short"].includes(config.mode)) {
+      throw new Error("invalid config");
+    }
+    expectedURL = config.origin + "/html-head-proof/document?run=" + config.run;
+    result.origin = config.origin;
+    result.run = config.run;
+    tag = '<link rel="preload" as="script" href="/html-head-proof/preload.js?run=' + config.run + '">';
+    Services.obs.addObserver(observer, "http-on-examine-response", false);
+    observing = true;
+    parent.addEventListener("unload", stop, false);
+    stopHTMLHeadProof = stop;
+    timer = parent.setTimeout(() => { result.timedOut = true; stop(); }, 20000);
+    writeResult({ready: true}, "html-head-proof-ready.json");
+  } catch (error) {
+    result.errors.push("setup:" + code(error));
+    cleanup();
+    publish();
+    writeResult({ready: false, error: result.errors[0]}, "html-head-proof-ready.json");
+  }
+}
 
 // Test-only sandbox: exercise the private implementation without exporting product APIs.
 function observeJSONWildcardAliases() {
@@ -401,6 +724,7 @@ function startup() {
 }
 
 function shutdown() {
+  if (stopHTMLHeadProof) stopHTMLHeadProof();
   if (waiting) {
     waiting = false;
     Services.obs.removeObserver(ready, BROWSER_READY);
