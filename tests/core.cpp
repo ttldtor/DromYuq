@@ -5175,7 +5175,7 @@ void dddataPopupRules() {
                                     "@@|dddata:text$popup,third-party\n|dddata:text$popup,match-case\n",
                                     dispositions);
   check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}), "dddata accepts party scope and folds ASCII case");
-  check(scoped.matchOpaquePopup("dddata:text/plain,x", "owner.test").decision == Decision::ALLOW,
+  check(scoped.matchOpaquePopup("dddata:text/plain,x", "owner.test").decision == Decision::EXCEPTION,
         "A hostless popup is third-party to the opener and honors a third-party exception");
 }
 
