@@ -4439,6 +4439,28 @@ setTimeout(function() {
 }, 1000);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/watch-attr-class/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<button id="watch" class="pi-btn--play pi-btn is-locked">Watch</button>
+<button id="unrelated" class="pi-btn--play is-locked">Unrelated</button>
+<button id="ordinary" class="ordinary is-locked">Ordinary</button>
+<button id="malformed" class="malformed is-locked">Malformed</button>
+<script>
+const ids = ["watch", "unrelated", "ordinary", "malformed"];
+const snapshot = () => ids.map(id => document.getElementById(id).classList.contains("is-locked"));
+setTimeout(() => {
+  const initial = snapshot();
+  const button = document.getElementById("watch");
+  button.classList.add("is-locked");
+  button.disabled = true;
+  setTimeout(() => {
+    const after = snapshot();
+    fetch('/result' + location.search, {method: 'POST',
+      body: JSON.stringify({initial, after, disabled: button.disabled})});
+  }, 500);
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path.startswith("/matches-path/"):
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="shop" class="path-shop">Shop</div>
@@ -6603,6 +6625,44 @@ def check_matches_attr(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_watch_attr_class(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##.pi-btn--play.pi-btn:watch-attr(disabled):remove-class(is-locked)\n"
+             "except.site.dromyuq.test#@#.pi-btn--play.pi-btn:watch-attrs(disabled):remove-class(is-locked)\n"
+             "site.dromyuq.test##.ordinary:remove-class(is-locked)\n"
+             "site.dromyuq.test##.malformed:watch-attr([disabled]):remove-class(is-locked)\n")
+    row = report["watch_attr_class"] = {"scenarios": [], "errors": []}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.test")):
+        profile = create_profile(profile_root, "watch-attr-class-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("watch-attr-class-" + label)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/watch-attr-class/page?run={run}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No watch-attr class result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            locked = [label != "active", True, label == "out-of-scope", True]
+            expected = {"initial": locked, "after": locked, "disabled": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_matches_path(args, stand, profile_root, report):
@@ -15236,6 +15296,8 @@ def main():
                          help="run the procedural regex fixture and observation diagnostics only")
     focused.add_argument("--matches-path-only", action="store_true",
                          help="verify scoped path guards, structural selectors and mutations")
+    focused.add_argument("--watch-attr-class-only", action="store_true",
+                         help="verify watched class removal, mutations, and cosmetic exceptions")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
@@ -15377,6 +15439,8 @@ def main():
             check_real_list(args, profiles, probe, report)
         elif args.matches_path_only:
             check_matches_path(args, stand, profiles, report)
+        elif args.watch_attr_class_only:
+            check_watch_attr_class(args, stand, profiles, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15705,6 +15769,7 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
             check_procedural_relations(args, stand, profiles, probe, report)
             check_matches_path(args, stand, profiles, report)
+            check_watch_attr_class(args, stand, profiles, report)
             check_matches_attr(args, stand, profiles, report)
             check_matches_media(args, stand, profiles, report)
             check_matches_pseudo(args, stand, profiles, report)
@@ -15922,6 +15987,8 @@ def main():
         checks.append(report["procedural_relations"])
     if "matches_path" in report:
         checks.append(report["matches_path"])
+    if "watch_attr_class" in report:
+        checks.append(report["watch_attr_class"])
     if "matches_attr" in report:
         checks.append(report["matches_attr"])
     if "matches_media" in report:

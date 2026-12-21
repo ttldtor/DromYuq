@@ -487,13 +487,27 @@ function styleDeclarations(source, declaration) {
 }
 
 function parseAction(selector, position, operator, marker, domains, fragment, declaration) {
-  const subject = selector.slice(0, position).trim();
+  let subject = selector.slice(0, position).trim();
   const end = operator === "{" ? "}" : ")";
   const value = selector.slice(position + operator.length, -1).trim();
   const removal = (operator === REMOVE_OPERATOR && !value) ||
     (operator === "{" && /^remove\s*:\s*true\s*;?$/.test(value));
   const isAttributeRemoval = operator === REMOVE_ATTR_OPERATOR;
   const isClassRemoval = operator === REMOVE_CLASS_OPERATOR;
+  let watchedAttribute;
+  if (isClassRemoval) {
+    const watchAt = Math.max(selectorTokenAt(subject, ":watch-attr(", true),
+                             selectorTokenAt(subject, ":watch-attrs(", true));
+    if (watchAt >= 0) {
+      const watch = /^:watch-attrs?\(\s*([A-Za-z_][A-Za-z0-9_.:-]{0,63})\s*\)$/
+        .exec(subject.slice(watchAt));
+      if (!watch) return null;
+      // The existing observer already watches all attributes in the document.
+      watchedAttribute = watch[1];
+      subject = subject.slice(0, watchAt);
+      if (!isTextSubject(fragment, subject)) return null;
+    }
+  }
   let edit;
   if (isAttributeRemoval || isClassRemoval) {
     const name = parseTextArgument(value);
@@ -503,6 +517,7 @@ function parseAction(selector, position, operator, marker, domains, fragment, de
     }
     // Upstream exceptions distinguish the spelling of otherwise equivalent action arguments.
     edit = { attribute: isAttributeRemoval, name, source: value };
+    if (watchedAttribute) edit.watchedAttribute = watchedAttribute;
   }
   const action = edit ? { edit } : { remove: true };
   const alias = ":-abp-contains(";

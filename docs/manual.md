@@ -1244,8 +1244,10 @@ actions are planned.
 Scoped actions such as `example.test##.banner:remove-attr(data-promo)` and
 `example.test##.banner:remove-class(promo)` remove one literal name from each
 matching element. Plain CSS and supported terminal text conditions can select
-elements. The action must end the selector. A matching `#@#` exception cancels
-that action on its scope.
+elements. A plain class-removal selector can also name one watched attribute,
+as in `.player:watch-attr(disabled):remove-class(locked)`. The bounded observer
+reevaluates the rule on attribute mutations. The action must end the selector.
+A matching `#@#` exception cancels that action on its scope.
 
 Names use the supported ASCII attribute or class syntax, up to 128 characters.
 Regular expression arguments are reported as skipped. The actions apply to new
