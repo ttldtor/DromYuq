@@ -1692,11 +1692,42 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/native-static-stack/conflict":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+function dryqRootConflictNeedle() {
+  try { return {type:typeof window.Promise, error:null}; }
+  catch (error) { return {type:null, error:error.name}; }
+}
+function dryqNestedConflictNeedle() {
+  try { return {type:typeof window.Promise.all, error:null}; }
+  catch (error) { return {type:null, error:error.name}; }
+}
+fetch("/result" + location.search, {method:"POST",
+  body:JSON.stringify({root:dryqRootConflictNeedle(), nested:dryqNestedConflictNeedle()})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/native-static-stack/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const originalFloor = Math.floor, originalAll = Promise.all;
 const getterFloor = Object.getOwnPropertyDescriptor(Math, "floor").get;
 const getterAll = Object.getOwnPropertyDescriptor(Promise, "all").get;
+const setterFloor = Object.getOwnPropertyDescriptor(Math, "floor").set;
+const alternate = {};
+Object.defineProperty(alternate, "floor", {value:"before", writable:true, configurable:false, enumerable:false});
+const denied = {};
+Object.defineProperty(denied, "floor", {value:"fixed", writable:false, configurable:false, enumerable:false});
+let proxyCalls = 0;
+const proxy = new Proxy({}, {getOwnPropertyDescriptor() { proxyCalls++; return undefined; },
+  defineProperty() { proxyCalls++; return true; }});
+if (setterFloor) {
+  setterFloor.call(alternate, "after");
+  setterFloor.call(denied, "changed");
+  setterFloor.call(proxy, "changed");
+}
+const alternativeDescriptor = Object.getOwnPropertyDescriptor(alternate, "floor");
+const setterChecks = {value:alternativeDescriptor.value, writable:alternativeDescriptor.writable,
+  enumerable:alternativeDescriptor.enumerable, configurable:alternativeDescriptor.configurable,
+  denied:denied.floor, proxyCalls};
 function attempt(callback) {
   try { return {value:callback(), error:null}; }
   catch (error) { return {value:null, error:error.name}; }
@@ -1711,7 +1742,7 @@ function ordinary() {
           allIdentity:Promise.all === originalAll, invalid};
 }
 const result = {floorRead:dryqStaticFloorNeedle().error, floorWrite:dryqStaticFloorWriteNeedle().error,
-                promiseRead:dryqStaticPromiseNeedle().error, ordinary:ordinary()};
+                promiseRead:dryqStaticPromiseNeedle().error, ordinary:ordinary(), setterChecks};
 fetch("/native-static-stack/hold" + location.search).then(() => {
   result.after = {floor:dryqStaticFloorNeedle().error, promise:dryqStaticPromiseNeedle().error,
                   getterFloor:getterFloor ? attempt(() => getterFloor.call(Math)).error : null,
@@ -6322,6 +6353,50 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_native_static_conflict(args, stand, profile_root, probe, report):
+    root_rule = "127.0.0.1##+js(aost, Promise, dryqRootConflictNeedle)\n"
+    nested_rule = "127.0.0.1##+js(aost, Promise.all, dryqNestedConflictNeedle)\n"
+    row = report["native_static_conflict"] = {"scenarios": [], "errors": []}
+    for label, rules in (("root-first", root_rule + nested_rule), ("nested-first", nested_rule + root_rule)):
+        profile = create_profile(profile_root, "native-static-conflict-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("native-static-conflict-warm"), stand.new_run("native-static-conflict")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "1 active rule" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected conflicting stack import for {label}: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/native-static-stack/conflict?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static conflict result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"root": {"type": None, "error": "ReferenceError"},
+                        "nested": {"type": "function", "error": None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected stack conflict for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_native_static_stack(args, stand, profile_root, probe, report):
     rules = ("site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorNeedle)\n"
              "site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorWriteNeedle)\n"
@@ -6366,7 +6441,10 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
             active = host == "site.dromyuq.test"
             ordinary = {"floor": 2, "floorIdentity": True, "allIdentity": True, "invalid": True}
             before = "ReferenceError" if active else None
+            setter_checks = {"value": "after" if active else "before", "writable": True, "enumerable": False,
+                             "configurable": False, "denied": "fixed", "proxyCalls": 0}
             expected = {"floorRead": before, "floorWrite": before, "promiseRead": before, "ordinary": ordinary,
+                        "setterChecks": setter_checks,
                         "after": {"floor": None, "promise": None, "getterFloor": None, "getterAll": None,
                                   "ordinary": ordinary}}
             if item["page"] != expected:
@@ -12021,6 +12099,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_native_static_stack(args, stand, profiles, probe, report)
+            check_native_static_conflict(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12200,6 +12279,8 @@ def main():
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
+    if "native_static_conflict" in report:
+        checks.append(report["native_static_conflict"])
     if "native_static_stack" in report:
         checks.append(report["native_static_stack"])
     if "stack_abort" in report:

@@ -916,11 +916,19 @@ function compile(sources, trustedSource = false) {
   const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
     ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
     .map(({ rule }) => rule.root || rule.name));
+  const conflictingStackRoots = new Set(conflictingStackNames);
+  for (const { rule } of candidates) {
+    if (rule.exception) continue;
+    if (rule.family === "stackAbort" && !rule.name.includes(".")) conflictingStackRoots.add(rule.name);
+    if (rule.family === "nativeHandler") conflictingStackRoots.add(rule.constructorName);
+  }
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
     if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
+        (rule.family === "stackAbort" && !rule.exception &&
+          (conflictingStackNames.has(rule.name) ||
+            (rule.name.includes(".") && conflictingStackRoots.has(rule.name.split(".")[0]))))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1816,18 +1824,37 @@ function installStackAborts(page, document, window, rules, records) {
       }
       get = Cu.exportFunction(() => { validate(); return value; }, page);
       set = Cu.exportFunction(function (next) {
-        validate();
-        if (captured.rootName && this && (typeof this === "object" || typeof this === "function")) {
-          const receiver = Cu.waiveXrays(this);
-          if (receiver !== owner) {
-            // An inherited writable data slot assigns a new property to the receiving object.
-            Reflect.defineProperty(receiver, property, {
-              configurable: true, enumerable: true, writable: true, value: next,
-            });
-            return;
-          }
+        if (!captured.rootName) {
+          validate();
+          value = next;
+          return;
         }
-        value = next;
+        let receiver, descriptor;
+        try {
+          if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
+          receiver = Cu.waiveXrays(this);
+          if (Cu.isProxy(receiver)) return;
+          if (receiver !== owner) {
+            if (!samePageChainObject(receiver, page)) return;
+            descriptor = Object.getOwnPropertyDescriptor(receiver, property);
+            if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
+                !Object.isExtensible(receiver)) return;
+          }
+        } catch (_) {
+          return;
+        }
+        validate();
+        if (receiver === owner) {
+          value = next;
+          return;
+        }
+        try {
+          // A writable own data field keeps its flags; a missing field receives ordinary assignment flags.
+          Reflect.defineProperty(receiver, property, descriptor ? { value: next } :
+            { configurable: true, enumerable: true, writable: true, value: next });
+        } catch (_) {
+          // Guarded receiver failure leaves the captured owner untouched.
+        }
       }, page);
       Object.defineProperty(owner, property, { configurable: true, enumerable: previous.enumerable, get, set });
       records.push({ name, stop() {
