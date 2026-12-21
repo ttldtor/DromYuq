@@ -6834,7 +6834,7 @@ def check_trusted_json_edit(args, stand, profile_root, probe, report):
              prefix + '.config.number=17)\n' + prefix + '.config.text="new")\n' +
              "site.dromyuq.test##+js(json-prune, ads.banner)\n" +
              prefix + '.__proto__.polluted=true)\n' + prefix + '.config[0]=true)\n' +
-             prefix + '.config.flag={})\n')
+             prefix + '.config.flag={})\n' + prefix + '.config.text="${now}")\n')
     exception = "except.site.dromyuq.test#@#+js(trusted-json-edit, " + edit + "\n"
     row = report["trusted_json_edit"] = {"scenarios": [], "errors": []}
     cases = (("trusted", "site.dromyuq.test", True, False),

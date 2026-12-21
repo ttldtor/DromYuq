@@ -641,7 +641,8 @@ function parseJsonEdit(args) {
   } catch (_) {
     return null;
   }
-  if ((value !== null && typeof value === "object") || (typeof value === "number" && !Number.isFinite(value))) {
+  if ((value !== null && typeof value === "object") || (typeof value === "number" && !Number.isFinite(value)) ||
+      (typeof value === "string" && value.includes("${now}"))) {
     return null;
   }
   return { family: "jsonEdit", path: paths[0], value, steps: paths[0].length, requiresTrust: true,
