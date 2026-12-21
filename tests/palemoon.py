@@ -1692,6 +1692,33 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/trusted-json-edit/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const original = '{"config":{"flag":false,"number":2,"text":"old"},"ads":{"banner":"ad","keep":"ok"}}';
+const retained = JSON.parse;
+function sample(parse) {
+  const value = parse(original);
+  const missing = parse('{"config":{}}');
+  let visits = 0;
+  const revived = parse(original, function(key, value) { if (key === "flag") visits++; return value; });
+  let invalid = false;
+  try { parse("{"); } catch (error) { invalid = error.name === "SyntaxError"; }
+  return {value, missing, revived, visits, invalid};
+}
+const result = {before:sample(JSON.parse)};
+fetch("/trusted-json-edit/hold" + location.search).then(() => {
+  result.after = sample(JSON.parse);
+  result.retained = sample(retained);
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-json-edit/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/trusted-selectors/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <main id="replacement" class="rewritten" data-role="new"></main>
@@ -6800,6 +6827,77 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
 
 
 
+def check_trusted_json_edit(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js(trusted-json-edit, "
+    edit = '.config.flag=true)'
+    rules = ("||json-edit-reload-control.invalid^\n" + prefix + edit + "\n" +
+             prefix + '.config.number=17)\n' + prefix + '.config.text="new")\n' +
+             "site.dromyuq.test##+js(json-prune, ads.banner)\n" +
+             prefix + '.__proto__.polluted=true)\n' + prefix + '.config[0]=true)\n' +
+             prefix + '.config.flag={})\n')
+    exception = "except.site.dromyuq.test#@#+js(trusted-json-edit, " + edit + "\n"
+    row = report["trusted_json_edit"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "trusted-json-edit-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("json-edit-warm"), stand.new_run("json-edit")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-json-edit/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON edit checkpoint for {label}")
+            (profile / "revoke-trust-1.go").touch()
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Trust revocation failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON edit result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            applies = trusted and label != "out-of-scope"
+            before_config = {"flag": applies and not excepted, "number": 17 if applies else 2,
+                             "text": "new" if applies else "old"}
+            initial_ads = {"keep": "ok"} if label != "out-of-scope" else {"banner": "ad", "keep": "ok"}
+            before = {"value": {"config": before_config, "ads": initial_ads}, "missing": {"config": {}},
+                      "revived": {"config": {"flag": False, "number": 2, "text": "old"},
+                                  "ads": {"banner": "ad", "keep": "ok"}}, "visits": 1, "invalid": True}
+            after = {"value": {"config": {"flag": False, "number": 2, "text": "old"}, "ads": {"banner": "ad", "keep": "ok"}},
+                     "missing": {"config": {}}, "revived": before["revived"], "visits": 1, "invalid": True}
+            if item["page"] != {"before": before, "after": after, "retained": after}:
+                raise RuntimeError(f"Unexpected JSON edit result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
     query = 'document.querySelector, 0, json:"main", condition, ads-original)'
@@ -11646,6 +11744,8 @@ def main():
                          help="run removal of ordinary text and noscript nodes and the existing rmnt checks")
     focused.add_argument("--abp-properties-only", action="store_true",
                          help="run scoped stylesheet-property and normal cosmetic controls")
+    focused.add_argument("--trusted-json-edit-only", action="store_true",
+                         help="run trusted JSON edits and trust revocation browser checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11707,6 +11807,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.trusted_json_edit_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_json_edit(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -11864,6 +11971,8 @@ def main():
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
         checks.append(report["trusted_node_text_revocation"])
+    if "trusted_json_edit" in report:
+        checks.append(report["trusted_json_edit"])
     if "trusted_selector_arguments" in report:
         checks.append(report["trusted_selector_arguments"])
     if "text_removal_targets" in report:
