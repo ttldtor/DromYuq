@@ -5158,6 +5158,8 @@ void disjointWildcardIndexRanges() {
 }
 
 void sourceEntityScopes() {
+  using dromyuq::Party;
+
   std::vector<std::uint8_t> dispositions;
   const auto rules =
     importFilters("! physical line\n||assets.test^$script,domain=shop.*|partner.example|~blocked.shop.co.uk\n"
@@ -5219,6 +5221,10 @@ void sourceEntityScopes() {
                                        dispositions);
   check(dispositions == std::vector<std::uint8_t>({2, 2, 2}),
         "Entity options reject empty sources, repeated aliases, empty options and a trailing comma");
+  const auto shortAnchor = importFilters("||assets.x$domain=shop.*\n||x$domain=shop.*\n"
+                                         "||127.0.0.1/dns-query$xmlhttprequest,domain=shop.*\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 1}),
+        "Bare short-label anchors remain unsupported while explicit IPv4 paths retain their semantics");
   const auto bare = importFilters("||assets.test$domain=shop.*\n", dispositions);
   const auto bareMatch = [&](std::string_view host, std::string_view url) {
     return bare.matchRequestWithSiteAndEntity({"https", host, "/file.js", Resource::SCRIPT}, url, Party::THIRD,

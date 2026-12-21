@@ -3937,7 +3937,12 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     auto options = line.text.substr(at + 1);
     std::string stripped(pattern);
     // The source option makes a bare domain anchor an exact hostname filter. Keep that boundary after stripping it.
-    if (validTargetHost(positivePattern.substr(2))) {
+    const auto bareHost = positivePattern.substr(2);
+    if (validTargetHost(bareHost)) {
+      const auto dot = bareHost.rfind('.');
+      // The reference hostname fast path requires a final label with at least two characters.
+      if (dot == bareHost.npos || bareHost.size() - dot <= 2)
+        continue;
       stripped.push_back('^');
     }
     std::string_view source;
