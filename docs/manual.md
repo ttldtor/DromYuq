@@ -1692,6 +1692,10 @@ click-to-load controls are outside this subset.
   synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
+  Use `--filter-list-only` to run this audit by itself. Add
+  `--trust-filter-list-sha256` with a pinned digest to enable trusted
+  list features in the disposable browser profile. A digest mismatch
+  fails the audit before that profile starts.
   The skip totals distinguish unsupported syntax, conditional directives,
   invalid encodings, and network or cosmetic limits. The syntax breakdown
   groups lines by shape and counts selected network options that appear

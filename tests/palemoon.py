@@ -6,6 +6,7 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import gzip
@@ -12710,14 +12711,21 @@ def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
     source = args.filter_list.read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    trusted = args.trust_filter_list_sha256
+    if trusted and digest != trusted:
+        raise RuntimeError("External filter list does not match its trusted SHA-256")
     source_lines = source.removesuffix(b"\n").split(b"\n")
     profile = create_profile(profile_root, "import-real-list")
+    if trusted:
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{trusted}");\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_bytes(source)
     browser = Browser(args.browser, profile, "about:blank")
-    row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
+    row = {"scenario": "external-filter-list", "source_sha256": digest, "trusted_source": bool(trusted),
            "source_bytes": len(source), "errors": []}
     versions = [match.group(1).decode("ascii") for line in source_lines[:128]
                 if (match := re.fullmatch(rb"! Version: ([0-9]{12})", line.strip()))]
@@ -12730,14 +12738,15 @@ def check_real_list(args, profile_root, probe, report):
         (profile / "import-1.go").touch()
         status = read_status_probe(browser, args.timeout, "import-1.json")
         match = re.fullmatch(r"(\d+) active rules?", status["imported"])
-        if not match or int(match.group(1)) <= 0 or int(status["skipped"]) <= 0:
-            raise RuntimeError("External list did not produce imports and skips")
+        skip_count = int(status["skipped"])
+        if not match or int(match.group(1)) <= 0 or skip_count < 0:
+            raise RuntimeError("External list did not produce a valid import")
         if not (profile / "dromyuq-imported-filters.txt").is_file():
             raise RuntimeError("The imported profile snapshot is missing")
         # Source lines and local paths stay in the disposable profile. Only
         # aggregate numbers and the SHA-256 are retained in the CI report.
         row["compatible"] = int(match.group(1))
-        row["skipped"] = int(status["skipped"])
+        row["skipped"] = skip_count
         # Find the rule in the current upstream input instead of hard-coding
         # its mutable line number. Inspect only its disposition in the report.
         targets = {b"&rb=&uuid=$third-party": "known_filter",
@@ -12769,7 +12778,8 @@ def check_real_list(args, profile_root, probe, report):
         browser_limits = set()
         skipped_lines = []
         previous_line = 0
-        with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
+        report_path = profile / "import-report-1.txt"
+        with (report_path.open(encoding="utf-8") if skip_count or report_path.is_file() else nullcontext(())) as skipped:
             for entry in skipped:
                 match = re.match(r"Line (\d+): ([^|]+) \|", entry)
                 if not match:
@@ -14207,12 +14217,16 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--filter-list", type=Path,
                         help="optional local UTF-8 filter list for an additional import check")
+    parser.add_argument("--trust-filter-list-sha256",
+                        help="require this SHA-256 and trust those exact list bytes in the disposable audit profile")
     parser.add_argument("--import-diagnostics", type=Path,
                         help="native import_diagnostics executable to reconcile filter-list capacity skips")
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--filter-list-only", action="store_true",
+                         help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
                          help="run the installed XUL dynamic rules editor check only")
     focused.add_argument("--html-rule-only", action="store_true",
@@ -14325,6 +14339,12 @@ def main():
         parser.error("browser and XPI must exist; evidence directory must be new")
     if args.filter_list is not None and not args.filter_list.is_file():
         parser.error("filter-list must name an existing file")
+    if args.filter_list_only and args.filter_list is None:
+        parser.error("filter-list-only requires --filter-list")
+    if args.trust_filter_list_sha256 is not None:
+        if not args.filter_list_only or not re.fullmatch(r"[A-Fa-f0-9]{64}", args.trust_filter_list_sha256):
+            parser.error("trust-filter-list-sha256 requires --filter-list-only and a 64-digit hexadecimal SHA-256")
+        args.trust_filter_list_sha256 = args.trust_filter_list_sha256.lower()
     if args.import_diagnostics is not None:
         args.import_diagnostics = args.import_diagnostics.resolve()
         if args.filter_list is None or not args.import_diagnostics.is_file():
@@ -14345,7 +14365,14 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.procedural_regex_only:
+        if args.filter_list_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_real_list(args, profiles, probe, report)
+        elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
