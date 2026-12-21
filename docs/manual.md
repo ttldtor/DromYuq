@@ -569,7 +569,7 @@ Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
 Supported element names are <code>script</code>, <code>style</code> and
-<code>noscript</code>. Use <code>#text</code> to clear an ordinary HTML
+<code>noscript</code>. Use <code>\#text</code> to clear an ordinary HTML
 text node. Text inside script, style and noscript elements uses the
 corresponding element rule. A predicate can be a
 nonempty literal or a supported finite regex. The named `includes`
