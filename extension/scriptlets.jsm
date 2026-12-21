@@ -222,6 +222,8 @@ function xhrCaptureMatches(window, document) {
 }
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
+let descendantJSONActive = false;
+let jsonParseSnapshots = new WeakMap();
 let fetchGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
@@ -806,11 +808,10 @@ function parseJSONResponse(args, transport) {
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
-function parseJSONFilterResponse(args, transport) {
-  if (args.length !== 2 && args.length !== 4) return null;
-  const query = args[1] || "", at = query.indexOf(".*[?.");
-  if (!query.startsWith(".") || at < 2) return null;
-  const paths = jsonPaths(query.slice(1, at));
+function parseJSONChildFilter(query, prefix) {
+  const at = query.indexOf(".*[?.");
+  if (!query.startsWith(prefix) || at <= prefix.length) return null;
+  const paths = jsonPaths(query.slice(prefix.length, at));
   if (!paths || paths.length !== 1 || paths[0].some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) return null;
   const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)==/.exec(tail);
   if (!field || field[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(field[1])) return null;
@@ -821,10 +822,17 @@ function parseJSONFilterResponse(args, transport) {
   let value;
   try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
   if (typeof value === "number" && !Number.isFinite(value)) return null;
+  return {selectionPath: paths[0], condition: {name: field[1], value}};
+}
+
+function parseJSONFilterResponse(args, transport) {
+  if (args.length !== 2 && args.length !== 4) return null;
+  const filter = parseJSONChildFilter(args[1] || "", ".");
+  if (!filter) return null;
   const urlNeedle = jsonResponseURL(args, 2);
   if (urlNeedle === null) return null;
   return {family: transport === "fetch" ? "jsonFetchFilterResponse" : "jsonXHRFilterResponse",
-    selectionPath: paths[0], condition: {name: field[1], value}, steps: paths[0].length, urlNeedle,
+    selectionPath: filter.selectionPath, condition: filter.condition, steps: filter.selectionPath.length, urlNeedle,
     key: "json-filter-response:" + transport + ":" + JSON.stringify(args.slice(1))};
 }
 
@@ -1000,6 +1008,12 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "trusted-json-edit") {
     return trustedSource || exception ? parseJsonEdit(args) : null;
+  }
+  if (token === "json-edit") {
+    if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
+    const filter = parseJSONChildFilter(args[1], "..");
+    return filter ? {family: "jsonDescendantFilter", selectionPath: filter.selectionPath,
+      condition: filter.condition, steps: 0, key: "json-descendant-filter:" + JSON.stringify(args.slice(1))} : null;
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
@@ -2242,7 +2256,160 @@ function jsonDescendantTargets(root, shape, name, work) {
   return targets;
 }
 
-function pruneJSON(page, rules) {
+function jsonParseBinding(page) {
+  if (!page || Cu.isProxy(page)) return null;
+  const ownerSlot = Object.getOwnPropertyDescriptor(page, "JSON");
+  if (!ownerSlot || !ownerSlot.value || Cu.isProxy(ownerSlot.value)) return null;
+  const owner = Cu.waiveXrays(ownerSlot.value);
+  if (Cu.isProxy(owner) || Cu.getClassName(owner, true) !== "JSON") return null;
+  const parse = Object.getOwnPropertyDescriptor(owner, "parse");
+  return parse && typeof parse.value === "function" && !Cu.isProxy(parse.value)
+    ? {owner, parse: Cu.waiveXrays(parse.value)} : null;
+}
+
+function jsonInnerID(window) {
+  return window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils).currentInnerWindowID;
+}
+
+const jsonParseGlobalObserver = {
+  observe(subject) {
+    if (!descendantJSONActive) return;
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window || !window.document) return;
+      const document = Cu.waiveXrays(window.document);
+      const inner = jsonInnerID(window), binding = jsonParseBinding(Cu.waiveXrays(window));
+      if (inner > 0 && binding && !jsonParseSnapshots.has(document)) {
+        jsonParseSnapshots.set(document, {inner, owner: binding.owner, parse: binding.parse});
+      }
+    } catch (_) {
+      // A missing early capture leaves delete-only filters disabled for this document.
+    }
+  }
+};
+
+function planNativeJSONDescendantFilter(root, rule, work) {
+  const targets = [], pending = [{value: root, depth: 0}];
+  const keysFor = owner => {
+    // Only an authenticated native parse of a bounded string reaches this enumeration.
+    const keys = Object.keys(owner);
+    if (keys.length >= work.remaining) throw new Error("JSON filter step limit");
+    work.remaining -= keys.length + 1;
+    return keys.filter(key => !UNSAFE_JSON_NAMES.has(key));
+  };
+  const record = (owner, key, child) => {
+    const value = nativeJSONContainer(child);
+    if (!value || nativeJSONSlot(value, rule.condition.name)?.value !== rule.condition.value) return;
+    if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) throw new Error("JSON filter target limit");
+    targets.push({owner, key});
+  };
+  let nodes = 0;
+  while (pending.length) {
+    const current = pending.pop(), owner = nativeJSONContainer(current.value);
+    if (!owner) continue;
+    if (++nodes > MAX_JSON_DESCENDANT_NODES || current.depth > MAX_JSON_DESCENDANT_DEPTH || work.remaining < 1) {
+      return null;
+    }
+    --work.remaining;
+    let container = owner;
+    for (const name of rule.selectionPath) {
+      if (work.remaining < 1) return null;
+      --work.remaining;
+      container = nativeJSONContainer(nativeJSONSlot(container, name)?.value);
+      if (!container) break;
+    }
+    if (container) {
+      for (const key of keysFor(container)) {
+        const child = nativeJSONSlot(container, key).value;
+        const array = nativeJSONContainer(child);
+        if (array && Array.isArray(array)) {
+          for (const index of keysFor(array)) record(array, index, nativeJSONSlot(array, index).value);
+        } else {
+          record(container, key, child);
+        }
+      }
+    }
+    const keys = keysFor(owner);
+    for (let index = keys.length - 1; index >= 0; --index) {
+      const child = nativeJSONSlot(owner, keys[index]).value;
+      if (child === null || typeof child !== "object") continue;
+      if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+      pending.push({value: child, depth: current.depth + 1});
+    }
+  }
+  return planNativeJSONDeletions(targets, work);
+}
+
+function nativeJSONContainer(value) {
+  if (value === null || typeof value !== "object") return null;
+  if (Cu.isProxy(value)) throw new Error("Proxy in native JSON result");
+  const owner = Cu.waiveXrays(value);
+  if (Cu.isProxy(owner)) throw new Error("Proxy in native JSON result");
+  return owner;
+}
+
+function nativeJSONSlot(owner, name) {
+  const slot = Object.getOwnPropertyDescriptor(owner, name);
+  if (!slot) return null;
+  if (!Object.prototype.hasOwnProperty.call(slot, "value")) throw new Error("Accessor in native JSON result");
+  return slot;
+}
+
+function planNativeJSONDeletions(targets, work) {
+  const arrays = new Map(), operations = [];
+  for (let index = targets.length - 1; index >= 0; --index) {
+    const {owner, key} = targets[index];
+    const slot = nativeJSONSlot(owner, key);
+    if (!slot || !slot.configurable) return null;
+    if (!Array.isArray(owner)) {
+      operations.push({owner, key});
+      continue;
+    }
+    let removed = arrays.get(owner);
+    if (!removed) {
+      removed = new Set();
+      arrays.set(owner, removed);
+    }
+    const offset = Number(key);
+    if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== key) return null;
+    removed.add(offset);
+  }
+  for (const [owner, removed] of arrays) {
+    const length = nativeJSONSlot(owner, "length"), first = Math.min(...removed);
+    if (!length || !length.writable || !Object.isExtensible(owner) || first >= length.value ||
+        length.value - first > work.remaining) return null;
+    work.remaining -= length.value - first;
+    let write = first;
+    for (let read = first; read < length.value; ++read) {
+      const slot = nativeJSONSlot(owner, String(read));
+      if (slot && (!slot.configurable || !slot.writable || !slot.enumerable)) return null;
+      if (removed.has(read)) {
+        if (!slot) return null;
+        continue;
+      }
+      operations.push({owner, key: String(write++), slot});
+    }
+    operations.push({owner, key: "length", slot: {value: write}});
+  }
+  return operations;
+}
+
+function nativeJSONShape(value, work, depth = 0) {
+  const owner = nativeJSONContainer(value);
+  if (!owner) return value;
+  const keys = Object.keys(owner);
+  if (depth > MAX_JSON_DESCENDANT_DEPTH || keys.length >= work.remaining) throw new Error("JSON shape limit");
+  work.remaining -= keys.length + 1;
+  const shape = Array.isArray(owner) ? [] : Object.create(null);
+  for (const key of keys) {
+    if (UNSAFE_JSON_NAMES.has(key)) continue;
+    Object.defineProperty(shape, key, {enumerable: true, configurable: true, writable: true,
+      value: nativeJSONShape(nativeJSONSlot(owner, key).value, work, depth + 1)});
+  }
+  return shape;
+}
+
+function pruneJSON(page, document, window, rules) {
   const owner = Object.getOwnPropertyDescriptor(page, "JSON");
   if (!owner || !Object.prototype.hasOwnProperty.call(owner, "value") || owner.value === null ||
       typeof owner.value !== "object" || Cu.isProxy(owner.value)) {
@@ -2262,7 +2429,17 @@ function pruneJSON(page, rules) {
   const digest = trustedDigest;
   const mayEdit = () => generation === jsonPruneGeneration && digest !== null && digest === trustedDigest &&
     digest === configuredTrustDigest();
-  return wrapPageMethod(page, "parse", (original, receiver, args) => {
+  const captured = jsonParseSnapshots.get(Cu.waiveXrays(document));
+  let installed;
+  const capturedParseStillOwned = original => {
+    if (!captured || !installed || captured.owner !== target || Cu.waiveXrays(original) !== captured.parse ||
+        window.document !== document || jsonInnerID(window) !== captured.inner || generation !== jsonPruneGeneration) {
+      return false;
+    }
+    const binding = jsonParseBinding(page);
+    return binding && binding.owner === target && binding.parse === Cu.waiveXrays(installed.installed.value);
+  };
+  installed = wrapPageMethod(page, "parse", (original, receiver, args) => {
     // The original call owns argument conversion, receiver handling, reviver calls and exceptions.
     const result = Reflect.apply(original, receiver, args);
     if (generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
@@ -2272,13 +2449,31 @@ function pruneJSON(page, rules) {
     }
     try {
       const work = { remaining: MAX_JSON_DESCRIPTOR_STEPS };
-      let shape, shapeReady = false, shapeFailed = false;
+      let shape, shapeReady = false, shapeFailed = false, shapeNeedsRefresh = false;
       for (const rule of rules) {
         // Reserve the entire rule before mutating, so the step budget cannot interrupt its deletions.
         if (rule.steps > work.remaining) {
           break;
         }
         work.remaining -= rule.steps;
+        if (rule.family === "jsonDescendantFilter") {
+          if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || !capturedParseStillOwned(original)) continue;
+          let operations;
+          try {
+            operations = planNativeJSONDescendantFilter(result, rule, work);
+          } catch (_) {
+            continue;
+          }
+          if (operations && operations.length && capturedParseStillOwned(original)) {
+            for (const {owner, key, slot} of operations) {
+              if (slot) Object.defineProperty(owner, key, slot);
+              else Reflect.deleteProperty(owner, key);
+            }
+            shapeNeedsRefresh = true;
+            shapeReady = false;
+          }
+          continue;
+        }
         if (rule.family === "jsonEdit" && !mayEdit()) continue;
         const needsShape = rule.wildcard || (rule.family === "jsonEdit" && (rule.descendant || rule.predicate));
         if (needsShape) {
@@ -2287,7 +2482,8 @@ function pruneJSON(page, rules) {
             shapeReady = true;
             try {
               // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
-              shape = JSON_SHAPE_PARSE(args[0]);
+              shape = shapeNeedsRefresh ? nativeJSONShape(result, work) : JSON_SHAPE_PARSE(args[0]);
+              shapeFailed = false;
             } catch (_) {
               shapeFailed = true;
             }
@@ -2337,6 +2533,7 @@ function pruneJSON(page, rules) {
     }
     return result;
   }, target);
+  return installed;
 }
 
 function stackInner(window) {
@@ -3201,10 +3398,11 @@ const observer = {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
-      const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit");
+      const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit" ||
+        rule.family === "jsonDescendantFilter");
       if (jsonRules.length) {
         try {
-          const json = pruneJSON(page, jsonRules);
+          const json = pruneJSON(page, document, window, jsonRules);
           if (json) {
             records.push(json);
           }
@@ -3319,6 +3517,7 @@ const globalCreationObserver = {
     xhrGlobalObserver.observe(subject);
     handlerGlobalObserver.observe(subject);
     innerHTMLGlobalObserver.observe(subject);
+    jsonParseGlobalObserver.observe(subject);
   }
 };
 function start() {
@@ -3340,6 +3539,7 @@ function replace(rules, sourceDigest = null) {
   if (active.length || next.length) clear();
   active = next;
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
+  descendantJSONActive = active.some(rule => !rule.exception && rule.family === "jsonDescendantFilter");
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
@@ -3356,6 +3556,7 @@ function stop() {
   cookieReloadKeys = 0;
   active = [];
   jsonResponsesActive = false;
+  descendantJSONActive = false;
   revokeTrust();
   hasEntityScopes = false;
   try {
@@ -3376,6 +3577,7 @@ function stop() {
     stackDocuments.clear();
     xhrCaptured = new WeakMap();
     xhrCapturedPrototypes = new WeakMap();
+    jsonParseSnapshots = new WeakMap();
     handlerSnapshots = new WeakMap();
     handlerBaseSnapshots = new WeakMap();
     handlerDocuments.clear();

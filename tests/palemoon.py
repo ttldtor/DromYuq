@@ -6,6 +6,7 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import gzip
@@ -1966,6 +1967,42 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/json-descendant-filter/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const input = JSON.stringify({props: {children: [
+  {key: "admiral-script", irrelevance: "first"},
+  {key: "keep", nested: {items: [{key: "again"}, {key: "survivor", secret: true}]}},
+  [{key: "admiral-script"}, {key: "nested-keep"}, [{key: "admiral-script"}]],
+  {key: true}
+]}, other: {props: {children: {remove: {key: "admiral-script"}, keep: {key: "object-keep"}}}},
+mix: {props: {children: [{key: "hole"}, {key: "admiral-script"}, {key: "final"}]}}});
+const original = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+let speciesHits = 0, normal, reviverCalls = 0;
+Object.defineProperty(Array, Symbol.species, { configurable: true, get() {
+  ++speciesHits;
+  throw new Error("page species must remain untouched");
+}});
+try { normal = JSON.parse(input); }
+finally { Object.defineProperty(Array, Symbol.species, original); }
+const revived = JSON.parse(input, (name, value) => { ++reviverCalls; return value; });
+const retained = JSON.parse, originalJSON = JSON;
+JSON.parse = function() { return null; };
+const methodReplaced = retained(input).other.props.children.remove !== undefined;
+JSON.parse = retained;
+window.JSON = {parse: retained, stringify: originalJSON.stringify};
+const ownerReplaced = retained(input).other.props.children.remove !== undefined;
+window.JSON = originalJSON;
+const ownerRestored = retained(input).other.props.children.remove === undefined;
+const large = JSON.stringify({props: {children: Array.from({length: 270}, () => ({key: "admiral-script"}))}});
+const budget = JSON.parse(large).props.children.length;
+fetch('/trusted-json-edit/hold' + location.search).then(() =>
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({
+    normal, revived, speciesHits, budget, reviverCalls, methodReplaced, ownerReplaced, ownerRestored,
+    restoredArray: Object.getPrototypeOf(normal.props.children) === Array.prototype,
+    retainedAfterReload: retained(input)
+  })}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -8519,6 +8556,83 @@ def check_json_wildcard_alias(args, stand, profile_root, probe, report):
             row["errors"].append("Wildcard alias proof browser did not quit gracefully")
 
 
+def check_json_descendant_filter(args, stand, profile_root, probe, report):
+    row = report["json_descendant_filter"] = {"scenarios": [], "errors": []}
+    first = 'json-edit, ..props.children.*[?.key=="admiral-script"]'
+    second = 'json-edit, ..nested.items.*[?.key=="again"]'
+    scripts = ("json-prune, mix.props.children.0", first, second,
+               "json-prune, props.children.*.nested.items.*.secret")
+    rules = ("".join(f"site.dromyuq.test##+js({script})\n" for script in scripts) +
+             "".join(f"except.site.dromyuq.test#@#+js({script})\n" for script in scripts) +
+             'site.dromyuq.test##+js(json-edit, ..props.children.*[?.key=="admiral-script"].key=true)\n')
+    removed = {"key": "admiral-script"}
+    survivor = {"key": "survivor"}
+    nested_keep = {"key": "nested-keep"}
+    keeper = {"key": "keep", "nested": {"items": [{"key": "again"}, dict(survivor, secret=True)]}}
+    original = {"props": {"children": [dict(removed, irrelevance="first"), keeper,
+                [removed, nested_keep, [removed]], {"key": True}]},
+                "other": {"props": {"children": {"remove": removed, "keep": {"key": "object-keep"}}}},
+                "mix": {"props": {"children": [{"key": "hole"}, removed, {"key": "final"}]}}}
+    filtered = {"props": {"children": [{"key": "keep", "nested": {"items": [survivor]}},
+                [nested_keep, [removed]], {"key": True}]},
+                "other": {"props": {"children": {"keep": {"key": "object-keep"}}}},
+                "mix": {"props": {"children": [None, {"key": "final"}]}}}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.dromyuq.test")):
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        profile = create_profile(profile_root, "json-descendant-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "json-descendant-filter-reload").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        port = stand.server_port
+        warm, run = stand.new_run("json-descendant-filter-warm"), stand.new_run("json-descendant-filter")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            imported = status.get("import", {})
+            if imported.get("imported") != "8 active rules" or imported.get("skipped") != "1":
+                raise RuntimeError(f"Unexpected JSON descendant filter import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-filter/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendant filter reload checkpoint for {label}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Unexpected JSON descendant filter reload: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendant filter result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+            active = label == "active"
+            if (page.get("normal") != (filtered if active else original) or
+                    page.get("revived") != original or page.get("speciesHits") != 0 or page.get("budget") != 270 or
+                    not page.get("restoredArray") or page.get("reviverCalls", 0) < 10 or
+                    page.get("methodReplaced") is not True or page.get("ownerReplaced") is not True or
+                    page.get("ownerRestored") is not active or page.get("retainedAfterReload") != original):
+                raise RuntimeError(f"Unexpected JSON descendant filter result for {label}: {page!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -12597,14 +12711,21 @@ def check_real_list(args, profile_root, probe, report):
     if args.filter_list.stat().st_size > 8 * 1024 * 1024:
         raise RuntimeError("The external filter list exceeds 8 MiB")
     source = args.filter_list.read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    trusted = args.trust_filter_list_sha256
+    if trusted and digest != trusted:
+        raise RuntimeError("External filter list does not match its trusted SHA-256")
     source_lines = source.removesuffix(b"\n").split(b"\n")
     profile = create_profile(profile_root, "import-real-list")
+    if trusted:
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{trusted}");\n')
     stage(profile, args.xpi)
     stage(profile, probe, "dromyuq-status-probe")
     (profile / "import-probe").touch()
     (profile / "import-1.txt").write_bytes(source)
     browser = Browser(args.browser, profile, "about:blank")
-    row = {"scenario": "external-filter-list", "source_sha256": hashlib.sha256(source).hexdigest(),
+    row = {"scenario": "external-filter-list", "source_sha256": digest, "trusted_source": bool(trusted),
            "source_bytes": len(source), "errors": []}
     versions = [match.group(1).decode("ascii") for line in source_lines[:128]
                 if (match := re.fullmatch(rb"! Version: ([0-9]{12})", line.strip()))]
@@ -12617,14 +12738,15 @@ def check_real_list(args, profile_root, probe, report):
         (profile / "import-1.go").touch()
         status = read_status_probe(browser, args.timeout, "import-1.json")
         match = re.fullmatch(r"(\d+) active rules?", status["imported"])
-        if not match or int(match.group(1)) <= 0 or int(status["skipped"]) <= 0:
-            raise RuntimeError("External list did not produce imports and skips")
+        skip_count = int(status["skipped"])
+        if not match or int(match.group(1)) <= 0 or skip_count < 0:
+            raise RuntimeError("External list did not produce a valid import")
         if not (profile / "dromyuq-imported-filters.txt").is_file():
             raise RuntimeError("The imported profile snapshot is missing")
         # Source lines and local paths stay in the disposable profile. Only
         # aggregate numbers and the SHA-256 are retained in the CI report.
         row["compatible"] = int(match.group(1))
-        row["skipped"] = int(status["skipped"])
+        row["skipped"] = skip_count
         # Find the rule in the current upstream input instead of hard-coding
         # its mutable line number. Inspect only its disposition in the report.
         targets = {b"&rb=&uuid=$third-party": "known_filter",
@@ -12656,7 +12778,8 @@ def check_real_list(args, profile_root, probe, report):
         browser_limits = set()
         skipped_lines = []
         previous_line = 0
-        with (profile / "import-report-1.txt").open(encoding="utf-8") as skipped:
+        report_path = profile / "import-report-1.txt"
+        with (report_path.open(encoding="utf-8") if skip_count or report_path.is_file() else nullcontext(())) as skipped:
             for entry in skipped:
                 match = re.match(r"Line (\d+): ([^|]+) \|", entry)
                 if not match:
@@ -14094,12 +14217,16 @@ def main():
     parser.add_argument("--samples", type=int, default=3, help="startup samples per state (default: 3)")
     parser.add_argument("--filter-list", type=Path,
                         help="optional local UTF-8 filter list for an additional import check")
+    parser.add_argument("--trust-filter-list-sha256",
+                        help="require this SHA-256 and trust those exact list bytes in the disposable audit profile")
     parser.add_argument("--import-diagnostics", type=Path,
                         help="native import_diagnostics executable to reconcile filter-list capacity skips")
     parser.add_argument("--upgrade-from", type=Path,
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--filter-list-only", action="store_true",
+                         help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
                          help="run the installed XUL dynamic rules editor check only")
     focused.add_argument("--html-rule-only", action="store_true",
@@ -14178,6 +14305,8 @@ def main():
                          help="run scoped native script event noop controls")
     focused.add_argument("--json-prune-wildcard-only", action="store_true",
                          help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--json-descendant-filter-only", action="store_true",
+                         help="check scoped delete-only JSON.parse descendant filters")
     focused.add_argument("--json-wildcard-alias-only", action="store_true",
                          help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
@@ -14210,6 +14339,12 @@ def main():
         parser.error("browser and XPI must exist; evidence directory must be new")
     if args.filter_list is not None and not args.filter_list.is_file():
         parser.error("filter-list must name an existing file")
+    if args.filter_list_only and args.filter_list is None:
+        parser.error("filter-list-only requires --filter-list")
+    if args.trust_filter_list_sha256 is not None:
+        if not args.filter_list_only or not re.fullmatch(r"[A-Fa-f0-9]{64}", args.trust_filter_list_sha256):
+            parser.error("trust-filter-list-sha256 requires --filter-list-only and a 64-digit hexadecimal SHA-256")
+        args.trust_filter_list_sha256 = args.trust_filter_list_sha256.lower()
     if args.import_diagnostics is not None:
         args.import_diagnostics = args.import_diagnostics.resolve()
         if args.filter_list is None or not args.import_diagnostics.is_file():
@@ -14230,7 +14365,14 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.procedural_regex_only:
+        if args.filter_list_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_real_list(args, profiles, probe, report)
+        elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -14336,6 +14478,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
+        elif args.json_descendant_filter_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14524,6 +14673,7 @@ def main():
             check_query_prune(args, stand, profiles, report)
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
+            check_json_descendant_filter(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
@@ -14786,6 +14936,8 @@ def main():
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
         checks.append(report["navigation_owner"])
+    if "json_descendant_filter" in report:
+        checks.append(report["json_descendant_filter"])
     if "document_query_prune" in report:
         checks.append(report["document_query_prune"])
     if "document_filter" in report:

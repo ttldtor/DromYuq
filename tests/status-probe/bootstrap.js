@@ -248,6 +248,7 @@ async function probe(parent) {
       writeResult(result);
       await runImports(dialog);
     } else if (reload) {
+      if (profileFile("json-descendant-filter-reload").exists()) result.import = importSnapshot(dialog);
       writeResult(result);
       await runReloads(dialog);
     } else if (initial.rules === "Loaded") {

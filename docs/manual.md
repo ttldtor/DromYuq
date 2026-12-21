@@ -938,6 +938,22 @@ transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change
 is prepared, or if the transformed JSON exceeds the original byte length.
 
+### Removing JSON descendants
+
+`json-edit` can delete children of a dotted path anywhere in a native
+`JSON.parse` result. The selector compares an own field with a JSON scalar
+using strict equality.
+
+~~~text
+example.test##+js(json-edit, ..props.children.*[?.key=="admiral-script"])
+~~~
+
+A matching array element is removed and later elements move down. The
+surviving objects and the original result keep their identities. The filter
+applies to scoped top-level documents where DromYuq captured the original
+parser before page scripts ran. Revivers and inputs outside the traversal
+limits keep their native behavior.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
@@ -1676,6 +1692,10 @@ click-to-load controls are outside this subset.
   synthetic URL, resource type and source for each test request.
   Pass --filter-list to scan an additional local filter list. Linux CI uses
   EasyList for this check and retains its SHA-256 and aggregate counts.
+  Use `--filter-list-only` to run this audit by itself. Add
+  `--trust-filter-list-sha256` with a pinned digest to enable trusted
+  list features in the disposable browser profile. A digest mismatch
+  fails the audit before that profile starts.
   The skip totals distinguish unsupported syntax, conditional directives,
   invalid encodings, and network or cosmetic limits. The syntax breakdown
   groups lines by shape and counts selected network options that appear
