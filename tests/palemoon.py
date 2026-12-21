@@ -1966,6 +1966,31 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/json-descendant-filter/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const input = JSON.stringify({props: {children: [
+  {key: "admiral-script", irrelevance: "first"},
+  {key: "keep", nested: {items: [{key: "again"}, {key: "survivor"}]}},
+  [{key: "admiral-script"}, {key: "nested-keep"}, [{key: "admiral-script"}]],
+  {key: true}
+]}, other: {props: {children: {remove: {key: "admiral-script"}, keep: {key: "object-keep"}}}}});
+const original = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+let speciesHits = 0, normal, reviverCalls = 0;
+Object.defineProperty(Array, Symbol.species, { configurable: true, get() {
+  ++speciesHits;
+  throw new Error("page species must remain untouched");
+}});
+try { normal = JSON.parse(input); }
+finally { Object.defineProperty(Array, Symbol.species, original); }
+const revived = JSON.parse(input, (name, value) => { ++reviverCalls; return value; });
+const large = JSON.stringify({props: {children: Array.from({length: 270}, () => ({key: "admiral-script"}))}});
+const budget = JSON.parse(large).props.children.length;
+fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({
+  normal, revived, speciesHits, budget, reviverCalls,
+  restoredArray: Object.getPrototypeOf(normal.props.children) === Array.prototype
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -8519,6 +8544,67 @@ def check_json_wildcard_alias(args, stand, profile_root, probe, report):
             row["errors"].append("Wildcard alias proof browser did not quit gracefully")
 
 
+def check_json_descendant_filter(args, stand, profile_root, probe, report):
+    row = report["json_descendant_filter"] = {"scenarios": [], "errors": []}
+    first = 'json-edit, ..props.children.*[?.key=="admiral-script"]'
+    second = 'json-edit, ..nested.items.*[?.key=="again"]'
+    rules = (f"site.dromyuq.test##+js({first})\n"
+             f"site.dromyuq.test##+js({second})\n"
+             f"except.site.dromyuq.test#@#+js({first})\n"
+             f"except.site.dromyuq.test#@#+js({second})\n"
+             'site.dromyuq.test##+js(json-edit, ..props.children.*[?.key=="admiral-script"].key=true)\n')
+    removed = {"key": "admiral-script"}
+    survivor = {"key": "survivor"}
+    nested_keep = {"key": "nested-keep"}
+    keeper = {"key": "keep", "nested": {"items": [{"key": "again"}, survivor]}}
+    original = {"props": {"children": [dict(removed, irrelevance="first"), keeper,
+                [removed, nested_keep, [removed]], {"key": True}]},
+                "other": {"props": {"children": {"remove": removed, "keep": {"key": "object-keep"}}}}}
+    filtered = {"props": {"children": [{"key": "keep", "nested": {"items": [survivor]}},
+                [nested_keep, [removed]], {"key": True}]},
+                "other": {"props": {"children": {"keep": {"key": "object-keep"}}}}}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.dromyuq.test")):
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        profile = create_profile(profile_root, "json-descendant-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        port = stand.server_port
+        warm, run = stand.new_run("json-descendant-filter-warm"), stand.new_run("json-descendant-filter")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if status.get("imported") != "4 active rules" or status.get("skipped") != "1":
+                raise RuntimeError(f"Unexpected JSON descendant filter import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-filter/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendant filter result for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+            if (page.get("normal") != (filtered if label == "active" else original) or
+                    page.get("revived") != original or page.get("speciesHits") != 0 or page.get("budget") != 270 or
+                    not page.get("restoredArray") or page.get("reviverCalls", 0) < 10):
+                raise RuntimeError(f"Unexpected JSON descendant filter result for {label}: {page!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -14178,6 +14264,8 @@ def main():
                          help="run scoped native script event noop controls")
     focused.add_argument("--json-prune-wildcard-only", action="store_true",
                          help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--json-descendant-filter-only", action="store_true",
+                         help="check scoped delete-only JSON.parse descendant filters")
     focused.add_argument("--json-wildcard-alias-only", action="store_true",
                          help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
@@ -14336,6 +14424,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
+        elif args.json_descendant_filter_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14786,6 +14881,8 @@ def main():
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
         checks.append(report["navigation_owner"])
+    if "json_descendant_filter" in report:
+        checks.append(report["json_descendant_filter"])
     if "document_query_prune" in report:
         checks.append(report["document_query_prune"])
     if "document_filter" in report:

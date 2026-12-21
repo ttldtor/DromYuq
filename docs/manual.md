@@ -938,6 +938,22 @@ transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change
 is prepared, or if the transformed JSON exceeds the original byte length.
 
+### Removing JSON descendants
+
+`json-edit` can delete children of a dotted path anywhere in a native
+`JSON.parse` result. The selector compares an own field with a JSON scalar
+using strict equality.
+
+~~~text
+example.test##+js(json-edit, ..props.children.*[?.key=="admiral-script"])
+~~~
+
+A matching array element is removed and later elements move down. The
+surviving objects and the original result keep their identities. The filter
+applies to scoped top-level documents where DromYuq captured the original
+parser before page scripts ran. Revivers and inputs outside the traversal
+limits keep their native behavior.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
