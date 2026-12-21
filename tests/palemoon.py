@@ -2190,6 +2190,9 @@ function load(path) {
 }
 (async function() {
   try {
+    const slot = Object.getOwnPropertyDescriptor(window, "decodeURI");
+    result.trapped = Boolean(slot && typeof slot.get === "function");
+    result.stackExample = String(new Error().stack).slice(0, 500);
     result.inline = sample();
     await load("external.js");
     await load("control");
@@ -7561,35 +7564,46 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
-def check_decode_stack_abort(args, stand, profile_root, report):
+def check_decode_stack_abort(args, stand, profile_root, probe, report):
     row = report["decode_stack_abort"] = {"scenarios": [], "errors": []}
     pattern = r"/(?=^(?!.*\.js))/"
     for excepted in (False, True):
         label = "exception" if excepted else "active"
         profile = create_profile(profile_root, "decode-stack-" + label)
         stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
         rules = f"127.0.0.1##+js(aost, decodeURI, {pattern})\n"
         if excepted:
             rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, decodeURI, {pattern})\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
-        run = stand.new_run("decode-stack-" + label)
-        browser = Browser(args.browser, profile,
-                          f"http://127.0.0.1:{stand.server_port}/stack-decode/page.js?run={run}#inline")
+        warm, run = stand.new_run("decode-stack-warm"), stand.new_run("decode-stack-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
         item = {"scenario": label}
         row["scenarios"].append(item)
         try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            imported = item["status"].get("import", {})
+            count = "2 active rules" if excepted else "1 active rule"
+            if imported.get("imported") != count or imported.get("skipped") != "0":
+                raise RuntimeError(f"{label}: unexpected decodeURI rule import: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-decode/page.js?run={run}#inline"
             case = stand.runs[run]
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"{label}: no negative stack result")
             with stand.lock:
                 item["page"] = case["result"]
             blocked = "A" if excepted else "ReferenceError"
-            expected = {"inline": blocked, "file": "A", "route": blocked}
-            if item["page"] != expected:
+            expected = {"trapped": not excepted, "inline": blocked, "file": "A", "route": blocked}
+            observed = {key: value for key, value in item["page"].items() if key != "stackExample"}
+            if observed != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
             row["errors"].append(str(error))
         finally:
+            (profile / "import-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -15060,7 +15074,12 @@ def main():
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
         elif args.decode_stack_only:
-            check_decode_stack_abort(args, stand, profiles, report)
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
         elif args.admiral_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
