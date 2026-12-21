@@ -563,7 +563,10 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
-Supported element names are `script` and `style`. A predicate can be a
+Supported element names are <code>script</code>, <code>style</code> and
+<code>noscript</code>. Use <code>#text</code> to clear an ordinary HTML
+text node. Text inside script, style and noscript elements uses the
+corresponding element rule. A predicate can be a
 nonempty literal or a supported finite regex. The named `includes`
 predicate replaces the positional predicate. A matching `excludes`
 predicate keeps the element's text. Repeated names use their last
@@ -599,6 +602,28 @@ inline CSP keep their original text. The browser continues to enforce
 nonce-based CSP, and dynamic or external scripts follow their normal path.
 
 [uBlock Origin's node text replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-node-textjs-)
+
+### Replacing arguments to trusted DOM selectors
+
+A SHA-256–trusted list can replace the first string argument of
+<code>document.querySelector</code>, <code>document.getElementById</code>,
+<code>Document.prototype.getElementById</code> or
+<code>document.getElementsByClassName</code> in the matching document.
+Specify argument index <code>0</code> and a JSON string after
+<code>json:</code>. An optional <code>condition</code> accepts a substring,
+a finite regex, or an exact-length ASCII-letter pattern such as
+<code>/^[a-zA-Z]{12}$/</code>.
+
+~~~text
+example.test##+js(trusted-replace-argument, document.querySelector, 0, json:"main", condition, .promotion)
+~~~
+
+The rule applies to primitive string arguments of the matching document.
+The browser handles other argument types and receivers through the
+original DOM method. A later rule sees the call first when several
+rules wrap the same method.
+
+[uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
 
 ### Preventing matching fetch calls
 
