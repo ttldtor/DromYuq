@@ -681,20 +681,35 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function jsonResponseURL(args, option) {
+  if (args.length <= option) return "";
+  const needle = args[option + 1];
+  return args.length === option + 2 && args[option] === "propsToMatch" && needle && !needle.startsWith("!") &&
+    !/^\/(.+)\/([gimsu]*)$/.test(needle) && !/[\s:\0]/.test(needle) ? needle : null;
+}
+
 function parseJSONResponse(args, transport) {
   if (args.length !== 2 && args.length !== 3 && args.length !== 5) return null;
   const prunePaths = jsonPaths(args[1] || "");
   const requiredPaths = jsonPaths(args[2] || "");
   if (!prunePaths || !prunePaths.length || !requiredPaths) return null;
-  let urlNeedle = "";
-  if (args.length === 5) {
-    urlNeedle = args[4];
-    if (args[3] !== "propsToMatch" || !urlNeedle || urlNeedle.startsWith("!") ||
-        /^\/(.+)\/([gimsu]*)$/.test(urlNeedle) || /[\s:\0]/.test(urlNeedle)) return null;
-  }
+  const urlNeedle = jsonResponseURL(args, 3);
+  if (urlNeedle === null) return null;
   return { family: transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse", prunePaths, requiredPaths,
     urlNeedle, steps: prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0),
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
+}
+
+function parseJSONEditResponse(args, transport) {
+  if (args.length !== 2 && args.length !== 4) return null;
+  if (!args[1] || !args[1].startsWith(".") || args[1].startsWith("..")) return null;
+  const edit = parseJsonEdit(args.slice(0, 2));
+  const urlNeedle = jsonResponseURL(args, 2);
+  if (!edit || edit.predicate || edit.descendant || urlNeedle === null ||
+      (typeof edit.value === "string" && edit.value.includes("${"))) return null;
+  return { family: transport === "fetch" ? "jsonFetchEditResponse" : "jsonXHREditResponse",
+    path: edit.path, value: edit.value, steps: edit.steps, urlNeedle, requiresTrust: true,
+    key: "json-edit-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
 function parseJsonEdit(args) {
@@ -863,6 +878,10 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "json-prune-fetch-response" || token === "json-prune-xhr-response") {
     return parseJSONResponse(args, token === "json-prune-fetch-response" ? "fetch" : "xhr");
+  }
+  if (token === "trusted-json-edit-fetch-response" || token === "trusted-json-edit-xhr-response") {
+    return trustedSource || exception ?
+      parseJSONEditResponse(args, token === "trusted-json-edit-fetch-response" ? "fetch" : "xhr") : null;
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
@@ -1126,6 +1145,10 @@ function compile(sources, trustedSource = false) {
   return { rules, acceptedLines, limitedLines };
 }
 
+function isJSONResponse(rule) {
+  return ["jsonFetchResponse", "jsonXHRResponse", "jsonFetchEditResponse", "jsonXHREditResponse"].includes(rule.family);
+}
+
 function hasJSONResponses() {
   return jsonResponsesActive;
 }
@@ -1136,11 +1159,13 @@ function selectJSONResponse(host, transport, url) {
   const normalized = host.toLowerCase().replace(/\.$/, "");
   if (!normalized.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
   const family = transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse";
+  const editFamily = transport === "fetch" ? "jsonFetchEditResponse" : "jsonXHREditResponse";
   const snapshot = active, generation = jsonPruneGeneration;
+  const digest = trustedDigest;
   const keys = new Set(HostnameScopes.keys(normalized, hasEntityScopes));
   const selected = [], exceptions = new Set();
   for (const rule of snapshot) {
-    if (rule.family !== family && rule.family !== "all") continue;
+    if (rule.family !== family && rule.family !== editFamily && rule.family !== "all") continue;
     const positive = rule.global || rule.positive.some(domain => keys.has(domain));
     if (rule.exception) {
       if (positive && rule.broad) return null;
@@ -1152,28 +1177,49 @@ function selectJSONResponse(host, transport, url) {
   }
   const rules = selected.filter(rule => !exceptions.has(rule.key));
   if (!rules.length) return null;
-  const isCurrent = () => active === snapshot && generation === jsonPruneGeneration;
+  const currentGeneration = () => active === snapshot && generation === jsonPruneGeneration;
+  const mayEdit = () => digest !== null && digest === trustedDigest && digest === configuredTrustDigest();
+  let transformed = false, trustedOutput = false;
+  const isCurrent = () => currentGeneration() && (!trustedOutput || mayEdit());
   return Object.freeze({ isCurrent, transform(text) {
-    if (!isCurrent() || typeof text !== "string" || text.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+    // Each native channel owns one plan and one transform attempt; trust then follows its pending output.
+    if (transformed) return null;
+    transformed = true;
+    if (!currentGeneration() || typeof text !== "string" || text.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
     try {
       const result = JSON_SHAPE_PARSE(text);
       if (result === null || typeof result !== "object") return null;
-      let remaining = MAX_JSON_DESCRIPTOR_STEPS, deleted = 0;
+      let remaining = MAX_JSON_DESCRIPTOR_STEPS, changed = 0, trustedWrites = false;
       for (const rule of rules) {
+        if (rule.requiresTrust && !mayEdit()) continue;
         // The entire response is private until serialization, so any later overflow rejects every edit.
         if (rule.steps > remaining) return null;
         remaining -= rule.steps;
+        if (rule.requiresTrust) {
+          const found = jsonPathTarget(result, rule.path);
+          if (!found || !found.descriptor.enumerable || !found.descriptor.writable ||
+              Object.is(rule.value, found.descriptor.value)) continue;
+          if (changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          if (!currentGeneration()) return null;
+          if (!mayEdit()) continue;
+          Object.defineProperty(found.target, found.name, {value: rule.value});
+          ++changed;
+          trustedWrites = true;
+          continue;
+        }
         if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
         for (const path of rule.prunePaths) {
           const found = jsonPathTarget(result, path);
           if (!found || !found.descriptor.enumerable || !found.descriptor.configurable) continue;
-          if (deleted >= MAX_JSON_DESCENDANT_TARGETS) return null;
-          if (Reflect.deleteProperty(found.target, found.name)) ++deleted;
+          if (changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          if (Reflect.deleteProperty(found.target, found.name)) ++changed;
         }
       }
-      if (!deleted || !isCurrent()) return null;
+      if (!changed || !currentGeneration() || (trustedWrites && !mayEdit())) return null;
       const output = JSON_RESPONSE_STRINGIFY(result);
-      if (!isCurrent() || typeof output !== "string" || output.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+      if (!currentGeneration() || (trustedWrites && !mayEdit()) || typeof output !== "string" ||
+          output.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+      trustedOutput = trustedWrites;
       return output;
     } catch (_) {
       return null;
@@ -2826,7 +2872,7 @@ const observer = {
       const selected = [];
       const exceptions = new Set();
       for (const rule of active) {
-        if (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") continue;
+        if (isJSONResponse(rule)) continue;
         const positive = rule.global || rule.positive.some(domain => keys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
@@ -3075,8 +3121,7 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
-  jsonResponsesActive = active.some(rule => !rule.exception &&
-    (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") && rule.positive.length);
+  jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));

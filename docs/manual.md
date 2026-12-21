@@ -889,6 +889,23 @@ timing. It pads shortened JSON with whitespace to preserve the original
 length. Invalid JSON, larger output, unsupported options, and work budget
 overflows leave the original bytes intact.
 
+### Editing trusted JSON responses
+
+A SHA-256-trusted list can set a JSON scalar in an existing field of an
+eligible response. Use `trusted-json-edit-fetch-response` for Fetch or
+`trusted-json-edit-xhr-response` for XHR.
+
+~~~text
+example.test##+js(trusted-json-edit-fetch-response, .features.showAds=false, propsToMatch, /api/config)
+~~~
+
+This subset uses direct dotted paths and accepts JSON Booleans, finite
+numbers, strings, and null. The response and optional URL substring use
+the same limits as JSON pruning. Trust is checked when the response is
+transformed. Ordinary pruning rules continue to apply after trust is revoked.
+If the transformed JSON exceeds the original byte length, the response
+retains its original bytes.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
