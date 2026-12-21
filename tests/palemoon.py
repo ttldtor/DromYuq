@@ -1701,8 +1701,10 @@ const array = '[{"kind":"ad","visibility":{"status":"visible","keep":1}},' +
 const self = '{"kind":"ad","visibility":{"status":"visible"}}';
 const map = '{"entry":{"kind":"ad","visibility":{"status":"visible"}},' +
   '"items":[{"kind":"ad","visibility":{"status":"visible"}}]}';
+const many = JSON.parse('[' + Array(257).fill('{"kind":"ad","visibility":{"status":"visible"}}').join(',') + ']');
 const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(map),
-  revived:JSON.parse(array, (key, value) => value)};
+  revived:JSON.parse(array, (key, value) => value),
+  manyChanged:many.filter(item => item.visibility.status !== "visible").length};
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -7281,7 +7283,7 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             self_value = {"kind": "ad", "visibility": {"status": "hidden" if active else "visible"}}
             unchanged = {"kind": "ad", "visibility": {"status": "visible"}}
             expected = {"array": expected_array, "self": self_value,
-                        "map": {"entry": unchanged, "items": [unchanged]}, "revived": original}
+                        "map": {"entry": unchanged, "items": [unchanged]}, "revived": original, "manyChanged": 0}
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected filtered JSON for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
