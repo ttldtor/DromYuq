@@ -1126,6 +1126,33 @@ redirected are outside this subset.
 
 [uBlock Origin URI transform syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#uritransform)
 
+### Trusted URL skipping
+
+A list trusted by its SHA-256 digest can extract a destination from a direct
+top-level HTTP(S) GET navigation. The following rules read the first value of
+the named query parameter. The second rule also decodes the value as base64.
+
+```text
+||example.test/track?$urlskip=?url
+||example.test/out?$doc,urlskip=?token -base64
+```
+
+Parameter names are case-sensitive. Percent escapes and plus signs are decoded
+as query parameter data. The browser follows the absolute HTTP(S) destination
+using its normal redirect, cookie and referrer policies. A strict block can
+stop either the original navigation or the destination. A matching exception
+with the full modifier exempts that action, and a bare URL skip exception
+exempts all matching URL skip actions.
+
+Path transforms and query parameter removal run first. URL skipping runs when
+neither has already changed the request. DromYuq keeps the original URL when
+applicable rules produce different destinations or a destination contains
+credentials. The supported subset covers one query extraction step, optionally
+followed by base64 decoding. Frames, pre-existing redirect chains and the
+upstream blocked-navigation override are outside this subset.
+
+[uBlock Origin URL skip syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#urlskip)
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check

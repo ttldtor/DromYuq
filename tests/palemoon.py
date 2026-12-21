@@ -14305,7 +14305,7 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
-def check_urlskip(args, stand, profile_root, probe, report):
+def check_urlskip(args, stand, profile_root, probe, report, extended=True):
     row = report["urlskip"] = {"scenarios": [], "errors": []}
     port = stand.server_port
     origin, target = f"http://first.dromyuq.test:{port}", f"http://asset.other.test:{port}"
@@ -14338,6 +14338,8 @@ def check_urlskip(args, stand, profile_root, probe, report):
         for name in ("install.rdf", "bootstrap.js"):
             package.write(fixture / name, name)
     for label, rules in variants.items():
+        if not extended and label not in ("plain", "base64", "target-blocked", "revoked"):
+            continue
         blocked = label in ("source-blocked", "target-blocked")
         skips = label in ("plain", "base64")
         run = stand.new_run("urlskip-" + label)
@@ -16217,6 +16219,7 @@ def main():
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
+            check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
