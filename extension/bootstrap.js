@@ -38,6 +38,40 @@ const CHARTBEAT_REPLACEMENT = "data:application/javascript," + encodeURIComponen
     }
   } catch (_) {}
 })();`);
+// Original compatibility facade: the identifier is random memory-only state, never a device fingerprint.
+const FINGERPRINT2_REPLACEMENT = "data:application/javascript," + encodeURIComponent(`
+(() => {
+  "use strict";
+  let bytes = new Uint8Array(16);
+  try {
+    window.crypto.getRandomValues(bytes);
+  } catch (_) {
+    try {
+      for (let index = 0; index < bytes.length; index++) bytes[index] = Math.floor(Math.random() * 256);
+    } catch (_) {
+      bytes = new Uint8Array(16);
+    }
+  }
+  let token = "";
+  for (let index = 0; index < bytes.length; index++) token += bytes[index].toString(16).padStart(2, "0");
+  function FingerprintFacade() {}
+  FingerprintFacade.get = function (options, callback) {
+    const done = callback === undefined ? options : callback;
+    if (typeof done === "function") setTimeout(() => done([]), 1);
+  };
+  FingerprintFacade.getPromise = function () { return Promise.resolve([]); };
+  FingerprintFacade.getV18 = function () { return token; };
+  FingerprintFacade.x64hash128 = function () { return token; };
+  FingerprintFacade.prototype.get = function (options, callback) {
+    const done = callback === undefined ? options : callback;
+    if (typeof done === "function") setTimeout(() => done(token, []), 1);
+  };
+  window.Fingerprint2 = FingerprintFacade;
+  window.Fingerprint = FingerprintFacade;
+})();`);
+const SCRIPT_REPLACEMENTS = new Map([
+  ["", SCRIPT_REPLACEMENT], ["chartbeat.js", CHARTBEAT_REPLACEMENT], ["fingerprint2.js", FINGERPRINT2_REPLACEMENT]
+]);
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
 const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAA" +
@@ -960,7 +994,7 @@ function replacementMatch(state, request, spec, sourceHost, party) {
     if (group.legacy && group.important && (!importantLegacyLine || sourceLine < importantLegacyLine))
       importantLegacyLine = sourceLine;
     if (group.blockOnly) continue;
-    const uri = type === "script" ? (group.token === "chartbeat.js" ? CHARTBEAT_REPLACEMENT : SCRIPT_REPLACEMENT) :
+    const uri = type === "script" ? SCRIPT_REPLACEMENTS.get(group.token) :
       type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
     if (!previous || (group.important && !previous.important) ||

@@ -148,6 +148,14 @@ inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_STATES = 1024;
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_MEMBERSHIPS = 256;
 /// Maximum source hostname payload bytes charged to the late scoped label reserve.
 inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_HOST_BYTES = 16 * 1024;
+/// Final reserve for simple negative-source ordinary path wildcards.
+inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_RULES = 4;
+/// Maximum excluded source hostnames carried by one late path rule.
+inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_DOMAINS_PER_RULE = 4;
+/// Maximum total pattern bytes carried by the late negative path reserve.
+inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_BYTES = 1024;
+/// Maximum source hostname memberships carried by the late negative path reserve.
+inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS = 16;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
 /// Maximum total compiled regex states across all scopes.
@@ -798,6 +806,7 @@ private:
     std::uint8_t methodInclude = 0;
     std::uint8_t methodExclude = 0;
     bool methodPresent = false;
+    bool negativeDocumentSyntax = false;
     bool limited = false;
     bool extended = false;
 
@@ -958,6 +967,8 @@ private:
   ScopeIndex lateScopedLabelIndex;
   std::vector<Ruleset> largeScopedExceptionRules;
   ScopeIndex largeScopedExceptionIndex;
+  std::vector<Rule> lateNegativePathRules;
+  ScopeIndex lateNegativePathIndex;
   /// Fallback rules retained after the shared scope group budget is full.
   std::vector<OpaquePopupRule> opaquePopupRules;
   std::vector<OpaqueGlobRule> opaqueGlobRules;
@@ -2123,9 +2134,14 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       options.remove_prefix(comma + 1);
     }
 
+    const auto documentBit = resourceBit(Resource::DOCUMENT);
+    const bool negativeDocument = (excluded & documentBit) != 0 && !allTypes && !regexPattern &&
+                                  pattern.starts_with('/') && !scopes.methodPresent &&
+                                  (included & NAVIGATION_RESOURCE_MASK) == 0;
+    scopes.negativeDocumentSyntax = negativeDocument;
     if (allTypes) {
       included |= ALL_HTTP_RESOURCE_MASK | NAVIGATION_RESOURCE_MASK | INLINE_RESOURCE_MASK;
-    } else if ((excluded & EXPLICIT_RESOURCE_MASK) != 0 ||
+    } else if ((excluded & EXPLICIT_RESOURCE_MASK & ~(negativeDocument ? documentBit : 0u)) != 0 ||
                ((included & NAVIGATION_RESOURCE_MASK) != 0 && excluded != 0)) {
       return std::unexpected(line);
     }
@@ -2575,6 +2591,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   auto methodCancellationLimit = ImportLimitReason::NONE;
   auto slashCancellationLimit = ImportLimitReason::NONE;
   auto dotCancellationLimit = ImportLimitReason::NONE;
+  auto negativeDocumentCancellationLimit = ImportLimitReason::NONE;
   auto pingControlLimit = ImportLimitReason::NONE;
   constexpr auto PRIOR_TO_PING_WILDCARD = static_cast<std::size_t>(ImportPriority::ALL_TYPES);
   using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING_WILDCARD)>;
@@ -2585,9 +2602,11 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     std::vector<ImportLine> deferredMethodCancellations;
     std::vector<ImportLine> deferredSlashCancellations;
     std::vector<ImportLine> deferredDotCancellations;
+    std::vector<ImportLine> deferredNegativeDocumentCancellations;
     bool methodCancellationPhase = false;
     bool slashCancellationPhase = false;
     bool dotCancellationPhase = false;
+    bool negativeDocumentCancellationPhase = false;
     const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
@@ -2598,6 +2617,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      if (rule && scope.negativeDocumentSyntax && !negativeDocumentCancellationPhase) {
+        deferredNegativeDocumentCancellations.push_back(line);
         return;
       }
       const bool dotSuffix =
@@ -2668,6 +2691,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (dotSuffix &&
           (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES))
         dotCancellationLimit = limitReason;
+      if (scope.negativeDocumentSyntax &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES))
+        negativeDocumentCancellationLimit = limitReason;
       if (priority == ImportPriority::PING_WILDCARD && disposition == ImportDisposition::LIMIT) {
         pingControlLimit = limitReason;
       }
@@ -2713,6 +2739,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
     dotCancellationPhase = true;
     for (const auto &line : deferredDotCancellations) {
+      cancel(line, false, false);
+    }
+    negativeDocumentCancellationPhase = true;
+    for (const auto &line : deferredNegativeDocumentCancellations) {
       cancel(line, false, false);
     }
   }
@@ -2793,6 +2823,39 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool slashSuffixPhase = false;
   std::vector<ImportLine> deferredDotSuffixRules;
   bool dotSuffixPhase = false;
+  std::vector<ImportLine> deferredNegativeDocumentRules;
+  bool negativeDocumentPhase = false;
+  std::size_t negativePathBytes = 0;
+  std::size_t negativePathMembers = 0;
+  const auto admitLateNegativePath = [&](Rule &rule, const FilterScopes &scope) {
+    if (!scope.negativeDocumentSyntax || !scope.source || !scope.source->positive.empty() ||
+        scope.source->negative.empty() || scope.source->negative.size() > MAX_LATE_NEGATIVE_PATH_DOMAINS_PER_RULE ||
+        scope.destination || scope.strictParty != StrictParty::ANY || rule.startAnchor || rule.endAnchor ||
+        (rule.resources & EXPLICIT_RESOURCE_MASK) != 0 || !rule.pattern.starts_with('/') ||
+        !rule.pattern.ends_with('*')) {
+      return false;
+    }
+
+    auto literal = std::string_view(rule.pattern);
+    literal.remove_suffix(1);
+    auto checkedLiteral = literal;
+    if (checkedLiteral.ends_with('/'))
+      checkedLiteral.remove_suffix(1);
+    if (literal.find_first_of("*^") != literal.npos || !validFragment(checkedLiteral))
+      return false;
+
+    const auto members = scope.source->negative.size();
+    if (output.lateNegativePathRules.size() >= MAX_LATE_NEGATIVE_PATH_RULES ||
+        rule.pattern.size() > MAX_LATE_NEGATIVE_PATH_BYTES - negativePathBytes ||
+        members > MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS - negativePathMembers) {
+      return false;
+    }
+    negativePathBytes += rule.pattern.size();
+    negativePathMembers += members;
+    output.lateNegativePathIndex.add(scope.source, output.lateNegativePathRules.size());
+    output.lateNegativePathRules.push_back(std::move(rule));
+    return true;
+  };
   std::vector<ImportLine> deferredExtraLabelRules;
   std::vector<ImportLine> deferredPrefixLabelRules;
   std::vector<ImportLine> deferredMethodRules;
@@ -2836,6 +2899,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      if (rule && scope.negativeDocumentSyntax && !identity.badfilter) {
+        if (negativeDocumentCancellationLimit != ImportLimitReason::NONE) {
+          dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+          if (!limitReasons.empty())
+            limitReasons[number - 1] = negativeDocumentCancellationLimit;
+          return;
+        }
+        if (!negativeDocumentPhase) {
+          deferredNegativeDocumentRules.push_back(classified);
+          return;
+        }
+      }
       const bool dotSuffix =
         rule && !scope.active() && !rule->startAnchor && !rule->endAnchor && dotSeparatorLiteral(rule->pattern);
       if (dotSuffix && !identity.badfilter && dotCancellationLimit != ImportLimitReason::NONE) {
@@ -3297,6 +3372,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           opaquePopupMemberships += opaqueMembers;
           output.opaquePopupRules.push_back({std::move(*rule), std::move(*scope.source)});
           disposition = ImportDisposition::IMPORTED;
+        } else if (!matcher && limitReason == ImportLimitReason::NONE && admitLateNegativePath(*rule, scope)) {
+          disposition = ImportDisposition::IMPORTED;
         } else if (!matcher) {
           disposition = ImportDisposition::LIMIT;
           if (limitReason == ImportLimitReason::NONE) {
@@ -3682,6 +3759,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredDotSuffixRules) {
     admit(line, false, false, false);
   }
+  negativeDocumentPhase = true;
+  for (const auto &line : deferredNegativeDocumentRules) {
+    admit(line, false, false, false);
+  }
+
+  output.lateNegativePathIndex.finish();
 
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -4895,6 +4978,19 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
       const auto index = std::countr_zero(pending);
       result = combineMatch(
         result, largeScopedExceptionRules[index].matchContextImpl(request, normalized, party, wildcardCandidates));
+      pending &= pending - 1;
+    }
+  }
+
+  if (!opaque && !normalized.empty() && !lateNegativePathRules.empty()) {
+    const auto selected = lateNegativePathIndex.select(sourceHost);
+    auto pending = selected[0];
+    while (pending != 0) {
+      const auto index = std::countr_zero(pending);
+      const auto &rule = lateNegativePathRules[index];
+      const auto literal = std::string_view(rule.pattern).substr(0, rule.pattern.size() - 1);
+      if (rule.appliesTo(request.resource) && rule.appliesToParty(party) && normalized.contains(literal))
+        result = combineMatch(result, rule.asMatch());
       pending &= pending - 1;
     }
   }

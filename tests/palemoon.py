@@ -1667,6 +1667,31 @@ const result = {before:JSON.parse(sessionStorage.getItem('dryq-cookie-before')),
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>''').replace('COOKIE_NAMES', json.dumps(cookie_names)).encode('utf-8')
             mime = "text/html; charset=utf-8"
+        elif path == "/webtracking-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run');
+  const origin = 'http://resource.other.test:' + location.port;
+  async function script(path, marker) { return new Promise(resolve => {
+    const node = document.createElement('script');
+    node.onload = () => resolve({loaded:true, executed:window[marker] === run});
+    node.onerror = () => resolve({loaded:false, executed:window[marker] === run});
+    node.src = origin + path + '?run=' + run; document.head.appendChild(node);
+  }); }
+  const target = await script('/webtracking/target.js', 'target339');
+  const near = await script('/webtrackings/near.js', 'near339');
+  const frame = await new Promise(resolve => { const node = document.createElement('iframe');
+    node.onload = () => resolve(true); node.onerror = () => resolve(false);
+    node.src = origin + '/webtracking/frame?run=' + run; document.body.appendChild(node);
+  });
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({target, near, frame})});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/webtracking/target.js", "/webtrackings/near.js"):
+            marker = "target339" if path == "/webtracking/target.js" else "near339"
+            body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
+        elif path == "/webtracking/frame":
+            body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -2410,6 +2435,40 @@ fetch("/result?run=" + run, {method: "POST",
   body: JSON.stringify({original, reading, writing, restored, control, tamperCalls})});
 </script>""").encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/fingerprint2-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get('run'), results = {};
+  async function callback(invoke) { let sync = true;
+    const outcome = await Promise.race([new Promise(resolve => { invoke((...args) => resolve({args, async:!sync})); sync = false; }),
+      new Promise(resolve => setTimeout(() => resolve({timeout:true}), 2000))]); return outcome; }
+  for (const label of ['facade','noop','excepted','control']) {
+    delete window.Fingerprint2; delete window.Fingerprint; window.fingerprintOriginal = false;
+    const loaded = await new Promise(resolve => { const s = document.createElement('script');
+      s.onload = () => resolve(true); s.onerror = () => resolve(false);
+      s.src = '/fingerprint2-resource/' + label + '.js?run=' + run; document.head.appendChild(s); });
+    const api = window.Fingerprint2, value = {loaded, original:window.fingerprintOriginal,
+      hasAPI:typeof api === 'function', alias:!!api && window.Fingerprint === api};
+    if (label === 'facade' && value.hasAPI) {
+      try {
+        const plain = await callback(cb => api.get(cb));
+        const options = await callback(cb => api.get({}, cb));
+        const instance = await callback(cb => new api().get(cb));
+        const promised = await api.getPromise(), another = await api.getPromise();
+        const fresh = promised !== another && promised.length === 0 && another.length === 0;
+        promised.push('fixture'); const isolated = another.length === 0;
+        let missingSafe = true; try { api.get(); new api().get(); } catch (_) { missingSafe = false; }
+        const id = api.getV18(), hash = api.x64hash128('anything');
+        value.methods = {plain, options, instance, fresh, isolated, missingSafe, id, hash};
+      } catch (e) { value.error = String(e); }
+    }
+    results[label] = value;
+  }
+  await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(results)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
+            body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -7221,6 +7280,57 @@ def check_http_methods(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_fingerprint2_redirect(args, stand, profile_root, report):
+    rules = ("/fingerprint2-resource/facade.js$script,redirect=fingerprint2.js\n"
+             "/fingerprint2-resource/noop.js$script,redirect=noop.js\n"
+             "/fingerprint2-resource/excepted.js$script,redirect=fingerprint2.js\n"
+             "@@/fingerprint2-resource/excepted.js$script\n")
+    row = report["fingerprint2_redirect"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "fingerprint2-redirect")
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("fingerprint2-warm"), stand.new_run("fingerprint2")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/fingerprint2-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No fingerprint2 facade result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"] if e["method"] == "GET" and
+                       e["path"].startswith("/fingerprint2-resource/"))
+        for label in ("facade", "noop", "excepted", "control"):
+            item = row["page"][label]
+            original = label in ("excepted", "control")
+            origin_requested = bool(gets[f"/fingerprint2-resource/{label}.js"])
+            if not item["loaded"] or item["original"] is not original or origin_requested is not original:
+                raise RuntimeError(f"Unexpected fingerprint2 resource {label}: {item!r}, GETs={gets!r}")
+            if item["hasAPI"] is not (label == "facade"):
+                raise RuntimeError(f"Unexpected fingerprint2 API for {label}: {item!r}")
+        facade = row["page"]["facade"]
+        methods = facade["methods"]
+        token = methods["id"]
+        if (not facade["alias"] or not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{32}", token) is None or
+                methods["hash"] != token or not methods["fresh"] or not methods["isolated"] or not methods["missingSafe"] or
+                methods["plain"] != {"args": [[]], "async": True} or
+                methods["options"] != {"args": [[]], "async": True} or
+                methods["instance"] != {"args": [token, []], "async": True}):
+            raise RuntimeError(f"Unexpected fingerprint2 facade: {facade!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Fingerprint2 browser did not quit gracefully")
+
+
 def check_chartbeat_resource(args, stand, profile_root, report):
     row = report["chartbeat_resource"] = {"errors": []}
     profile = create_profile(profile_root, "chartbeat-resource")
@@ -8558,6 +8668,60 @@ def check_dot_js_third_party(args, stand, profile_root, report):
         row["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("Dot JS browser did not quit gracefully")
+
+
+def check_webtracking_domain(args, stand, profile_root, report, *, saturated=False, probe=None):
+    prefill = "".join(f"/scope-fill$domain=source{index}.test\n" for index in range(448)) if saturated else ""
+    rules = prefill + "/webtracking/*$~document,~subdocument,domain=~excluded.dromyuq.test\n"
+    row = report["webtracking_domain"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("active.dromyuq.test", "excluded.dromyuq.test"):
+        profile = create_profile(profile_root, "webtracking-domain-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},resource.other.test");\n')
+        stage(profile, args.xpi)
+        if saturated:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("webtracking-warm"), stand.new_run("webtracking-domain")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            if saturated:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if ("error" in status or status.get("import", {}).get("imported") != "449 active rules" or
+                        status.get("import", {}).get("skipped") != "0"):
+                    raise RuntimeError(f"Unexpected saturated import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/webtracking-proof/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No webtracking result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            allowed = host == "excluded.dromyuq.test"
+            expected = {"target": {"loaded": allowed, "executed": allowed},
+                        "near": {"loaded": True, "executed": True}, "frame": True}
+            gets = Counter(e["path"] for e in item["http"] if e["method"] == "GET")
+            if (item["page"] != expected or bool(gets["/webtracking/target.js"]) is not allowed or
+                    not gets["/webtrackings/near.js"] or not gets["/webtracking/frame"]):
+                raise RuntimeError(f"Unexpected webtracking behavior for {host}: {item['page']!r}, GETs={gets!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if saturated:
+                (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_network_patterns(args, stand, profile_root, probe, report):
@@ -10172,9 +10336,11 @@ function read(f) {
 }
 function write(f, text) {
   const raw = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
-  raw.init(f, 0x02 | 0x08 | 0x20, 0o600, 0);
+  const temporary = file(f.leafName + ".tmp");
+  raw.init(temporary, 0x02 | 0x08 | 0x20, 0o600, 0);
   const output = Cc["@mozilla.org/intl/converter-output-stream;1"].createInstance(Ci.nsIConverterOutputStream);
   output.init(raw, "UTF-8", 0, 0); output.writeString(text); output.close();
+  temporary.moveTo(f.parent, f.leafName);
 }
 function startup() {
   timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
@@ -10216,7 +10382,10 @@ def check_dynamic_editor(args, stand, profile_root, report):
     def command(payload):
         nonlocal index
         index += 1
-        (profile / f"dynamic-command-{index}.json").write_text(json.dumps(payload), encoding="utf-8")
+        request = profile / f"dynamic-command-{index}.json"
+        temporary = request.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(request)
         response = read_status_probe(browser, args.timeout, f"dynamic-response-{index}.json")
         row["steps"].append({"request": payload, "response": response})
         return response
@@ -10781,6 +10950,10 @@ def main():
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--dot-js-third-party-only", action="store_true",
                          help="run dot-led third-party script filtering checks only")
+    focused.add_argument("--webtracking-domain-only", action="store_true",
+                         help="run the scoped webtracking resource checks only")
+    focused.add_argument("--webtracking-overflow-only", action="store_true",
+                         help="run webtracking checks after filling source scope capacity")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
@@ -10793,6 +10966,8 @@ def main():
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
                          help="run the isolated Chartbeat resource and redirect controls only")
+    focused.add_argument("--fingerprint2-redirect-only", action="store_true",
+                         help="run the isolated fingerprint2 facade replacement check only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -10839,12 +11014,23 @@ def main():
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.webtracking_overflow_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
+        elif args.webtracking_domain_only:
+            check_webtracking_domain(args, stand, profiles, report)
         elif args.dot_js_third_party_only:
             check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.fingerprint2_redirect_only:
+            check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -10967,6 +11153,8 @@ def main():
         checks.append(report["nowebrtc"])
     if "chartbeat_resource" in report:
         checks.append(report["chartbeat_resource"])
+    if "fingerprint2_redirect" in report:
+        checks.append(report["fingerprint2_redirect"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
@@ -11093,6 +11281,8 @@ def main():
         checks.append(report["query_brackets"])
     if "dot_js_third_party" in report:
         checks.append(report["dot_js_third_party"])
+    if "webtracking_domain" in report:
+        checks.append(report["webtracking_domain"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
