@@ -2199,7 +2199,8 @@ const result = {}, saved = JSON.parse;
     result.limit = JSON.parse(large).filter(entry => Object.prototype.hasOwnProperty.call(entry, "playGateQueue")).length;
     const tooManyChildren = JSON.stringify({bannerConfig:{advertise:Array.from({length:257}, (_, index) => index)}});
     result.childLimit = JSON.parse(tooManyChildren).bannerConfig.advertise.length;
-    await fetch("/json-descendant-filter/hold?run=" + run);
+    const checkpoint = await fetch("/trusted-json-edit/hold?run=" + run);
+    if (!checkpoint.ok) throw new Error("Reload checkpoint failed");
     result.after = JSON.parse(input);
     result.stale = saved(input);
   } catch (error) { result.error = String(error); }
@@ -9392,7 +9393,10 @@ def check_json_descendant_delete(args, stand, profile_root, probe, report):
             with stand.lock:
                 stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-delete/page?run={run}"
             if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
-                raise RuntimeError(f"No JSON descendant delete reload checkpoint for {label}")
+                with stand.lock:
+                    item["pageBeforeReload"] = case["result"]
+                raise RuntimeError(f"No JSON descendant delete reload checkpoint for {label}: "
+                                   f"{item['pageBeforeReload']!r}")
             (profile / "reload-1.go").touch()
             item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
             if item["reload"].get("detail") != "Rules reloaded.":
