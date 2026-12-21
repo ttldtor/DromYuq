@@ -451,7 +451,7 @@ function compileHeaderRules(engine, bytes, dispositions, lines) {
 const MAX_QUERY_KEYS = 32;
 const MAX_QUERY_RULES = 128;
 const MAX_QUERY_RULE_BYTES = 4096;
-const IMPLICIT_QUERY_TYPES = ["xmlhttprequest", "script", "image", "stylesheet", "font", "media"];
+const IMPLICIT_QUERY_TYPES = ["xmlhttprequest", "script", "image", "stylesheet", "font", "media", "document"];
 
 function closingQueryRegex(text, open) {
   let inClass = false;

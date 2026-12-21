@@ -3615,6 +3615,25 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             else:
                 body = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
                 mime = "font/ttf"
+        elif path == "/document-query/frame":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get('run');
+const frame = document.createElement('iframe');
+window.addEventListener('message', function(event) {
+  if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'document-query-child') return;
+  fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:event.data.href})});
+});
+frame.src = '/document-query/iframe?run=' + run + '&track=remove&keep=1#fragment';
+document.body.appendChild(frame);
+</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/document-query/"):
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get('run');
+if (parent !== window) parent.postMessage({kind:'document-query-child', href:location.href}, '*');
+else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:location.href})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/document34-target":
             body = b"<!doctype html><meta charset=utf-8><title>Document fixture target</title>"
             mime = "text/html; charset=utf-8"
@@ -12867,6 +12886,84 @@ def check_strict_site_switch(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_document_query_prune(args, stand, profile_root, probe, report):
+    row = report["document_query_prune"] = {"scenarios": [], "errors": []}
+    port = stand.server_port
+    origin = f"http://127.0.0.1:{port}"
+    base = f"{origin}/document-query/"
+    rules = "".join(f"|{base}{name}?$removeparam=track\n" for name in
+                    ("allowed", "except", "iframe", "bypass", "blocked"))
+    rules += (f"@@|{base}except?$removeparam=track\n" + f"|{base}blocked?$document\n" +
+              f"|{base}unsupported?$document,removeparam=track\n")
+    blocked_fixture = Path(__file__).with_name("blocked-document-probe")
+    blocked_probe = args.evidence / "document-query-blocked-probe.xpi"
+    with zipfile.ZipFile(blocked_probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(blocked_fixture / name, name)
+    for label in ("allowed", "except", "iframe", "bypass", "blocked"):
+        profile = create_profile(profile_root, "document-query-" + label)
+        stage(profile, args.xpi)
+        blocked = label == "blocked"
+        stage(profile, blocked_probe if blocked else probe,
+              "blocked-document-probe" if blocked else "dromyuq-status-probe")
+        if not blocked:
+            (profile / "import-probe").touch()
+        if label == "bypass":
+            (profile / "dromyuq-dynamic-rules.txt").write_text("no-strict-blocking: 127.0.0.1 on\n", encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("document-query-warm"), stand.new_run("document-query")
+        url = f"{base}{label}?run={run}&track=remove&keep=1#fragment"
+        initial = "about:blank" if blocked else f"{origin}/xhr-abort/warm?run={warm}"
+        browser = Browser(args.browser, profile, initial)
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            if blocked:
+                ready = read_status_probe(browser, args.timeout, "document-ready.json")
+                if not ready.get("ready"):
+                    raise RuntimeError("Blocked document probe did not start")
+                baseline = f"{base}baseline?run={run}"
+                publish_document_command(profile, 1, {"action": "navigate", "url": baseline})
+                item["baseline"] = read_status_probe(browser, args.timeout, "document-result-1.json")
+                if item["baseline"].get("url") != baseline:
+                    raise RuntimeError(f"Document baseline failed: {item['baseline']!r}")
+                publish_document_command(profile, 2, {"action": "block", "url": url})
+                item["block"] = read_status_probe(browser, args.timeout, "document-result-2.json")
+                if ("error" in item["block"] or not item["block"].get("url", "").startswith(
+                        "chrome://dromyuq/content/blocked-document.xul#")):
+                    raise RuntimeError(f"Expected strict document block: {item['block']!r}")
+            else:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if ("error" in status or status.get("import", {}).get("imported") != "7 active rules" or
+                        status.get("import", {}).get("skipped") != "1"):
+                    raise RuntimeError(f"Unexpected document query import: {status!r}")
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"{base}frame?run={run}" if label == "iframe" else url
+                case = stand.runs[run]
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No document query result for {label}")
+                with stand.lock:
+                    item["page"] = case["result"]
+                expected = (f"{base}allowed?run={run}&keep=1#fragment" if label == "allowed" else url)
+                if item["page"] != {"href": expected}:
+                    raise RuntimeError(f"Unexpected document URL for {label}: {item['page']!r}")
+            with stand.lock:
+                item["http"] = list(stand.runs[run]["requests"])
+            target = f"/document-query/{label}"
+            hits = [event for event in item["http"] if event["method"] == "GET" and event["path"] == target]
+            expected_query = f"run={run}&keep=1" if label == "allowed" else f"run={run}&track=remove&keep=1"
+            if len(hits) != (0 if blocked else 1) or (hits and hits[0]["query"] != expected_query):
+                raise RuntimeError(f"Unexpected document origin GET for {label}: {hits!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / ("document-stop" if blocked else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_document_filter(args, stand, profile_root, report):
     fixture = Path(__file__).with_name("blocked-document-probe")
     package_path = args.evidence / "blocked-document-probe.xpi"
@@ -14097,6 +14194,8 @@ def main():
                          help="run composed JSON response source order and trust revocation checks")
     focused.add_argument("--implicit-query-prune-only", action="store_true",
                          help="run implicit query pruning and typed request controls")
+    focused.add_argument("--document-query-prune-only", action="store_true",
+                         help="run top-level document query pruning and navigation controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -14237,6 +14336,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
+        elif args.document_query_prune_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14417,6 +14523,7 @@ def main():
             check_csp_report_switch(args, stand, profiles, report)
             check_query_prune(args, stand, profiles, report)
             check_implicit_query_prune(args, stand, profiles, probe, report)
+            check_document_query_prune(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
@@ -14679,6 +14786,8 @@ def main():
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:
         checks.append(report["navigation_owner"])
+    if "document_query_prune" in report:
+        checks.append(report["document_query_prune"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
     if "regex_import" in report:
