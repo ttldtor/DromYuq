@@ -1,0 +1,80 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-382 Pinned network source entity oracle
+on:
+  push:
+    branches:
+      - task/DRYQ-382-CI-oracle-source-entity-scopes
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Measure pinned reference decisions
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+          cd "$reference"
+          node --input-type=module - <<'JS' | tee "$RUNNER_TEMP/source-entity-oracle.json"
+          import { pslInit, StaticNetFilteringEngine } from "./index.js";
+          const engine = await StaticNetFilteringEngine.create({ noPSL: true });
+          const requestsFor = (hosts) => hosts.map(host =>
+            ["https://assets.test/track.js", "script", "https://" + host + "/"]);
+          const cases = [
+            { name: "mixed hostname and entity scope with a hostname exclusion",
+              filter: "||assets.test^$script,domain=shop.*|partner.example|~blocked.shop.co.uk",
+              requests: requestsFor([
+                "shop.org", "sub.shop.co.uk", "shop.fake.org", "sub.partner.example", "xpartner.example",
+                "blocked.shop.co.uk", "sub.blocked.shop.co.uk", "shop", "127.0.0.1",
+              ]) },
+            { name: "entity label boundary and subdomains",
+              filter: "||assets.test^$script,from=shop.city.*",
+              requests: requestsFor(["shop.city.co.uk", "sub.shop.city.com", "xshop.city.com", "shop.co.uk"]) },
+            { name: "cancellation across source aliases",
+              filter: "||assets.test^$script,domain=shop.*\n||assets.test^$script,from=shop.*,badfilter",
+              requests: requestsFor(["shop.org", "sub.shop.co.uk"]) },
+            { name: "ordinary entity exception and important priority",
+              filter: "||assets.test^$script,domain=shop.*\n@@||assets.test^$script,domain=sub.shop.*",
+              requests: requestsFor(["shop.org", "sub.shop.co.uk"]) },
+            { name: "important entity block",
+              filter: "||assets.test^$script,domain=shop.*,important\n@@||assets.test^$script,domain=sub.shop.*",
+              requests: requestsFor(["shop.org", "sub.shop.co.uk"]) },
+            { name: "hostname control", filter: "||assets.test^$script,domain=shop.co.uk",
+              requests: requestsFor(["shop.co.uk", "shop.org"]) },
+          ];
+          try {
+            pslInit("com\norg\nnet\nexample\ntest\nuk\nco.uk\n");
+            for (const test of cases) {
+              await engine.useLists([{ name: "Pinned source entity isolated case", raw: test.filter + "\n" }]);
+              test.observed = test.requests.map(([url, type, originURL]) =>
+                ({ url, type, decision: engine.matchRequest({ originURL, url, type }) }));
+            }
+            if (cases.at(-1).observed[0].decision !== 1 || cases.at(-1).observed[1].decision !== 0) {
+              throw new Error("Oracle controls failed");
+            }
+            process.stdout.write(JSON.stringify({ version: "1.77.4", cases }, null, 2));
+          } finally {
+            await engine.release();
+          }
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source-entity-oracle
+          path: ${{ runner.temp }}/source-entity-oracle.json
+          if-no-files-found: error
