@@ -3008,6 +3008,8 @@ function stackHTMLInsertFrames(text, document) {
     }
     return true;
   };
+  const frames = [];
+  let frameLength = 0;
   for (const raw of text.split("\n")) {
     const line = raw.trim(), at = line.indexOf("@"), last = line.lastIndexOf(":");
     const column = line.lastIndexOf(":", last - 1);
@@ -3016,14 +3018,22 @@ function stackHTMLInsertFrames(text, document) {
     const url = source.replace(/#.*$/, "") === pageURL ? "inlineScript" :
       source.startsWith("<anonymous>") ? "injectedScript" : source;
     const frame = line.slice(0, at) + " " + url;
-    // This is the one admitted pattern over normalized content frames, not a general regexp evaluator.
-    let gap = -1;
-    for (let index = 0; index < frame.length; ++index) {
-      const code = frame.charCodeAt(index);
-      if (gap < 0 && code >= 65 && code <= 90 && frame[index + 1] === " ") gap = index + 2;
-      if (gap >= 0 && index > gap && frame.startsWith("chunks/", index) &&
-          digits(frame.slice(index + 7, index + 11)) && frame[index + 11] === ".") return true;
+    frameLength += frame.length + (frames.length ? 1 : 0);
+    if (frameLength > MAX_STACK_TEXT_LENGTH) return false;
+    frames.push(frame);
+  }
+  // The reference joins frames with TAB, which the admitted pattern's dot can cross.
+  const normalized = frames.join("\t");
+  let gap = -1;
+  for (let index = 0; index < normalized.length; ++index) {
+    const code = normalized.charCodeAt(index);
+    if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) {
+      gap = -1;
+      continue;
     }
+    if (gap < 0 && code >= 65 && code <= 90 && normalized[index + 1] === " ") gap = index + 2;
+    if (gap >= 0 && index > gap && normalized.startsWith("chunks/", index) &&
+        digits(normalized.slice(index + 7, index + 11)) && normalized[index + 11] === ".") return true;
   }
   return false;
 }

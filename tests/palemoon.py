@@ -2205,6 +2205,7 @@ function load(path) {
     results.before = {own: Boolean(captured), svgNative: svg.insertBefore === native};
     await load("chunks/1234.js");
     await load("ordinary.js");
+    await load("chunks/5678.js");
     const element = document.createElement("div"), override = function() {};
     element.insertBefore = override;
     const slot = Object.getOwnPropertyDescriptor(element, "insertBefore");
@@ -2217,18 +2218,25 @@ function load(path) {
   fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/stack-insert/chunks/5678.js":
+            body = b"(function x() { window.insertionFrame('crossFrame'); })();"
+            mime = "application/javascript"
         elif path in ("/stack-insert/chunks/1234.js", "/stack-insert/ordinary.js"):
             key = "matching" if "/chunks/" in path else "ordinary"
-            body = ('''(function Q() {
+            body = ('''(function() {
+function Q(key) {
 const div = document.createElement("div"), value = document.createTextNode("baseline");
 try {
   const method = div.insertBefore;
-  results.KEY = {native: method === Node.prototype.insertBefore,
+  results[key] = {native: method === Node.prototype.insertBefore,
     inserted: Reflect.apply(method, div, [value, null]) === value && div.firstChild === value};
 } catch (error) {
-  results.KEY = {name: error.name, scrubbed: error.fileName === "" && error.lineNumber === 0 &&
+  results[key] = {name: error.name, scrubbed: error.fileName === "" && error.lineNumber === 0 &&
     !error.stack.includes("chrome://")};
 }
+}
+if ("KEY" === "ordinary") window.insertionFrame = Q;
+Q("KEY");
 })();'''.replace("KEY", key)).encode("ascii")
             mime = "application/javascript"
         elif path == "/stack-insert/hold":
@@ -7698,8 +7706,9 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
             with stand.lock:
                 item["page"] = case["result"]
             native_call = {"native": True, "inserted": True}
+            trapped_call = native_call if excepted else {"name": "ReferenceError", "scrubbed": True}
             expected = {"before": {"own": not excepted, "svgNative": True}, "ordinary": native_call, "assigned": True,
-                        "matching": native_call if excepted else {"name": "ReferenceError", "scrubbed": True},
+                        "matching": trapped_call, "crossFrame": trapped_call,
                         "after": {"own": False, "native": True, "saved": None if excepted else True}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
