@@ -7,7 +7,8 @@ var EXPORTED_SYMBOLS = ["FilterImport"];
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { CosmeticFilters } = Cu.import("chrome://dromyuq/content/cosmetic.jsm", {});
-const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm", {});
+// Use the same revision as bootstrap and the response listener so entity indexes share one module instance.
+const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm?revision=html-head-and-script", {});
 const { ScriptletFilters } = Cu.import("chrome://dromyuq/content/scriptlets.jsm", {});
 
 const MAX_LIST_BYTES = 8 * 1024 * 1024;

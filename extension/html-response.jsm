@@ -4,7 +4,7 @@
 
 var EXPORTED_SYMBOLS = ["HTMLResponse"];
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
-const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm", {});
+const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm?revision=html-head-and-script", {});
 const MAX_BYTES = 16 * 1024;
 const MAX_CHUNKS = 64;
 const MAX_IDS = 64;

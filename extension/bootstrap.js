@@ -378,8 +378,9 @@ const PROCEDURAL_XPATH_MODULE = "chrome://dromyuq/content/procedural-xpath.jsm";
 const DYNAMIC_MODULE = "chrome://dromyuq/content/dynamic.jsm";
 const DOCUMENT_MODULE = "chrome://dromyuq/content/document-blocking.jsm";
 const POPUP_POLICY_MODULE = "chrome://dromyuq/content/popup-policy.jsm";
-const HTML_FILTERS_MODULE = "chrome://dromyuq/content/html-filters.jsm";
-const HTML_RESPONSE_MODULE = "chrome://dromyuq/content/html-response.jsm";
+// A new revision can load alongside the globals held by older in-flight listeners.
+const HTML_FILTERS_MODULE = "chrome://dromyuq/content/html-filters.jsm?revision=html-head-and-script";
+const HTML_RESPONSE_MODULE = "chrome://dromyuq/content/html-response.jsm?revision=html-head-and-script";
 const MAX_ACTIVE_HTML_RESPONSES = 8;
 const MAX_ACTIVE_JSON_RESPONSES = 8;
 const MAX_RULE_BYTES = 64 * 1024;
