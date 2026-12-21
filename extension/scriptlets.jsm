@@ -641,10 +641,25 @@ function parseJsonPrune(args) {
 
 function parseJsonEdit(args) {
   if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
-  const query = args[1];
+  let query = args[1];
+  let predicate = null;
+  if (query.startsWith("[")) {
+    const filter = /^\[\?\.([A-Za-z_][A-Za-z0-9_]*)==/.exec(query);
+    if (!filter || filter[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(filter[1])) return null;
+    const tail = query.slice(filter[0].length);
+    const primitive = /^"(?:[^"\\]|\\.)*"/.exec(tail) ||
+      /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(tail);
+    if (!primitive || !tail.slice(primitive[0].length).startsWith("].")) return null;
+    let value;
+    try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
+    if (typeof value === "number" && !Number.isFinite(value)) return null;
+    predicate = { name: filter[1], value };
+    query = tail.slice(primitive[0].length + 1);
+  }
   const equal = query.indexOf("=");
   if (equal < 2 || query[0] !== ".") return null;
   const descendant = query.startsWith("..");
+  if (predicate && descendant) return null;
   const paths = jsonPaths(query.slice(descendant ? 2 : 1, equal));
   if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
     return null;
@@ -660,7 +675,8 @@ function parseJsonEdit(args) {
       (typeof value === "string" && value.includes("${now}"))) {
     return null;
   }
-  return { family: "jsonEdit", path: paths[0], value, descendant, steps: descendant ? 0 : paths[0].length,
+  return { family: "jsonEdit", path: paths[0], value, descendant, predicate,
+    steps: descendant || predicate ? 0 : paths[0].length,
     requiresTrust: true,
     key: "json-edit:" + JSON.stringify(args.slice(1)) };
 }
@@ -1612,6 +1628,61 @@ function jsonPathTarget(root, path) {
   return null;
 }
 
+function jsonPairedSlot(value, shape, name, work) {
+  if (work.remaining < 1) return false;
+  --work.remaining;
+  if (shape === null || typeof shape !== "object" || !Object.prototype.hasOwnProperty.call(shape, name) ||
+      value === null || typeof value !== "object" || Cu.isProxy(value)) return null;
+  const kind = Cu.getClassName(value, true);
+  if (kind !== "Object" && kind !== "Array") return null;
+  const target = Cu.waiveXrays(value);
+  if (Cu.isProxy(target)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(target, name);
+  return descriptor && descriptor.enumerable && Object.prototype.hasOwnProperty.call(descriptor, "value")
+    ? { target, name, descriptor, shape: shape[name] } : null;
+}
+
+function jsonPredicateTargets(root, shape, rule, work) {
+  if (shape === null || typeof shape !== "object") return [];
+  const array = Array.isArray(shape);
+  let keys = null;
+  if (array) {
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    // The intrinsic shadow alone owns enumeration; extra page-parser array entries are never inspected.
+    keys = Object.keys(shape);
+    if (keys.length > MAX_JSON_DESCENDANT_NODES || keys.length > work.remaining) return null;
+    work.remaining -= keys.length;
+  }
+  const targets = [];
+  for (let index = 0; index < (array ? keys.length : 1); ++index) {
+    let value = root, node = shape;
+    if (array) {
+      const item = jsonPairedSlot(root, shape, keys[index], work);
+      if (item === false) return null;
+      if (!item) continue;
+      value = item.descriptor.value;
+      node = item.shape;
+    }
+    const condition = jsonPairedSlot(value, node, rule.predicate.name, work);
+    if (condition === false) return null;
+    if (!condition || condition.descriptor.value !== rule.predicate.value) continue;
+    let found = null;
+    for (const name of rule.path) {
+      found = jsonPairedSlot(value, node, name, work);
+      if (found === false) return null;
+      if (!found) break;
+      value = found.descriptor.value;
+      node = found.shape;
+    }
+    if (found && found.descriptor.writable) {
+      if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) return null;
+      targets.push(found);
+    }
+  }
+  return targets;
+}
+
 function jsonDescendantTargets(root, shape, name, work) {
   if (shape === null || typeof shape !== "object") return [];
   const pending = [{ value: root, shape, depth: 0 }];
@@ -1699,7 +1770,7 @@ function pruneJSON(page, rules) {
         work.remaining -= rule.steps;
         if (rule.family === "jsonEdit") {
           if (!mayEdit()) continue;
-          if (rule.descendant) {
+          if (rule.descendant || rule.predicate) {
             if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
             if (!shapeReady) {
               shapeReady = true;
@@ -1711,7 +1782,8 @@ function pruneJSON(page, rules) {
               }
             }
             if (shapeFailed) continue;
-            const targets = jsonDescendantTargets(result, shape, rule.path[0], work);
+            const targets = rule.predicate ? jsonPredicateTargets(result, shape, rule, work) :
+              jsonDescendantTargets(result, shape, rule.path[0], work);
             if (targets && mayEdit()) {
               // Collect the complete result before writing; replace children before any matched parent slot.
               for (let index = targets.length - 1; index >= 0; --index) {
