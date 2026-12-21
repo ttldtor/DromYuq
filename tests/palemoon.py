@@ -14646,6 +14646,7 @@ def main():
             check_query_prune(args, stand, profiles, report)
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
+            check_json_descendant_filter(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
