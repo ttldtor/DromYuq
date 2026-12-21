@@ -4226,6 +4226,9 @@ setTimeout(function() {
         if case is not None and case["label"] == "json-response-prune" and path == "/json-response/report":
             # Preserve the oversize control's complete raw, clone, and parsed representations.
             report_limit = 128 * 1024
+        elif case is not None and case.get("response_text") and path == "/result":
+            # Keep exact Fetch, clone and XHR bytes for the text predicate controls.
+            report_limit = 16 * 1024
         elif path not in ("/result", "/cosmetic-observation", "/popup27-seen"):
             self.send(404)
             return
