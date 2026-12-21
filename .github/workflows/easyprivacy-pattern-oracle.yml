@@ -1,0 +1,88 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-375 Pinned EasyPrivacy pattern oracle
+on:
+  push:
+    branches:
+      - task/DRYQ-375-CI-oracle-easyprivacy-network-patterns
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Measure pinned reference decisions
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+          cd "$reference"
+          node --input-type=module - <<'JS' | tee "$RUNNER_TEMP/easyprivacy-oracle.json"
+          import { pslInit, StaticNetFilteringEngine } from "./index.js";
+          const engine = await StaticNetFilteringEngine.create({ noPSL: true });
+          const cases = [
+            { line: 3219, filter: "=aWQ9R1RNL*apiKey=$script,~third-party", requests: [
+              ["https://site.test/a?token=aWQ9R1RNL&apiKey=demo", "script", "https://site.test/"],
+              ["https://site.test/a?token=awq9r1rnl&apikey=demo", "script", "https://site.test/"],
+              ["https://site.test/a?token=aWQ9R1RNL&apiKey=demo", "script", "https://other.test/"],
+              ["https://site.test/a?token=aWQ9R1RNL&apiKey=demo", "image", "https://site.test/"],
+            ] },
+            { line: 3220, filter: "=aWQ9R1RNL*page=$script,~third-party", requests: [
+              ["https://site.test/a?token=aWQ9R1RNL&page=demo", "script", "https://site.test/"],
+              ["https://site.test/a?token=aWQ9R1RN&page=demo", "script", "https://site.test/"],
+            ] },
+            { line: 3555, filter: "^endpoint=track^$image", requests: [
+              ["https://site.test/a?endpoint=track&more=yes", "image", "https://site.test/"],
+              ["https://site.test/a?myendpoint=track&more=yes", "image", "https://site.test/"],
+              ["https://site.test/a?endpoint=tracker&more=yes", "image", "https://site.test/"],
+              ["https://site.test/a?endpoint=track", "image", "https://site.test/"],
+              ["https://site.test/a?endpoint=track", "script", "https://site.test/"],
+            ] },
+            ...["img.promio-connect.com", "omni.soundestlink.com"].map((host, index) =>
+              ({ line: 3559 + index, filter: host + "$image", requests: [
+                ["https://" + host + "/a.gif", "image", "https://site.test/"],
+                ["https://sub." + host + "/a.gif", "image", "https://site.test/"],
+                ["https://" + host + ".example/a.gif", "image", "https://site.test/"],
+                ["https://site.test/" + host + "/a.gif", "image", "https://site.test/"],
+                ["https://site.test/a?target=" + host, "image", "https://site.test/"],
+                ["https://" + host + "/a.js", "script", "https://site.test/"],
+              ] })),
+            { line: 0, filter: "||ads.site.test^$image", requests: [
+              ["https://ads.site.test/file", "image", "https://site.test/"],
+              ["https://site.test/file", "image", "https://site.test/"],
+            ] },
+          ];
+          try {
+            pslInit("test\n");
+            for (const test of cases) {
+              await engine.useLists([{ name: "Pinned EasyPrivacy isolated case", raw: test.filter + "\n" }]);
+              test.observed = test.requests.map(([url, type, originURL]) =>
+                ({ url, type, decision: engine.matchRequest({ originURL, url, type }) }));
+            }
+            if (cases.at(-1).observed[0].decision !== 1 || cases.at(-1).observed[1].decision !== 0) {
+              throw new Error("Oracle controls failed");
+            }
+            process.stdout.write(JSON.stringify({ version: "1.77.4", cases }, null, 2));
+          } finally {
+            await engine.release();
+          }
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: easyprivacy-oracle
+          path: ${{ runner.temp }}/easyprivacy-oracle.json
+          if-no-files-found: error
