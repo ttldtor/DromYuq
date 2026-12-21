@@ -9808,7 +9808,7 @@ def check_implicit_query_prune(args, stand, profile_root, probe, report):
                 "blocked", "post", "head")
     rules = "".join(f"|{base}{name}?$removeparam=track\n" for name in implicit)
     rules += (f"|{base}typed?$xhr,removeparam=track\n" + f"@@|{base}exact?$removeparam=track\n" +
-              f"@@|{base}ordinary?\n" + f"|{base}blocked?\n" +
+              f"@@|{base}ordinary?$xhr\n" + f"|{base}blocked?$xhr\n" +
               f"|{base}unsupported?$script,removeparam=track\n")
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
