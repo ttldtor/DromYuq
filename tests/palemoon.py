@@ -1692,6 +1692,41 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/native-static-stack/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const originalFloor = Math.floor, originalAll = Promise.all;
+const getterFloor = Object.getOwnPropertyDescriptor(Math, "floor").get;
+const getterAll = Object.getOwnPropertyDescriptor(Promise, "all").get;
+function attempt(callback) {
+  try { return {value:callback(), error:null}; }
+  catch (error) { return {value:null, error:error.name}; }
+}
+function dryqStaticFloorNeedle() { return attempt(() => Math.floor); }
+function dryqStaticFloorWriteNeedle() { return attempt(() => { Math.floor = originalFloor; return true; }); }
+function dryqStaticPromiseNeedle() { return attempt(() => Promise.all); }
+function ordinary() {
+  let invalid = false;
+  try { originalFloor(Symbol("invalid")); } catch (error) { invalid = error.name === "TypeError"; }
+  return {floor:Math.floor(2.8), floorIdentity:Math.floor === originalFloor,
+          allIdentity:Promise.all === originalAll, invalid};
+}
+const result = {floorRead:dryqStaticFloorNeedle().error, floorWrite:dryqStaticFloorWriteNeedle().error,
+                promiseRead:dryqStaticPromiseNeedle().error, ordinary:ordinary()};
+fetch("/native-static-stack/hold" + location.search).then(() => {
+  result.after = {floor:dryqStaticFloorNeedle().error, promise:dryqStaticPromiseNeedle().error,
+                  getterFloor:getterFloor ? attempt(() => getterFloor.call(Math)).error : null,
+                  getterAll:getterAll ? attempt(() => getterAll.call(Promise)).error : null,
+                  ordinary:ordinary()};
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-static-stack/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/trusted-selectors/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <main id="replacement" class="rewritten" data-role="new"></main>
@@ -6285,6 +6320,66 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_native_static_stack(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorNeedle)\n"
+             "site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorWriteNeedle)\n"
+             "site.dromyuq.test##+js(abort-on-stack-trace, Promise.all, dryqStaticPromiseNeedle)\n")
+    exceptions = ("except.site.dromyuq.test#@#+js(abort-on-stack-trace, Math.floor, dryqStaticFloorNeedle)\n"
+                  "except.site.dromyuq.test#@#+js(aost, Math.floor, dryqStaticFloorWriteNeedle)\n"
+                  "except.site.dromyuq.test#@#+js(aost, Promise.all, dryqStaticPromiseNeedle)\n")
+    row = report["native_static_stack"] = {"scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "native-static-stack-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("native-static-warm"), stand.new_run("native-static")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-static-stack/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static checkpoint for {host}")
+            stored.write_text("||unused-native-static-reload.example^\n", encoding="utf-8")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Native static reload failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            ordinary = {"floor": 2, "floorIdentity": True, "allIdentity": True, "invalid": True}
+            before = "ReferenceError" if active else None
+            expected = {"floorRead": before, "floorWrite": before, "promiseRead": before, "ordinary": ordinary,
+                        "after": {"floor": None, "promise": None, "getterFloor": None, "getterAll": None,
+                                  "ordinary": ordinary}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected native static stack for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_stack_abort(args, stand, profile_root, report):
@@ -11856,6 +11951,8 @@ def main():
                          help="run the IMA redirect and SDK lifecycle browser checks")
     focused.add_argument("--dddata-popup-only", action="store_true",
                          help="run custom-scheme popup filtering controls")
+    focused.add_argument("--native-static-stack-only", action="store_true",
+                         help="run native static stack guards and reload checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11917,6 +12014,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.native_static_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_static_stack(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12096,6 +12200,8 @@ def main():
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
+    if "native_static_stack" in report:
+        checks.append(report["native_static_stack"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
