@@ -2011,6 +2011,68 @@ setTimeout(() => {
 }, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-xhr-length/page":
+            body = b"""<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+function request(name, credentials = false) {
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    const target = "/scriptlet-xhr-length/" + name + "?run=" + run;
+    const states = [];
+    xhr.open("GET", location.origin + target, true);
+    xhr.addEventListener("readystatechange", () => {
+      states.push([xhr.readyState, xhr.responseText.length]);
+    });
+    xhr.addEventListener("loadend", () => {
+      resolve({status:xhr.status, text:xhr.responseText, same:xhr.response === xhr.responseText,
+        rightUrl:xhr.responseURL === location.origin + target, states});
+    });
+    if (credentials) xhr.withCredentials = true;
+    xhr.send();
+  });
+}
+(async () => {
+  const result = {};
+  for (const label of ["fixed", "ranged", "exempt", "retained", "empty", "invalid", "overlap", "conflict",
+    "credentials"]) {
+    result[label] = await request(label, label === "credentials");
+  }
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/scriptlet-xhr-length/"):
+            body, mime = b"original xhr length fixture", "text/plain; charset=utf-8"
+        elif path == "/scriptlet-current-document/page":
+            body = b"""<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+const run = new URLSearchParams(location.search).get("run");
+function readDocumentWriter(target) {
+  try { return typeof target.write; }
+  catch (error) { return error.name; }
+}
+const inline = readDocumentWriter(document);
+const detached = readDocumentWriter(document.implementation.createHTMLDocument("detached"));
+</script>
+<script src="/scriptlet-current-document/external?__RUN__"></script>
+<body><script>
+const frame = document.createElement("iframe");
+frame.src = "/scriptlet-current-document/frame?run=" + run;
+frame.addEventListener("load", () => {
+  const value = {inline, external:window.externalWriter, callback:readDocumentWriter(document), detached,
+    frame:frame.contentWindow.frameWriter};
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(value)});
+});
+document.body.appendChild(frame);
+</script>""".replace(b"__RUN__", ("run=" + run).encode("ascii"))
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-current-document/external":
+            body = b"window.externalWriter = readDocumentWriter(document);"
+            mime = "application/javascript"
+        elif path == "/scriptlet-current-document/frame":
+            body = b"""<!doctype html><script>window.frameWriter = typeof document.write;</script>"""
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-xhr/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -3153,6 +3215,41 @@ try { ACTION } catch (error) { report({error: String(error)}); }
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
         elif path.startswith("/fetch-mode-finite/"):
+            body, mime = b"real response", "text/plain; charset=utf-8"
+        elif path == "/scriptlet-fetch-length/page":
+            body = b"""<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+(async () => {
+  const run = new URLSearchParams(location.search).get("run");
+  const base = location.origin + "/scriptlet-fetch-length/";
+  const url = label => base + label + "?run=" + run;
+  async function measure(input, options, label) {
+    const pending = options === undefined ? fetch(input) : fetch(input, options);
+    const response = await pending;
+    const copy = response.clone();
+    const text = await response.text();
+    return {status:response.status, length:response.headers.get("content-length"), size:text.length,
+      ascii:/^[a-zA-Z0-9 ]*$/.test(text), original:text === "real response", same:text === await copy.text(),
+      rightUrl:response.url === url(label), promise:pending instanceof Promise, response:response instanceof Response};
+  }
+  let result;
+  try {
+    result = {
+      head: await measure(url("head"), {method:"HEAD"}, "head"),
+      nativeHead: await measure(new Request(url("head"), {method:"HEAD"}), undefined, "head"),
+      nativeGet: await measure(url("head"), {method:"GET"}, "head"),
+    };
+    for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials"]) {
+      result[label] = await measure(url(label), label === "credentials" ? {credentials:"include"} : undefined, label);
+    }
+  } catch (error) {
+    result = {error:String(error)};
+  }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/scriptlet-fetch-length/"):
             body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
@@ -4937,7 +5034,7 @@ setTimeout(function() {
         if path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
             return
-        if case is None or path != "/scriptlet-fetch/head":
+        if case is None or path not in ("/scriptlet-fetch/head", "/scriptlet-fetch-length/head"):
             self.send(404)
             return
         with self.server.lock:
@@ -7917,8 +8014,9 @@ def check_large_media_switch(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
-def check_no_scripting(args, stand, profile_root, report):
-    row = report["no_scripting"] = {"scenarios": [], "errors": []}
+def check_no_scripting(args, stand, profile_root, report, dynamic_inline=False, extended=True):
+    group = "dynamic_inline_script" if dynamic_inline else "no_scripting"
+    row = report[group] = {"scenarios": [], "errors": []}
     denied = "script-disabled.test"
     allowed = "allow.script-disabled.test"
     frame_host = "scripting-frame.test"
@@ -7932,7 +8030,33 @@ def check_no_scripting(args, stand, profile_root, report):
                  ("switch-off", allowed, rules, "", set(), False),
                  ("inline-both", denied, "", static_rules, {"top", "frame"}, False),
                  ("inline-exception", allowed, "", static_rules, {"frame"}, False))
+    if dynamic_inline:
+        source = "script-dynamic.test"
+        frame_url = f"http://{frame_host}:{port}/no-scripting/frame?"
+        hostname_block = f"{source} * inline-script block\n"
+        scoped_static = f"$inline-script,domain={source}|{frame_host}\n"
+        static_allow = scoped_static + f"@@||{source}^$inline-script\n@@||{frame_host}^$inline-script\n"
+        scenarios = (
+            ("dynamic-only", source, hostname_block, "", {"top", "frame"}, False),
+            ("dynamic-block-over-exception", source, hostname_block, static_allow, {"top", "frame"}, False),
+            ("dynamic-destination-allow", source, hostname_block + f"{source} {frame_host} * allow\n",
+             scoped_static, {"top"}, False),
+            ("dynamic-party-allow", source, hostname_block + f"{source} * 3p allow\n",
+             "", {"top"}, False),
+            ("dynamic-url-block", source, f"{source} {frame_url} inline-script block\n",
+             "", {"frame"}, False),
+            ("dynamic-url-allow", source, f"{source} {frame_url} inline-script allow\n",
+             scoped_static, {"top"}, False),
+            ("dynamic-url-noop", source, hostname_block + f"{source} {frame_url} * noop\n",
+             "", {"top"}, False),
+            ("dynamic-not-same-source", allowed, hostname_block, "", set(), False),
+            ("dynamic-no-scripting-wins", source, f"no-scripting: {source} true\n{source} * inline-script allow\n",
+             "", {"top", "frame"}, True),
+        )
     for label, host, dynamic, static, removed_inline, all_blocked in scenarios:
+        if dynamic_inline and not extended and label not in ("dynamic-only", "dynamic-destination-allow",
+                                                             "dynamic-url-noop"):
+            continue
         profile = create_profile(profile_root, "no-scripting-" + label)
         stage(profile, args.xpi)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -7948,6 +8072,8 @@ def check_no_scripting(args, stand, profile_root, report):
                      "frame": f"http://{frame_host}:{port}/no-scripting/frame?run={run}"}
         browser = Browser(args.browser, profile, documents["top"])
         item = {"host": host, "scenario": label, "documents": documents}
+        if dynamic_inline:
+            item.update({"dynamic": dynamic, "static": static, "removedInline": sorted(removed_inline)})
         row["scenarios"].append(item)
         try:
             assets_allowed = {(role, kind) for role in ("top", "frame")
@@ -7979,6 +8105,78 @@ def check_no_scripting(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_dynamic_inline_reload(args, stand, profile_root, report):
+    row = report["dynamic_inline_reload"] = {"steps": [], "errors": []}
+    profile = create_profile(profile_root, "dynamic-inline-reload")
+    host, frame_host = "script-reload.test", "scripting-frame.test"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('user_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{host},{frame_host}");\n')
+    stage(profile, args.xpi)
+    for probe in ("status-probe", "blocked-document-probe"):
+        fixture = Path(__file__).with_name(probe)
+        package_path = args.evidence / f"dynamic-inline-{probe}.xpi"
+        with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
+            for name in ("install.rdf", "bootstrap.js"):
+                package.write(fixture / name, name)
+        stage(profile, package_path, "dromyuq-status-probe" if probe == "status-probe" else probe)
+    (profile / "reload-probe").touch()
+    rule_file = profile / "dromyuq-dynamic-rules.txt"
+    rule_file.write_text(f"{host} * inline-script block\n", encoding="utf-8")
+    browser = Browser(args.browser, profile, "about:blank")
+    row["pid"] = browser.process.pid
+    try:
+        if not read_status_probe(browser, args.timeout, "document-ready.json").get("ready"):
+            raise RuntimeError("Document navigation probe did not start")
+        initial = read_status_probe(browser, args.timeout)
+        if initial.get("error") or initial["snapshots"][0]["dynamicRules"] != "Loaded":
+            raise RuntimeError(f"Initial dynamic rule was unavailable: {initial!r}")
+        for step, expected_inline in ((1, False), (2, True)):
+            if step == 2:
+                rule_file.write_text(f"{host} * inline-script allow\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                status = read_status_probe(browser, args.timeout, "reload-1.json")
+                if status.get("dynamicRules") != "Loaded":
+                    raise RuntimeError(f"Dynamic rule reload failed: {status!r}")
+            run = stand.new_run(f"dynamic-inline-reload-{step}")
+            url = f"http://{host}:{stand.server_port}/no-scripting/top?run={run}"
+            publish_document_command(profile, step, {"action": "navigate", "url": url})
+            result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
+            if result.get("url") != url:
+                raise RuntimeError(f"Document transition failed: {result!r}")
+            deadline = time.monotonic() + args.timeout
+            expected = {(role, kind) for role in ("top", "frame")
+                        for kind in ("same-script", "cross-script", "data", "inline")
+                        if kind != "inline" or expected_inline}
+            sample = None
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    events = list(stand.runs[run]["requests"])
+                markers = [parse_qs(event["query"]) for event in events if event["path"] == "/no-scripting/asset"]
+                observed = {(query["role"][0], query["kind"][0]) for query in markers}
+                if observed - expected:
+                    raise RuntimeError(f"Unexpected script markers in step {step}: {sorted(observed)!r}")
+                if observed == expected:
+                    if sample is None:
+                        sample = time.monotonic()
+                    elif time.monotonic() - sample >= 1:
+                        break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"Missing script markers after navigation step {step}")
+            row["steps"].append({"step": step, "url": url, "markers": sorted(observed)})
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "reload-stop").touch()
+        (profile / "document-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_imported_csp(args, stand, profile_root, probe, report):
@@ -8992,6 +9190,48 @@ def check_current_script_ordered(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_current_document_without_needle(args, stand, profile_root, report, extended=True):
+    row = report["current_document_without_needle"] = {"scenarios": [], "errors": []}
+    hostname = "doc.dromyuq.test"
+    active = f"{hostname}##+js(acs, document.write)\n"
+    exception = f"{hostname}#@#+js(abort-current-script, document.write, '')\n"
+    for label, alias, rules in (("active", hostname, active), ("excepted", hostname, active + exception),
+                                ("outside", "other.dromyuq.test", active)):
+        if not extended and label != "active":
+            continue
+        profile = create_profile(profile_root, "current-document-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{alias}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("current-document-warm-" + label), stand.new_run("current-document-" + label)
+        origin = f"http://{alias}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/scriptlet-current-document/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No current-document results")
+            with stand.lock:
+                item["page"] = case["result"]
+            value = "ReferenceError" if label == "active" else "function"
+            expected = {"inline": value, "external": value, "callback": "function", "detached": "function",
+                        "frame": "function"}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
+
+
 def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
@@ -9079,6 +9319,61 @@ def check_xhr_abort_traffic(args, stand, profile_root, report):
             item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_xhr_length_scriptlet(args, stand, profile_root, report):
+    row = report["xhr_length_scriptlet"] = {"errors": []}
+    profile = create_profile(profile_root, "xhr-response-length")
+    stage(profile, args.xpi)
+    paths = "/scriptlet-xhr-length/"
+    make_rule = "127.0.0.1{}+js({}, url:" + paths + "{} method:/^GET$/{})\n"
+    rules = "".join(make_rule.format("##", "no-xhr-if", name, directive) for name, directive in (
+        ("fixed", ", length:10"), ("ranged", ", length:1000-1010"), ("exempt", ", length:10"),
+        ("retained", ", length:10"), ("empty", ""), ("invalid", ", length:99999"),
+        ("overlap", ""), ("overlap", ", length:10"), ("conflict", ", length:10"), ("conflict", ", length:11"),
+        ("credentials", ", length:10"),
+    ))
+    rules += make_rule.format("#@#", "prevent-xhr", "exempt", ", length:10")
+    rules += make_rule.format("#@#", "prevent-xhr", "retained", ", length:11")
+    row["rules"] = rules
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("xhr-response-length-warm"), stand.new_run("xhr-response-length")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{paths}page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No XHR length results")
+        with stand.lock:
+            page = row["page"] = case["result"]
+            hits = row["traffic"] = [item for item in case["requests"]
+                                     if item["method"] == "GET" and item["path"].startswith(paths)]
+        expected_wire = {"page", "exempt", "invalid", "conflict", "credentials"}
+        if Counter(item["path"].removeprefix(paths) for item in hits) != Counter(expected_wire):
+            raise RuntimeError(f"Unexpected source requests: {hits!r}")
+        for label, span in (("fixed", range(10, 11)), ("ranged", range(1000, 1010)), ("retained", range(10, 11)),
+                            ("empty", range(1)), ("overlap", range(1))):
+            sample = page[label]
+            size = len(sample["text"])
+            if size not in span or not re.fullmatch(r"[a-zA-Z0-9 ]*", sample["text"]):
+                raise RuntimeError(f"Unexpected generated text for {label}: {size} characters")
+            if (sample["status"] != 200 or not sample["same"] or not sample["rightUrl"] or
+                    sample["states"] != [[1, 0], [2, 0], [3, size], [4, size]]):
+                raise RuntimeError(f"Unexpected synthetic XHR state for {label}: {sample!r}")
+        for label in ("exempt", "invalid", "conflict", "credentials"):
+            sample = page[label]
+            if sample["status"] != 200 or sample["text"] != "original xhr length fixture" or not sample["rightUrl"]:
+                raise RuntimeError(f"Unexpected native XHR response for {label}: {sample!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
@@ -10573,6 +10868,61 @@ def check_fetch_mode_and_finite_url(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_fetch_length_scriptlet(args, stand, profile_root, report):
+    row = report["fetch_length_scriptlet"] = {"errors": []}
+    profile = create_profile(profile_root, "fetch-response-length")
+    stage(profile, args.xpi)
+    paths = "/scriptlet-fetch-length/"
+    make_rule = "127.0.0.1{}+js({}, url:" + paths + "{}{})\n"
+    rules = "".join(make_rule.format("##", "no-fetch-if", name, end) for name, end in (
+        ("head", " method:HEAD, length:10001"), ("ranged", ", length:1000-1010"), ("exempt", ", length:10"),
+        ("empty", ""), ("overlap", ""), ("overlap", ", length:10"), ("conflict", ", length:10"),
+        ("conflict", ", length:11"), ("credentials", ", length:10"),
+    ))
+    rules += make_rule.format("#@#", "prevent-fetch", "exempt", ", length:10")
+    row["rules"] = rules
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("fetch-response-length-warm"), stand.new_run("fetch-response-length")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{paths}page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No synthetic Fetch response results")
+        with stand.lock:
+            page = row["page"] = case["result"]
+            hits = row["traffic"] = [item for item in case["requests"] if item["path"].startswith(paths)]
+        if page.get("error"):
+            raise RuntimeError(page["error"])
+        expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials")}
+        expected_wire.add(("HEAD", "head"))
+        if Counter((item["method"], item["path"].removeprefix(paths)) for item in hits) != Counter(expected_wire):
+            raise RuntimeError(f"Unexpected original Fetch traffic: {hits!r}")
+        for label, sample in page.items():
+            if sample["status"] != 200 or not all(sample[field] for field in ("same", "rightUrl", "promise", "response")):
+                raise RuntimeError(f"Native Fetch shape differs for {label}: {sample!r}")
+        for label, span in (("head", range(10001, 10002)), ("ranged", range(1000, 1010)),
+                            ("empty", range(1)), ("overlap", range(1))):
+            sample = page[label]
+            if sample["size"] not in span or not sample["ascii"] or sample["length"] != str(sample["size"]):
+                raise RuntimeError(f"Unexpected generated Fetch body for {label}: {sample!r}")
+        if page["nativeHead"]["size"] or page["nativeHead"]["length"] != "13":
+            raise RuntimeError(f"Unexpected native HEAD semantics: {page['nativeHead']!r}")
+        for label in ("nativeGet", "exempt", "conflict", "credentials"):
+            if not page[label]["original"]:
+                raise RuntimeError(f"Expected a native Fetch body for {label}: {page[label]!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_fetch_scriptlet(args, stand, profile_root, report):
@@ -16200,10 +16550,16 @@ def main():
                          help="verify the local adsbygoogle façade and placeholders with native CSP controls")
     focused.add_argument("--html-entity-script-text-only", action="store_true",
                          help="verify scoped literal equality text and HTML pass-through controls")
+    focused.add_argument("--dynamic-inline-script-only", action="store_true",
+                         help="check dynamic inline-script decisions and existing scripting behavior")
     focused.add_argument("--dynamic-editor-only", action="store_true",
                         help="run the isolated dynamic rules command and network lifecycle check only")
     focused.add_argument("--xhr-abort-traffic-only", action="store_true",
                         help="run the warmed XHR abort and retry traffic regression only")
+    focused.add_argument("--fetch-length-only", action="store_true",
+                         help="check numeric Fetch bodies, native HEAD controls, and existing Fetch/XHR scriptlets")
+    focused.add_argument("--xhr-length-only", action="store_true",
+                         help="check bounded synthetic XHR text and run existing event and abort scenarios")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
     focused.add_argument("--ipv6-filter-only", action="store_true",
@@ -16270,6 +16626,8 @@ def main():
                          help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
                          help="run the scoped admiral page-global stack abort and reload check")
+    focused.add_argument("--current-document-without-needle-only", action="store_true",
+                         help="check no-needle document method traps and existing current-script text controls")
     focused.add_argument("--current-script-ordered-only", action="store_true",
                          help="verify bounded ordered literals in current-script rules")
     focused.add_argument("--native-static-stack-only", action="store_true",
@@ -16628,6 +16986,10 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_admiral_stack_abort(args, stand, profiles, probe, report)
+        elif args.current_document_without_needle_only:
+            check_current_document_without_needle(args, stand, profiles, report)
+            check_current_script_abort(args, stand, profiles, report)
+            check_current_script_ordered(args, stand, profiles, report)
         elif args.current_script_ordered_only:
             check_current_script_ordered(args, stand, profiles, report)
         elif args.native_static_stack_only:
@@ -16694,6 +17056,16 @@ def main():
             check_cookie_remover(args, stand, profiles, report)
         elif args.ipv6_filter_only:
             check_ipv6_filter(args, stand, profiles, report)
+        elif args.fetch_length_only:
+            check_fetch_length_scriptlet(args, stand, profiles, report)
+            check_fetch_scriptlet(args, stand, profiles, report)
+            check_xhr_length_scriptlet(args, stand, profiles, report)
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+            check_xhr_abort_traffic(args, stand, profiles, report)
+        elif args.xhr_length_only:
+            check_xhr_length_scriptlet(args, stand, profiles, report)
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+            check_xhr_abort_traffic(args, stand, profiles, report)
         elif args.xhr_events_only:
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
@@ -16723,6 +17095,10 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+        elif args.dynamic_inline_script_only:
+            check_no_scripting(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report, dynamic_inline=True)
+            check_dynamic_inline_reload(args, stand, profiles, report)
         elif args.dynamic_editor_only:
             check_dynamic_editor(args, stand, profiles, report)
         elif args.dynamic_ui_only:
@@ -16784,6 +17160,7 @@ def main():
             check_object_resource(args, stand, profiles, report)
             check_ping_resource(args, stand, profiles, report)
             check_no_scripting(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report, dynamic_inline=True, extended=False)
             check_large_media_switch(args, stand, profiles, report)
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
@@ -16801,12 +17178,14 @@ def main():
             check_header_filter(args, stand, profiles, report)
             check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
+            check_fetch_length_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
             check_attribute_scriptlet(args, stand, profiles, report)
             check_trusted_set_attr(args, stand, profiles, probe, report)
             check_trusted_set_attr_adoption(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report)
+            check_xhr_length_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
             check_json_prune_wildcard(args, stand, profiles, probe, report)
             check_json_wildcard_alias(args, stand, profiles, probe, report)
@@ -16818,6 +17197,7 @@ def main():
             check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
             check_prevent_innerhtml(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_current_document_without_needle(args, stand, profiles, report, extended=False)
             check_current_script_ordered(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
             check_raf_scriptlet(args, stand, profiles, probe, report)
@@ -16858,10 +17238,14 @@ def main():
         checks.append(report["rmnt_scriptlet"])
     if "fetch_mode_and_finite_url" in report:
         checks.append(report["fetch_mode_and_finite_url"])
+    if "fetch_length_scriptlet" in report:
+        checks.append(report["fetch_length_scriptlet"])
     if "fetch_scriptlet" in report:
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
         checks.append(report["storage_scriptlet"])
+    if "current_document_without_needle" in report:
+        checks.append(report["current_document_without_needle"])
     if "current_script_abort" in report:
         checks.append(report["current_script_abort"])
     if "current_script_ordered" in report:
@@ -16946,6 +17330,8 @@ def main():
         checks.append(report["html_insert_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
+    if "xhr_length_scriptlet" in report:
+        checks.append(report["xhr_length_scriptlet"])
     if "xhr_scriptlet" in report:
         checks.append(report["xhr_scriptlet"])
     if "xhr_abort_traffic" in report:
@@ -17026,6 +17412,10 @@ def main():
         checks.append(report["static_cosmetic_exceptions"])
     if "no_scripting" in report:
         checks.append(report["no_scripting"])
+    if "dynamic_inline_script" in report:
+        checks.append(report["dynamic_inline_script"])
+    if "dynamic_inline_reload" in report:
+        checks.append(report["dynamic_inline_reload"])
     if "large_media_switch" in report:
         checks.append(report["large_media_switch"])
     if "imported_csp" in report:

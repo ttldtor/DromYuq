@@ -9,6 +9,8 @@ const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const MAX_INSTANCES = 64;
 const MAX_URL_LENGTH = 4096;
 const MAX_METHOD_LENGTH = 32;
+const MAX_RESPONSE_TEXT_LENGTH = 16 * 1024;
+const RESPONSE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789 ";
 const RESPONSE_NAMES = ["readyState", "status", "statusText", "responseURL", "response", "responseText", "responseXML"];
 const EVENT_STAGES = [
   { type: "readystatechange", phase: 1 }, { type: "readystatechange", phase: 2 },
@@ -16,6 +18,24 @@ const EVENT_STAGES = [
   { type: "load", phase: null }, { type: "loadend", phase: null },
 ];
 let generation = 0;
+
+function parseResponseLength(value) {
+  if (typeof value !== "string") return null;
+  const match = /^length:(\d{1,5})(?:-(\d{1,5}))?$/.exec(value);
+  if (!match) return null;
+  const minimum = Number(match[1]), maximum = Math.max(minimum, Number(match[2] || match[1]));
+  return maximum <= MAX_RESPONSE_TEXT_LENGTH ? Object.freeze({minimum, maximum}) : null;
+}
+
+function responseText(body) {
+  if (!body) return "";
+  const length = body.minimum + Math.floor((body.maximum - body.minimum) * Math.random());
+  const characters = new Array(length);
+  for (let index = 0; index < length; ++index) {
+    characters[index] = RESPONSE_ALPHABET[Math.floor(Math.random() * RESPONSE_ALPHABET.length)];
+  }
+  return characters.join("");
+}
 
 function sameDescriptor(actual, expected) {
   return actual && actual.configurable === expected.configurable && actual.enumerable === expected.enumerable &&
@@ -76,10 +96,10 @@ function sameEventNatives(expected, actual) {
       sameDescriptor(actual.metadata[name][key], expected.metadata[name][key]))));
 }
 
-function responseDescriptors(url, phase) {
+function responseDescriptors(url, phase, text = "") {
   const values = { readyState: Math.max(phase, 1), status: phase >= 2 ? 200 : 0,
     statusText: phase >= 2 ? "OK" : "", responseURL: phase >= 1 ? url : "",
-    response: "", responseText: "", responseXML: null };
+    response: phase >= 3 ? text : "", responseText: phase >= 3 ? text : "", responseXML: null };
   const descriptors = {};
   for (const name of RESPONSE_NAMES) {
     descriptors[name] = { configurable: true, enumerable: true, writable: false, value: values[name] };
@@ -200,6 +220,8 @@ function install(window, page, rules, wrap, matches, capture) {
     cancelPending(state);
     const xhr = instance(state);
     state.strong = null;
+    state.text = "";
+    state.body = null;
     tracked.delete(state);
     if (xhr) {
       if (instances.get(xhr) === state) {
@@ -295,7 +317,7 @@ function install(window, page, rules, wrap, matches, capture) {
       const phase = EVENT_STAGES[entry.index].phase;
       if (phase !== null) {
         const previous = state.descriptors;
-        state.descriptors = responseDescriptors(state.url, phase);
+        state.descriptors = responseDescriptors(state.url, phase, state.text);
         try {
           Object.defineProperties(xhr, state.descriptors);
         } catch (_) {
@@ -372,16 +394,27 @@ function install(window, page, rules, wrap, matches, capture) {
       [() => continueEvents(state, entry), 0]);
   }
 
-  function supportsOpen(args) {
+  function responseForOpen(args) {
     if ((args.length !== 2 && (args.length !== 3 || args[2] !== true)) ||
         typeof args[0] !== "string" || args[0].length > MAX_METHOD_LENGTH ||
         typeof args[1] !== "string" || args[1].length > MAX_URL_LENGTH) {
-      return false;
+      return null;
     }
     const base = Services.io.newURI(window.document.baseURI, null, null);
     const uri = Services.io.newURI(args[1], null, base);
-    return (uri.scheme === "http" || uri.scheme === "https") &&
-      rules.some(rule => matches(rule, args[1], args[0]));
+    if (uri.scheme !== "http" && uri.scheme !== "https") return null;
+    let selected = null, conflict = false;
+    for (const rule of rules) {
+      if (!matches(rule, args[1], args[0])) continue;
+      // Previously supported rules keep their empty response regardless of new length-rule order.
+      if (!rule.body) return rule;
+      if (!selected) selected = rule;
+      else if (selected.body.minimum !== rule.body.minimum || selected.body.maximum !== rule.body.maximum) {
+        conflict = true;
+      }
+    }
+    // Distinct numeric responses have no qualified precedence; leave the original native route intact.
+    return conflict ? null : selected;
   }
 
   function emptyBody(args) {
@@ -414,10 +447,10 @@ function install(window, page, rules, wrap, matches, capture) {
         Reflect.apply(native.abort, probe, []);
         retire(old);
       }
-      let candidate = false;
+      let candidate = null;
       if (xhr && enabled()) {
         try {
-          candidate = supportsOpen(args);
+          candidate = responseForOpen(args);
         } catch (_) {
           // The original open owns URI and argument errors.
         }
@@ -432,6 +465,7 @@ function install(window, page, rules, wrap, matches, capture) {
         if (tracked.size < MAX_INSTANCES) {
           try {
             state = { weak: Cu.getWeakReference(xhr), strong: null, url: args[1], sent: false,
+              body: candidate.body || null, text: "",
               synthetic: false, quarantined: false, backingFailed: false, retired: false,
               descriptors: null, pending: null };
             // Register before native OPENED events, whose handlers may immediately call send or reopen.
@@ -473,7 +507,10 @@ function install(window, page, rules, wrap, matches, capture) {
       }
       let first = null;
       if (supported) {
-        try { first = eventEntry(state, 0); } catch (_) { }
+        try {
+          state.text = responseText(state.body);
+          first = eventEntry(state, 0);
+        } catch (_) { }
       }
       if (!first || !prepareResponse(xhr, state)) {
         retire(state);
@@ -539,4 +576,5 @@ function clear() {
   generation++;
 }
 
-var XHRScriptlets = { captureEventNatives, sameEventNatives, install, clear };
+var XHRScriptlets = { captureEventNatives, sameEventNatives, parseResponseLength,
+  generateResponseText: responseText, install, clear };
