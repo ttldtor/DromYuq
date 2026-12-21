@@ -1287,12 +1287,12 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       key: "set:" + args[1] + ":false"};
   }
   const segments = (args[1] || "").split(".");
-  if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
+  if (args.length < 2 || args.length > 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
       !segments.every(validPropertyName)) {
     return null;
   }
 
-  const valueToken = args[2];
+  const valueToken = args[2] ?? "";
   let value;
   let container, callable;
   if (VALUES.has(valueToken)) {
@@ -1308,10 +1308,12 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   } else {
     return null;
   }
+  // Omitted and explicit empty values behave alike but retain distinct exception keys.
+  const key = "set:" + (args.length === 2 ? args[1] : args[1] + ":" + valueToken);
   return { family: "constant", name: args[1], root: segments.length > 1 ? segments[0] : null,
            leaf: segments.length > 1 ? segments[segments.length - 1] : null,
            intermediate: segments.length === 3 ? segments[1] : null,
-           value, container, callable, key: "set:" + args[1] + ":" + valueToken };
+           value, container, callable, key };
 }
 
 function limitedScope(action, exception, text) {

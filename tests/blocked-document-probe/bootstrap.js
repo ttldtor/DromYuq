@@ -70,6 +70,10 @@ function run(parent) {
         main.contentDocument.getElementById("blocked-back") &&
         !main.contentDocument.getElementById("blocked-back").disabled);
       oldDocument = main.contentDocument;
+      if (command.expectedTarget &&
+          oldDocument.getElementById("blocked-target").textContent !== command.expectedTarget) {
+        throw new Error("Unexpected strict block target");
+      }
       return {url: url(main), proceedEnabled: true, backEnabled: true};
     }
     if (command.action === "copy") {

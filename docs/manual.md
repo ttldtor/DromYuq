@@ -454,6 +454,7 @@ segments, such as `settings.player.exampleFlag`, and an explicit hostname or ent
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
 and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
+Omit the value to set an empty string. An exact exception preserves whether a value was supplied.
 Each page receives its own empty container. Fixed callables use `noopFunc`,
 `trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
 `true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
@@ -1126,6 +1127,33 @@ redirected are outside this subset.
 
 [uBlock Origin URI transform syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#uritransform)
 
+### Trusted URL skipping
+
+A list trusted by its SHA-256 digest can extract a destination from a direct
+top-level HTTP(S) GET navigation. The following rules read the first value of
+the named query parameter. The second rule also decodes the value as base64.
+
+```text
+||example.test/track?$urlskip=?url
+||example.test/out?$doc,urlskip=?token -base64
+```
+
+Parameter names are case-sensitive. Percent escapes and plus signs are decoded
+as query parameter data. The browser follows the absolute HTTP(S) destination
+using its normal redirect, cookie and referrer policies. A strict block can
+stop either the original navigation or the destination. A matching exception
+with the full modifier exempts that action, and a bare URL skip exception
+exempts all matching URL skip actions.
+
+Path transforms and query parameter removal run first. URL skipping runs when
+neither has already changed the request. DromYuq keeps the original URL when
+applicable rules produce different destinations or a destination contains
+credentials. The supported subset covers one query extraction step, optionally
+followed by base64 decoding. Frames, pre-existing redirect chains and the
+upstream blocked-navigation override are outside this subset.
+
+[uBlock Origin URL skip syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#urlskip)
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
@@ -1623,6 +1651,17 @@ literal in an exact HTML exception. The form
 `example.test##^script:has-text(/adBottomWrap|doubleclick/)` accepts two
 to four case-sensitive literal alternatives of up to 64 ASCII letters,
 digits or underscores each. Use the same pattern for an HTML exception.
+Hostname and entity scopes also accept literal equality text such as this rule.
+
+```text
+example.*##^script:has-text(self == top)
+```
+
+This form matches the literal substring, including its case and spacing.
+It accepts two ASCII identifiers separated by `==` and optional spaces,
+within the same 64-character limit. The form uses the fixed-length response
+checks described below.
+
 Use `example.test##^script#tracker`
 to match a top-level inline script with the exact `id="tracker"` attribute.
 Its exception uses the same `script#tracker` selector. Additional script
@@ -1635,6 +1674,27 @@ explicit standards-mode HTML, head, and body. The body can contain text
 and balanced div and span elements with optional unique ASCII IDs, plus the inline scripts described above.
 Other markup, cached responses and compressed responses retain their
 original bytes. Reloading the rules cancels any pending rewrite.
+
+For eligible HTML head responses, these scoped selectors can remove a `meta`
+element whose `content` contains a literal, or a supported head element with a
+`rel` value of `preload` and a matching `href` substring.
+
+```text
+example.test##^meta[content*="tracking.example"]
+example.*##^[rel="preload"][href*="tracking-asset"]
+except.example.test#@#^[rel="preload"][href*="tracking-asset"]
+```
+
+Entity scope is available for these attribute selectors. The substrings are
+case-sensitive ASCII literals of up to 64 characters. The `rel` value matches
+case-insensitively and must equal `preload`. Exceptions match the exact
+selector after quote normalization.
+
+This form accepts bounded `meta` and `link` markup in the head of a fresh
+response marked `no-store`, with a single fixed `Content-Length` and no
+validators, header-driven links, or refresh directives. It preserves the
+header values, body length, and document mode. Ineligible headers, duplicate
+attributes, and unsupported markup leave the original response intact.
 
 [uBlock Origin HTML filter syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#html-filters)
 
