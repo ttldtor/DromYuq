@@ -2351,14 +2351,18 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
 const node = document.createElement('script');
 const descriptor = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'onload');
 const retained = descriptor && descriptor.get;
+const retainedSetter = descriptor && descriptor.set;
 const initial = retained && retained.call(node);
 const before = {callable:typeof initial === 'function', returnsUndefined:initial && initial.call(node) === undefined};
 fetch('/native-script-noop/hold' + location.search).then(() => {
-  const handler = () => {};
-  node.onload = handler;
-  let fakeTypeError = false;
-  try { retained.call({}); } catch (error) { fakeTypeError = error instanceof TypeError; }
-  const after = {nativeValue:retained.call(node) === handler, fakeTypeError};
+  const nativeHandler = () => {}, retainedHandler = () => {};
+  node.onload = nativeHandler;
+  const nativeValue = retained.call(node) === nativeHandler;
+  retainedSetter.call(node, retainedHandler);
+  let fakeGetTypeError = false, fakeSetTypeError = false;
+  try { retained.call({}); } catch (error) { fakeGetTypeError = error instanceof TypeError; }
+  try { retainedSetter.call({}, retainedHandler); } catch (error) { fakeSetTypeError = error instanceof TypeError; }
+  const after = {nativeValue, retainedWrite:node.onload === retainedHandler, fakeGetTypeError, fakeSetTypeError};
   fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before, after})});
 });
 </script>'''
@@ -8303,7 +8307,7 @@ def check_native_script_noop_reload(args, stand, profile_root, probe, report):
         with stand.lock:
             row["page"] = case["result"]
         expected = {"before": {"callable": True, "returnsUndefined": True},
-                    "after": {"nativeValue": True, "fakeTypeError": True}}
+                    "after": {"nativeValue": True, "retainedWrite": True, "fakeGetTypeError": True, "fakeSetTypeError": True}}
         if row["page"] != expected:
             raise RuntimeError(f"Unexpected native script noop cleanup: {row['page']!r}")
     except (OSError, RuntimeError, KeyError) as error:

@@ -375,11 +375,14 @@ function installNativeHandlers(page, document, window, rules, records) {
         const target = captured.target;
         const noop = Cu.exportFunction(() => undefined, page);
         let installed = null, live = true;
+        const ownsSlot = () => live && sameHandlerDescriptor(handlerAccessor(target, event), installed);
         Object.defineProperty(target, event, { configurable: true, enumerable: false,
           get: Cu.exportFunction(function () {
-            if (live && sameHandlerDescriptor(handlerAccessor(target, event), installed)) return noop;
-            return Reflect.apply(inherited.get, this, []);
-          }, page), set: Cu.exportFunction(() => {}, page) });
+            return ownsSlot() ? noop : Reflect.apply(inherited.get, this, []);
+          }, page),
+          set: Cu.exportFunction(function (value) {
+            if (!ownsSlot()) Reflect.apply(inherited.set, this, [value]);
+          }, page) });
         records.push({ stop() {
           live = false;
           if (sameHandlerDescriptor(handlerAccessor(target, event), installed)) Reflect.deleteProperty(target, event);
