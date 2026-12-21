@@ -2217,9 +2217,16 @@ function load(path) {
             key = "file" if path.endswith(".js") else "route"
             body = f"result[{key!r}] = sample();".encode("ascii")
             if key == "file":
-                body += b'''const inline = document.createElement("script");
-inline.textContent = "/* combined-inline-needle */ result.fromFileInline = sample();";
-document.head.appendChild(inline);'''
+                body += b'''function runInline(target) {
+  const inline = document.createElement("script");
+  inline.textContent = "/* combined-inline-needle */ result." + target + " = sample();";
+  document.head.appendChild(inline);
+}
+runInline("fromFileInline");
+const originalError = window.Error;
+window.Error = function ReplacementError() {};
+try { runInline("afterErrorReplacement"); }
+finally { window.Error = originalError; }'''
             mime = "application/javascript"
         elif path == "/stack-admiral/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
@@ -7637,8 +7644,9 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
             with stand.lock:
                 item["page"] = case["result"]
             blocked = "A" if excepted else "ReferenceError"
+            inline = "ReferenceError" if label == "overlap" else "A"
             expected = {"trapped": not excepted, "inline": blocked, "file": "A", "route": blocked,
-                        "fromFileInline": "ReferenceError" if label == "overlap" else "A"}
+                        "fromFileInline": inline, "afterErrorReplacement": inline}
             observed = {key: value for key, value in item["page"].items() if key != "stackExample"}
             if observed != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")

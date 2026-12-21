@@ -3008,11 +3008,11 @@ function installStackAborts(page, document, window, rules, currentRules, current
       function validate() {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || !owns() || !sameRoot() ||
-              verifiedStackSnapshot(page, document, window) !== snapshot) {
+          if (!live || generation !== stackGeneration || !owns() || !sameRoot()) {
             return;
           }
-          if (!(name === "decodeURI" && matchesDecodeScript && matchesDecodeScript()) && !matchesStack()) return;
+          const inline = name === "decodeURI" && matchesDecodeScript && matchesDecodeScript();
+          if (!inline && (verifiedStackSnapshot(page, document, window) !== snapshot || !matchesStack())) return;
           // A separate page-native error never carries the probe object or a rendered privileged trace.
           failure = new snapshot.referenceError.value(token, "", 0);
           for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
