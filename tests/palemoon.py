@@ -12896,7 +12896,7 @@ def check_document_query_prune(args, stand, profile_root, probe, report):
     rules += (f"@@|{base}except?$removeparam=track\n" + f"|{base}blocked?$document\n" +
               f"|{base}unsupported?$document,removeparam=track\n")
     blocked_fixture = Path(__file__).with_name("blocked-document-probe")
-    blocked_probe = args.evidence / "blocked-document-probe.xpi"
+    blocked_probe = args.evidence / "document-query-blocked-probe.xpi"
     with zipfile.ZipFile(blocked_probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
         for name in ("install.rdf", "bootstrap.js"):
             package.write(blocked_fixture / name, name)
