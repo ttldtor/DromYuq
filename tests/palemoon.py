@@ -14566,12 +14566,13 @@ def check_urlskip(args, stand, profile_root, probe, report, extended=True):
         if label == "transform-first":
             outgoing = source.replace(source_path, base + "tracker/video.php", 1)
         profile = create_profile(profile_root, "urlskip-" + label)
+        encoded = rules.encode("ascii")
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write('user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
             if label != "untrusted":
-                digest = hashlib.sha256(rules.encode("ascii")).hexdigest()
+                digest = hashlib.sha256(encoded).hexdigest()
                 prefs.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="ascii")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         stage(profile, args.xpi)
         stage(profile, blocked_probe if blocked else probe,
               "blocked-document-probe" if blocked else "dromyuq-status-probe")
