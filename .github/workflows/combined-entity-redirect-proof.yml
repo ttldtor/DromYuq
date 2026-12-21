@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 4d37557293948a8569219059a0cadc76f39497ef
+          ref: bfdb6aeee5a51347a804405805083b0cf849c2ed
           persist-credentials: false
       - name: Install build tools and browser test dependencies
         run: |
@@ -31,7 +31,7 @@ jobs:
             openbox wmctrl xauth xvfb
       - name: Build, test and package
         run: |
-          test "$(git rev-parse HEAD)" = 4d37557293948a8569219059a0cadc76f39497ef
+          test "$(git rev-parse HEAD)" = bfdb6aeee5a51347a804405805083b0cf849c2ed
           cmake -S . -B build -G 'Ninja Multi-Config' \
             -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
           cmake --build build --config Debug
@@ -73,7 +73,7 @@ jobs:
             done
             wmctrl -m
             failed=0
-            for mode in entity-path entity-denyallow static-stack-disjoint empty-text-image; do
+            for mode in entity-path entity-denyallow static-stack-disjoint empty-text-image filtered-json; do
               python3 tests/palemoon.py --browser "$1" --xpi "$2" \
                 --profiles "$RUNNER_TEMP/palemoon-profiles-$mode" \
                 --evidence "$RUNNER_TEMP/palemoon-evidence/$mode" --samples 1 --skip-ui \
