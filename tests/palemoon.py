@@ -2064,6 +2064,49 @@ const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.s
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/fetch-mode-finite/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = name => "/fetch-mode-finite/" + name + "?run=" + run;
+  const retained = fetch;
+  async function observe(name, options, call = fetch) {
+    try {
+      const response = options === undefined ? await call(url(name)) : await call(url(name), options);
+      return {status:response.status, body:await response.text(), error:null};
+    } catch (error) { return {status:null, body:null, error:error.name}; }
+  }
+  let reads = 0;
+  const getter = {get mode() { reads++; return "no-cors"; }};
+  const inherited = Object.create({mode:"no-cors"});
+  const result = {};
+  result.mode = await observe("mode", {mode:"no-cors"});
+  result.default = await observe("default");
+  result.cors = await observe("cors", {mode:"cors"});
+  result.regexA = await observe("regexXa");
+  result.regexB = await observe("regexYb");
+  result.regexNear = await observe("regexXYa");
+  result.regexCase = await observe("REGEXXa");
+  result.getter = await observe("getter", getter);
+  result.inherited = await observe("inherited", inherited);
+  result.request = await observe("request", undefined, input => fetch(new Request(input, {mode:"no-cors"})));
+  result.invalid = await observe("invalid", {mode:"not-a-mode"});
+  result.reads = reads;
+  await fetch("/fetch-mode-finite/hold?run=" + run);
+  result.after = await observe("after", {mode:"no-cors"});
+  result.retained = await observe("retained", {mode:"no-cors"}, retained);
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/fetch-mode-finite/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
+        elif path.startswith("/fetch-mode-finite/"):
+            body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -7363,6 +7406,71 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_fetch_mode_and_finite_url(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js(no-fetch-if, "
+    mode = "mode:no-cors)"
+    regex = r"url:/regex.a|regex.b/)"
+    rules = "||fetch-mode-reload-control.invalid^\n" + prefix + mode + "\n" + prefix + regex + "\n"
+    exceptions = ("except.site.dromyuq.test#@#+js(prevent-fetch, " + mode + "\n" +
+                  "except.site.dromyuq.test#@#+js(prevent-fetch, " + regex + "\n")
+    row = report["fetch_mode_and_finite_url"] = {"scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "fetch-mode-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("fetch-mode-warm"), stand.new_run("fetch-mode")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/fetch-mode-finite/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No fetch checkpoint for {host}")
+            stored.write_text("||unused-fetch-mode-reload.example^\n", encoding="utf-8")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Fetch reload failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No fetch mode result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            synthetic = {"mode", "regexA", "regexB"} if host == "site.dromyuq.test" else set()
+            paths = {"regexA":"regexXa", "regexB":"regexYb", "regexNear":"regexXYa", "regexCase":"REGEXXa"}
+            for name in ("mode", "default", "cors", "regexA", "regexB", "regexNear", "regexCase",
+                         "getter", "inherited", "request", "after", "retained"):
+                expected = {"status": 200, "body": "" if name in synthetic else "real response", "error": None}
+                if item["page"].get(name) != expected:
+                    raise RuntimeError(f"{host} {name}: unexpected response {item['page'].get(name)!r}")
+                path = "/fetch-mode-finite/" + paths.get(name, name)
+                hits = sum(e["method"] == "GET" and e["path"] == path for e in item["http"])
+                if hits != int(name not in synthetic):
+                    raise RuntimeError(f"{host} {name}: unexpected origin GET count {hits}")
+            if item["page"].get("invalid", {}).get("error") != "TypeError" or item["page"].get("reads") != 1:
+                raise RuntimeError(f"{host}: native option behavior changed: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_fetch_scriptlet(args, stand, profile_root, report):
     row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("127.0.0.1##+js(no-fetch-if, 'url:/scriptlet-fetch/ad')\n"
@@ -12215,6 +12323,8 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--native-static-stack-only", action="store_true",
                          help="run native static stack guards and reload checks")
+    focused.add_argument("--fetch-mode-and-finite-url-only", action="store_true",
+                         help="run fetch mode, finite URL and reload controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12298,6 +12408,13 @@ def main():
                     package.write(fixture / name, name)
             check_native_static_stack(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.fetch_mode_and_finite_url_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_fetch_mode_and_finite_url(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12441,6 +12558,8 @@ def main():
         checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
+    if "fetch_mode_and_finite_url" in report:
+        checks.append(report["fetch_mode_and_finite_url"])
     if "fetch_scriptlet" in report:
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:

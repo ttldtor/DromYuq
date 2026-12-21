@@ -211,6 +211,7 @@ function xhrCaptureMatches(window, document) {
 }
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
+let fetchGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
 let cookieGeneration = 0;
@@ -406,10 +407,10 @@ function scriptletArguments(body) {
   return args;
 }
 
-function methodPredicate(pattern) {
+function methodPredicate(pattern, singleDot = false) {
   const negated = pattern.startsWith("!");
   const value = negated ? pattern.slice(1) : pattern;
-  const parsed = parseFinitePattern(value);
+  const parsed = parseFinitePattern(value, singleDot);
   if (!parsed || (negated && !value)) {
     return null;
   }
@@ -500,7 +501,7 @@ function parseReplaceNodeText(args) {
     sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
 }
 
-function parseFetch(args) {
+function parseFetch(args, fetchOptions = false) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
     return null;
@@ -509,12 +510,15 @@ function parseFetch(args) {
   for (const token of properties.trim().split(/\s+/)) {
     const colon = token.indexOf(":");
     const property = colon < 0 ? "url" : token.slice(0, colon);
-    if ((property !== "url" && property !== "method") || predicates.has(property) ||
+    if ((property !== "url" && property !== "method" && (!fetchOptions || property !== "mode")) ||
+        predicates.has(property) ||
         (colon >= 0 && token.indexOf(":", colon + 1) >= 0)) {
       return null;
     }
     // Inner quotes belong to the property value. Only the complete argument is unquoted.
-    const predicate = methodPredicate(colon < 0 ? token : token.slice(colon + 1));
+    const value = colon < 0 ? token : token.slice(colon + 1);
+    if (property === "mode" && value !== "no-cors") return null;
+    const predicate = methodPredicate(value, fetchOptions && property === "url");
     if (!predicate || !hasPattern(predicate)) {
       return null;
     }
@@ -523,7 +527,7 @@ function parseFetch(args) {
   return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
-function parseFinitePattern(pattern) {
+function parseFinitePattern(pattern, singleDot = false) {
   const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
   if (!expression) {
     return pattern.length <= MAX_METHOD_PREDICATE_LENGTH ? { literal: pattern } : null;
@@ -534,7 +538,9 @@ function parseFinitePattern(pattern) {
     return null;
   }
   const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
-  const finite = /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
+  const finite = singleDot ?
+    /^\^?(?:(?![\\^$*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/ :
+    /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
   if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body ||
       branches.some(branch => !finite.test(branch))) {
     return null;
@@ -756,7 +762,7 @@ function parseAction(body, exception, trustedSource) {
       key: "remove-class:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
-    return parseFetch(args);
+    return parseFetch(args, true);
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     const request = parseFetch(args);
@@ -1483,12 +1489,12 @@ function fetchMethod(options, objectPrototype) {
     return null;
   }
   const init = Cu.waiveXrays(options);
+  if (Cu.isProxy(init)) return null;
   const prototype = Object.getPrototypeOf(init);
   if (prototype !== null && prototype !== objectPrototype) {
     return null;
   }
-
-  let method;
+  let method, mode;
   for (const key of FETCH_INIT_KEYS) {
     // Exotic options, including inherited RequestInit properties, keep native fetch behavior.
     if (prototype && Object.getOwnPropertyDescriptor(prototype, key)) {
@@ -1498,23 +1504,25 @@ function fetchMethod(options, objectPrototype) {
     if (!descriptor) {
       continue;
     }
-    if (key !== "method" || typeof descriptor.value !== "string") {
+    if ((key !== "method" && key !== "mode") || typeof descriptor.value !== "string") {
       return null;
     }
-    method = descriptor.value;
+    if (key === "method") method = descriptor.value;
+    else mode = descriptor.value;
   }
-  return { method };
+  return { method, mode };
 }
 
-function fetchMatches(rule, url, method) {
+function fetchMatches(rule, url, method, mode) {
   let matched = false;
   for (const [property, predicate] of rule.predicates) {
-    const value = property === "url" ? url : method;
+    const value = property === "url" ? url : property === "mode" ? mode : method;
     if (value === undefined) {
+      if (property === "mode") return false;
       continue;
     }
     if ((predicate.regex && value.length > MAX_FETCH_URL_LENGTH) ||
-        patternMatches(predicate, value) === predicate.negated) {
+        patternMatches(predicate, value, property === "mode") === predicate.negated) {
       return false;
     }
     matched = true;
@@ -1529,6 +1537,7 @@ function preventFetch(page, rules) {
   }
   const objectPrototype = Cu.waiveXrays(PageObject.prototype);
   const resolve = Promise.resolve;
+  const generation = fetchGeneration;
   const headers = Cu.waiveXrays(Cu.cloneInto({ "content-length": "0" }, page));
   Object.setPrototypeOf(headers, null);
   const responseInit = Cu.waiveXrays(Cu.cloneInto({}, page));
@@ -1537,19 +1546,25 @@ function preventFetch(page, rules) {
 
   return wrapPageMethod(page, "fetch", (original, receiver, args) => {
     const [url, options] = args;
-    if (typeof url === "string" && url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
+    if (generation === fetchGeneration && typeof url === "string" &&
+        url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
       try {
         const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
         const details = ownCall ? fetchMethod(options, objectPrototype) : null;
-        if (details && rules.some(rule => fetchMatches(rule, url, details.method))) {
-          // Let the browser validate the URL and method before substituting the response.
-          if (details.method === undefined) {
+        if (details && rules.some(rule => (details.mode === undefined || rule.predicates.has("mode")) &&
+            fetchMatches(rule, url, details.method, details.mode))) {
+          // Validate the same literal method and mode before substituting the response.
+          if (details.method === undefined && details.mode === undefined) {
             new Request(url);
           } else {
-            const requestInit = Cu.waiveXrays(Cu.cloneInto({ method: details.method }, page));
+            const fields = {};
+            if (details.method !== undefined) fields.method = details.method;
+            if (details.mode !== undefined) fields.mode = details.mode;
+            const requestInit = Cu.waiveXrays(Cu.cloneInto(fields, page));
             Object.setPrototypeOf(requestInit, null);
             new Request(url, requestInit);
           }
+          if (generation !== fetchGeneration) return Reflect.apply(original, receiver, args);
           const response = new Response("", responseInit);
           Object.defineProperties(Cu.waiveXrays(response), {
             url: { value: url },
@@ -2289,6 +2304,7 @@ function clear() {
   XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
+  fetchGeneration++;
   currentScriptGeneration++;
   stackGeneration++;
   animationFrameGeneration++;
