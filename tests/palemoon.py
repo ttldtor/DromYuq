@@ -2185,6 +2185,57 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-insert/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const results = {}, run = new URLSearchParams(location.search).get("run");
+function load(path) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-insert/" + path + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    const native = Node.prototype.insertBefore;
+    const captured = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "insertBefore");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    results.before = {own: Boolean(captured), svgNative: svg.insertBefore === native};
+    await load("chunks/1234.js");
+    await load("ordinary.js");
+    const element = document.createElement("div"), override = function() {};
+    element.insertBefore = override;
+    const slot = Object.getOwnPropertyDescriptor(element, "insertBefore");
+    results.assigned = Boolean(slot && slot.value === override && slot.writable && slot.enumerable && slot.configurable);
+    await fetch("/stack-insert/hold?run=" + run);
+    const current = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "insertBefore");
+    results.after = {own: Boolean(current), native: HTMLElement.prototype.insertBefore === native,
+      saved: captured && captured.get ? Reflect.apply(captured.get, HTMLElement.prototype, []) === native : null};
+  } catch (error) { results.error = String(error); }
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/stack-insert/chunks/1234.js", "/stack-insert/ordinary.js"):
+            key = "matching" if "/chunks/" in path else "ordinary"
+            body = ('''(function Q() {
+const div = document.createElement("div"), value = document.createTextNode("baseline");
+try {
+  const method = div.insertBefore;
+  results.KEY = {native: method === Node.prototype.insertBefore,
+    inserted: Reflect.apply(method, div, [value, null]) === value && div.firstChild === value};
+} catch (error) {
+  results.KEY = {name: error.name, scrubbed: error.fileName === "" && error.lineNumber === 0 &&
+    !error.stack.includes("chrome://")};
+}
+})();'''.replace("KEY", key)).encode("ascii")
+            mime = "application/javascript"
+        elif path == "/stack-insert/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path == "/stack-decode/page.js":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const result = {}, run = new URLSearchParams(location.search).get("run");
@@ -7607,6 +7658,60 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
+    row = report["html_insert_stack_abort"] = {"scenarios": [], "errors": []}
+    pattern = r"/[A-Z] .+chunks\/\d{4}\./"
+    for excepted in (False, True):
+        label = "exception" if excepted else "active"
+        profile = create_profile(profile_root, "html-insert-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        rules = f"127.0.0.1##+js(aost, HTMLElement.prototype.insertBefore, {pattern})\n"
+        if excepted:
+            rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, HTMLElement.prototype.insertBefore, {pattern})\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("html-insert-stack-warm"), stand.new_run("html-insert-stack")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-insert/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native insertion reload checkpoint")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{label}: invalid reload status")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native insertion stack report")
+            with stand.lock:
+                item["page"] = case["result"]
+            native_call = {"native": True, "inserted": True}
+            expected = {"before": {"own": not excepted, "svgNative": True}, "ordinary": native_call, "assigned": True,
+                        "matching": native_call if excepted else {"name": "ReferenceError", "scrubbed": True},
+                        "after": {"own": False, "native": True, "saved": None if excepted else True}}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_decode_stack_abort(args, stand, profile_root, probe, report):
@@ -14834,6 +14939,8 @@ def main():
                          help="run trusted JSON edits and trust revocation browser checks")
     focused.add_argument("--easyprivacy-five-only", action="store_true",
                          help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--html-insert-stack-only", action="store_true",
+                         help="verify the native HTMLElement insertBefore stack selector and restoration")
     focused.add_argument("--decode-stack-only", action="store_true",
                          help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
@@ -15126,6 +15233,13 @@ def main():
                     package.write(fixture / name, name)
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.html_insert_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
         elif args.decode_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15415,6 +15529,8 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "html_insert_stack_abort" in report:
+        checks.append(report["html_insert_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:

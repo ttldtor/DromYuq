@@ -850,6 +850,12 @@ URL to the inline-script marker, ignoring fragments for this comparison.
 Named JavaScript files remain visible to the check.
 On a site with both a `decodeURI` current-script rule and this stack rule,
 either matching condition can abort access to the same property.
+For `HTMLElement.prototype.insertBefore`, the fixed pattern
+`/[A-Z] .+chunks\/\d{4}\./` checks normalized content stack frames
+for the pinned EasyPrivacy chunk-script shape. The filter uses the native
+method inherited from `Node.prototype` and applies to HTML elements in the
+matching document. It preserves the native method for other calls and
+removes its own property when reloaded without a matching rule.
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.
