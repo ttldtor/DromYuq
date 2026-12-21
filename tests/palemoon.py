@@ -1692,6 +1692,24 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/dddata-probe/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+function popup(url) {
+  try {
+    const child = window.open(url, "_blank");
+    if (child) setTimeout(() => { try { child.close(); } catch (_) {} }, 300);
+    return { opened: Boolean(child), error: null };
+  } catch (error) { return { opened: false, error: error.name }; }
+}
+const data = popup("data:text/plain,dromyuq");
+const custom = popup("dddata:text/plain,dromyuq");
+const schemeless = new URL("167.206.10.148/ad.js", location.href).pathname;
+setTimeout(() => fetch("/result" + location.search, {
+  method: "POST", body: JSON.stringify({data, custom, schemeless})
+}), 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -7131,6 +7149,40 @@ def check_header_filter(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_dddata_probe(args, stand, profile_root, report):
+    row = report["dddata_probe"] = {"errors": []}
+    profile = create_profile(profile_root, "dddata-probe")
+    stage(profile, args.xpi)
+    (profile / "dddata-probe").touch()
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                     'user_pref("browser.link.open_newwindow", 3);\n')
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    warm, run = stand.new_run("dddata-warm"), stand.new_run("dddata-probe")
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{origin}/dddata-probe/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No opaque popup observation from the browser")
+        with stand.lock:
+            row["page"] = case["result"]
+        row["policy"] = (profile / "dddata-probe.log").read_text(encoding="ascii").splitlines()
+        if not any(line.startswith("data ") for line in row["policy"]):
+            raise RuntimeError("The positive data popup control never reached the policy")
+        if row["page"]["schemeless"] != "/dddata-probe/167.206.10.148/ad.js":
+            raise RuntimeError("Unexpected resolution of the schemeless URL")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Popup observation browser did not quit gracefully")
+
+
 def check_opaque_popup_filter(args, stand, profile_root, report):
     row = report["opaque_popup_filter"] = {"scenarios": [], "errors": []}
     scope = "$popup,domain=127.0.0.1\n"
@@ -11274,6 +11326,7 @@ def main():
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
                          help="run trusted storage timestamp expansion checks only")
+    focused.add_argument("--dddata-probe-only", action="store_true", help="measure custom-scheme popup observation")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11308,7 +11361,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.procedural_regex_only:
+        if args.dddata_probe_only:
+            check_dddata_probe(args, stand, profiles, report)
+        elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -11575,6 +11630,8 @@ def main():
         checks.append(report["header_filter"])
     if "http_methods" in report:
         checks.append(report["http_methods"])
+    if "dddata_probe" in report:
+        checks.append(report["dddata_probe"])
     if "opaque_popup_filter" in report:
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:

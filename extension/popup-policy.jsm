@@ -16,6 +16,21 @@ let seen = new WeakSet();
 let decide = null;
 let registered = false;
 
+function recordProbe(type, location, context, principal) {
+  if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT || !location ||
+      (location.scheme !== "dddata" && location.scheme !== "data")) return;
+  const marker = Services.dirsvc.get("ProfD", Ci.nsIFile);
+  marker.append("dddata-probe");
+  if (!marker.exists()) return;
+  const file = marker.parent;
+  file.append("dddata-probe.log");
+  const stream = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+  stream.init(file, 0x02 | 0x08 | 0x10, 0o600, 0);
+  const line = [location.scheme, Boolean(context), Boolean(principal),
+    Boolean(context && context.localName === "browser"), Boolean(context && seen.has(context))].join(" ") + "\n";
+  try { stream.write(line, line.length); } finally { stream.close(); }
+}
+
 const policy = {
   QueryInterface: XPCOMUtils.generateQI([Ci.nsIContentPolicy]),
   shouldLoad(type, location, origin, context, mime, extra, principal) {
@@ -24,6 +39,7 @@ const policy = {
     }
 
     try {
+      recordProbe(type, location, context, principal);
       if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT || !context || !principal ||
           context.localName !== "browser" || context.ownerDocument.documentURI !== BROWSER_CHROME ||
           seen.has(context)) {
