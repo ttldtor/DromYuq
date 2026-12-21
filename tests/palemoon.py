@@ -6606,7 +6606,7 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
     query = 'document.querySelector, 0, json:"main", condition, ads-original)'
-    rules = (prefix + query + "\n" +
+    rules = ("||selector-reload-control.invalid^\n" + prefix + query + "\n" +
              prefix + 'document.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{6}$/)\n' +
              prefix + 'Document.prototype.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{8}$/)\n' +
              prefix + 'document.getElementsByClassName, 0, json:"rewritten", condition, legacy)\n' +
