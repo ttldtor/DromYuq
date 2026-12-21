@@ -574,6 +574,32 @@ Observation ends when the document leaves its loading state. Matching
 scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
 document, with a bound on inspected nodes and children.
 
+### Replacing text in trusted inline scripts
+
+In a SHA-256–trusted list, use <code>trusted-replace-node-text</code>,
+<code>trusted-rpnt</code>, <code>replace-node-text</code> or <code>rpnt</code>
+with the element name <code>script</code>. DromYuq applies the replacement
+to inline HTML scripts started by the parser in a loading top-level
+HTTP(S) document. A matching exception can use any of the four aliases.
+
+~~~text
+example.test##+js(trusted-rpnt, script, notice-old, notice-new, sedCount, 1)
+~~~
+
+A nonempty literal replaces all its occurrences, up to 128 per script.
+A supported finite regular expression replaces its first match. The
+replacement is literal text, and omitting it removes the match. The
+optional <code>includes</code> and <code>excludes</code> predicates restrict
+the script body. Use <code>sedCount</code> from 1 to 128 to limit how many
+scripts a rule changes. The default is 128.
+
+The observer applies bounded work while the page loads and checks that the
+trusted digest still matches before writing. Scripts covered by hash-based
+inline CSP keep their original text. The browser continues to enforce
+nonce-based CSP, and dynamic or external scripts follow their normal path.
+
+[uBlock Origin's node text replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-node-textjs-)
+
 ### Preventing matching fetch calls
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
@@ -651,9 +677,14 @@ matching new digest. Clearing the preference revokes trust for actions in
 new documents, including while the previous list remains loaded.
 
 `trusted-set-local-storage-item` and `trusted-set-session-storage-item`
-accept literal values up to 128 UTF-16 code units within the storage scope
-above. Date substitutions, regex deletion and automatic reload are reported
-as skipped.
+accept value templates up to 128 UTF-16 code units within the storage
+scope above. The template can contain one or more <code>$now$</code>
+(Unix time in milliseconds), <code>$currentDate$</code> (the browser's
+local date and time string) or <code>$currentISODate$</code> (UTC ISO 8601).
+Every marker in an assignment uses the same clock reading. The expanded
+value is limited to 4,096 UTF-16 code units.
+
+[uBlock Origin's trusted storage syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-set-local-storage-itemjs-)
 
 [uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
 

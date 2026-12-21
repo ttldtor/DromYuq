@@ -33,6 +33,7 @@ const MAX_CURRENT_SCRIPT_TOTAL_TEXT = 4 * 1024 * 1024;
 const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
+const MAX_NODE_TEXT_CHANGES = 128;
 // UTF-8 needs at most three bytes per UTF-16 unit, bounding this read to 48 KiB without another value copy.
 const MAX_COOKIE_TEXT_UNITS = 16 * 1024;
 const MAX_COOKIE_ENTRIES = 128;
@@ -89,6 +90,7 @@ const MAX_DOCUMENTS = 128;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
 const MAX_STORAGE_KEY_LENGTH = 256;
+const MAX_TRUSTED_STORAGE_VALUE_UNITS = 4 * 1024;
 const STORAGE_METHODS = new Map([
   ["set-local-storage-item", "localStorage"],
   ["set-session-storage-item", "sessionStorage"],
@@ -463,6 +465,33 @@ function parseNodeText(args) {
     key: "text:" + JSON.stringify(args.slice(1)) });
 }
 
+function parseReplaceNodeText(args) {
+  if (args.length < 3 || !/^script$/i.test(args[1])) return null;
+  const pattern = parseFinitePattern(args[2]);
+  const replacement = args.length >= 4 ? args[3] : "";
+  if (!pattern || !hasPattern(pattern) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
+      replacement.includes("$")) return null;
+  const optionCount = Math.max(0, args.length - 4);
+  if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
+  const options = new Map();
+  for (let index = 4; index < args.length; index += 2) {
+    if (!["includes", "excludes", "sedCount"].includes(args[index])) return null;
+    options.set(args[index], args[index + 1]);
+  }
+  const predicates = {};
+  for (const name of ["includes", "excludes"]) {
+    if (!options.has(name)) continue;
+    const raw = options.get(name);
+    const predicate = raw && !/^\d+$/.test(raw) && parseFinitePattern(raw);
+    if (!predicate || !hasPattern(predicate)) return null;
+    predicates[name] = predicate;
+  }
+  const count = options.has("sedCount") ? options.get("sedCount") : String(MAX_NODE_TEXT_CHANGES);
+  if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > MAX_NODE_TEXT_CHANGES) return null;
+  return { family: "textReplace", nodeName: "SCRIPT", pattern, replacement, ...predicates,
+    sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
+}
+
 function parseFetch(args) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
@@ -513,7 +542,7 @@ function parseStorage(args, storage, trusted) {
 
   const raw = args[2] || "";
   const value = raw === "emptyArr" ? "[]" : raw === "emptyObj" ? "{}" : raw;
-  if (value.length > MAX_METHOD_PREDICATE_LENGTH || (trusted && /\$(?:now|currentDate|currentISODate)\$/.test(value))) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) {
     return null;
   }
   const normalized = value.toLowerCase();
@@ -646,6 +675,9 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "rmnt" || token === "remove-node-text") {
     return parseNodeText(args);
+  }
+  if (["trusted-rpnt", "trusted-replace-node-text", "replace-node-text", "rpnt"].includes(token)) {
+    return trustedSource || exception ? parseReplaceNodeText(args) : null;
   }
   if (token === "set-attr") {
     const attribute = AttributeScriptlets.parse(args.slice(1));
@@ -2131,13 +2163,25 @@ function clear() {
 
 function applyStorageRule(window, rule) {
   try {
+    if (rule.requiresTrust && (trustedDigest === null || trustedDigest !== configuredTrustDigest())) return;
     // Use the unwaived content window and its native Storage methods.
     const storage = window[rule.storage];
     const native = window.Storage.prototype;
     if (rule.remove) {
       Reflect.apply(native.removeItem, storage, [rule.name]);
-    } else if (Reflect.apply(native.getItem, storage, [rule.name]) !== rule.value) {
-      Reflect.apply(native.setItem, storage, [rule.name, rule.value]);
+    } else {
+      let value = rule.value;
+      if (rule.requiresTrust) {
+        // All clock tokens in this assignment share one module-realm snapshot, never the page's Date.
+        const clock = new Date();
+        const tokens = { "$now$": String(clock.getTime()), "$currentDate$": clock.toString(),
+          "$currentISODate$": clock.toISOString() };
+        value = value.replace(/\$(?:now|currentDate|currentISODate)\$/g, token => tokens[token]);
+        if (value.length > MAX_TRUSTED_STORAGE_VALUE_UNITS) return;
+      }
+      if (Reflect.apply(native.getItem, storage, [rule.name]) === value) return;
+      if (rule.requiresTrust && (trustedDigest === null || trustedDigest !== configuredTrustDigest())) return;
+      Reflect.apply(native.setItem, storage, [rule.name, value]);
     }
   } catch (error) {
     // Browsers can deny storage access for an otherwise eligible origin.
@@ -2247,9 +2291,12 @@ const observer = {
           records.push(timer);
         }
       }
-      const textRules = applicable.filter(rule => rule.family === "text");
+      const textRules = applicable.filter(rule => rule.family === "text" || rule.family === "textReplace");
       if (textRules.length) {
-        const stop = NodeTextScriptlets.start(document, textRules);
+        const generation = currentScriptGeneration;
+        const stillTrusted = () => generation === currentScriptGeneration && trustedDigest !== null &&
+          trustedDigest === configuredTrustDigest();
+        const stop = NodeTextScriptlets.start(document, textRules, stillTrusted);
         if (stop) {
           records.push({ stop });
         }

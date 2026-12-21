@@ -1768,6 +1768,16 @@ fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
 })});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-storage-time/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const values = {now:localStorage.getItem('ts-now'), iso:sessionStorage.getItem('ts-iso'),
+  date:localStorage.getItem('ts-date'), embedded:sessionStorage.getItem('ts-embedded'),
+  literal:localStorage.getItem('ts-literal')};
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify({values, observed:Date.now(),
+  isoParsed:values.iso === null ? null : Date.parse(values.iso),
+  dateParsed:values.date === null ? null : Date.parse(values.date)})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path in ("/scriptlet-storage/seed", "/scriptlet-storage/check"):
             seed = path.endswith("/seed")
             action = (
@@ -2469,6 +2479,79 @@ fetch("/result?run=" + run, {method: "POST",
             mime = "text/html; charset=utf-8"
         elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
             body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
+        elif path == "/trusted-node-text/revoke":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script nonce="dryq343">window.revokeOrder343=[];</script>
+<script id="first" nonce="dryq343">window.revokeOrder343.push('first');window.first343='D343_ORIGINAL';fetch('/trusted-node-text/first'+location.search);</script>
+<script nonce="dryq343" src="/trusted-node-text/hold.js?run=RUNID"></script>
+<script id="second" nonce="dryq343">window.revokeOrder343.push('second');window.second343='D343_ORIGINAL';</script>
+<script nonce="dryq343">window.revokeOrder343.push('reporter');
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify({first:window.first343, second:window.second343,
+ order:window.revokeOrder343, firstText:document.getElementById('first').textContent,
+ secondText:document.getElementById('second').textContent})});</script>'''.replace(b"RUNID", run.encode("ascii"))
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "script-src 'nonce-dryq343'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/trusted-node-text/first":
+            case["first_executed"].set()
+            body, mime = b"ok", "text/plain"
+        elif path == "/trusted-node-text/hold.js":
+            body = b"window.revokeOrder343.push('external');"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, body, "application/javascript"); return
+        elif path == "/trusted-node-text/hash":
+            script = b"window.hashRuns343=(window.hashRuns343||0)+1;window.hashValue343='D343_ORIGINAL';"
+            digest = base64.b64encode(hashlib.sha256(script).digest()).decode('ascii')
+            body = (b'<!doctype html><link rel="icon" href="data:,"><script id="hash-target">' + script +
+                    b'''</script><script nonce="dryq343">
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+  runs:window.hashRuns343 || 0, value:window.hashValue343 || null,
+  text:document.getElementById('hash-target').textContent})});
+</script>''')
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/trusted-node-text/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script nonce="dryq343">window.order343=[];</script>
+<script id="target" nonce="dryq343">window.order343.push('target');window.value343='D343_ORIGINAL';</script>
+<script id="next" nonce="dryq343">window.order343.push('next');window.seen343=window.value343;</script>
+<script id="second" nonce="dryq343">window.order343.push('second');window.second343='D343_ORIGINAL';</script>
+<script id="forbidden">window.forbidden343='D343_ORIGINAL';</script>
+<script nonce="dryq343" src="/trusted-node-text/external.js?run=RUNID"></script>
+<script nonce="dryq343">
+window.order343.push('reporter');
+const dynamic = document.createElement('script'); dynamic.nonce='dryq343';
+dynamic.textContent="window.dynamic343='D343_" + "ORIGINAL'; window.order343.push('dynamic');";
+document.head.appendChild(dynamic);
+setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+ value:window.value343 || null, seen:window.seen343 || null, second:window.second343 || null, forbidden:window.forbidden343 || null,
+ external:window.external343 || null, dynamic:window.dynamic343 || null, order:window.order343,
+ targetText:document.getElementById('target').textContent,
+ secondText:document.getElementById('second').textContent,
+ forbiddenText:document.getElementById('forbidden').textContent, dynamicText:dynamic.textContent,
+ nonce:document.getElementById('target').nonce})}), 500);
+</script>'''.replace(b"RUNID", run.encode("ascii"))
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "script-src 'nonce-dryq343'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/trusted-node-text/external.js":
+            body, mime = b"window.order343.push('external');window.external343='D343_ORIGINAL';", "application/javascript"
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -6410,6 +6493,67 @@ def check_json_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_trusted_storage_timestamps(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(trusted-set-local-storage-item, ts-now, $now$)\n"
+             "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-iso, $currentISODate$)\n"
+             "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-date, $currentDate$)\n"
+             "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-embedded, prefix$now$/$now$suffix)\n"
+             "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-literal, fixed-value)\n")
+    exception = "except.site.dromyuq.test#@#+js(trusted-set-local-storage-item, ts-now, $now$)\n"
+    row = report["trusted_storage_timestamps"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "trusted-storage-time-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("storage-time-warm"), stand.new_run("storage-time")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host, "trusted": trusted}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-storage-time/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No storage timestamp result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            page = item["page"]
+            values = page["values"]
+            if label in ("untrusted", "out-of-scope"):
+                if any(value is not None for value in values.values()):
+                    raise RuntimeError(f"Unexpected storage writes for {label}: {values!r}")
+                continue
+            observed = page["observed"]
+            near = lambda value: isinstance(value, (int, float)) and abs(observed - value) <= 30000
+            embedded = re.fullmatch(r"prefix([0-9]+)/\1suffix", values["embedded"] or "")
+            iso = values["iso"] or ""
+            if (values["literal"] != "fixed-value" or not embedded or not near(int(embedded.group(1))) or
+                    not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", iso) or
+                    not near(page["isoParsed"]) or not near(page["dateParsed"]) or
+                    (values["now"] is not None if excepted else
+                     not (values["now"] and values["now"].isdigit() and near(int(values["now"]))))):
+                raise RuntimeError(f"Unexpected storage timestamps for {label}: {page!r}")
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_storage_scriptlet(args, stand, profile_root, probe, report):
     row = report["storage_scriptlet"] = {"scenarios": [], "errors": []}
     rules = (
@@ -7329,6 +7473,164 @@ def check_fingerprint2_redirect(args, stand, profile_root, report):
         row["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("Fingerprint2 browser did not quit gracefully")
+
+
+def check_trusted_node_text(args, stand, profile_root, report):
+    row = report["trusted_node_text"] = {"scenarios": [], "errors": []}
+    positive = "site.dromyuq.test##+js(trusted-rpnt, script, D343_ORIGINAL, D343_MODIFIED)\n"
+    exception = "except.site.dromyuq.test#@#+js(replace-node-text, script, D343_ORIGINAL, D343_MODIFIED)\n"
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False),
+             ("options", "site.dromyuq.test", True, False),
+             ("options-excluded", "site.dromyuq.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "trusted-node-text-" + label)
+        if label in ("options", "options-excluded"):
+            veto = "VETO343" if label == "options" else "D343_ORIGINAL"
+            source = ("site.dromyuq.test##+js(trusted-rpnt, script, /D343_ORIGINAL/i, D343_MODIFIED, "
+                      f"includes, D343_ORIGINAL, excludes, {veto}, sedCount, 1)\n")
+        else:
+            source = positive + (exception if excepted else "")
+        rules = source.encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+        warm, run = stand.new_run("trusted-node-warm"), stand.new_run("trusted-node-text")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host, "trusted": trusted}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-node-text/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No trusted node text result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            page = item["page"]
+            target = "D343_MODIFIED" if label in ("trusted", "options") else "D343_ORIGINAL"
+            second = "D343_MODIFIED" if label == "trusted" else "D343_ORIGINAL"
+            external_gets = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/trusted-node-text/external.js"]
+            if (page.get("value") != target or page.get("seen") != target or
+                    page.get("second") != second or
+                    page.get("order") != ["target", "next", "second", "external", "reporter", "dynamic"] or
+                    page.get("forbidden") is not None or page.get("external") != "D343_ORIGINAL" or
+                    page.get("dynamic") != "D343_ORIGINAL" or page.get("nonce") != "dryq343" or
+                    page.get("targetText") != f"window.order343.push('target');window.value343='{target}';" or
+                    page.get("secondText") != f"window.order343.push('second');window.second343='{second}';" or
+                    page.get("forbiddenText") != "window.forbidden343='D343_ORIGINAL';" or
+                    page.get("dynamicText") != "window.dynamic343='D343_ORIGINAL'; window.order343.push('dynamic');" or
+                    len(external_gets) != 1):
+                raise RuntimeError(f"Unexpected trusted node text for {label}: {page!r}, GETs={len(external_gets)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            item["native_log"] = diagnostic_lines(profile)
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_node_text_revocation(args, stand, profile_root, probe, report):
+    row = report["trusted_node_text_revocation"] = {"errors": []}
+    profile = create_profile(profile_root, "trusted-node-text-revocation")
+    rules = b"site.dromyuq.test##+js(trusted-rpnt, script, D343_ORIGINAL, D343_MODIFIED)\n"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "site.dromyuq.test");\n'
+                     f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+    warm, run = stand.new_run("trusted-revoke-warm"), stand.new_run("trusted-revoke")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"], case["first_executed"] = threading.Event(), threading.Event(), threading.Event()
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://site.dromyuq.test:{stand.server_port}/trusted-node-text/revoke?run={run}"
+        if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Parser did not reach the blocking external script")
+        if not case["first_executed"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("First parser script did not execute before trust revocation")
+        (profile / "revoke-trust-1.go").touch()
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"Trust revocation reload failed: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No post-revocation parser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        expected = {"first": "D343_MODIFIED", "second": "D343_ORIGINAL",
+                    "order": ["first", "external", "second", "reporter"],
+                    "firstText": "window.revokeOrder343.push('first');window.first343='D343_MODIFIED';fetch('/trusted-node-text/first'+location.search);",
+                    "secondText": "window.revokeOrder343.push('second');window.second343='D343_ORIGINAL';"}
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected mid-parser trust revocation: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Trust revocation browser did not quit gracefully")
+
+
+def check_trusted_node_text_hash_csp(args, stand, profile_root, report):
+    row = report["trusted_node_text_hash_csp"] = {"errors": []}
+    profile = create_profile(profile_root, "trusted-node-text-hash-csp")
+    rules = b"site.dromyuq.test##+js(trusted-rpnt, script, D343_ORIGINAL, D343_MODIFIED)\n"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     'user_pref("network.dns.localDomains", "site.dromyuq.test");\n'
+                     f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+    warm, run = stand.new_run("trusted-hash-warm"), stand.new_run("trusted-hash")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://site.dromyuq.test:{stand.server_port}/trusted-node-text/hash?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No trusted hash CSP result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        expected = {"runs": 1, "value": "D343_ORIGINAL",
+                    "text": "window.hashRuns343=(window.hashRuns343||0)+1;window.hashValue343='D343_ORIGINAL';"}
+        if row["page"] != expected:
+            raise RuntimeError(f"Hash-authorized script changed: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_log"] = diagnostic_lines(profile)
+        if not browser.graceful:
+            row["errors"].append("Hash CSP browser did not quit gracefully")
 
 
 def check_chartbeat_resource(args, stand, profile_root, report):
@@ -10968,6 +11270,10 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--trusted-node-text-only", action="store_true",
+                         help="run the trusted inline parser text replacement browser check only")
+    focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
+                         help="run trusted storage timestamp expansion checks only")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11029,8 +11335,20 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.trusted_storage_timestamps_only:
+            check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
+        elif args.trusted_node_text_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_node_text_hash_csp(args, stand, profiles, report)
+            check_trusted_node_text_revocation(args, stand, profiles, probe, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -11155,6 +11473,14 @@ def main():
         checks.append(report["chartbeat_resource"])
     if "fingerprint2_redirect" in report:
         checks.append(report["fingerprint2_redirect"])
+    if "trusted_node_text" in report:
+        checks.append(report["trusted_node_text"])
+    if "trusted_node_text_hash_csp" in report:
+        checks.append(report["trusted_node_text_hash_csp"])
+    if "trusted_node_text_revocation" in report:
+        checks.append(report["trusted_node_text_revocation"])
+    if "trusted_storage_timestamps" in report:
+        checks.append(report["trusted_storage_timestamps"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
