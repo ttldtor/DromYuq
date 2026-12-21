@@ -1169,6 +1169,72 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass
 
+    def serve_native_request_header(self, path, run, case):
+        if not case or "request_header" not in case:
+            self.send(404)
+            return
+        base = "/native-request-header/"
+        route = path[len(base):]
+        config = case["request_header"]
+        suffix = "?run=" + run
+        if route in ("seed-third", "seed-first"):
+            cookies = (("present", "marker.DOUBLECLICK.net"), ("nonmatch", "other.test")) if route == "seed-third" else (
+                ("first", "marker.DOUBLECLICK.net"),)
+            next_page = "seed-first" if route == "seed-third" else "page"
+            self.send_response(302)
+            for name, value in cookies:
+                self.send_header("Set-Cookie", f"d468_cookie={value}; Path={base}{name}; HttpOnly")
+            self.send_header("Location", config["origin"] + base + next_page + suffix)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if route == "ready":
+            if not case.get("request_header_ready"):
+                self.send(404)
+                return
+            self.send(200, pixel(), "image/png")
+            return
+        if route in ("present", "nonmatch", "missing", "first"):
+            field = self.headers.get("Cookie")
+            with self.server.lock:
+                case["request_header_wire"].append({"kind": route, "headerPresent": field is not None,
+                                                      "matched": bool(field and "doubleclick.net" in field.lower())})
+            self.send(200, ("window.d468Seen.push(" + json.dumps(route) + ");").encode("ascii"),
+                      "application/javascript")
+            return
+        if route != "page":
+            self.send(404)
+            return
+        body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const target = D468_CONFIG, base = "/native-request-header/", suffix = location.search;
+window.d468Seen = [];
+function load(path, tag, property, parent) {
+  return new Promise((resolve, reject) => {
+    const node = document.createElement(tag);
+    node.onload = resolve; node.onerror = reject; node[property] = path; parent.appendChild(node);
+  });
+}
+(async () => {
+  let result;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 300; ++attempt) {
+      try { await load(base + "ready" + suffix, "img", "src", document.head); ready = true; break; }
+      catch (_) { }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!ready) throw new Error("request header probe unavailable");
+    for (const kind of ["present", "nonmatch", "missing", "first"]) {
+      const origin = kind === "first" ? target.origin : target.thirdOrigin;
+      await load(origin + base + kind + suffix, "script", "src", document.head);
+    }
+    result = {scripts: window.d468Seen};
+  } catch (_) { result = {failed: true}; }
+  await fetch("/result" + suffix, {method:"POST", body: JSON.stringify(result)});
+})();
+</script>'''.replace(b"D468_CONFIG", json.dumps(config).encode("ascii"))
+        self.send(200, body, "text/html; charset=utf-8")
+
     def serve_tls_provenance(self, path, run, case):
         if not case or "tls" not in case:
             self.send(404)
@@ -1251,6 +1317,9 @@ function xhr() {
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path.startswith("/native-request-header/"):
+            self.serve_native_request_header(path, run, case)
             return
         if path.startswith("/native-tls-provenance/"):
             self.serve_tls_provenance(path, run, case)
@@ -13527,6 +13596,70 @@ def check_document_filter(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_native_request_header(args, stand, profile_root, report):
+    row = report["native_request_header"] = {"errors": []}
+    base = "/native-request-header/"
+    origin = f"http://first.dromyuq.test:{stand.server_port}"
+    third = f"http://asset.other.test:{stand.server_port}"
+    run = stand.new_run("native-request-header")
+    case = stand.runs[run]
+    case["request_header"] = {"origin": origin, "thirdOrigin": third}
+    case["request_header_wire"] = []
+    profile = create_profile(profile_root, "native-request-header")
+    with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+        preferences.write('\nuser_pref("network.proxy.type", 0);\n'
+                          'user_pref("network.dns.disableIPv6", true);\n'
+                          'user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "native-request-header-probe.xpi"
+    with zipfile.ZipFile(probe, "w", zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "native-request-header.json").write_text(
+        json.dumps({**case["request_header"], "run": run}), encoding="utf-8")
+    browser = Browser(args.browser, profile, f"{third}{base}seed-third?run={run}")
+    try:
+        ready = read_status_probe(browser, args.timeout, "native-request-header-ready.json")
+        row["ready"] = ready
+        if not ready.get("ready"):
+            raise RuntimeError(f"Native request header observer did not arm: {ready!r}")
+        with stand.lock:
+            case["request_header_ready"] = True
+        if not case["ready"].wait(args.timeout):
+            raise RuntimeError("No fixture result for native request header observation")
+        with stand.lock:
+            row["page"], row["wire"] = case["result"], list(case["request_header_wire"])
+        (profile / "native-request-header-stop").touch()
+        observed = read_status_probe(browser, args.timeout, "native-request-header-observed.json")
+        row["observations"] = observed
+        expected = {"present": (True, True), "nonmatch": (True, False), "missing": (False, False),
+                    "first": (True, True)}
+        if (row["page"] != {"scripts": list(expected)} or len(row["wire"]) != len(expected) or
+                {item["kind"]: (item["headerPresent"], item["matched"]) for item in row["wire"]} != expected):
+            raise RuntimeError(f"Unexpected synthetic request header controls: {row['wire']!r}")
+        if observed["errors"] or not observed["cleanupComplete"] or observed["timedOut"]:
+            raise RuntimeError("Native request header observer failed or did not clean up")
+        for phase in ("opening", "modify", "response"):
+            samples = [item for item in observed["entries"] if item["phase"] == phase]
+            if (len(samples) != len(expected) or {item["kind"] for item in samples} != set(expected) or
+                    any(not item["nativeHTTP"] for item in samples)):
+                raise RuntimeError(f"Missing native script request observations at {phase}")
+            if phase != "opening":
+                matches = {item["kind"]: (item["headerPresent"], item["matched"]) for item in samples}
+                if matches != expected:
+                    raise RuntimeError(f"Synthetic header visibility changed at {phase}: {matches!r}")
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "native-request-header-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Native request header profile did not shut down gracefully")
+
+
 def check_native_tls_provenance(args, stand, profile_root, report):
     row = report["native_tls_provenance"] = {"errors": [], "profiles": []}
     base = "/native-tls-provenance/"
@@ -14876,6 +15009,8 @@ def main():
     parser.add_argument("--tls-provenance-certificates", type=Path,
                         help="Linux TLS fixture directory with ca.pem, leaf.pem and leaf.key")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--native-request-header-only", action="store_true",
+                         help="measure a synthetic Cookie condition without recording header contents")
     focused.add_argument("--native-tls-provenance-only", action="store_true",
                          help="observe real TLS provenance and certificate/CORS controls in a disposable NSS profile")
     focused.add_argument("--native-local-response-only", action="store_true",
@@ -15033,7 +15168,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.native_tls_provenance_only:
+        if args.native_request_header_only:
+            check_native_request_header(args, stand, profiles, report)
+        elif args.native_tls_provenance_only:
             check_native_tls_provenance(args, stand, profiles, report)
         elif args.native_local_response_only:
             check_native_local_response(args, stand, profiles, report)
@@ -15408,6 +15545,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "native_request_header" in report:
+        checks.append(report["native_request_header"])
     if "native_tls_provenance" in report:
         checks.append(report["native_tls_provenance"])
     if "native_local_response" in report:

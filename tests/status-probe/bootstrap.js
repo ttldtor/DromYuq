@@ -12,6 +12,7 @@ let waiting = false;
 let networkCapabilityStop = null;
 let networkResponseStop = null;
 let nativeTLSStop = null;
+let nativeRequestHeaderStop = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -293,6 +294,105 @@ const ready = {
     }
   }
 };
+
+// Read one synthetic request header at fixed loopback-fixture URLs; never retain or report its value.
+function observeNativeRequestHeader() {
+  const result = {entries: [], errors: []};
+  const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
+  const phases = ["opening", "modify", "response"], registered = [];
+  const attempt = read => { try { return {measured: true, value: read()}; } catch (_) { return {measured: false}; } };
+  const failure = stage => {
+    if (result.errors.length < 8 && !result.errors.includes(stage)) result.errors.push(stage);
+  };
+  let config, timer, document, group, readyWritten = false, done = false;
+  const deadline = Date.now() + 60000;
+  const pageURL = () => config.origin + "/native-request-header/page?run=" + config.run;
+  const kindFor = uri => {
+    if (!config || uri.scheme !== "http") return null;
+    for (const kind of ["present", "missing", "nonmatch", "first"]) {
+      const origin = kind === "first" ? config.origin : config.thirdOrigin;
+      if (uri.spec === origin + "/native-request-header/" + kind + "?run=" + config.run) return kind;
+    }
+    return null;
+  };
+  const observer = {observe(subject, topic) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel), kind = kindFor(channel.URI);
+      if (!kind) return;
+      if (result.entries.length >= 16) { failure("entry-overflow"); return; }
+      let headerPresent = null, matched = null;
+      try {
+        const cookie = channel.getRequestHeader("Cookie");
+        headerPresent = true;
+        if (cookie.length <= 16 * 1024) matched = cookie.toLowerCase().includes("doubleclick.net");
+        else failure("cookie-overflow");
+      } catch (error) {
+        if (error.result === Components.results.NS_ERROR_NOT_AVAILABLE) {
+          headerPresent = matched = false;
+        } else failure("cookie-" + kind + "-" + phases[topics.indexOf(topic)]);
+      }
+      const type = attempt(() => channel.loadInfo.externalContentPolicyType);
+      const source = attempt(() => channel.loadInfo.loadingDocument);
+      const requestGroup = attempt(() => channel.loadGroup);
+      result.entries.push({kind, phase: phases[topics.indexOf(topic)], headerPresent, matched, nativeHTTP: true,
+        externalType: type.measured ? type.value : null,
+        currentDocument: source.measured && document ? source.value === document : null,
+        sameGroup: requestGroup.measured && group ? requestGroup.value === group : null});
+    } catch (_) { failure("observe"); }
+  }};
+  const stop = timedOut => {
+    if (done) return;
+    done = true;
+    if (timer) { try { timer.cancel(); } catch (_) { } }
+    let removed = 0;
+    for (const topic of registered) {
+      try { Services.obs.removeObserver(observer, topic); ++removed; } catch (_) { }
+    }
+    result.cleanupComplete = removed === registered.length;
+    result.timedOut = Boolean(timedOut);
+    try { writeResult(result, "native-request-header-observed.json"); }
+    finally { document = group = timer = null; nativeRequestHeaderStop = null; }
+  };
+  nativeRequestHeaderStop = () => stop(false);
+  try {
+    const file = profileFile("native-request-header.json");
+    if (file.fileSize > 512) throw new Error("bounded configuration required");
+    const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+    input.init(file, 0x01, 0, 0);
+    try {
+      const text = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+      text.init(input);
+      config = JSON.parse(text.read(512));
+    } finally { input.close(); }
+    const first = /^http:\/\/first\.dromyuq\.test:(\d{1,5})$/.exec(config.origin);
+    const third = /^http:\/\/asset\.other\.test:(\d{1,5})$/.exec(config.thirdOrigin);
+    if (!first || !third || first[1] !== third[1] || !/^[a-f0-9]{32}$/.test(config.run)) {
+      throw new Error("invalid synthetic fixture configuration");
+    }
+    for (const topic of topics) { Services.obs.addObserver(observer, topic, false); registered.push(topic); }
+    timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback({notify() {
+      try {
+        if (profileFile("native-request-header-stop").exists() || Date.now() >= deadline) {
+          stop(Date.now() >= deadline);
+          return;
+        }
+        if (readyWritten) return;
+        const parent = Services.wm.getMostRecentWindow("navigator:browser");
+        const candidate = parent && parent.gBrowser && parent.gBrowser.selectedBrowser.contentDocument;
+        if (!candidate || candidate.documentURI !== pageURL()) return;
+        const window = candidate.defaultView;
+        if (!window || window.top !== window || candidate.nodePrincipal.URI.prePath !== config.origin) return;
+        document = candidate;
+        const captured = attempt(() => window.QueryInterface(Ci.nsIInterfaceRequestor)
+          .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocumentLoader).loadGroup);
+        group = captured.measured ? captured.value : null;
+        writeResult({ready: true}, "native-request-header-ready.json");
+        readyWritten = true;
+      } catch (_) { failure("poll"); stop(false); }
+    }}, 50, Ci.nsITimer.TYPE_REPEATING_SLACK);
+  } catch (_) { failure("setup"); stop(false); }
+}
 
 // Observe actual TLS provenance; the optional group adapter only delegates the browser's own controller.
 function observeNativeTLSProvenance() {
@@ -1059,6 +1159,10 @@ function observePopupFixture(parent) {
 }
 
 function startup() {
+  if (profileFile("native-request-header.json").exists()) {
+    observeNativeRequestHeader();
+    return;
+  }
   if (profileFile("native-tls-provenance.json").exists()) {
     observeNativeTLSProvenance();
     return;
@@ -1068,6 +1172,7 @@ function startup() {
 }
 
 function shutdown() {
+  if (nativeRequestHeaderStop) { try { nativeRequestHeaderStop(); } catch (_) { } }
   if (nativeTLSStop) { try { nativeTLSStop(); } catch (_) { } }
   if (networkResponseStop) { try { networkResponseStop(); } catch (_) { } }
   if (networkCapabilityStop) { try { networkCapabilityStop(); } catch (_) { } }
