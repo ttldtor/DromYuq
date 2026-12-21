@@ -451,6 +451,7 @@ function compileHeaderRules(engine, bytes, dispositions, lines) {
 const MAX_QUERY_KEYS = 32;
 const MAX_QUERY_RULES = 128;
 const MAX_QUERY_RULE_BYTES = 4096;
+const IMPLICIT_QUERY_TYPES = ["xmlhttprequest", "script", "image", "stylesheet", "font", "media"];
 
 function closingQueryRegex(text, open) {
   let inClass = false;
@@ -539,7 +540,7 @@ function parseQueryRule(source) {
   }
   const conditions = options.filter(option => option !== modifiers[0]);
   const types = conditions.filter(option => option === "xhr" || option === "xmlhttprequest");
-  if (types.length !== 1 || conditions.some(option =>
+  if (types.length > 1 || conditions.some(option =>
       !["xhr", "xmlhttprequest", "third-party", "first-party", "~third-party", "~first-party",
         "3p", "1p", "~3p", "~1p"].includes(option) &&
       !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) {
@@ -549,7 +550,8 @@ function parseQueryRule(source) {
   if (!pattern || pattern === "*") {
     pattern = "|http*://";
   }
-  return { key, exception, regex, rule: (exception ? "@@" : "") + pattern + "$" + conditions.join(",") };
+  const selectors = types.length ? conditions : conditions.concat(IMPLICIT_QUERY_TYPES);
+  return { key, exception, regex, rule: (exception ? "@@" : "") + pattern + "$" + selectors.join(",") };
 }
 
 function compileQueryRules(engine, importedHandle, bytes, dispositions, lines) {

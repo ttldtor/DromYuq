@@ -408,6 +408,9 @@ const RESOURCE_WEBSOCKET = 14;
 const RESOURCE_OTHER = 15;
 const RESOURCE_INLINE_SCRIPT = 16;
 const RESOURCE_INLINE_FONT = 17;
+const QUERY_PRUNE_RESOURCES = new Set([
+  RESOURCE_XMLHTTPREQUEST, RESOURCE_SCRIPT, RESOURCE_IMAGE, RESOURCE_STYLESHEET, RESOURCE_FONT, RESOURCE_MEDIA
+]);
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -1348,10 +1351,14 @@ function requestPath(uri) {
 const MAX_QUERY_PARAMETERS = 128;
 const MAX_QUERY_REGEX_OPERATIONS = 1000000;
 
+function canPruneQuery(channel, resource) {
+  return QUERY_PRUNE_RESOURCES.has(resource) && channel.requestMethod === "GET" && channel.status === Cr.NS_OK &&
+    (channel.URI.scheme === "http" || channel.URI.scheme === "https");
+}
+
 function pruneQuery(state, channel, request, spec, context) {
-  // This first slice supports explicitly typed GET XHR/Fetch only. It never replays a request body.
-  if (!state.queryRules.length || !spec || channel.requestMethod !== "GET" ||
-      request[request.length - 1] !== RESOURCE_XMLHTTPREQUEST || channel.status !== Cr.NS_OK) {
+  // Only supported HTTP(S) GET subresources are rewritten; no request body is replayed.
+  if (!state.queryRules.length || !spec || !canPruneQuery(channel, request[request.length - 1])) {
     return;
   }
   const original = channel.URI.asciiSpec;
@@ -1880,7 +1887,7 @@ const observer = {
           dynamicBlocked = true;
         }
         if (action === "allow") {
-          if (!state.queryRules.length || resource !== RESOURCE_XMLHTTPREQUEST) {
+          if (!state.queryRules.length || !canPruneQuery(channel, resource)) {
             return;
           }
           dynamicAllowed = true;
