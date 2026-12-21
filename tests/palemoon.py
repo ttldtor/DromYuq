@@ -4445,14 +4445,33 @@ setTimeout(function() {
 <div id="not-fanza" class="path-not-fanza">Other</div>
 <div id="escaped" class="path-escaped">Escaped</div>
 <div id="control" class="path-control">Control</div>
+<section id="chain"><div class="c-section-title-button"><a href="/fanza/card">Match</a></div></section>
+<section id="chain-near">
+  <div class="c-section-title-button"><div><a href="/fanza/card">Too deep</a></div></div>
+</section>
+<section id="chain-wrong">
+  <div class="c-section-title-button"><a href="/other/card">Wrong attribute</a></div>
+</section>
+<div id="card" class="p-image-cards__item"><a class="gtm-event-click">Match</a></div>
+<div id="card-near" class="p-image-cards__item"><div><a class="gtm-event-click">Too deep</a></div></div>
+<div id="late" class="p-image-cards__item"><a>Matches after mutation</a></div>
+<div id="positive" class="positive-path"><span class="target">Positive path</span></div>
 <script>
-setTimeout(function() {
+function snapshot() {
   const page = {};
-  ['shop', 'not-fanza', 'escaped', 'control'].forEach(function(id) {
+  ['shop', 'not-fanza', 'escaped', 'control', 'chain', 'chain-near', 'chain-wrong',
+   'card', 'card-near', 'late', 'positive'].forEach(function(id) {
     const style = getComputedStyle(document.getElementById(id));
     page[id] = style.display === 'none' || style.visibility === 'hidden';
   });
-  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(page)});
+  return page;
+}
+setTimeout(function() {
+  const initial = snapshot();
+  document.getElementById('late').firstElementChild.className = 'gtm-event-click';
+  setTimeout(function() {
+    fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({initial, after: snapshot()})});
+  }, 500);
 }, 1000);
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -6587,15 +6606,20 @@ def check_matches_attr(args, stand, profile_root, report):
 
 
 def check_matches_path(args, stand, profile_root, report):
+    chain = ':not(:matches-path(/fanza/)) section:has(> div.c-section-title-button > a[href^="/fanza/"])'
+    card = ":not(:matches-path(/fanza/)) .p-image-cards__item:has(> a.gtm-event-click)"
     rules = ("site.dromyuq.test##:matches-path(/shop) .path-shop\n"
              "site.dromyuq.test##:not(:matches-path(/fanza/)) .path-not-fanza\n"
              "site.dromyuq.test##:matches-path(%2Fshop) .path-escaped\n"
-             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n")
+             "except.site.dromyuq.test#@#:matches-path(/shop) .path-shop\n" +
+             f"site.dromyuq.test##{chain}\nsite.dromyuq.test##{card}\nexcept.site.dromyuq.test#@#{chain}\n" +
+             "site.dromyuq.test##:matches-path(/shop) .positive-path:has(> span.target)\n")
     row = report["matches_path"] = {"rules": rules, "scenarios": [], "errors": []}
     cases = (("path", "site.dromyuq.test", "shop", "", (True, True, False)),
              ("escaped-query", "site.dromyuq.test", "other", "&q=%2Fshop", (False, True, True)),
              ("hash-only", "site.dromyuq.test", "other", "#shop-fanza", (False, True, False)),
              ("fanza-path", "site.dromyuq.test", "fanza", "", (False, False, False)),
+             ("fanza-query", "site.dromyuq.test", "other", "&q=/fanza/", (False, False, False)),
              ("exception", "except.site.dromyuq.test", "shop", "", (False, True, False)),
              ("out-of-scope", "other.test", "shop", "", (False, False, False)))
     for label, host, path, suffix, values in cases:
@@ -6619,7 +6643,11 @@ def check_matches_path(args, stand, profile_root, report):
                     raise RuntimeError(f"No matches-path result for {label}")
             with stand.lock:
                 item["page"] = case["result"]
-            expected = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            initial = dict(zip(("shop", "not-fanza", "escaped", "control"), (*values, False)))
+            initial.update(chain=values[1] and label != "exception", card=values[1], late=False,
+                           positive=host.endswith("site.dromyuq.test") and path == "shop")
+            initial.update({"chain-near": False, "chain-wrong": False, "card-near": False})
+            expected = {"initial": initial, "after": {**initial, "late": values[1]}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -15197,6 +15225,8 @@ def main():
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
+    focused.add_argument("--matches-path-only", action="store_true",
+                         help="verify scoped path guards, structural selectors and mutations")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
@@ -15336,6 +15366,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_real_list(args, profiles, probe, report)
+        elif args.matches_path_only:
+            check_matches_path(args, stand, profiles, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"

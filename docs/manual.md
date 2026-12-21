@@ -1405,6 +1405,11 @@ matching path or query. Use `example.test##:not(:matches-path(/fanza/)) .promo`
 to apply the selector outside the matching path. This subset also accepts
 a terminal guard such as `example.test##.promo:matches-path(/shop)`.
 
+A leading path guard can also qualify a structural selector. For example,
+`example.test##:not(:matches-path(/shop/)) .card:has(> .slot > a[href^="/sponsor/"])`
+hides a matching card outside those paths. The child chain uses the same
+depth and scanning limits as other procedural selectors.
+
 The guard matches the escaped path and query without the fragment. It
 supports literal text and the finite regular-expression subset described
 above. Each rule needs a hostname scope and an explicit CSS target. The
