@@ -5515,7 +5515,7 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
-def check_html_entity_script_text(args, stand, profile_root, report):
+def check_html_entity_script_text(args, stand, profile_root, report, extended=True):
     row = report["html_entity_script_text"] = {"scenarios": [], "errors": []}
     rules = ("dromyuq.*,alias-site.*##^script:has-text(self == top)\n"
              "except.dromyuq.test#@#^script:has-text(self == top)\n"
@@ -5530,6 +5530,8 @@ def check_html_entity_script_text(args, stand, profile_root, report):
         ("unknown-body", "site.dromyuq.test", False),
     )
     for label, host, removes in cases:
+        if not extended and label not in ("entity", "exact-exception"):
+            continue
         profile = create_profile(profile_root, "html-entity-script-text-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
@@ -16397,6 +16399,7 @@ def main():
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
             check_html_head_attributes(args, stand, profiles, report, extended=False)
+            check_html_entity_script_text(args, stand, profiles, report, extended=False)
             check_procedural_text(args, stand, profiles, probe, report)
             check_anchored_alternatives(args, stand, profiles, report)
             check_procedural_regex(args, stand, profiles, probe, report)

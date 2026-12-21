@@ -1651,6 +1651,17 @@ literal in an exact HTML exception. The form
 `example.test##^script:has-text(/adBottomWrap|doubleclick/)` accepts two
 to four case-sensitive literal alternatives of up to 64 ASCII letters,
 digits or underscores each. Use the same pattern for an HTML exception.
+Hostname and entity scopes also accept literal equality text such as this rule.
+
+```text
+example.*##^script:has-text(self == top)
+```
+
+This form matches the literal substring, including its case and spacing.
+It accepts two ASCII identifiers separated by `==` and optional spaces,
+within the same 64-character limit. The form uses the fixed-length response
+checks described below.
+
 Use `example.test##^script#tracker`
 to match a top-level inline script with the exact `id="tracker"` attribute.
 Its exception uses the same `script#tracker` selector. Additional script
