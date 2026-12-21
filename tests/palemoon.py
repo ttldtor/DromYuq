@@ -1323,6 +1323,8 @@ window.addEventListener('load', function() {
                            '<script id="benign-script">window.dryqBenign316=true;</script>')
                 if form in ("script-id-duplicate", "script-id-other-element"):
                     scripts += '<div id="tracked-script">Same ID on a different element</div>'
+                elif form == "script-id-duplicate-before":
+                    extra = '<span id="tracked-script">Earlier duplicate</span>'
             body = ('<!doctype html><html><head></head><body>'
                     '<div id="ad"><span>Advertisement</span></div>'
                     '<div id="content">Привет 광고 Werbung</div>' + extra +
@@ -5105,6 +5107,7 @@ def check_html_rule(args, stand, profile_root, report, script_id=False):
                      ("out-of-scope", "other.test", "script-id", True),
                      ("wrong-tag", "site.dromyuq.test", "script-id-other-element", True),
                      ("duplicate", "site.dromyuq.test", "script-id-duplicate", True),
+                     ("duplicate-before", "site.dromyuq.test", "script-id-duplicate-before", True),
                      ("attribute", "site.dromyuq.test", "script-id-attribute", True),
                      ("generic-id", "site.dromyuq.test", "script-id", True))
     row = report[section] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
@@ -5120,6 +5123,8 @@ def check_html_rule(args, stand, profile_root, report, script_id=False):
             selected_rules = rules + script_rules
         if script_id and label == "generic-id":
             selected_rules = "site.dromyuq.test##^#tracked-script\n"
+        if script_id and label == "duplicate-before":
+            selected_rules += "site.dromyuq.test##^#ad\n"
         (profile / "dromyuq-imported-filters.txt").write_text(selected_rules, encoding="utf-8")
         warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
         browser = Browser(args.browser, profile, stand.url(warm))
@@ -5141,7 +5146,8 @@ def check_html_rule(args, stand, profile_root, report, script_id=False):
                                host != "site.dromyuq.test" or form not in ("script", "script-mixed"))
                 expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
                 if script_id:
-                    expected["trackedTag"] = ("DIV" if label == "wrong-tag" else "SCRIPT" if target_kept else None)
+                    expected["trackedTag"] = {"wrong-tag": "DIV", "duplicate-before": "SPAN"}.get(
+                        label, "SCRIPT" if target_kept else None)
             samples = [event for event in item["http"]
                        if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
@@ -15222,6 +15228,7 @@ def main():
             check_cosmetic_entities(args, stand, profiles, probe, report)
             check_cosmetic_filter(args, stand, profiles, probe, report)
             check_html_rule(args, stand, profiles, report)
+            check_html_rule(args, stand, profiles, report, script_id=True)
             check_procedural_text(args, stand, profiles, probe, report)
             check_anchored_alternatives(args, stand, profiles, report)
             check_procedural_regex(args, stand, profiles, probe, report)
@@ -15279,6 +15286,7 @@ def main():
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_admiral_stack_abort(args, stand, profiles, probe, report)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
