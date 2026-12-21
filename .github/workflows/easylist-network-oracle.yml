@@ -1,0 +1,71 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-360 Pinned EasyList network oracle
+on:
+  push:
+    branches:
+      - task/DRYQ-360-CI-oracle-final-easylist-network-lines
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Measure pinned reference decisions
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          (
+            cd "$source"
+            bash tools/make-nodejs.sh "$reference"
+            cp -a src/js/. "$reference/js/"
+            cp -a src/lib/. "$reference/lib/"
+            cp platform/npm/package.json "$reference/"
+          )
+          cd "$reference"
+          node --input-type=module - <<'JS' | tee "$RUNNER_TEMP/easylist-oracle.json"
+          import { pslInit, StaticNetFilteringEngine } from "./index.js";
+          const engine = await StaticNetFilteringEngine.create({ noPSL: true });
+          const cases = [
+            { line: 1390, filter: "|dddata:text$popup", requests: [
+              ["dddata:text/plain,probe", "popup"], ["data:text/plain,probe", "popup"],
+              ["DDDATA:text/plain,probe", "popup"], ["dddata:text/plain,probe", "script"],
+              ["https://site.test/?url=dddata:text/plain,probe", "popup"],
+            ] },
+            { line: 63976, filter: "|167.206.10.148^", requests: [
+              ["167.206.10.148/ad.js", "script"], ["167.206.10.148x/ad.js", "script"],
+              ["http://167.206.10.148/ad.js", "script"], ["https://167.206.10.148/ad.js", "script"],
+              ["https://site.test/?url=167.206.10.148/", "script"],
+            ] },
+            { line: 0, filter: "||167.206.10.148^", requests: [
+              ["http://167.206.10.148/ad.js", "script"], ["https://site.test/", "script"],
+            ] },
+          ];
+          try {
+            pslInit("test\n");
+            for (const test of cases) {
+              await engine.useLists([{ name: "Pinned EasyList isolated case", raw: test.filter + "\n" }]);
+              test.observed = test.requests.map(([url, type]) =>
+                ({ url, type, decision: engine.matchRequest({ originURL: "https://site.test/", url, type }) }));
+            }
+            if (cases[2].observed[0].decision !== 1 || cases[2].observed[1].decision !== 0) {
+              throw new Error("Oracle controls failed");
+            }
+            process.stdout.write(JSON.stringify({ version: "1.77.4", cases }, null, 2));
+          } finally {
+            await engine.release();
+          }
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: easylist-oracle
+          path: ${{ runner.temp }}/easylist-oracle.json
+          if-no-files-found: error
