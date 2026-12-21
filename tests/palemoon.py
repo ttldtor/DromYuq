@@ -1164,6 +1164,97 @@ class Handler(BaseHTTPRequestHandler):
         if case is None:
             self.send(404)
             return
+        if path.startswith("/native-local-response/"):
+            bodies = {"/native-local-response/fetch": b"D457 origin Fetch bytes\n",
+                      "/native-local-response/xhr": b'{"d457":"origin"}',
+                      "/native-local-response/control-fetch": b"D457 ordinary Fetch bytes\n",
+                      "/native-local-response/control-xhr": b'{"d457":"ordinary"}'}
+            if path == "/native-local-response/result":
+                value = parse_qs(urlsplit(self.path).query).get("value", [""])[0]
+                if len(value) > 8192:
+                    self.send(400)
+                    return
+                try:
+                    payload = json.loads(value)
+                except json.JSONDecodeError:
+                    self.send(400)
+                    return
+                if not isinstance(payload, dict):
+                    self.send(400)
+                    return
+                with self.server.lock:
+                    case["result"] = payload
+                    case["ready"].set()
+                body, mime = pixel(), "image/png"
+            elif path == "/native-local-response/ready":
+                if case["next"] != "native-local-response-ready":
+                    self.send(404)
+                    return
+                body, mime = pixel(), "image/png"
+            elif path in bodies:
+                body = bodies[path]
+                mime = "application/json; charset=utf-8" if path.endswith("xhr") else "text/plain; charset=utf-8"
+            elif path in ("/native-local-response/page", "/native-local-response/blocked"):
+                body = b'''<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><script>
+(async () => {
+  const base = "/native-local-response/", suffix = location.search;
+  const image = path => new Promise((resolve, reject) => {
+    const node = new Image(); node.onload = resolve; node.onerror = reject; node.src = path;
+  });
+  const fetched = async path => {
+    try {
+      const response = await fetch(base + path + suffix), copy = response.clone();
+      return {status: response.status, url: response.url, type: response.type,
+        mime: response.headers.get("Content-Type"), body: await response.text(), cloneBody: await copy.text()};
+    } catch (_) { return {blocked: true}; }
+  };
+  const xhr = path => new Promise(resolve => {
+    const request = new XMLHttpRequest(), events = [];
+    for (const type of ["readystatechange", "loadstart", "progress", "load", "error", "abort", "loadend"]) {
+      request.addEventListener(type, event => {
+        if (events.length < 32) events.push({type, state: request.readyState,
+          trusted: event.isTrusted, branded: event instanceof Event, target: event.target === request});
+      });
+    }
+    request.addEventListener("loadend", () => resolve({status: request.status, url: request.responseURL,
+      body: request.responseText, mime: request.getResponseHeader("Content-Type"),
+      state: request.readyState, events}));
+    try { request.open("GET", base + path + suffix); request.send(); }
+    catch (_) { resolve({blocked: true, events}); }
+  });
+  let result;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 400; ++attempt) {
+      try { await image(base + "ready" + suffix); ready = true; break; } catch (_) { }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!ready) throw new Error("helper not ready");
+    result = {fetched: await fetched("fetch"), xhr: await xhr("xhr"),
+      controlFetched: await fetched("control-fetch"), controlXHR: await xhr("control-xhr")};
+  } catch (_) { result = {failed: true}; }
+  await image(base + "result" + suffix + "&value=" + encodeURIComponent(JSON.stringify(result)));
+})();
+</script>'''
+                mime = "text/html; charset=utf-8"
+            else:
+                self.send(404)
+                return
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            if path == "/native-local-response/blocked":
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'none'; script-src 'unsafe-inline'; "
+                                 "img-src 'self' data:; connect-src 'none'")
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send(200, body, mime)
+            return
         if path.startswith("/network-intercept-capability/"):
             bodies = {"/network-intercept-capability/fetch": b"D453 native Fetch origin bytes\n",
                       "/network-intercept-capability/xhr": b"D453 native XHR origin bytes\n"}
@@ -13330,6 +13421,122 @@ def check_document_filter(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_native_local_response(args, stand, profile_root, report):
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "native-local-response-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    rows = []
+    report["native_local_response"] = {"profiles": rows, "errors": []}
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    for mode in ("page", "blocked"):
+        profile = create_profile(profile_root, "native-local-response-" + mode)
+        stage(profile, probe, "native-local-response-status-probe")
+        (profile / "native-local-response-probe").touch()
+        run = stand.new_run("native-local-response-" + mode)
+        (profile / "native-local-response-config.json").write_text(
+            json.dumps({"origin": origin, "run": run, "page": mode}), encoding="ascii")
+        row = {"mode": mode, "stock_browser_with_probe_only": True, "errors": []}
+        rows.append(row)
+        browser = Browser(args.browser, profile, origin + "/native-local-response/" + mode + "?run=" + run)
+        row["pid"] = browser.process.pid
+        try:
+            row["ready"] = read_status_probe(browser, args.timeout, "native-local-response-ready.json")
+            if row["ready"].get("ready") is not True:
+                raise RuntimeError("Native response adapter was not measured")
+            case = stand.runs[run]
+            with stand.lock:
+                case["next"] = "native-local-response-ready"
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError("Native response page did not settle")
+            row["page"] = case["result"]
+            with stand.lock:
+                row["http"] = list(case["requests"])
+            (profile / "native-local-response-stop").touch()
+            observed = read_status_probe(browser, args.timeout, "native-local-response-result.json")
+            row["observations"] = observed
+            if observed.get("timedOut") is not False or observed.get("cleanupComplete") is not True:
+                row["errors"].append("Native response proof timed out or failed cleanup")
+            if (observed.get("assigned") is True and observed.get("restored") is not True and
+                    observed.get("ownerLost") is not True):
+                row["errors"].append("Owned loadGroup callbacks were not restored")
+            if row["page"].get("failed"):
+                raise RuntimeError("Native response page failed before sampling controls")
+            for field, target, original, local in (
+                    ("fetched", "fetch", "D457 origin Fetch bytes\n", "D457 synthesized Fetch text\n"),
+                    ("xhr", "xhr", '{"d457":"origin"}', '{"d457":"local"}'),
+                    ("controlFetched", "control-fetch", "D457 ordinary Fetch bytes\n", None),
+                    ("controlXHR", "control-xhr", '{"d457":"ordinary"}', None)):
+                sample = row["page"].get(field, {})
+                gets = [entry for entry in row["http"] if entry["path"] == "/native-local-response/" + target]
+                if mode == "blocked":
+                    if gets or not (sample.get("blocked") is True or sample.get("status") == 0):
+                        row["errors"].append(f"CSP connect-src none failed for {target}")
+                    continue
+                synthesized = local is not None and observed.get("synthesized", {}).get(target) is True
+                expected = local if synthesized else original
+                if sample.get("status") != 200 or sample.get("body") != expected:
+                    row["errors"].append(f"Unexpected native {target} response bytes/status")
+                if sample.get("url") != origin + "/native-local-response/" + target + "?run=" + run:
+                    row["errors"].append(f"Native {target} response URL changed")
+                if synthesized:
+                    if gets:
+                        row["errors"].append(f"Synthesized {target} still reached origin")
+                elif (len(gets) != 1 or gets[0]["method"] != "GET" or gets[0]["status"] != 200 or
+                      gets[0]["bytes"] != len(original.encode("utf-8"))):
+                    row["errors"].append(f"Unsupported {target} did not preserve ordinary origin GET")
+                if field in ("fetched", "controlFetched"):
+                    if sample.get("type") != "basic" or sample.get("cloneBody") != expected:
+                        row["errors"].append(f"Native Fetch metadata or clone changed for {target}")
+                    expected_mime = "text/plain"
+                else:
+                    expected_mime = "application/json"
+                    events = sample.get("events", [])
+                    states = [entry["state"] for entry in events if entry["type"] == "readystatechange"]
+                    states = [state for index, state in enumerate(states) if index == 0 or state != states[index - 1]]
+                    names = [entry["type"] for entry in events]
+                    if (states != [1, 2, 3, 4] or sample.get("state") != 4 or not names or
+                            names[-2:] != ["load", "loadend"] or "error" in names or "abort" in names or
+                            not all(entry.get("trusted") is True and entry.get("branded") is True and
+                                    entry.get("target") is True for entry in events)):
+                        row["errors"].append(f"Genuine native XHR event sequence changed for {target}")
+                if not isinstance(sample.get("mime"), str) or not sample["mime"].startswith(expected_mime):
+                    row["errors"].append(f"Native {target} Content-Type changed")
+            if mode == "blocked":
+                if (any(observed.get("prepared", {}).values()) or any(observed.get("intercepted", {}).values()) or
+                        any(observed.get("synthesized", {}).values())):
+                    row["errors"].append("CSP-blocked requests reached interception")
+                row["outcome"] = "csp-blocked"
+            else:
+                successes = sum(observed.get("synthesized", {}).get(kind) is True for kind in ("fetch", "xhr"))
+                row["outcome"] = "synthesized" if successes == 2 else "partial" if successes else "unsupported"
+                if observed.get("assigned") and observed.get("interfaceQueries", 0) < 1:
+                    row["errors"].append("Installed adapter interface was not recognized")
+                for kind in ("fetch", "xhr"):
+                    phases = [entry["phase"] for entry in observed.get("events", []) if entry["kind"] == kind]
+                    if observed.get("prepared", {}).get(kind):
+                        if "http-on-opening-request" not in phases or phases.index("prepare") > phases.index(
+                                "http-on-opening-request"):
+                            row["errors"].append(f"Interception preparation was late for {kind}")
+                    if observed.get("synthesized", {}).get(kind) is True and "intercept" not in phases:
+                        row["errors"].append(f"Synthesized {kind} has no native interception callback")
+        except (OSError, RuntimeError, KeyError, TypeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if "observations" not in row and browser.process.poll() is None:
+                try:
+                    (profile / "native-local-response-stop").touch()
+                    row["observations"] = read_status_probe(browser, 2, "native-local-response-result.json")
+                except (OSError, RuntimeError) as error:
+                    row["errors"].append(f"Native response cleanup failed: {error}")
+            browser.close()
+            row["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append("Browser did not exit normally")
+        report["native_local_response"]["errors"].extend(f"{mode}: {error}" for error in row["errors"])
+
+
 def check_network_intercept_capability(args, stand, profile_root, report):
     fixture = Path(__file__).with_name("status-probe")
     probe = args.evidence / "network-intercept-probe.xpi"
@@ -14442,6 +14649,8 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--native-local-response-only", action="store_true",
+                         help="prove loopback loadGroup native response synthesis and unchanged CSP controls only")
     focused.add_argument("--network-intercept-capability-only", action="store_true",
                          help="measure stock native interception interfaces and Fetch/XHR channel ordering only")
     focused.add_argument("--filter-list-only", action="store_true",
@@ -14588,7 +14797,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.network_intercept_capability_only:
+        if args.native_local_response_only:
+            check_native_local_response(args, stand, profiles, report)
+        elif args.network_intercept_capability_only:
             check_network_intercept_capability(args, stand, profiles, report)
         elif args.filter_list_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -14959,6 +15170,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "native_local_response" in report:
+        checks.append(report["native_local_response"])
     if "network_intercept_capability" in report:
         checks.append(report["network_intercept_capability"])
     if "dynamic_ui" in report:

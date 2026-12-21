@@ -10,6 +10,7 @@ const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
 let networkCapabilityStop = null;
+let networkResponseStop = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -278,7 +279,9 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    if (profileFile("network-intercept-capability-probe").exists()) {
+    if (profileFile("native-local-response-probe").exists()) {
+      observeNativeLocalResponse(subject);
+    } else if (profileFile("network-intercept-capability-probe").exists()) {
       observeNetworkCapability(subject);
     } else if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
@@ -289,6 +292,232 @@ const ready = {
     }
   }
 };
+
+// Isolated native-channel proof: only this file-backed loopback configuration can authorize fixed responses.
+function observeNativeLocalResponse(parent) {
+  const result = {stage: "configuration", interfaceQueries: 0, forwarded: 0, errors: [], events: [],
+    prepared: {fetch: 0, xhr: 0}, intercepted: {fetch: 0, xhr: 0}, synthesized: {fetch: false, xhr: false},
+    checked: {fetch: 0, xhr: 0}, nonSubresource: {fetch: null, xhr: null},
+    currentAtPrepare: {fetch: null, xhr: null}, qualified: {fetch: null, xhr: null},
+    reset: {fetch: false, xhr: false}, synthesisStep: {fetch: "none", xhr: "none"}, installStep: "none",
+    assigned: false, restored: false, ownerLost: false};
+  const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
+  const registered = [], pending = new Set(), claims = new Set();
+  let config, document, window, group, previous, installed, adapter, originalController, inner;
+  let timer = null, finished = false, armed = false;
+  const deadline = Date.now() + 60000;
+  const event = (kind, phase) => { if (result.events.length < 32) result.events.push({kind, phase}); };
+  const failure = stage => { if (result.errors.length < 8) result.errors.push(stage); };
+  const current = () => !finished && armed && group.notificationCallbacks === installed &&
+    parent.gBrowser.selectedBrowser.contentDocument === document && window.top === window &&
+    window.document === document && document.documentURI === config.origin + "/native-local-response/" +
+      config.page + "?run=" + config.run &&
+    window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils).currentInnerWindowID === inner;
+  const kindFor = uri => {
+    if (!config || uri.scheme !== "http" || uri.prePath !== config.origin) return null;
+    for (const kind of ["fetch", "xhr"]) {
+      if (uri.spec === config.origin + "/native-local-response/" + kind + "?run=" + config.run) return kind;
+    }
+    return null;
+  };
+  const reset = (intercepted, kind) => {
+    try {
+      intercepted.resetInterception();
+      if (kind) result.reset[kind] = true;
+      pending.delete(intercepted);
+    }
+    catch (_) { failure("reset"); }
+  };
+  const observer = {observe(subject, topic) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel), uri = channel.URI;
+      const kind = kindFor(uri);
+      if (kind) event(kind, topics[topics.indexOf(topic)]);
+    } catch (_) { failure("observe"); }
+  }};
+  const stop = timedOut => {
+    if (finished) return;
+    armed = false;
+    if (timer !== null) { try { parent.clearTimeout(timer); } catch (_) { } }
+    for (const intercepted of pending) reset(intercepted, null);
+    if (group && installed) {
+      try {
+        if (group.notificationCallbacks === installed) {
+          group.notificationCallbacks = previous;
+          result.restored = group.notificationCallbacks === previous;
+        } else result.ownerLost = true;
+      } catch (_) { failure("restore"); }
+    }
+    finished = true;
+    let removed = 0;
+    for (const topic of registered) {
+      try { Services.obs.removeObserver(observer, topic); ++removed; } catch (_) { }
+    }
+    result.timedOut = Boolean(timedOut);
+    result.unreleasedInterceptions = pending.size;
+    result.cleanupComplete = removed === registered.length && pending.size === 0 &&
+      (!result.assigned || result.restored || result.ownerLost);
+    try { writeResult(result, "native-local-response-result.json"); }
+    finally {
+      pending.clear();
+      document = window = group = previous = installed = adapter = originalController = null;
+      networkResponseStop = null;
+    }
+  };
+  networkResponseStop = () => stop(false);
+  try {
+    const file = profileFile("native-local-response-config.json");
+    if (file.fileSize > 512) throw new Error("bounded configuration required");
+    const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+    input.init(file, 0x01, 0, 0);
+    try {
+      const text = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+      text.init(input);
+      config = JSON.parse(text.read(512));
+    } finally { input.close(); }
+    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(config.origin) || !/^[a-f0-9]{32}$/.test(config.run) ||
+        !["page", "blocked"].includes(config.page)) throw new Error("unsupported configuration");
+    if (!("nsINetworkInterceptController" in Ci) || !("nsIInterceptedChannel" in Ci)) {
+      result.stage = "unsupported";
+      failure("interfaces");
+      writeResult({ready: true, stage: result.stage}, "native-local-response-ready.json");
+      stop(false);
+      return;
+    }
+    for (const topic of topics) { Services.obs.addObserver(observer, topic, false); registered.push(topic); }
+    const poll = () => {
+      try {
+        if (profileFile("native-local-response-stop").exists() || Date.now() >= deadline) {
+          stop(Date.now() >= deadline);
+          return;
+        }
+        if (result.stage === "configuration") {
+          const candidate = parent.gBrowser.selectedBrowser.contentDocument;
+          if (candidate && candidate.documentURI === config.origin + "/native-local-response/" + config.page +
+              "?run=" + config.run) {
+            result.stage = "document";
+            try {
+              result.installStep = "document";
+              document = candidate;
+              window = document.defaultView;
+              if (!window || window.top !== window || document.nodePrincipal.URI.prePath !== config.origin) {
+                throw new Error("wrong document");
+              }
+              result.installStep = "inner";
+              inner = window.QueryInterface(Ci.nsIInterfaceRequestor)
+                .getInterface(Ci.nsIDOMWindowUtils).currentInnerWindowID;
+              if (!Number.isSafeInteger(inner) || inner <= 0) throw new Error("missing inner");
+              result.installStep = "load-group";
+              group = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIWebNavigation)
+                .QueryInterface(Ci.nsIDocumentLoader).loadGroup;
+              result.installStep = "callbacks";
+              previous = group.notificationCallbacks;
+              if (!previous) throw new Error("missing original callbacks");
+              previous.QueryInterface(Ci.nsIInterfaceRequestor);
+              result.installStep = "original-controller";
+              try { originalController = previous.getInterface(Ci.nsINetworkInterceptController); }
+              catch (error) { if (error.result !== Components.results.NS_ERROR_NO_INTERFACE) throw error; }
+              // Old adapters may be retained by native requests after restoration; keep their forwarding targets valid.
+              const originalCallbacks = previous, delegatedController = originalController;
+              adapter = {
+                QueryInterface(iid) {
+                  if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIInterfaceRequestor) ||
+                      iid.equals(Ci.nsINetworkInterceptController)) return this;
+                  return originalCallbacks.QueryInterface(iid);
+                },
+                getInterface(iid) {
+                  if (iid.equals(Ci.nsINetworkInterceptController)) { ++result.interfaceQueries; return this; }
+                  ++result.forwarded;
+                  return originalCallbacks.getInterface(iid);
+                },
+                shouldPrepareForIntercept(uri, nonSubresource) {
+                  const kind = kindFor(uri);
+                  try {
+                    if (kind) {
+                      ++result.checked[kind];
+                      result.nonSubresource[kind] = Boolean(nonSubresource);
+                      result.currentAtPrepare[kind] = Boolean(current());
+                      event(kind, "inspect");
+                    }
+                    if (kind && !nonSubresource && result.prepared[kind] === 0 && result.currentAtPrepare[kind]) {
+                      ++result.prepared[kind];
+                      claims.add(kind);
+                      event(kind, "prepare");
+                      return true;
+                    }
+                  } catch (_) { failure("prepare"); }
+                  return delegatedController
+                    ? delegatedController.shouldPrepareForIntercept(uri, nonSubresource) : false;
+                },
+                channelIntercepted(intercepted) {
+                  let kind = null;
+                  try {
+                    const channel = intercepted.channel.QueryInterface(Ci.nsIHttpChannel);
+                    kind = kindFor(channel.URI);
+                    if (!kind || !claims.has(kind)) {
+                      if (delegatedController) return delegatedController.channelIntercepted(intercepted);
+                      return reset(intercepted, null);
+                    }
+                    claims.delete(kind);
+                    pending.add(intercepted);
+                    result.synthesisStep[kind] = "qualify";
+                    const checks = {current: Boolean(current()), prepared: result.prepared[kind] === 1,
+                      first: result.intercepted[kind] === 0, get: channel.requestMethod === "GET",
+                      group: channel.loadGroup === group, document: channel.loadInfo.loadingDocument === document};
+                    result.qualified[kind] = checks;
+                    if (!Object.keys(checks).every(name => checks[name])) {
+                      event(kind, "decline");
+                      return reset(intercepted, kind);
+                    }
+                    ++result.intercepted[kind];
+                    event(kind, "intercept");
+                    const body = kind === "fetch" ? "D457 synthesized Fetch text\n" : '{"d457":"local"}';
+                    result.synthesisStep[kind] = "status";
+                    intercepted.synthesizeStatus(200, "OK");
+                    result.synthesisStep[kind] = "headers";
+                    intercepted.synthesizeHeader("Content-Type", kind === "fetch"
+                      ? "text/plain; charset=utf-8" : "application/json; charset=utf-8");
+                    intercepted.synthesizeHeader("Content-Length", String(body.length));
+                    result.synthesisStep[kind] = "body";
+                    const count = intercepted.responseBody.write(body, body.length);
+                    if (count !== body.length) throw new Error("short fixed write");
+                    result.synthesisStep[kind] = "finish";
+                    intercepted.finishSynthesizedResponse("");
+                    result.synthesisStep[kind] = "complete";
+                    result.synthesized[kind] = true;
+                    event(kind, "finish");
+                    pending.delete(intercepted);
+                  } catch (_) { failure(kind ? "synthesize-" + kind : "intercept"); reset(intercepted, kind); }
+                },
+              };
+              result.installStep = "assign";
+              group.notificationCallbacks = adapter;
+              result.assigned = true;
+              result.installStep = "readback";
+              installed = group.notificationCallbacks;
+              const queries = result.interfaceQueries;
+              result.installStep = "recognize";
+              const recognized = installed.getInterface(Ci.nsINetworkInterceptController);
+              if (!recognized || result.interfaceQueries !== queries + 1) throw new Error("unrecognized adapter");
+              armed = true;
+              result.stage = "installed";
+              result.installStep = "complete";
+            } catch (_) {
+              result.stage = "unsupported";
+              failure("install-" + result.installStep);
+            }
+            writeResult({ready: true, stage: result.stage}, "native-local-response-ready.json");
+          }
+        }
+        timer = parent.setTimeout(poll, 50);
+      } catch (_) {
+        failure("poll-" + result.stage);
+        stop(false);
+      }
+    };
+    timer = parent.setTimeout(poll, 0);
+  } catch (_) { failure(result.stage); stop(false); }
+}
 
 // Read-only capability proof; it never installs a controller or changes a channel/loadGroup callback.
 function observeNetworkCapability(parent) {
@@ -508,6 +737,7 @@ function startup() {
 }
 
 function shutdown() {
+  if (networkResponseStop) { try { networkResponseStop(); } catch (_) { } }
   if (networkCapabilityStop) { try { networkCapabilityStop(); } catch (_) { } }
   if (waiting) {
     waiting = false;
