@@ -1540,8 +1540,11 @@ The destination hostname determines scope for pages and frames.
 A scoped rule such as `example.test##^script:has-text(NREUM)` removes a
 matching top-level inline script from an eligible response. The needle
 is a case-sensitive ASCII literal up to 64 characters. Use the same
-literal in an exact HTML exception. Script attributes, nested scripts,
-and raw text containing `<` cause the original response to pass through.
+literal in an exact HTML exception. Use `example.test##^script#tracker`
+to match a top-level inline script with the exact `id="tracker"` attribute.
+Its exception uses the same `script#tracker` selector. Additional script
+attributes, nested scripts, duplicate IDs and raw text containing `<`
+cause the original response to pass through.
 
 This subset applies to successful UTF-8 HTML responses of up to 16 KiB
 with a known length and identity encoding. The document must use an

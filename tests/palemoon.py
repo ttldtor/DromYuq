@@ -1293,6 +1293,10 @@ window.addEventListener('load', function() {
         result.benignExecuted = frame.contentWindow.dryqBenign316 === true;
         result.scriptCount = doc.querySelectorAll('script').length;
       }
+      if (query.get('form').startsWith('script-id')) {
+        const tracked = doc.getElementById('tracked-script');
+        result.trackedTag = tracked ? tracked.tagName : null;
+      }
       fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
     } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
   }, {once:true});
@@ -1312,6 +1316,13 @@ window.addEventListener('load', function() {
             elif form == 'script-raw-less-than':
                 scripts = ('<script>if (1 < 2) window.NREUM316=true;</script>'
                            '<script>window.dryqBenign316=true;</script>')
+            elif form.startswith("script-id"):
+                identifier = "nearby-script" if form == "script-id-other-element" else "tracked-script"
+                attributes = ' type="text/javascript"' if form == "script-id-attribute" else ""
+                scripts = (f'<script id="{identifier}"{attributes}>window.NREUM316=true;</script>'
+                           '<script id="benign-script">window.dryqBenign316=true;</script>')
+                if form in ("script-id-duplicate", "script-id-other-element"):
+                    scripts += '<div id="tracked-script">Same ID on a different element</div>'
             body = ('<!doctype html><html><head></head><body>'
                     '<div id="ad"><span>Advertisement</span></div>'
                     '<div id="content">Привет 광고 Werbung</div>' + extra +
@@ -5036,11 +5047,11 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
-def check_html_rule(args, stand, profile_root, report):
+def check_html_rule(args, stand, profile_root, report, script_id=False):
     rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
     script_rules = ("site.dromyuq.test##^script:has-text(NREUM)\n"
                     "except.site.dromyuq.test#@#^script:has-text(NREUM)\n")
-    row = report["html_rule"] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
+    section = "html_script_id" if script_id else "html_rule"
     scenarios = (("active", "site.dromyuq.test", "valid", False),
                  ("exception", "except.site.dromyuq.test", "valid", True),
                  ("out-of-scope", "other.test", "valid", True),
@@ -5053,8 +5064,20 @@ def check_html_rule(args, stand, profile_root, report):
                  ("script-attribute", "site.dromyuq.test", "script-attribute", True),
                  ("script-raw-less-than", "site.dromyuq.test", "script-raw-less-than", True),
                  ("script-mixed", "site.dromyuq.test", "script-mixed", False))
+    if script_id:
+        script_rules = ("site.dromyuq.test##^script#tracked-script\n"
+                        "except.site.dromyuq.test#@#^script#tracked-script\n"
+                        "site.dromyuq.test#@#^#tracked-script\n")
+        scenarios = (("active", "site.dromyuq.test", "script-id", True),
+                     ("exception", "except.site.dromyuq.test", "script-id", True),
+                     ("out-of-scope", "other.test", "script-id", True),
+                     ("wrong-tag", "site.dromyuq.test", "script-id-other-element", True),
+                     ("duplicate", "site.dromyuq.test", "script-id-duplicate", True),
+                     ("attribute", "site.dromyuq.test", "script-id-attribute", True),
+                     ("generic-id", "site.dromyuq.test", "script-id", True))
+    row = report[section] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
     for label, host, form, ad_present in scenarios:
-        profile = create_profile(profile_root, "html-rule-" + label)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
@@ -5063,6 +5086,8 @@ def check_html_rule(args, stand, profile_root, report):
         selected_rules = script_rules if form.startswith("script") else rules
         if form == "script-mixed":
             selected_rules = rules + script_rules
+        if script_id and label == "generic-id":
+            selected_rules = "site.dromyuq.test##^#tracked-script\n"
         (profile / "dromyuq-imported-filters.txt").write_text(selected_rules, encoding="utf-8")
         warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
         browser = Browser(args.browser, profile, stand.url(warm))
@@ -5080,8 +5105,11 @@ def check_html_rule(args, stand, profile_root, report):
                 item["http"] = list(case["requests"])
             expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
             if form.startswith("script"):
-                target_kept = host != "site.dromyuq.test" or form not in ("script", "script-mixed")
+                target_kept = (label not in ("active", "generic-id") if script_id else
+                               host != "site.dromyuq.test" or form not in ("script", "script-mixed"))
                 expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
+                if script_id:
+                    expected["trackedTag"] = ("DIV" if label == "wrong-tag" else "SCRIPT" if target_kept else None)
             samples = [event for event in item["http"]
                        if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
@@ -14650,6 +14678,8 @@ def main():
                          help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
                          help="run the installed XUL dynamic rules editor check only")
+    focused.add_argument("--html-script-id-only", action="store_true",
+                         help="verify scoped HTML script IDs and whole-response fallbacks")
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--dynamic-editor-only", action="store_true",
@@ -15069,6 +15099,8 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
+        elif args.html_script_id_only:
+            check_html_rule(args, stand, profiles, report, script_id=True)
         elif args.html_rule_only:
             check_html_rule(args, stand, profiles, report)
         elif args.dynamic_editor_only:
@@ -15336,6 +15368,8 @@ def main():
         checks.append(report["cosmetic_filter"])
     if "html_rule" in report:
         checks.append(report["html_rule"])
+    if "html_script_id" in report:
+        checks.append(report["html_script_id"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:

@@ -11,6 +11,7 @@ const MAX_SCOPES_PER_RULE = 32;
 const MAX_RULES = 256;
 const MAX_HOST_PREDICATES = 64;
 const SCOPED_ID_RULE = /^([^#]+?)(##\^|#@#\^)#([A-Za-z_][A-Za-z0-9_-]{0,63})$/;
+const SCOPED_SCRIPT_ID_RULE = /^([^#]+?)(##\^|#@#\^)script#([A-Za-z_][A-Za-z0-9_-]{0,63})$/;
 const SCOPED_SCRIPT_RULE = /^([^#]+?)(##\^|#@#\^)script:has-text\(([A-Za-z0-9_-](?:[A-Za-z0-9_ -]{0,62}[A-Za-z0-9_-])?)\)$/;
 
 function compile(lines) {
@@ -19,7 +20,8 @@ function compile(lines) {
   let exhausted = false;
   for (const { line, text } of lines) {
     const idMatch = SCOPED_ID_RULE.exec(text);
-    const match = idMatch || SCOPED_SCRIPT_RULE.exec(text);
+    const scriptIDMatch = SCOPED_SCRIPT_ID_RULE.exec(text);
+    const match = idMatch || scriptIDMatch || SCOPED_SCRIPT_RULE.exec(text);
     if (!match) continue;
     const [, scope, separator, id] = match;
     const domains = HostnameScopes.parseDomains(scope, MAX_SCOPES_PER_RULE);
@@ -41,7 +43,8 @@ function compile(lines) {
         sameHost = [];
         byHost.set(host, sameHost);
       }
-      sameHost.push({ id, script: !idMatch, exception: separator === "#@#^" });
+      sameHost.push({ id, script: !idMatch && !scriptIDMatch, scriptID: Boolean(scriptIDMatch),
+        exception: separator === "#@#^" });
     }
   }
 
@@ -54,12 +57,14 @@ function select(index, host) {
   const negative = new Set();
   for (const key of HostnameScopes.keys(host, false)) {
     for (const rule of index.get(key) || []) {
-      (rule.exception ? negative : positive).add((rule.script ? "script:" : "id:") + rule.id);
+      const prefix = rule.scriptID ? "script-id:" : rule.script ? "script:" : "id:";
+      (rule.exception ? negative : positive).add(prefix + rule.id);
     }
   }
   for (const id of negative) positive.delete(id);
   return positive.size <= MAX_HOST_PREDICATES ? Array.from(positive, value => value.startsWith("id:") ? value.slice(3) :
-    { kind: "script-text", value: value.slice(7) }) : [];
+    value.startsWith("script-id:") ? { kind: "script-id", value: value.slice(10) } :
+      { kind: "script-text", value: value.slice(7) }) : [];
 }
 
 var HTMLFilters = Object.freeze({ compile, select });
