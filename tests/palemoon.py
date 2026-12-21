@@ -1863,6 +1863,29 @@ fetch("/native-static-stack/hold" + location.search).then(() => {
   }, 500), {once:true});
 })();</script></body>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-set-attr/adoption":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+window.addEventListener('load', () => {
+  const probe = document.createElement('div'); document.body.appendChild(probe);
+  let supported = false;
+  probe.addEventListener('DOMAttrModified', () => { supported = true; }, {once:true});
+  probe.setAttribute('data-probe', '1');
+  const other = document.implementation.createHTMLDocument();
+  const first = document.createElement('script'), second = document.createElement('script');
+  first.className = second.className = 'slot';
+  let adopted = false;
+  first.addEventListener('DOMAttrModified', event => {
+    if (event.attrName !== 'data-loaded' || adopted) return;
+    other.adoptNode(second); adopted = true;
+  });
+  const fragment = document.createDocumentFragment(); fragment.append(first, second);
+  document.body.appendChild(fragment);
+  setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({supported,
+    adopted, first:first.getAttribute('data-loaded'), second:second.getAttribute('data-loaded'),
+    ownerChanged:second.ownerDocument === other})}), 500);
+}, {once:true});
+</script></body>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-set-attr/hold":
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
@@ -7871,11 +7894,10 @@ def check_trusted_set_attr(args, stand, profile_root, probe, report):
             if revoke:
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("No trusted attribute revocation checkpoint")
-                (profile / "revoke-trust-1.go").touch()
-                (profile / "reload-1.go").touch()
-                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
-                if item["reload"].get("detail") != "Rules reloaded.":
-                    raise RuntimeError(f"Trusted attribute reload failed: {item['reload']!r}")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trusted attribute revocation failed: {item['revocation']!r}")
                 case["hold_release"].set()
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No trusted attribute result for {label}")
@@ -7901,6 +7923,41 @@ def check_trusted_set_attr(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+def check_trusted_set_attr_adoption(args, stand, profile_root, report):
+    row = report["trusted_set_attr_adoption"] = {"errors": []}
+    profile = create_profile(profile_root, "trusted-set-attr-adoption")
+    rules = b"127.0.0.1##+js(trusted-set-attr, script.slot, data-loaded, 'loaded')\n"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+    warm, run = stand.new_run("trusted-set-attr-adoption-warm"), stand.new_run("trusted-set-attr-adoption")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/trusted-set-attr/adoption?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No trusted attribute adoption result")
+        with stand.lock:
+            row["page"] = case["result"]
+        page = row["page"]
+        if page.get("supported"):
+            expected = {"supported": True, "adopted": True, "first": "loaded", "second": None,
+                        "ownerChanged": True}
+            if page != expected:
+                raise RuntimeError(f"Unexpected trusted attribute adoption: {page!r}")
+        else:
+            row["limitation"] = "Synchronous DOMAttrModified is unavailable in this browser"
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Trusted attribute adoption browser did not quit gracefully")
 
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
@@ -13336,6 +13393,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_set_attr(args, stand, profiles, probe, report)
+            check_trusted_set_attr_adoption(args, stand, profiles, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13513,6 +13571,8 @@ def main():
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
+    if "trusted_set_attr_adoption" in report:
+        checks.append(report["trusted_set_attr_adoption"])
     if "trusted_set_attr" in report:
         checks.append(report["trusted_set_attr"])
     if "trusted_selector_arguments" in report:

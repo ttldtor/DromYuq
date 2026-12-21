@@ -127,6 +127,7 @@ function start(document, rules, stillTrusted = () => false) {
   const matches = elementPrototype.matches || elementPrototype.mozMatchesSelector;
   const getAttribute = elementPrototype.getAttribute;
   const setAttribute = elementPrototype.setAttribute;
+  const contains = window.Node.prototype.contains;
   const removeAttribute = elementPrototype.removeAttribute;
   const classList = Object.getOwnPropertyDescriptor(elementPrototype, "classList").get;
   const removeClass = window.DOMTokenList.prototype.remove;
@@ -228,7 +229,10 @@ function start(document, rules, stillTrusted = () => false) {
               }
             }
           } else if (Reflect.apply(getAttribute, element, [rule.attr]) !== rule.value) {
-            if (!rule.requiresTrust || stillTrusted()) Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
+            // An earlier attribute write can synchronously detach or adopt a later target.
+            if (rule.requiresTrust && (!stillTrusted() || window.document !== document ||
+                element.ownerDocument !== document || !Reflect.apply(contains, document, [element]))) continue;
+            Reflect.apply(setAttribute, element, [rule.attr, rule.value]);
           }
         }
       }

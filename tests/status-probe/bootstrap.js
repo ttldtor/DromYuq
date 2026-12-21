@@ -81,9 +81,17 @@ function toggle(addon, disabled) {
 // The real dialog stays open as the same browser loads the next HTTP case.
 async function runReloads(dialog) {
   let index = 1;
+  let revokedWithoutReload = false;
   let deadline = Date.now() + 30000;
   while (!profileFile("reload-stop").exists()) {
-    if (profileFile("reload-" + index + ".go").exists()) {
+    if (!revokedWithoutReload && profileFile("revoke-trust-only.go").exists()) {
+      const name = "extensions.dromyuq.trustedListSHA256";
+      const hadUserValue = Services.prefs.prefHasUserValue(name);
+      Services.prefs.clearUserPref(name);
+      writeResult({hadUserValue, cleared: !Services.prefs.prefHasUserValue(name)}, "revoke-trust-only.json");
+      revokedWithoutReload = true;
+      deadline = Date.now() + 30000;
+    } else if (profileFile("reload-" + index + ".go").exists()) {
       const button = dialog.document.getElementById("reload-rules");
       if (button.disabled) {
         throw new Error("The Reload rules button is disabled.");
