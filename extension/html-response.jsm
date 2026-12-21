@@ -10,21 +10,79 @@ const MAX_CHUNKS = 64;
 const MAX_IDS = 64;
 const MAX_ELEMENTS = 256;
 const MAX_DEPTH = 32;
-const PREFIX = "<!doctype html><html><head></head><body>";
+const HEAD_PREFIX = "<!doctype html><html><head>";
+const HEAD_SUFFIX = "</head><body>";
+const PREFIX = HEAD_PREFIX + HEAD_SUFFIX;
 const SUFFIX = "</body></html>";
 const ID = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const SCRIPT_TEXT = /^[A-Za-z0-9_ -]{1,64}$/;
+const MAX_HEAD_ATTRIBUTES = 8;
+const HEAD_ATTRIBUTES = {
+  meta: new Set(["name", "property", "itemprop", "content", "rel", "href"]),
+  link: new Set(["rel", "href", "as", "type", "media", "crossorigin", "referrerpolicy"]),
+};
+
+function headElement(bytes, position) {
+  const start = /^<(meta|link)(?=[\t\n\f\r />])/i.exec(bytes.slice(position));
+  if (!start) return null;
+  const tag = start[1].toLowerCase(), attributes = new Map();
+  position += start[0].length;
+  for (;;) {
+    const tail = bytes.slice(position);
+    const close = /^[\t\n\f\r ]*\/?>/.exec(tail);
+    if (close) {
+      if (tag === "meta" && (attributes.get("name") || "").trim().toLowerCase() === "referrer") return null;
+      return {tag, attributes, end: position + close[0].length};
+    }
+    const attribute = /^[\t\n\f\r ]+([A-Za-z][A-Za-z0-9-]{0,31})[\t\n\f\r ]*=[\t\n\f\r ]*/.exec(tail);
+    if (!attribute || attributes.size >= MAX_HEAD_ATTRIBUTES) return null;
+    const name = attribute[1].toLowerCase();
+    const quoted = /^(?:"([^"]{0,256})"|'([^']{0,256})')/.exec(tail.slice(attribute[0].length));
+    if (!HEAD_ATTRIBUTES[tag].has(name) || attributes.has(name) || !quoted) return null;
+    const value = quoted[1] ?? quoted[2];
+    if (/[^\x20-\x7E]|[&<>]/.test(value)) return null;
+    attributes.set(name, value);
+    position += attribute[0].length + quoted[0].length;
+  }
+}
+
+function findHeadRemovals(bytes, rules) {
+  if (!rules.length || !bytes.startsWith(HEAD_PREFIX)) return null;
+  let position = HEAD_PREFIX.length, count = 0;
+  const ranges = [];
+  while (position < bytes.length) {
+    const whitespace = /^[\t\n\f\r ]+/.exec(bytes.slice(position));
+    if (whitespace) position += whitespace[0].length;
+    if (bytes.startsWith(HEAD_SUFFIX, position)) {
+      return ranges.length ? {bodyStart: position + HEAD_SUFFIX.length, ranges, count} : null;
+    }
+    const element = headElement(bytes, position);
+    if (!element || ++count > MAX_ELEMENTS) return null;
+    const {tag, attributes, end} = element;
+    const content = tag === "meta" ? attributes.get("content") : undefined;
+    const href = (attributes.get("rel") || "").toLowerCase() === "preload" ? attributes.get("href") : undefined;
+    if (rules.some(rule => (rule.kind === "meta-content" ? content : href)?.includes(rule.value))) {
+      ranges.push([position, end]);
+    }
+    position = end;
+  }
+  return null;
+}
 
 // This deliberately accepts only a small, unambiguous subset of HTML. It never parses or constructs a DOM.
-function rewrite(bytes, ids, scriptTexts, scriptIDs) {
+function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules) {
   try {
     Cu.importGlobalProperties(["TextDecoder"]);
     new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
   } catch (_) { return null; }
-  if (!bytes.startsWith(PREFIX) || !bytes.endsWith(SUFFIX)) return null;
+  if (!bytes.endsWith(SUFFIX)) return null;
+  const emptyHead = bytes.startsWith(PREFIX);
+  const head = emptyHead ? null : findHeadRemovals(bytes, headRules);
+  if (!head && !emptyHead) return null;
   const end = bytes.length - SUFFIX.length;
-  let position = PREFIX.length, count = 0, removalStart = -1;
-  const stack = [], seen = new Set(), ranges = [];
+  let position = head ? head.bodyStart : PREFIX.length;
+  let count = head ? head.count : 0, removalStart = -1;
+  const stack = [], seen = new Set(), ranges = head ? head.ranges : [];
   while (position < end) {
     if (bytes[position] !== "<") {
       const byte = bytes.charCodeAt(position++);
@@ -79,7 +137,9 @@ function rewrite(bytes, ids, scriptTexts, scriptIDs) {
     result += bytes.slice(from, begin);
     from = finish;
   }
-  return result + bytes.slice(from);
+  result += bytes.slice(from);
+  // HTML ignores leading ASCII spaces before the standards doctype, preserving wire length without DOM nodes.
+  return head ? " ".repeat(bytes.length - result.length) + result : result;
 }
 
 function inputFor(bytes) {
@@ -95,7 +155,7 @@ function inputFor(bytes) {
 function install(channel, ids, isCurrent, onReleased) {
   try {
     if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS) return null;
-    const selected = new Set(), scriptIDs = new Set(), scriptTexts = new Set();
+    const selected = new Set(), scriptIDs = new Set(), scriptTexts = new Set(), headRules = [];
     for (const id of ids) {
       if (typeof id === "string" && ID.test(id)) selected.add(id);
       else if (!id || typeof id.value !== "string") return null;
@@ -105,25 +165,28 @@ function install(channel, ids, isCurrent, onReleased) {
         const alternatives = HTMLFilters.scriptTextAlternatives(id.value);
         if (!alternatives) return null;
         for (const alternative of alternatives) scriptTexts.add(alternative);
-      } else return null;
+      } else if (id.kind === "meta-content" || id.kind === "preload-href") headRules.push(id);
+      else return null;
     }
     const needles = Array.from(scriptTexts);
+    const usableHeadRules = headRules.length && acceptHeadRewrite(channel) ? headRules : [];
+    if (!usableHeadRules.length && !selected.size && !scriptIDs.size && !needles.length) return null;
     return installStream(channel, isCurrent, onReleased, "text/html",
-      bytes => rewrite(bytes, selected, needles, scriptIDs));
+      bytes => rewrite(bytes, selected, needles, scriptIDs, usableHeadRules));
   } catch (_) { return null; }
 }
 
-function acceptJSON(channel) {
+function acceptRewritableResponse(channel, contentType, extraHeaders = []) {
   try {
     const http = channel.QueryInterface(Ci.nsIHttpChannel);
     if (http.status !== Cr.NS_OK || http.responseStatus !== 200 || http.requestMethod !== "GET" ||
-        http.contentType !== "application/json" || http.contentCharset.toLowerCase() !== "utf-8" ||
+        http.contentType !== contentType || http.contentCharset.toLowerCase() !== "utf-8" ||
         !Number.isSafeInteger(http.contentLength) || http.contentLength <= 0 || http.contentLength > MAX_BYTES ||
         http.getResponseHeader("Content-Length").trim() !== String(http.contentLength)) return false;
     const cache = http.getResponseHeader("Cache-Control").toLowerCase().split(',').map(part => part.trim());
     if (!cache.includes("no-store")) return false;
     for (const name of ["Content-Encoding", "ETag", "Last-Modified", "Digest", "Content-Digest", "Content-MD5",
-                        "Content-Range", "Accept-Ranges", "Integrity"]) {
+                        "Content-Range", "Accept-Ranges", "Integrity", ...extraHeaders]) {
       try {
         const value = http.getResponseHeader(name).trim();
         if (value && !(name === "Content-Encoding" && value.toLowerCase() === "identity")) return false;
@@ -131,6 +194,21 @@ function acceptJSON(channel) {
     }
     return true;
   } catch (_) { return false; }
+}
+
+function acceptJSON(channel) {
+  return acceptRewritableResponse(channel, "application/json");
+}
+
+function acceptHeadRewrite(channel) {
+  if (!acceptRewritableResponse(channel, "text/html", ["Link", "Refresh"])) return false;
+  try {
+    const http = channel.QueryInterface(Ci.nsIHttpChannel), lengths = [];
+    http.getOriginalResponseHeader("Content-Length", {visitHeader(name, value) { lengths.push(value); }});
+    return lengths.length === 1 && lengths[0] === String(http.contentLength);
+  } catch (_) {
+    return false;
+  }
 }
 
 function installJSON(channel, plan, isCurrent, onReleased) {

@@ -1308,6 +1308,60 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
         if case is None:
             self.send(404)
             return
+        if path == "/html-head-attributes/document":
+            mode = case["html_head_attributes"]
+            opening = "<!doctype html><html><head>"
+            ad = '/html-head-attributes/tracking-asset.js?run=' + run
+            control = '/html-head-attributes/TRACKING-asset.js?run=' + run
+            rel_control = '/html-head-attributes/tracking-control.js?run=' + run
+            duplicate = ' HREF="/unused"' if mode == "duplicate" else ""
+            head = ('<meta name="description" content="from fixture.magsrv.com">'
+                    '<meta name="keywords" content="from fixture.MAGSRV.com">'
+                    f'<link href="{ad}"{duplicate} as="script" REL="PRELOAD">'
+                    f'<link rel="preload" href="{control}" as="script">'
+                    f'<meta rel="Preload" href="{ad}">'
+                    f'<link rel="preload dns-prefetch" href="{rel_control}">')
+            body_open = "</head><body>" + ("<p>unrecognized</p>" if mode == "unknown-body" else "")
+            end = '''<div id="kept">fixture</div><script>
+const query = location.search;
+addEventListener("load", () => setTimeout(() => {
+  const definitions = {meta:'meta[name="description"]', metaControl:'meta[name="keywords"]',
+    preload:'link[href*="tracking-asset.js"][as="script"]', preloadControl:'link[href*="TRACKING-asset.js"]',
+    generic:'meta[rel][href]', relControl:'link[rel="preload dns-prefetch"]'};
+  const present = {};
+  for (const [name, selector] of Object.entries(definitions)) present[name] = !!document.head.querySelector(selector);
+  fetch('/result' + query, {method:'POST',body:JSON.stringify({
+    present, kept:document.getElementById('kept').textContent, mode:document.compatMode,
+    doctype:document.doctype && document.doctype.name,
+    rootNodes:Array.from(document.childNodes, node => node.nodeType), headNodes:document.head.childNodes.length
+  })});
+}, 350));
+</script></body></html>'''
+            body = (opening + head + body_open + end).encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache" if mode == "cacheable" else "no-store")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                             "base-uri 'none'; frame-ancestors 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if mode == "validator":
+                self.send_header("ETag", '"dryq493-fixture"')
+            if mode == "link-header":
+                self.send_header("Link", '</html-head-attributes/canonical>; rel="canonical"')
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path in ("/html-head-attributes/tracking-asset.js", "/html-head-attributes/TRACKING-asset.js",
+                    "/html-head-attributes/tracking-control.js"):
+            body = b"/* stock browser preload control */"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "application/javascript")
+            return
         if path.startswith("/urlskip/") and "urlskip_origins" in case:
             self.serve_urlskip(path, run, case)
             return
@@ -5435,6 +5489,67 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_html_head_attributes(args, stand, profile_root, report, extended=True):
+    row = report["html_head_attributes"] = {"scenarios": [], "errors": []}
+    rules = ('dromyuq.test##^meta[content*="magsrv.com"]\n'
+             'dromyuq.*##^[rel="preload"][href*="tracking-"]\n'
+             "except.dromyuq.test#@#^meta[content*='magsrv.com']\n"
+             "except.dromyuq.test#@#^[rel='preload'][href*='tracking-']\n"
+             "case.dromyuq.test#@#^[rel='PRELOAD'][href*='tracking-']\n")
+    cases = (
+        ("allowed", "site.dromyuq.test", True, True),
+        ("exception", "except.dromyuq.test", False, False),
+        ("case-exception", "case.dromyuq.test", True, True),
+        ("entity", "site.dromyuq.co.uk", False, True),
+        ("lookalike", "site.notdromyuq.co.uk", False, False),
+        ("cacheable", "site.dromyuq.test", False, False),
+        ("validator", "site.dromyuq.test", False, False),
+        ("link-header", "site.dromyuq.test", False, False),
+        ("duplicate", "site.dromyuq.test", False, False),
+        ("unknown-body", "site.dromyuq.test", False, False),
+    )
+    for label, host, removes_meta, removes_preload in cases:
+        if not extended and label not in ("allowed", "exception", "entity"):
+            continue
+        profile = create_profile(profile_root, "html-head-attributes-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("html-head-attributes-" + label)
+        case = stand.runs[run]
+        with stand.lock:
+            case["html_head_attributes"] = label
+        url = f"http://{host}:{stand.server_port}/html-head-attributes/document?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No document result")
+            with stand.lock:
+                item["page"] = case["result"]
+                events = list(case["requests"])
+            expected = {"present": {"meta": not removes_meta, "metaControl": True, "preload": not removes_preload,
+                                    "preloadControl": True, "generic": not removes_preload, "relControl": True},
+                        "kept": "fixture", "mode": "CSS1Compat", "doctype": "html", "rootNodes": [10, 1],
+                        "headNodes": 6 - int(removes_meta) - 2 * int(removes_preload)}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected final document: {item['page']!r}")
+            hits = {event["path"] for event in events if event["method"] == "GET"}
+            item["preload"] = "/html-head-attributes/tracking-asset.js" in hits
+            item["preload_control"] = "/html-head-attributes/TRACKING-asset.js" in hits
+            if item["preload"] != (not removes_preload) or not item["preload_control"]:
+                raise RuntimeError(f"Unexpected preload requests: {sorted(hits)!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser failed to exit normally")
 
 
 def check_html_rule(args, stand, profile_root, report, script_id=False, script_alternation=False):
@@ -15679,6 +15794,8 @@ def main():
                          help="verify bounded alternation in scoped HTML script filters")
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
+    focused.add_argument("--html-head-attributes-only", action="store_true",
+                         help="verify supported HTML head selectors, header controls and actual preload requests")
     focused.add_argument("--dynamic-editor-only", action="store_true",
                         help="run the isolated dynamic rules command and network lifecycle check only")
     focused.add_argument("--xhr-abort-traffic-only", action="store_true",
@@ -16163,6 +16280,11 @@ def main():
             check_html_rule(args, stand, profiles, report, script_alternation=True)
         elif args.html_rule_only:
             check_html_rule(args, stand, profiles, report)
+        elif args.html_head_attributes_only:
+            check_html_head_attributes(args, stand, profiles, report)
+            check_html_rule(args, stand, profiles, report)
+            check_html_rule(args, stand, profiles, report, script_id=True)
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
         elif args.dynamic_editor_only:
             check_dynamic_editor(args, stand, profiles, report)
         elif args.dynamic_ui_only:
@@ -16447,6 +16569,8 @@ def main():
         checks.append(report["cosmetic_filter"])
     if "html_rule" in report:
         checks.append(report["html_rule"])
+    if "html_head_attributes" in report:
+        checks.append(report["html_head_attributes"])
     if "html_script_id" in report:
         checks.append(report["html_script_id"])
     if "html_script_alternation" in report:
