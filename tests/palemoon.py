@@ -2183,6 +2183,35 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-decode/page.js":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {}, run = new URLSearchParams(location.search).get("run");
+function sample() {
+  try { return window.decodeURI("%41"); }
+  catch (error) { return error.name; }
+}
+function load(path) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-decode/" + path + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    result.inline = sample();
+    await load("external.js");
+    await load("control");
+  } catch (error) { result.error = String(error); }
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/stack-decode/external.js", "/stack-decode/control"):
+            key = "file" if path.endswith(".js") else "route"
+            body = f"result[{key!r}] = sample();".encode("ascii")
+            mime = "application/javascript"
         elif path == "/stack-admiral/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run"), output = {};
@@ -7558,6 +7587,41 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_decode_stack_abort(args, stand, profile_root, report):
+    row = report["decode_stack_abort"] = {"scenarios": [], "errors": []}
+    pattern = r"/(?=^(?!.*\.js))/"
+    for excepted in (False, True):
+        label = "exception" if excepted else "active"
+        profile = create_profile(profile_root, "decode-stack-" + label)
+        stage(profile, args.xpi)
+        rules = f"127.0.0.1##+js(aost, decodeURI, {pattern})\n"
+        if excepted:
+            rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, decodeURI, {pattern})\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("decode-stack-" + label)
+        browser = Browser(args.browser, profile,
+                          f"http://127.0.0.1:{stand.server_port}/stack-decode/page.js?run={run}#inline")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no negative stack result")
+            with stand.lock:
+                item["page"] = case["result"]
+            blocked = "A" if excepted else "ReferenceError"
+            expected = {"inline": blocked, "file": "A", "route": blocked}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_admiral_stack_abort(args, stand, profile_root, probe, report):
@@ -14734,6 +14798,8 @@ def main():
                          help="run trusted JSON edits and trust revocation browser checks")
     focused.add_argument("--easyprivacy-five-only", action="store_true",
                          help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--decode-stack-only", action="store_true",
+                         help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
                          help="run the scoped admiral page-global stack abort and reload check")
     focused.add_argument("--current-script-ordered-only", action="store_true",
@@ -15024,6 +15090,8 @@ def main():
                     package.write(fixture / name, name)
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.decode_stack_only:
+            check_decode_stack_abort(args, stand, profiles, report)
         elif args.admiral_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15302,6 +15370,8 @@ def main():
         checks.append(report["native_static_stack"])
     if "admiral_stack_abort" in report:
         checks.append(report["admiral_stack_abort"])
+    if "decode_stack_abort" in report:
+        checks.append(report["decode_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
