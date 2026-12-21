@@ -2935,7 +2935,7 @@ function stackWithoutScriptFile(text, document) {
     }
     hasContentFrame = true;
     // Inline and injected frames are represented by names in the reference stack.
-    const url = frame[2] === pageURL ? "inlineScript" :
+    const url = frame[2].replace(/#.*$/, "") === pageURL ? "inlineScript" :
       frame[2].startsWith("<anonymous>") ? "injectedScript" : frame[2];
     if (frame[1].includes(".js") || url.includes(".js")) return false;
   }
