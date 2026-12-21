@@ -2023,7 +2023,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   result.regexCase = await observe("REGEXXa");
   result.getter = await observe("getter", getter);
   result.inherited = await observe("inherited", inherited);
-  result.request = await observe("request", new Request(url("request"), {mode:"no-cors"}));
+  result.request = await observe("request", undefined, input => fetch(new Request(input, {mode:"no-cors"})));
   result.invalid = await observe("invalid", {mode:"not-a-mode"});
   result.reads = reads;
   await fetch("/fetch-mode-finite/hold?run=" + run);
