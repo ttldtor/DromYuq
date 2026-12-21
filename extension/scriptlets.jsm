@@ -907,6 +907,59 @@ function parse(source, trustedSource) {
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
+function stackScopeOverlap() {
+  let remaining = MAX_STACK_CHECKS;
+  const pairs = new Map();
+  const entities = new Map();
+  const suffix = HostnameScopes.entitySuffix;
+  const related = (left, right) => left === right || left.endsWith("." + right) || right.endsWith("." + left);
+  const entityForDNS = host => {
+    if (entities.has(host)) return entities.get(host);
+    if (remaining === 0) return null;
+    --remaining;
+    let entity = null;
+    try {
+      const keys = HostnameScopes.keys(host, true);
+      if (Array.isArray(keys) && keys.length <= host.length * 2) {
+        for (const key of keys) {
+          if (typeof key !== "string" || !key.endsWith(suffix)) continue;
+          const name = key.slice(0, -suffix.length);
+          if (name && name.length < host.length && host.startsWith(name + ".") &&
+              (!entity || name.length > entity.length)) entity = name;
+        }
+      }
+    } catch (_) {
+      // Unknown hosts and public suffixes cannot prove that two imported scopes are disjoint.
+    }
+    entities.set(host, entity);
+    return entity;
+  };
+  const overlap = (left, right) => {
+    if (remaining === 0) return true;
+    --remaining;
+    const key = left < right ? left + "\n" + right : right + "\n" + left;
+    if (pairs.has(key)) return pairs.get(key);
+    const leftEntity = left.endsWith(suffix), rightEntity = right.endsWith(suffix);
+    let result;
+    if (leftEntity === rightEntity) {
+      result = related(leftEntity ? left.slice(0, -suffix.length) : left,
+        rightEntity ? right.slice(0, -suffix.length) : right);
+    } else {
+      const entity = (leftEntity ? left : right).slice(0, -suffix.length);
+      const dnsEntity = entityForDNS(leftEntity ? right : left);
+      // Either prefix can gain left labels; an unavailable public-suffix result cannot prove disjointness.
+      result = dnsEntity === null || related(entity, dnsEntity);
+    }
+    pairs.set(key, result);
+    return result;
+  };
+  return (left, right) => {
+    if (left.global || right.global || left.negative.length || right.negative.length ||
+        !left.positive.length || !right.positive.length) return true;
+    return left.positive.some(a => right.positive.some(b => overlap(a, b)));
+  };
+}
+
 function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
@@ -957,18 +1010,29 @@ function compile(sources, trustedSource = false) {
     ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
     .map(({ rule }) => rule.root || rule.name));
   const conflictingStackRoots = new Set(conflictingStackNames);
+  const stackRoots = new Map();
+  const scopesOverlap = stackScopeOverlap();
   for (const { rule } of candidates) {
     if (rule.exception) continue;
-    if (rule.family === "stackAbort" && !rule.name.includes(".")) conflictingStackRoots.add(rule.name);
+    if (rule.family === "stackAbort" && !rule.name.includes(".")) {
+      if (!stackRoots.has(rule.name)) stackRoots.set(rule.name, []);
+      stackRoots.get(rule.name).push(rule);
+    }
     if (rule.family === "nativeHandler") conflictingStackRoots.add(rule.constructorName);
   }
+  const hasStackConflict = rule => {
+    if (rule.family !== "stackAbort" || rule.exception) return false;
+    if (conflictingStackNames.has(rule.name)) return true;
+    const dot = rule.name.indexOf(".");
+    if (dot < 0) return false;
+    const root = rule.name.slice(0, dot);
+    return conflictingStackRoots.has(root) || (stackRoots.get(root) || []).some(other => scopesOverlap(rule, other));
+  };
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
     if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception &&
-          (conflictingStackNames.has(rule.name) ||
-            (rule.name.includes(".") && conflictingStackRoots.has(rule.name.split(".")[0]))))) {
+        hasStackConflict(rule)) {
       limitedLines.push(line);
     } else {
       rules.push(rule);

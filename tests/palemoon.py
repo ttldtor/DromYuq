@@ -6663,6 +6663,57 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_static_stack_disjoint(args, stand, profile_root, probe, report):
+    rules = ("sitevar.*##+js(aost, Promise, dryqRootConflictNeedle)\n"
+             "staticvariant.test##+js(aost, Promise.all, dryqNestedConflictNeedle)\n")
+    row = report["static_stack_disjoint"] = {"rules": rules, "scenarios": [], "errors": []}
+    hosts = ("sitevar.org", "staticvariant.test", "other.test")
+    for host in hosts:
+        profile = create_profile(profile_root, "static-stack-disjoint-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("static-disjoint-warm"), stand.new_run("static-disjoint")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "0":
+                raise RuntimeError(f"Unexpected disjoint stack import: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-static-stack/conflict?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No disjoint stack result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"root": {"type": None if host == "sitevar.org" else "function",
+                                 "error": "ReferenceError" if host == "sitevar.org" else None},
+                        "nested": {"type": None if host == "staticvariant.test" else "function",
+                                   "error": "ReferenceError" if host == "staticvariant.test" else None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected disjoint stack result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_native_static_conflict(args, stand, profile_root, probe, report):
     root_rule = "127.0.0.1##+js(aost, Promise, dryqRootConflictNeedle)\n"
     nested_rule = "127.0.0.1##+js(aost, Promise.all, dryqNestedConflictNeedle)\n"
@@ -12631,6 +12682,8 @@ def main():
                          help="run source entity literal and wildcard path network controls")
     focused.add_argument("--entity-denyallow-only", action="store_true",
                          help="run source entity and denyallow frame/fetch controls")
+    focused.add_argument("--static-stack-disjoint-only", action="store_true",
+                         help="run disjoint and overlapping static stack guard controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12734,6 +12787,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_json_edit(args, stand, profiles, probe, report)
+        elif args.static_stack_disjoint_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_static_stack_disjoint(args, stand, profiles, probe, report)
+            check_native_static_conflict(args, stand, profiles, probe, report)
         elif args.native_static_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12934,6 +12995,8 @@ def main():
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
+    if "static_stack_disjoint" in report:
+        checks.append(report["static_stack_disjoint"])
     if "native_static_conflict" in report:
         checks.append(report["native_static_conflict"])
     if "native_static_stack" in report:
