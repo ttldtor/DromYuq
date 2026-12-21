@@ -82,6 +82,7 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
     if ("ima" in google || !Object.isExtensible(google)) return;
     if (!googleSlot && !Object.isExtensible(window)) return;
 
+    const VERSION = "3.764.0";
     const MAX_LISTENERS = 64;
     const MAX_PENDING_TASKS = 32;
     const MAX_REQUESTS = 16;
@@ -166,17 +167,18 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
           getMaxDuration: () => 0, getPodIndex: () => 0, getTimeOffset: () => 0 };
       }
     }
+    const currentAd = new Ad();
     class AdEvent {
-      constructor(type, ad = null, data = {}) { this.type = type; this.ad = ad; this.data = data; }
+      constructor(type, ad = currentAd, data = {}) { this.type = type; this.ad = ad; this.data = data; }
       getAd() { return this.ad; }
       getAdData() { return this.data; }
       getType() { return this.type; }
     }
     AdEvent.Type = events;
     class AdError {
-      getErrorCode() { return 303; }
-      getVastErrorCode() { return 303; }
-      getType() { return "adLoadError"; }
+      getErrorCode() { return 1205; }
+      getVastErrorCode() { return 1205; }
+      getType() { return "adPlayError"; }
       getMessage() { return "No ads available."; }
       getInnerError() { return null; }
       toString() { return this.getMessage(); }
@@ -204,13 +206,12 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
     class AdsManager extends EventSource {
       constructor() {
         super();
-        Object.assign(states.get(this), { preloading: false, loaded: false, started: false, volume: 1 });
+        Object.assign(states.get(this), { preloading: false, started: false, volume: 1 });
       }
       init() {
         const state = states.get(this);
-        if (state && state.alive && state.preloading && !state.loaded) {
-          state.loaded = true;
-          enqueue(this, () => emit(this, new AdEvent("loaded", new Ad())));
+        if (state && state.alive && state.preloading) {
+          emit(this, new AdEvent("loaded", currentAd));
         }
       }
       start() {
@@ -218,20 +219,18 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
         if (!state || !state.alive || state.started) return;
         state.started = true;
         const sequence = [
-          "start", "contentPauseRequested", "adBuffering", "firstQuartile", "midpoint", "thirdQuartile",
+          "loaded", "start", "contentPauseRequested", "adBuffering", "firstQuartile", "midpoint", "thirdQuartile",
           "complete", "allAdsCompleted", "contentResumeRequested",
         ];
-        if (!state.loaded) {
-          state.loaded = true;
-          sequence.unshift("loaded");
-        }
+
         let index = 0;
         const next = () => {
-          emit(this, new AdEvent(sequence[index++], new Ad()));
+          emit(this, new AdEvent(sequence[index++], currentAd));
           if (index < sequence.length) enqueue(this, next);
         };
         enqueue(this, next);
       }
+      getCurrentAd() { return currentAd; }
       getCuePoints() { return []; }
       getRemainingTime() { return 0; }
       getAdSkippableState() { return true; }
@@ -283,6 +282,7 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
         });
       }
       getSettings() { return settings; }
+      getVersion() { return VERSION; }
       contentComplete() {}
       destroy() {
         const state = states.get(this);
@@ -299,7 +299,7 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
     });
     const ima = {
       Ad, AdEvent, AdError, AdErrorEvent, AdsRequest, AdsRenderingSettings, AdDisplayContainer,
-      AdsManager, AdsManagerLoadedEvent, AdsLoader, settings,
+      AdsManager, AdsManagerLoadedEvent, AdsLoader, settings, VERSION,
       ViewMode: Object.freeze({ NORMAL: "normal", FULLSCREEN: "fullscreen" }),
       ImaSdkSettings: { VpaidMode: Object.freeze({ DISABLED: 0, ENABLED: 1, INSECURE: 2 }) },
       UiElements: Object.freeze({ AD_ATTRIBUTION: "adAttribution", COUNTDOWN: "countdown" }),

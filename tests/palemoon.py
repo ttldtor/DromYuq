@@ -2650,15 +2650,35 @@ setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.st
       container.initialize();
       const loader = new ima.AdsLoader(container);
       const request = new ima.AdsRequest();
+      request.adTagUrl = location.origin + "/ima-resource/ad-tag?run=" + run;
+      item.versions = [ima.VERSION, loader.getVersion()];
       loader.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, event => {
-        errors.push(Boolean(event && event.getError()));
+        const error = event.getError();
+        errors.push({code:error.getErrorCode(), vast:error.getVastErrorCode(), type:error.getType()});
       });
       loader.addEventListener(ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, event => {
         events.push("loaded");
-        const manager = event.getAdsManager(document.createElement("video"));
-        manager.addEventListener(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => events.push("resume"));
+        const settings = new ima.AdsRenderingSettings();
+        settings.enablePreloading = true;
+        const manager = event.getAdsManager(document.createElement("video"), settings);
+        const names = ["LOADED", "STARTED", "CONTENT_PAUSE_REQUESTED", "AD_BUFFERING", "FIRST_QUARTILE",
+          "MIDPOINT", "THIRD_QUARTILE", "COMPLETE", "ALL_ADS_COMPLETED", "CONTENT_RESUME_REQUESTED"];
+        const ad = manager.getCurrentAd();
+        item.currentAd = !!ad && manager.getCurrentAd() === ad;
+        for (const name of names) manager.addEventListener(ima.AdEvent.Type[name], event => {
+          events.push(name);
+          item.currentAd = item.currentAd && event.getAd() === ad;
+        });
+        const scope = {called:0, same:false};
+        function scoped() { this.called++; this.same = this === scope; }
+        function removed() { scope.called += 100; }
+        manager.addEventListener(ima.AdEvent.Type.LOADED, scoped, false, scope);
+        manager.addEventListener(ima.AdEvent.Type.LOADED, removed, false, scope);
+        manager.removeEventListener(ima.AdEvent.Type.LOADED, removed, false, scope);
         manager.init(640, 360, ima.ViewMode.NORMAL);
+        item.immediate = events.slice();
         manager.start();
+        item.scope = scope;
       });
       const cancelled = new ima.AdsLoader(container);
       let cancelledCalls = 0;
@@ -7890,7 +7910,8 @@ def check_ima_resource(args, stand, profile_root, report):
     profile = create_profile(profile_root, "ima-resource")
     stage(profile, args.xpi)
     template = "/ima-resource/{}.js$script,redirect=google-ima.js{}\n"
-    rules = (template.format("canonical", "") + template.format("excepted", "") +
+    rules = ("/ima-resource/canonical.js$redirect=google-ima.js,domain=127.0.0.1\n" +
+             template.format("excepted", "") +
              template.format("important", ",important") +
              "@@/ima-resource/excepted.js$script\n@@/ima-resource/important.js$script\n")
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
@@ -7910,6 +7931,8 @@ def check_ima_resource(args, stand, profile_root, report):
             row["http"] = list(case["requests"])
         gets = Counter(e["path"] for e in row["http"] if e["method"] == "GET" and
                        e["path"].startswith("/ima-resource/"))
+        if gets["/ima-resource/ad-tag"]:
+            raise RuntimeError("IMA replacement requested the ad tag")
         for label in ("canonical", "excepted", "control", "important"):
             original = label in ("excepted", "control")
             item = row["page"].get(label)
@@ -7917,8 +7940,13 @@ def check_ima_resource(args, stand, profile_root, report):
                 raise RuntimeError(f"Unexpected IMA resource {label}: {item!r}")
             if gets[f"/ima-resource/{label}.js"] != int(original):
                 raise RuntimeError(f"Unexpected IMA origin request for {label}: {gets!r}")
-            if not original and (item.get("events") != ["loaded", "resume"] or
-                                 item.get("errors") != [True] or item.get("cancelledCalls") != 0):
+            expected_events = ["loaded", "LOADED", "LOADED", "STARTED", "CONTENT_PAUSE_REQUESTED",
+                               "AD_BUFFERING", "FIRST_QUARTILE", "MIDPOINT", "THIRD_QUARTILE",
+                               "COMPLETE", "ALL_ADS_COMPLETED", "CONTENT_RESUME_REQUESTED"]
+            if not original and (item.get("events") != expected_events or item.get("immediate") != ["loaded", "LOADED"] or
+                                 item.get("errors") != [{"code": 1205, "vast": 1205, "type": "adPlayError"}] or
+                                 item.get("scope") != {"called": 2, "same": True} or item.get("cancelledCalls") != 0 or
+                                 item.get("versions") != ["3.764.0", "3.764.0"] or not item.get("currentAd")):
                 raise RuntimeError(f"Unexpected IMA lifecycle for {label}: {item!r}")
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
