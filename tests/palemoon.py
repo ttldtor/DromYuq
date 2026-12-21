@@ -1692,6 +1692,22 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/filtered-json/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const array = '[{"kind":"ad","visibility":{"status":"visible","keep":1}},' +
+  '{"kind":"story","visibility":{"status":"visible"}},' +
+  '{"kind":"ad","visibility":{}},{"kind":["ad"],"visibility":{"status":"visible"}},' +
+  '{"kind":"AD","visibility":{"status":"visible"}},{"kind":"ad"}]';
+const self = '{"kind":"ad","visibility":{"status":"visible"}}';
+const map = '{"entry":{"kind":"ad","visibility":{"status":"visible"}},' +
+  '"items":[{"kind":"ad","visibility":{"status":"visible"}}]}';
+const many = JSON.parse('[' + Array(257).fill('{"kind":"ad","visibility":{"status":"visible"}}').join(',') + ']');
+const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(map),
+  revived:JSON.parse(array, (key, value) => value),
+  manyChanged:many.filter(item => item.visibility.status !== "visible").length};
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -3210,6 +3226,48 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = DYNAMIC_FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-child":
             body, mime = DYNAMIC_FRAME_CHILD.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/page":
+            targets = ["safe.test", "sub.safe.test", "ads.other.test", "shop.org"]
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get("run");
+const targets = TARGETS, frames = {}, xhr = {}, scripts = {};
+window.addEventListener("message", event => {
+  if (event.data && event.data.run === run) frames[event.data.host] = true;
+});
+for (const host of targets) {
+  const base = "http://" + host + ":" + location.port;
+  const frame = document.createElement("iframe");
+  frame.src = base + "/entity-denyallow/frame?run=" + run + "&host=" + host;
+  document.body.appendChild(frame);
+  fetch(base + "/entity-denyallow/xhr?run=" + run + "&host=" + host)
+    .then(response => response.text()).then(text => { xhr[host] = text; })
+    .catch(() => { xhr[host] = null; });
+  const script = document.createElement("script");
+  script.onload = () => { scripts[host] = true; };
+  script.onerror = () => { scripts[host] = false; };
+  script.src = base + "/entity-denyallow/script?run=" + run + "&host=" + host;
+  document.head.appendChild(script);
+}
+setTimeout(() => fetch("/result?run=" + run, {method:"POST",
+  body:JSON.stringify({frames, xhr, scripts})}), 2200);
+</script>''').replace("TARGETS", json.dumps(targets)).encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/frame":
+            host = parse_qs(urlsplit(self.path).query).get("host", [""])[0]
+            body = ('<!doctype html><script>window.parent.postMessage(' +
+                    json.dumps({"run": run, "host": host}) + ', "*");</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/xhr":
+            body = b"allowed"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/entity-denyallow/script":
+            body, mime = b"void 0;", "application/javascript"
         elif path == "/source-domain-test":
             body, mime = SOURCE_DOMAIN_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/source-domain/script.js", "/source-domain/control.js"):
@@ -5789,6 +5847,130 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         }
 
 
+def check_entity_path(args, stand, profile_root, probe, report):
+    rules = ("/entity391-script.js$script,domain=sample.*\n"
+             "/entity391-prefix/*$image,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
+             "/entity391-regex.*/$script,domain=sample.*\n")
+    row = report["entity_path"] = {"rules": rules, "scenarios": [], "errors": []}
+    hosts = ("sample.org", "www.sample.co.uk", "blocked.sample.co.uk", "child.blocked.sample.co.uk",
+             "notsample.org", "sample.other.test", "partner.example", "other.test", "asset.other.test")
+    for host in hosts[:-1]:
+        profile = create_profile(profile_root, "entity-path-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("entity-path-warm"), stand.new_run("entity-path")
+        port = stand.server_port
+        definitions = (("script", "/entity391-script.js", False),
+                       ("script-near", "/entity391-script-js", False),
+                       ("image", "/entity391-prefix/banner", True),
+                       ("image-near", "/entity391-prefixx/banner", True),
+                       ("image-script", "/entity391-prefix/script", False))
+        requests = [{"name": name, "url": f"http://asset.other.test:{port}{path}?run={run}&pattern={name}",
+                     "image": image}
+                    for name, path, image in definitions]
+        stand.runs[run]["pattern_cases"] = requests
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "2 active rules" or
+                    status.get("import", {}).get("skipped") != "1"):
+                raise RuntimeError(f"Unexpected entity path import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No entity path result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            script_blocked = host in ("sample.org", "www.sample.co.uk", "blocked.sample.co.uk",
+                                      "child.blocked.sample.co.uk")
+            image_blocked = host in ("sample.org", "www.sample.co.uk", "partner.example")
+            for name, _, _ in definitions:
+                allowed = not ((name == "script" and script_blocked) or (name == "image" and image_blocked))
+                hits = sum(e["method"] == "GET" and parse_qs(e["query"]).get("pattern") == [name]
+                           for e in item["http"])
+                if item["page"].get(name) != {"loaded": allowed, "executed": allowed} or hits != int(allowed):
+                    raise RuntimeError(f"{host} {name}: result {item['page'].get(name)!r}, GETs={hits}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_entity_denyallow(args, stand, profile_root, probe, report):
+    cases = (("frame-only", "*$frame,denyallow=safe.test,domain=shop.*\n"),
+             ("xhr-frame-third", "*$xhr,frame,3p,domain=shop.*,denyallow=safe.test\n"))
+    row = report["entity_denyallow"] = {"scenarios": [], "errors": []}
+    hosts = ("shop.org", "other.test", "safe.test", "sub.safe.test", "ads.other.test")
+    for label, rules in cases:
+        for host in hosts[:2]:
+            profile = create_profile(profile_root, "entity-denyallow-" + label + "-" + host)
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write('\nuser_pref("network.proxy.type", 0);\n'
+                             'user_pref("network.dns.disableIPv6", true);\n'
+                             f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+            stage(profile, args.xpi)
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+            warm, run = stand.new_run("entity-denyallow-warm"), stand.new_run("entity-denyallow")
+            port = stand.server_port
+            browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+            item = {"scenario": label, "host": host}
+            row["scenarios"].append(item)
+            try:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if ("error" in status or status.get("import", {}).get("imported") != "1 active rule" or
+                        status.get("import", {}).get("skipped") != "0"):
+                    raise RuntimeError(f"Unexpected entity denyallow import: {status!r}")
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"http://{host}:{port}/entity-denyallow/page?run={run}"
+                case = stand.runs[run]
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No denyallow result for {host}")
+                with stand.lock:
+                    item["page"], item["http"] = case["result"], list(case["requests"])
+                for target in hosts[2:] + ("shop.org",):
+                    blocked_frame = host == "shop.org" and target == "ads.other.test"
+                    if host == "shop.org" and target == "shop.org" and label == "frame-only":
+                        blocked_frame = True
+                    blocked_xhr = host == "shop.org" and target == "ads.other.test" and label == "xhr-frame-third"
+                    for kind, blocked in (("frame", blocked_frame), ("xhr", blocked_xhr), ("script", False)):
+                        hits = [e for e in item["http"] if e["method"] == "GET" and
+                                e["path"] == "/entity-denyallow/" + kind and
+                                parse_qs(e["query"]).get("host") == [target]]
+                        if len(hits) != int(not blocked):
+                            raise RuntimeError(f"{label} {host} {target} {kind}: GETs={len(hits)}")
+                    if bool(item["page"]["frames"].get(target)) != (not blocked_frame):
+                        raise RuntimeError(f"{label} {host} {target}: wrong frame result {item['page']!r}")
+                    if item["page"]["xhr"].get(target) != (None if blocked_xhr else "allowed"):
+                        raise RuntimeError(f"{label} {host} {target}: wrong fetch result {item['page']!r}")
+                    if item["page"]["scripts"].get(target) is not True:
+                        raise RuntimeError(f"{label} {host} {target}: script control failed {item['page']!r}")
+            except (OSError, RuntimeError, KeyError) as error:
+                row["errors"].append(str(error))
+            finally:
+                (profile / "import-stop").touch()
+                browser.close()
+                item["graceful_exit"] = browser.graceful
+                if not browser.graceful:
+                    row["errors"].append(f"{label} {host}: browser did not quit gracefully")
+
+
 def check_source_entities(args, stand, profile_root, probe, report):
     destination = f"||asset.other.test:{stand.server_port}"
     rules = (f"{destination}/entity381-domain.js$script,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
@@ -6495,6 +6677,57 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_static_stack_disjoint(args, stand, profile_root, probe, report):
+    rules = ("sitevar.*##+js(aost, Promise, dryqRootConflictNeedle)\n"
+             "staticvariant.test##+js(aost, Promise.all, dryqNestedConflictNeedle)\n")
+    row = report["static_stack_disjoint"] = {"rules": rules, "scenarios": [], "errors": []}
+    hosts = ("sitevar.org", "staticvariant.test", "other.test")
+    for host in hosts:
+        profile = create_profile(profile_root, "static-stack-disjoint-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("static-disjoint-warm"), stand.new_run("static-disjoint")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "0":
+                raise RuntimeError(f"Unexpected disjoint stack import: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-static-stack/conflict?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No disjoint stack result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"root": {"type": None if host == "sitevar.org" else "function",
+                                 "error": "ReferenceError" if host == "sitevar.org" else None},
+                        "nested": {"type": None if host == "staticvariant.test" else "function",
+                                   "error": "ReferenceError" if host == "staticvariant.test" else None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected disjoint stack result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_native_static_conflict(args, stand, profile_root, probe, report):
@@ -7210,6 +7443,74 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+
+def check_filtered_json(args, stand, profile_root, probe, report):
+    edit = 'trusted-json-edit, [?.kind=="ad"].visibility.status="hidden")'
+    rules = ('site.dromyuq.test##+js(' + edit + '\n' +
+             'site.dromyuq.test##+js(trusted-json-edit, [?.kind!="ad"].visibility.status="hidden")\n')
+    exception = 'except.site.dromyuq.test#@#+js(' + edit + '\n'
+    row = report["filtered_json"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "filtered-json-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("filtered-json-warm"), stand.new_run("filtered-json")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            expected_import = "2 active rules" if excepted else "1 active rule"
+            expected_skipped = "1" if trusted else "2"
+            if ((trusted and status.get("import", {}).get("imported") != expected_import) or
+                    status.get("import", {}).get("skipped") != expected_skipped):
+                raise RuntimeError(f"Unexpected filtered JSON import for {label}: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/filtered-json/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No filtered JSON result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = trusted and not excepted and host == "site.dromyuq.test"
+            original = [{"kind": "ad", "visibility": {"status": "visible", "keep": 1}},
+                        {"kind": "story", "visibility": {"status": "visible"}},
+                        {"kind": "ad", "visibility": {}},
+                        {"kind": ["ad"], "visibility": {"status": "visible"}},
+                        {"kind": "AD", "visibility": {"status": "visible"}}, {"kind": "ad"}]
+            expected_array = json.loads(json.dumps(original))
+            if active:
+                expected_array[0]["visibility"]["status"] = "hidden"
+            self_value = {"kind": "ad", "visibility": {"status": "hidden" if active else "visible"}}
+            unchanged = {"kind": "ad", "visibility": {"status": "visible"}}
+            expected = {"array": expected_array, "self": self_value,
+                        "map": {"entry": unchanged, "items": [unchanged]}, "revived": original, "manyChanged": 0}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected filtered JSON for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
@@ -10005,6 +10306,62 @@ def check_ipv6_filter(args, stand, profile_root, report):
             row["errors"].append("IPv6 filter browser did not quit gracefully")
 
 
+def check_empty_text_image(args, stand, profile_root, probe, report):
+    host, port = "127.0.0.1", stand.server_port
+    base = f"||{host}:{port}/empty-text/"
+    rules = (base + "canonical^$image,redirect=nooptext\n" +
+             base + "alias^$image,redirect=noop.txt\n" +
+             base + "excepted^$image,redirect=nooptext\n" +
+             "@@" + base + "excepted^$image\n" +
+             base + "untyped^$redirect=nooptext\n" +
+             base + "xhr^$xmlhttprequest,redirect=nooptext\n")
+    row = report["empty_text_image"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "empty-text-image")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("empty-text-image-warm"), stand.new_run("empty-text-image")
+    requests = [{"name": name, "url": f"http://{host}:{port}/empty-text/{name}?run={run}&pattern={name}",
+                 "image": True, "allowed": allowed}
+                for name, allowed in (("canonical", False), ("alias", False),
+                                      ("excepted", True), ("control", True))]
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"http://{host}:{port}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
+                status.get("import", {}).get("skipped") != "2"):
+            raise RuntimeError(f"Unexpected empty text image import: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No empty text image result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        for request in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [request["name"]]]
+            allowed = request["allowed"]
+            if row["page"].get(request["name"]) != {"loaded": allowed, "executed": allowed} or len(hits) != int(allowed):
+                raise RuntimeError(f"{request['name']}: got {row['page'].get(request['name'])!r}, GETs={len(hits)}")
+        trace = "replacement redirect resource=image uri=data:text/plain;base64,Cg=="
+        native_log = diagnostic_lines(profile)
+        if native_log.count(trace) != 2:
+            raise RuntimeError(f"Expected two empty text channel redirects, found {native_log.count(trace)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        row["native_log"] = diagnostic_lines(profile)
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Empty text image browser did not quit gracefully")
+
+
 def check_easyprivacy_five(args, stand, profile_root, probe, report):
     rules = ("=token376*apiKey=$script,~third-party\n"
              "=token376*page=$script,~third-party\n"
@@ -12461,6 +12818,16 @@ def main():
                          help="run source entity and exclusion network controls")
     focused.add_argument("--json-descendants-only", action="store_true",
                          help="run bounded trusted JSON descendant editing checks")
+    focused.add_argument("--entity-path-only", action="store_true",
+                         help="run source entity literal and wildcard path network controls")
+    focused.add_argument("--entity-denyallow-only", action="store_true",
+                         help="run source entity and denyallow frame/fetch controls")
+    focused.add_argument("--static-stack-disjoint-only", action="store_true",
+                         help="run disjoint and overlapping static stack guard controls")
+    focused.add_argument("--empty-text-image-only", action="store_true",
+                         help="run empty text image redirects and import controls")
+    focused.add_argument("--filtered-json-only", action="store_true",
+                         help="run trusted filtered JSON editing controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12516,6 +12883,13 @@ def main():
             check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
         elif args.webtracking_domain_only:
             check_webtracking_domain(args, stand, profiles, report)
+        elif args.empty_text_image_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_empty_text_image(args, stand, profiles, probe, report)
         elif args.easyprivacy_five_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12523,6 +12897,20 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_easyprivacy_five(args, stand, profiles, probe, report)
+        elif args.entity_path_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_entity_path(args, stand, profiles, probe, report)
+        elif args.entity_denyallow_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_entity_denyallow(args, stand, profiles, probe, report)
         elif args.source_entities_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12536,6 +12924,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.filtered_json_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_filtered_json(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12550,6 +12945,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_json_edit(args, stand, profiles, probe, report)
+        elif args.static_stack_disjoint_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_static_stack_disjoint(args, stand, profiles, probe, report)
+            check_native_static_conflict(args, stand, profiles, probe, report)
         elif args.native_static_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12730,6 +13133,8 @@ def main():
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
         checks.append(report["trusted_node_text_revocation"])
+    if "filtered_json" in report:
+        checks.append(report["filtered_json"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
@@ -12750,6 +13155,8 @@ def main():
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
+    if "static_stack_disjoint" in report:
+        checks.append(report["static_stack_disjoint"])
     if "native_static_conflict" in report:
         checks.append(report["native_static_conflict"])
     if "native_static_stack" in report:
@@ -12864,6 +13271,10 @@ def main():
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:
         checks.append(report["remote_font_switch"])
+    if "entity_path" in report:
+        checks.append(report["entity_path"])
+    if "entity_denyallow" in report:
+        checks.append(report["entity_denyallow"])
     if "source_entities" in report:
         checks.append(report["source_entities"])
     if "source_domain_filter" in report:
@@ -12876,6 +13287,8 @@ def main():
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "empty_text_image" in report:
+        checks.append(report["empty_text_image"])
     if "easyprivacy_five" in report:
         checks.append(report["easyprivacy_five"])
     if "dot_js_third_party" in report:

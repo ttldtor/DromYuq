@@ -2051,11 +2051,15 @@ void sourceGrammarAndLimits() {
     "ad.js$domain=other.test\n!#endif\n",
     dispositions);
 
-  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2, 1, 2, 2, 2,
                                                    2, 2, 2, 2, 3, 3, 3, 3, 3}),
         "Malformed, unsupported and conditional domain syntax stays skipped");
   expectSite(unsupported, Decision::NO_MATCH, 0, "https://site.test/ad.js",
              Party::THIRD, "site.test");
+  check(unsupported.matchRequestWithSiteAndEntity({"https", "site.test", "/ad.js", Resource::SCRIPT},
+                                                   "https://site.test/ad.js", Party::THIRD, "site.test", "site")
+          .line == 7,
+        "A slash path with an entity scope uses the authoritative source entity");
 
   const auto legacy = importHosts(
     "||ads.test^$domain=site.test\n/ad.js$domain=~site.test", dispositions);
@@ -5157,6 +5161,134 @@ void disjointWildcardIndexRanges() {
                 "site.test", Resource::POPUP);
 }
 
+void sourceEntityPaths() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("/script.js$script,domain=shop.*\n/prefix/*$image,domain=shop.*|partner.example|~blocked.shop.co.uk\n"
+                                   "/api/events$xmlhttprequest,domain=shop.*\n/api/monkey$ping,domain=shop.*\n"
+                                   "/cancel.js$script,domain=shop.*\n/cancel.js$script,from=shop.*,badfilter\n"
+                                   "/abc/def/$script,domain=shop.*\n/a*b/c$script,domain=shop.*\n"
+                                   "/a^b$script,domain=shop.*\n/path|$script,domain=shop.*\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 7, 8, 2, 2, 2, 2}),
+        "Entity paths admit literals and one trailing wildcard, preserving controls and exclusions");
+  const auto match = [&](std::string_view path, Resource type, std::string_view source, std::string_view entity) {
+    return rules.matchRequestWithSiteAndEntity({"https", "assets.test", path, type},
+                                               "https://assets.test" + std::string(path), Party::THIRD, source, entity);
+  };
+  check(match("/script.js", Resource::SCRIPT, "shop.org", "shop").line == 1 &&
+          match("/prefix/a", Resource::IMAGE, "shop.org", "shop").line == 2 &&
+          match("/api/events", Resource::XMLHTTPREQUEST, "shop.org", "shop").line == 3 &&
+          match("/api/monkey", Resource::PING, "shop.org", "shop").line == 4,
+        "Entity paths preserve resource matching");
+  check(match("/prefix/a", Resource::IMAGE, "blocked.shop.co.uk", "blocked.shop").decision == Decision::NO_MATCH &&
+          match("/prefix/a", Resource::IMAGE, "shop.org", "").decision == Decision::NO_MATCH &&
+          match("/cancel.js", Resource::SCRIPT, "shop.org", "shop").decision == Decision::NO_MATCH,
+        "Veto, unknown entity and badfilter stay effective");
+}
+
+void sourceEntityDenyallow() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("*$subdocument,denyallow=safe.test,domain=shop.*|partner.example|~blocked.shop.org\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1}), "Typed entity catch-all retains a destination veto");
+  const auto match = [&](std::string_view host, Resource resource, Party party, std::string_view source,
+                         std::string_view entity) {
+    const auto url = "https://" + std::string(host) + "/asset";
+    return rules.matchRequestWithSiteAndEntity({"https", host, "/asset", resource}, url, party, source, entity);
+  };
+  check(match("other.test", Resource::SUBDOCUMENT, Party::THIRD, "sub.shop.co.uk", "sub.shop").decision ==
+          Decision::BLOCK,
+        "A typed catch-all uses its established parent entity source");
+  check(match("safe.test", Resource::SUBDOCUMENT, Party::THIRD, "shop.org", "shop").decision == Decision::NO_MATCH &&
+          match("sub.safe.test", Resource::SUBDOCUMENT, Party::THIRD, "shop.org", "shop").decision ==
+            Decision::NO_MATCH,
+        "denyallow vetoes the exact destination and its subdomains");
+  check(match("other.test", Resource::SCRIPT, Party::THIRD, "shop.org", "shop").decision == Decision::NO_MATCH &&
+          match("other.test", Resource::SUBDOCUMENT, Party::THIRD, "other.org", "other").decision ==
+            Decision::NO_MATCH &&
+          match("other.test", Resource::SUBDOCUMENT, Party::THIRD, "blocked.shop.org", "blocked.shop").decision ==
+            Decision::NO_MATCH,
+        "Resource, source entity and ordinary source exclusions remain effective");
+  check(match("other.test", Resource::SUBDOCUMENT, Party::THIRD, "partner.example", "").decision == Decision::BLOCK,
+        "A mixed ordinary hostname positive does not require entity context");
+  const auto thirdParty = importFilters("*$xhr,frame,3p,domain=shop.*,denyallow=safe.test\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1}),
+        "Catch-all accepts the pinned multi-resource and party aliases");
+  const dromyuq::Request xhr{"https", "other.test", "/asset", Resource::XMLHTTPREQUEST};
+  check(thirdParty.matchRequestWithSiteAndEntity(xhr, "https://other.test/asset", Party::THIRD, "shop.org", "shop")
+              .decision == Decision::BLOCK &&
+          thirdParty.matchRequestWithSiteAndEntity(xhr, "https://other.test/asset", Party::FIRST, "shop.org", "shop")
+              .decision == Decision::NO_MATCH,
+        "Catch-all party restrictions use the existing request relationship");
+  const auto cancelled = importFilters("*$frame,denyallow=safe.test,domain=shop.*\n"
+                                       "*$subdocument,from=shop.*,denyallow=SAFE.test,badfilter\n",
+                                       dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}),
+        "Entity catch-all controls preserve source alias and denyallow cancellation identity");
+  const auto invalid = importFilters("*$frame,denyallow=safe.test\n"
+                                     "*$denyallow=safe.test,domain=shop.*\n"
+                                     "*$frame,domain=shop.*\n"
+                                     "*$frame,denyallow=~safe.test,domain=shop.*\n"
+                                     "*$frame,denyallow=safe.test,domain=shop.*,to=other.test\n"
+                                     "/asset$frame,denyallow=safe.test,domain=shop.*\n",
+                                     dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2, 2, 2, 2}),
+        "The private source context does not broaden ordinary imports or unsupported entity forms");
+  const auto priority = importFilters("@@*$frame,denyallow=safe.test,domain=shop.*\n"
+                                      "*$frame,denyallow=safe.test,domain=shop.*,important\n",
+                                      dispositions);
+  check(priority
+            .matchRequestWithSiteAndEntity({"https", "other.test", "/asset", Resource::SUBDOCUMENT},
+                                           "https://other.test/asset", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::BLOCK,
+        "Important entity catch-all takes precedence over an ordinary exception");
+  std::string full;
+  for (std::size_t index = 0; index < dromyuq::MAX_ENTITY_SCOPE_LINES; ++index) {
+    full += "||old.test^$script,domain=shop.*\n";
+  }
+  std::vector<std::uint8_t> before;
+  const auto old = importFilters(full, before);
+  const auto oldLines = before.size();
+  full += "*$frame,denyallow=safe.test,domain=shop.*\n";
+  const auto additional = importFilters(full, dispositions);
+  check(std::equal(before.begin(), before.end(), dispositions.begin()) && dispositions.back() == 1,
+        "A full original entity bank retains every admission beside the independent catch-all reserve");
+  for (std::size_t index = 0; index < dromyuq::MAX_ENTITY_DENYALLOW_LINES; ++index) {
+    full += "*$frame,denyallow=safe.test,domain=shop.*\n";
+  }
+  const auto overflow = importFilters(full, dispositions);
+  check(std::equal(before.begin(), before.end(), dispositions.begin()) &&
+          std::ranges::all_of(std::span(dispositions).subspan(oldLines),
+                              [](auto item) {
+                                return item == 5;
+                              }),
+        "Overflow withholds only the catch-all family and keeps earlier entity dispositions");
+  check(overflow
+            .matchRequestWithSiteAndEntity({"https", "old.test", "/asset", Resource::SCRIPT}, "https://old.test/asset",
+                                           Party::THIRD, "shop.org", "shop")
+            .decision == Decision::BLOCK,
+        "The earlier entity bank still matches after the catch-all reserve overflows");
+  std::string exceptedOverflow = "||protected.test^$frame,domain=shop.*\n/ordinary$script\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_ENTITY_DENYALLOW_LINES; ++index) {
+    exceptedOverflow += "*$frame,denyallow=safe.test,domain=shop.*\n";
+  }
+  exceptedOverflow += "@@*$frame,denyallow=safe.test,domain=shop.*\n";
+  const auto protectedRules = importFilters(exceptedOverflow, dispositions);
+  check(dispositions[0] == 5 && dispositions[1] == 1 && dispositions.back() == 5,
+        "A withheld catch-all exception visibly withholds the earlier entity bank and preserves ordinary rules");
+  check(protectedRules
+            .matchRequestWithSiteAndEntity({"https", "protected.test", "/asset", Resource::SUBDOCUMENT},
+                                           "https://protected.test/asset", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::NO_MATCH,
+        "An omitted catch-all exception cannot leave a protected earlier entity blocker active");
+  check(protectedRules
+            .matchRequestWithSiteAndEntity({"https", "other.test", "/ordinary", Resource::SCRIPT},
+                                           "https://other.test/ordinary", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::BLOCK,
+        "Entity exception capacity failure preserves unrelated ordinary filtering");
+}
+
 void sourceEntityScopes() {
   using dromyuq::Party;
 
@@ -6851,7 +6983,9 @@ int main() {
   directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();
+  sourceEntityDenyallow();
   sourceEntityScopes();
+  sourceEntityPaths();
   dddataPopupRules();
   popupIndexedOverflow();
   pingFilters();

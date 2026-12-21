@@ -640,7 +640,9 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=1x1.gif", "image"],
   ["redirect=2x2.png", "image"],
   ["redirect=3x2.png", "image"],
-  ["redirect=32x32.png", "image"]
+  ["redirect=32x32.png", "image"],
+  ["redirect=nooptext", "image"],
+  ["redirect=noop.txt", "image"]
 ]);
 
 const MAX_REDIRECT_PRIORITY = 32767;
@@ -682,27 +684,20 @@ function parseRedirect(source) {
   if (important > 1 || (important && (exception || modifier.startsWith("rewrite=")))) return null;
   const conditions = options.filter(option => option !== modifier && option !== "important");
   const types = conditions.filter(option => ["script", "media", "image"].includes(option));
+  const staged = token === "nooptext" || token === "noop.txt";
+  if (staged && (types.length !== 1 || types[0] !== "image")) return null;
   if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
       !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
       !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) return null;
   if (resource && types.some(type => type !== resource)) return null;
   const resources = resource ? [resource] : types.length ? types : ["script", "media", "image"];
   const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
-  return { resources, raw, priority, token, legacy, exception, broad, important: important === 1,
+  return { resources, raw, priority, token, legacy, exception, broad, staged, important: important === 1,
     rules: resources.map(type => pattern + "$" +
       conditions.filter(option => !types.includes(option)).concat(type).join(",")) };
 }
 
-function compileRedirects(engine, bytes, dispositions, lines) {
-  const candidates = [];
-  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
-    const parsed = parseRedirect(source.text);
-    if (parsed) candidates.push({ ...parsed, line: source.line });
-  }
-  if (candidates.length > MAX_REDIRECT_RULES) {
-    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
-    return [];
-  }
+function redirectGroups(candidates) {
   const selectedGroups = new Map();
   // Match every role independently. A modifier exception must not become an ordinary network allowance.
   for (const row of candidates) {
@@ -712,14 +707,39 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       selectedGroups.get(key).push({ ...row, resource, rule: row.rules[index] });
     });
   }
+  return selectedGroups;
+}
+
+function compileRedirects(engine, bytes, dispositions, lines) {
+  const candidates = [], staged = [];
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseRedirect(source.text);
+    if (parsed) (parsed.staged ? staged : candidates).push({ ...parsed, line: source.line });
+  }
+  if (candidates.length > MAX_REDIRECT_RULES) {
+    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
+    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
+    return [];
+  }
+  const selectedGroups = redirectGroups(candidates);
   if (selectedGroups.size > MAX_REDIRECT_RULES) {
     for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
+    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
     return [];
+  }
+  // Newly supported tokens cannot displace previously supported rows at either admission limit.
+  const stagedGroups = candidates.length + staged.length <= MAX_REDIRECT_RULES ? redirectGroups(staged) : null;
+  if (!stagedGroups || selectedGroups.size + stagedGroups.size > MAX_REDIRECT_RULES) {
+    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
+  } else {
+    candidates.push(...staged);
+    for (const [key, selected] of stagedGroups) selectedGroups.set(key, selected);
   }
   const groups = [];
   const acceptedLines = new Set();
   const refusedLines = new Map();
   let refusedException = false;
+  let refusedStagedException = false;
   try {
     for (const selected of selectedGroups.values()) {
       const text = selected.map(row => row.rule).join("\n") + "\n";
@@ -733,6 +753,7 @@ function compileRedirects(engine, bytes, dispositions, lines) {
         const first = selected[0];
         groups.push({ resource: first.resource, token: first.token, raw: first.raw, priority: first.priority,
           legacy: first.legacy, exception: first.exception, broad: first.broad, important: first.important,
+          staged: first.staged,
           handle, lines: selected.map(row => row.line) });
       }
       if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
@@ -747,7 +768,10 @@ function compileRedirects(engine, bytes, dispositions, lines) {
           anyAccepted = true;
         } else {
           refusedLines.set(row.line, outcome === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED);
-          refusedException = refusedException || row.exception;
+          if (row.exception) {
+            if (row.staged) refusedStagedException = true;
+            else refusedException = true;
+          }
         }
       }
       if (!anyAccepted) {
@@ -755,11 +779,12 @@ function compileRedirects(engine, bytes, dispositions, lines) {
         engine.release(handle);
       }
     }
-    if (refusedException) {
+    if (refusedException || refusedStagedException) {
       // A refused modifier exception must not activate a replacement that it could suppress.
       // Keep admitted legacy blocks and preserve the ordinary decision when replacements are uncertain.
       for (let index = groups.length - 1; index >= 0; --index) {
         const group = groups[index];
+        if (!refusedException && !group.staged) continue;
         if (group.legacy) {
           group.blockOnly = true;
         } else {
@@ -770,7 +795,8 @@ function compileRedirects(engine, bytes, dispositions, lines) {
     }
     for (const row of candidates) {
       dispositions[row.line - 1] = refusedLines.get(row.line) ||
-        (acceptedLines.has(row.line) && (!refusedException || row.legacy) ? IMPORTED : UNSUPPORTED);
+        (acceptedLines.has(row.line) && (!(refusedException || (row.staged && refusedStagedException)) || row.legacy)
+          ? IMPORTED : UNSUPPORTED);
     }
     return groups;
   } catch (error) {

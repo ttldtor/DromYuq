@@ -641,10 +641,25 @@ function parseJsonPrune(args) {
 
 function parseJsonEdit(args) {
   if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
-  const query = args[1];
+  let query = args[1];
+  let predicate = null;
+  if (query.startsWith("[")) {
+    const filter = /^\[\?\.([A-Za-z_][A-Za-z0-9_]*)==/.exec(query);
+    if (!filter || filter[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(filter[1])) return null;
+    const tail = query.slice(filter[0].length);
+    const primitive = /^"(?:[^"\\]|\\.)*"/.exec(tail) ||
+      /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(tail);
+    if (!primitive || !tail.slice(primitive[0].length).startsWith("].")) return null;
+    let value;
+    try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
+    if (typeof value === "number" && !Number.isFinite(value)) return null;
+    predicate = { name: filter[1], value };
+    query = tail.slice(primitive[0].length + 1);
+  }
   const equal = query.indexOf("=");
   if (equal < 2 || query[0] !== ".") return null;
   const descendant = query.startsWith("..");
+  if (predicate && descendant) return null;
   const paths = jsonPaths(query.slice(descendant ? 2 : 1, equal));
   if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
     return null;
@@ -660,7 +675,8 @@ function parseJsonEdit(args) {
       (typeof value === "string" && value.includes("${now}"))) {
     return null;
   }
-  return { family: "jsonEdit", path: paths[0], value, descendant, steps: descendant ? 0 : paths[0].length,
+  return { family: "jsonEdit", path: paths[0], value, descendant, predicate,
+    steps: descendant || predicate ? 0 : paths[0].length,
     requiresTrust: true,
     key: "json-edit:" + JSON.stringify(args.slice(1)) };
 }
@@ -907,6 +923,59 @@ function parse(source, trustedSource) {
   return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
 }
 
+function stackScopeOverlap() {
+  let remaining = MAX_STACK_CHECKS;
+  const pairs = new Map();
+  const entities = new Map();
+  const suffix = HostnameScopes.entitySuffix;
+  const related = (left, right) => left === right || left.endsWith("." + right) || right.endsWith("." + left);
+  const entityForDNS = host => {
+    if (entities.has(host)) return entities.get(host);
+    if (remaining === 0) return null;
+    --remaining;
+    let entity = null;
+    try {
+      const keys = HostnameScopes.keys(host, true);
+      if (Array.isArray(keys) && keys.length <= host.length * 2) {
+        for (const key of keys) {
+          if (typeof key !== "string" || !key.endsWith(suffix)) continue;
+          const name = key.slice(0, -suffix.length);
+          if (name && name.length < host.length && host.startsWith(name + ".") &&
+              (!entity || name.length > entity.length)) entity = name;
+        }
+      }
+    } catch (_) {
+      // Unknown hosts and public suffixes cannot prove that two imported scopes are disjoint.
+    }
+    entities.set(host, entity);
+    return entity;
+  };
+  const overlap = (left, right) => {
+    if (remaining === 0) return true;
+    --remaining;
+    const key = left < right ? left + "\n" + right : right + "\n" + left;
+    if (pairs.has(key)) return pairs.get(key);
+    const leftEntity = left.endsWith(suffix), rightEntity = right.endsWith(suffix);
+    let result;
+    if (leftEntity === rightEntity) {
+      result = related(leftEntity ? left.slice(0, -suffix.length) : left,
+        rightEntity ? right.slice(0, -suffix.length) : right);
+    } else {
+      const entity = (leftEntity ? left : right).slice(0, -suffix.length);
+      const dnsEntity = entityForDNS(leftEntity ? right : left);
+      // Either prefix can gain left labels; an unavailable public-suffix result cannot prove disjointness.
+      result = dnsEntity === null || related(entity, dnsEntity);
+    }
+    pairs.set(key, result);
+    return result;
+  };
+  return (left, right) => {
+    if (left.global || right.global || left.negative.length || right.negative.length ||
+        !left.positive.length || !right.positive.length) return true;
+    return left.positive.some(a => right.positive.some(b => overlap(a, b)));
+  };
+}
+
 function compile(sources, trustedSource = false) {
   const candidates = [];
   const counts = new Map();
@@ -957,18 +1026,29 @@ function compile(sources, trustedSource = false) {
     ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
     .map(({ rule }) => rule.root || rule.name));
   const conflictingStackRoots = new Set(conflictingStackNames);
+  const stackRoots = new Map();
+  const scopesOverlap = stackScopeOverlap();
   for (const { rule } of candidates) {
     if (rule.exception) continue;
-    if (rule.family === "stackAbort" && !rule.name.includes(".")) conflictingStackRoots.add(rule.name);
+    if (rule.family === "stackAbort" && !rule.name.includes(".")) {
+      if (!stackRoots.has(rule.name)) stackRoots.set(rule.name, []);
+      stackRoots.get(rule.name).push(rule);
+    }
     if (rule.family === "nativeHandler") conflictingStackRoots.add(rule.constructorName);
   }
+  const hasStackConflict = rule => {
+    if (rule.family !== "stackAbort" || rule.exception) return false;
+    if (conflictingStackNames.has(rule.name)) return true;
+    const dot = rule.name.indexOf(".");
+    if (dot < 0) return false;
+    const root = rule.name.slice(0, dot);
+    return conflictingStackRoots.has(root) || (stackRoots.get(root) || []).some(other => scopesOverlap(rule, other));
+  };
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
     if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception &&
-          (conflictingStackNames.has(rule.name) ||
-            (rule.name.includes(".") && conflictingStackRoots.has(rule.name.split(".")[0]))))) {
+        hasStackConflict(rule)) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1612,6 +1692,61 @@ function jsonPathTarget(root, path) {
   return null;
 }
 
+function jsonPairedSlot(value, shape, name, work) {
+  if (work.remaining < 1) return false;
+  --work.remaining;
+  if (shape === null || typeof shape !== "object" || !Object.prototype.hasOwnProperty.call(shape, name) ||
+      value === null || typeof value !== "object" || Cu.isProxy(value)) return null;
+  const kind = Cu.getClassName(value, true);
+  if (kind !== "Object" && kind !== "Array") return null;
+  const target = Cu.waiveXrays(value);
+  if (Cu.isProxy(target)) return null;
+  const descriptor = Object.getOwnPropertyDescriptor(target, name);
+  return descriptor && descriptor.enumerable && Object.prototype.hasOwnProperty.call(descriptor, "value")
+    ? { target, name, descriptor, shape: shape[name] } : null;
+}
+
+function jsonPredicateTargets(root, shape, rule, work) {
+  if (shape === null || typeof shape !== "object") return [];
+  const array = Array.isArray(shape);
+  let keys = null;
+  if (array) {
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    // The intrinsic shadow alone owns enumeration; extra page-parser array entries are never inspected.
+    keys = Object.keys(shape);
+    if (keys.length > MAX_JSON_DESCENDANT_NODES || keys.length > work.remaining) return null;
+    work.remaining -= keys.length;
+  }
+  const targets = [];
+  for (let index = 0; index < (array ? keys.length : 1); ++index) {
+    let value = root, node = shape;
+    if (array) {
+      const item = jsonPairedSlot(root, shape, keys[index], work);
+      if (item === false) return null;
+      if (!item) continue;
+      value = item.descriptor.value;
+      node = item.shape;
+    }
+    const condition = jsonPairedSlot(value, node, rule.predicate.name, work);
+    if (condition === false) return null;
+    if (!condition || condition.descriptor.value !== rule.predicate.value) continue;
+    let found = null;
+    for (const name of rule.path) {
+      found = jsonPairedSlot(value, node, name, work);
+      if (found === false) return null;
+      if (!found) break;
+      value = found.descriptor.value;
+      node = found.shape;
+    }
+    if (found && found.descriptor.writable) {
+      if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) return null;
+      targets.push(found);
+    }
+  }
+  return targets;
+}
+
 function jsonDescendantTargets(root, shape, name, work) {
   if (shape === null || typeof shape !== "object") return [];
   const pending = [{ value: root, shape, depth: 0 }];
@@ -1699,7 +1834,7 @@ function pruneJSON(page, rules) {
         work.remaining -= rule.steps;
         if (rule.family === "jsonEdit") {
           if (!mayEdit()) continue;
-          if (rule.descendant) {
+          if (rule.descendant || rule.predicate) {
             if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
             if (!shapeReady) {
               shapeReady = true;
@@ -1711,7 +1846,8 @@ function pruneJSON(page, rules) {
               }
             }
             if (shapeFailed) continue;
-            const targets = jsonDescendantTargets(result, shape, rule.path[0], work);
+            const targets = rule.predicate ? jsonPredicateTargets(result, shape, rule, work) :
+              jsonDescendantTargets(result, shape, rule.path[0], work);
             if (targets && mayEdit()) {
               // Collect the complete result before writing; replace children before any matched parent slot.
               for (let index = targets.length - 1; index >= 0; --index) {
