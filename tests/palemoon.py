@@ -51,6 +51,7 @@ JSON_RESPONSE_TEXT_ROWS = [
     {"prefix": "x-ad-title", "suffix": "topic-ad-copy", "id": 6},
     {"prefix": 123, "id": 7},
 ]
+JSON_RESPONSE_UNCOERCIBLE = [{"type": {"toString": None, "valueOf": None}, "id": 8}]
 PAGE = """<!doctype html>
 <meta charset="UTF-8"><title>DromYuq loopback test</title>
 <link rel="icon" href="data:,">
@@ -1853,7 +1854,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
         elif path == "/filtered-json-response/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
-  const run = new URLSearchParams(location.search).get('run');
+  const options = new URLSearchParams(location.search), run = options.get('run');
   function url(name, api) { return '/filtered-json-response/' + name + '?run=' + run + '&api=' + api; }
   async function fetchCase(name) {
     const response = await fetch(url(name, 'fetch')), clone = response.clone();
@@ -1869,7 +1870,9 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   }); }
   try {
     const result = {};
-    for (const name of ['eligible-array', 'eligible-object', 'nomatch'])
+    const names = ['eligible-array', 'eligible-object', 'nomatch'];
+    if (options.get('text') === '1') names.push('eligible-bad-coercion');
+    for (const name of names)
       result[name] = {fetch:await fetchCase(name), xhr:await xhrCase(name)};
     await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
   } catch (error) {
@@ -1882,7 +1885,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             values = [{"type": "story", "id": 1}, {"type": "ad", "id": 2},
                       {"type": ["ad"], "id": 3}, {"type": "ad", "id": 4}, {"type": "AD", "id": 5}]
             if case.get("response_text"):
-                values = JSON_RESPONSE_TEXT_ROWS
+                values = JSON_RESPONSE_UNCOERCIBLE if name == "eligible-bad-coercion" else JSON_RESPONSE_TEXT_ROWS
             timeline = {f"item{index}": value for index, value in enumerate(values)} if name == "eligible-object" else values
             data = {"result": {"timeline": timeline, "keep": "yes"}, "extra": "stay"}
             body, mime = json.dumps(data, separators=(",", ":")).encode("ascii"), "application/json; charset=utf-8"
@@ -8343,8 +8346,12 @@ def check_filtered_json_response(args, stand, profile_root, probe, report, respo
     rules += "".join(f"except.site.dromyuq.test#@#+js({token}.js, {selector}{suffix})\n"
                      for token in tokens for selector in selectors)
     if response_text:
-        rules += ('site.dromyuq.test##+js(json-edit-fetch-response, .result.timeline.*[?.type*=1])\n'
-                  'site.dromyuq.test##+js(json-edit, ..result.timeline.*[?.type*="ad"])\n')
+        needle = "/filtered-json-response/eligible-bad-coercion"
+        pruning = "".join(f"site.dromyuq.test##+js(json-prune-{api}-response, extra, , propsToMatch, {needle})\n"
+                          f"except.site.dromyuq.test#@#+js(json-prune-{api}-response, extra, , propsToMatch, {needle})\n"
+                          for api in ("fetch", "xhr"))
+        rules = (pruning + rules + 'site.dromyuq.test##+js(json-edit-fetch-response, .result.timeline.*[?.type*=1])\n'
+                 'site.dromyuq.test##+js(json-edit, ..result.timeline.*[?.type*="ad"])\n')
     section = "json_response_text" if response_text else "filtered_json_response"
     row = report[section] = {"scenarios": [], "errors": []}
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
@@ -8367,11 +8374,13 @@ def check_filtered_json_response(args, stand, profile_root, probe, report, respo
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if ("error" in status or status.get("import", {}).get("imported") != f"{len(selectors) * 4} active rules" or
+            expected_imported = len(selectors) * 4 + (4 if response_text else 0)
+            if ("error" in status or status.get("import", {}).get("imported") != f"{expected_imported} active rules" or
                     status.get("import", {}).get("skipped") != ("2" if response_text else "0")):
                 raise RuntimeError(f"Unexpected filtered JSON response import: {status!r}")
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://{host}:{port}/filtered-json-response/page?run={run}"
+                stand.runs[warm]["next"] = (f"http://{host}:{port}/filtered-json-response/page"
+                                           f"?run={run}&text={int(response_text)}")
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No filtered JSON response result for {host}")
             with stand.lock:
@@ -8384,13 +8393,17 @@ def check_filtered_json_response(args, stand, profile_root, probe, report, respo
             if response_text:
                 values = JSON_RESPONSE_TEXT_ROWS
                 removed_ids = {2, 3, 4, 5, 7}
-            for name in ("eligible-array", "eligible-object", "nomatch"):
-                timeline = ({f"item{index}": value for index, value in enumerate(values)}
-                            if name == "eligible-object" else values)
+            names = ["eligible-array", "eligible-object", "nomatch"]
+            if response_text:
+                names.append("eligible-bad-coercion")
+            for name in names:
+                rows = JSON_RESPONSE_UNCOERCIBLE if name == "eligible-bad-coercion" else values
+                timeline = ({f"item{index}": value for index, value in enumerate(rows)}
+                            if name == "eligible-object" else rows)
                 original = {"result": {"timeline": timeline, "keep": "yes"}, "extra": "stay"}
                 source = json.dumps(original, separators=(",", ":"))
                 raw = source
-                if active and name != "nomatch":
+                if active and name in ("eligible-array", "eligible-object"):
                     remaining = ({key: value for key, value in timeline.items() if value["id"] not in removed_ids}
                                  if isinstance(timeline, dict) else [value for value in timeline
                                                                    if value["id"] not in removed_ids])
