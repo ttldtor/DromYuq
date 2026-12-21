@@ -5171,6 +5171,12 @@ void dddataPopupRules() {
         "Other dddata prefixes remain unsupported");
   check(rules.matchOpaquePopup("unknown:text", "owner.test").decision == Decision::NO_MATCH,
         "Other opaque schemes remain unsupported");
+  const auto scoped = importFilters("|dddata:text$popup,first-party,important\n|dddata:text$popup,third-party\n"
+                                    "@@|dddata:text$popup,third-party\n|dddata:text$popup,match-case\n",
+                                    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 2}), "dddata accepts party scope and folds ASCII case");
+  check(scoped.matchOpaquePopup("dddata:text/plain,x", "owner.test").decision == Decision::ALLOW,
+        "A hostless popup is third-party to the opener and honors a third-party exception");
 }
 
 void opaquePopupRules() {

@@ -4931,10 +4931,11 @@ Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHos
     return {};
   }
   if (dddata) {
+    // The target has no hostname, while an eligible popup has a validated opener host.
     Match result;
     for (const auto &rule : dddataPopupRules) {
       const auto prefix = url.substr(0, rule.pattern.size());
-      if (rule.appliesToParty(Party::UNKNOWN) && std::ranges::equal(prefix, rule.pattern, {}, asciiLower)) {
+      if (rule.appliesToParty(Party::THIRD) && std::ranges::equal(prefix, rule.pattern, {}, asciiLower)) {
         result = combineMatch(result, rule.asMatch());
       }
     }

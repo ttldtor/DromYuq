@@ -7354,8 +7354,10 @@ def check_dddata_popup_filter(args, stand, profile_root, report):
             package.write(fixture / name, name)
     cases = (
         ("blocked", "|dddata:text$popup\n", 1, 0, 1),
+        ("third-party", "|dddata:text$popup,third-party\n", 1, 0, 1),
+        ("first-party", "|dddata:text$popup,first-party\n", 1, 0, 0),
         ("unsupported-scope", "|dddata:text$popup,domain=127.0.0.1\n", 0, 1, 0),
-        ("excepted", "|dddata:text$popup\n@@|dddata:text$popup\n", 2, 0, 0),
+        ("excepted", "|dddata:text$popup\n@@|dddata:text$popup,third-party\n", 2, 0, 0),
         ("unsupported", "|dddata:text$popup,unsupported-option\n", 0, 1, 0),
     )
     for label, rules, accepted, skipped, blocked in cases:
