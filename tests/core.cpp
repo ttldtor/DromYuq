@@ -5349,6 +5349,19 @@ void lateLiteralForms() {
   importFilters(source, dispositions);
   check(dispositions[dromyuq::MAX_LATE_LITERAL_RULES - 1] == 1 && dispositions.back() == 5,
         "Late literal forms have their own bounded reserve");
+  source.clear();
+  const auto fullFragment = "/" + std::string(dromyuq::MAX_FRAGMENT_BYTES - 1, 'a');
+  constexpr auto FRAGMENTS = dromyuq::MAX_FRAGMENT_INDEX_BYTES / dromyuq::MAX_FRAGMENT_BYTES;
+  for (std::size_t index = 0; index <= FRAGMENTS; ++index) source += fullFragment + '\n';
+  source += "=aWQ9R1RNL*apiKey=$script,~third-party\n^endpoint=track^$image\nimg.promio-connect.com$image\n";
+  const auto afterFullFragments = importFilters(source, dispositions);
+  check(dispositions[FRAGMENTS - 1] == 1 && dispositions[FRAGMENTS] == 5 && dispositions[FRAGMENTS + 1] == 1 &&
+          dispositions[FRAGMENTS + 2] == 1 && dispositions[FRAGMENTS + 3] == 1,
+        "Late literal reserve remains independent of the saturated fragment byte budget");
+  expectContext(afterFullFragments, Decision::BLOCK, FRAGMENTS + 2,
+                "https://site.test/?t=aWQ9R1RNL&apiKey=demo", Party::FIRST);
+  expectContext(afterFullFragments, Decision::BLOCK, FRAGMENTS + 3, "https://site.test/?endpoint=track", Party::THIRD,
+                "site.test", Resource::IMAGE);
 }
 
 void dotSeparatorFilters() {

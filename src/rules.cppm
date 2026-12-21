@@ -3297,7 +3297,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         fixed && !lateFixedAdmitted &&
         (fixedCount >= MAX_FIXED_HOST_RULES || rule->pattern.size() > MAX_FIXED_HOST_BYTES - fixedBytes);
       const bool literalLimited =
-        rule && !rule->regex && !rule->host && !rule->isNetwork() &&
+        rule && !scope.lateLiteralSyntax && !rule->regex && !rule->host && !rule->isNetwork() &&
         (rule->pattern.size() > MAX_FRAGMENT_BYTES || rule->pattern.size() > MAX_FRAGMENT_INDEX_BYTES - fragmentBytes);
 
       if (regexSyntax && regexLimit != ImportLimitReason::NONE) {
