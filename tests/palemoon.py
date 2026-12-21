@@ -14221,6 +14221,7 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
             stop = "document-stop" if blocked else "reload-stop" if label == "revoked" else "import-stop"
             (profile / stop).touch()
             browser.close()
+            item["native_log"] = diagnostic_lines(profile)
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")

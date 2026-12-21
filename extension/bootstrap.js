@@ -411,6 +411,7 @@ const RESOURCE_INLINE_FONT = 17;
 const QUERY_PRUNE_RESOURCES = new Set([
   RESOURCE_XMLHTTPREQUEST, RESOURCE_SCRIPT, RESOURCE_IMAGE, RESOURCE_STYLESHEET, RESOURCE_FONT, RESOURCE_MEDIA
 ]);
+const URI_TRANSFORM_ATTEMPT_PROPERTY = "dromyuq.uriTransformAttempted";
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -644,7 +645,6 @@ function openNative(data) {
              getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], uriTransforms: [], headerRules: [],
-             uriTransformAttempts: new WeakSet(),
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, html: null, dynamic: null, dynamicEditor: null,
              dynamicRules: "Not loaded", dynamicDetail: "",
@@ -1384,7 +1384,8 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
   try {
     ownerDocument = navigation.previousDocument.deref();
     if (!current() || channel.QueryInterface(Ci.nsIUploadChannel).uploadStream) return false;
-    if (state.uriTransformAttempts.has(channel)) return true;
+    const attempts = channel.QueryInterface(Ci.nsIWritablePropertyBag2);
+    if (attempts.hasKey(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
     const uri = channel.URI, original = uri.asciiSpec, source = uri.QueryInterface(Ci.nsIURL);
     const path = source.filePath, prefix = uri.prePath + path;
     const tail = original.slice(prefix.length);
@@ -1418,7 +1419,9 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
       return true;
     }
     // Use only native redirect; never replay a body, rewrite headers or fall back to loadURI.
-    state.uriTransformAttempts.add(channel);
+    // Native channel properties survive replacement without retaining XPConnect wrappers as weak keys.
+    attempts.setPropertyAsBool(URI_TRANSFORM_ATTEMPT_PROPERTY, true);
+    if (!attempts.getPropertyAsBool(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
     channel.redirectTo(target);
     return true;
   } catch (_) {
