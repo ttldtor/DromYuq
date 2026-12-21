@@ -1293,6 +1293,10 @@ window.addEventListener('load', function() {
         result.benignExecuted = frame.contentWindow.dryqBenign316 === true;
         result.scriptCount = doc.querySelectorAll('script').length;
       }
+      if (query.get('form').startsWith('script-id')) {
+        const tracked = doc.getElementById('tracked-script');
+        result.trackedTag = tracked ? tracked.tagName : null;
+      }
       fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
     } catch (e) { fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(e)})}); }
   }, {once:true});
@@ -1312,6 +1316,20 @@ window.addEventListener('load', function() {
             elif form == 'script-raw-less-than':
                 scripts = ('<script>if (1 < 2) window.NREUM316=true;</script>'
                            '<script>window.dryqBenign316=true;</script>')
+            elif form in ("script-alt-first", "script-alt-second", "script-alt-case"):
+                token = {"script-alt-first": "adBottomWrap", "script-alt-second": "doubleclick",
+                         "script-alt-case": "DoubleClick"}[form]
+                scripts = (f'<script>/* {token} */ window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
+            elif form.startswith("script-id"):
+                identifier = "nearby-script" if form == "script-id-other-element" else "tracked-script"
+                attributes = ' type="text/javascript"' if form == "script-id-attribute" else ""
+                scripts = (f'<script id="{identifier}"{attributes}>window.NREUM316=true;</script>'
+                           '<script id="benign-script">window.dryqBenign316=true;</script>')
+                if form in ("script-id-duplicate", "script-id-other-element"):
+                    scripts += '<div id="tracked-script">Same ID on a different element</div>'
+                elif form == "script-id-duplicate-before":
+                    extra = '<span id="tracked-script">Earlier duplicate</span>'
             body = ('<!doctype html><html><head></head><body>'
                     '<div id="ad"><span>Advertisement</span></div>'
                     '<div id="content">Привет 광고 Werbung</div>' + extra +
@@ -2172,6 +2190,108 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-insert/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const results = {}, run = new URLSearchParams(location.search).get("run");
+function load(path) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-insert/" + path + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    const native = Node.prototype.insertBefore;
+    const captured = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "insertBefore");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    results.before = {own: Boolean(captured), svgNative: svg.insertBefore === native};
+    await load("chunks/1234.js");
+    await load("ordinary.js");
+    await load("chunks/5678.js");
+    const element = document.createElement("div"), override = function() {};
+    element.insertBefore = override;
+    const slot = Object.getOwnPropertyDescriptor(element, "insertBefore");
+    results.assigned = Boolean(slot && slot.value === override && slot.writable && slot.enumerable && slot.configurable);
+    await fetch("/stack-insert/hold?run=" + run);
+    const current = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "insertBefore");
+    results.after = {own: Boolean(current), native: HTMLElement.prototype.insertBefore === native,
+      saved: captured && captured.get ? Reflect.apply(captured.get, HTMLElement.prototype, []) === native : null};
+  } catch (error) { results.error = String(error); }
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/stack-insert/chunks/5678.js":
+            body = b"(function x() { window.insertionFrame('crossFrame'); })();"
+            mime = "application/javascript"
+        elif path in ("/stack-insert/chunks/1234.js", "/stack-insert/ordinary.js"):
+            key = "matching" if "/chunks/" in path else "ordinary"
+            body = ('''(function() {
+function Q(key) {
+const div = document.createElement("div"), value = document.createTextNode("baseline");
+try {
+  const method = div.insertBefore;
+  results[key] = {native: method === Node.prototype.insertBefore,
+    inserted: Reflect.apply(method, div, [value, null]) === value && div.firstChild === value};
+} catch (error) {
+  results[key] = {name: error.name, scrubbed: error.fileName === "" && error.lineNumber === 0 &&
+    !error.stack.includes("chrome://")};
+}
+}
+if ("KEY" === "ordinary") window.insertionFrame = Q;
+Q("KEY");
+})();'''.replace("KEY", key)).encode("ascii")
+            mime = "application/javascript"
+        elif path == "/stack-insert/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
+        elif path == "/stack-decode/page.js":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const result = {}, run = new URLSearchParams(location.search).get("run");
+function sample() {
+  try { return window.decodeURI("%41"); }
+  catch (error) { return error.name; }
+}
+function load(path) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-decode/" + path + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    const slot = Object.getOwnPropertyDescriptor(window, "decodeURI");
+    result.trapped = Boolean(slot && typeof slot.get === "function");
+    result.stackExample = String(new Error().stack).slice(0, 500);
+    result.inline = sample();
+    await load("external.js");
+    await load("control");
+  } catch (error) { result.error = String(error); }
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/stack-decode/external.js", "/stack-decode/control"):
+            key = "file" if path.endswith(".js") else "route"
+            body = f"result[{key!r}] = sample();".encode("ascii")
+            if key == "file":
+                body += b'''function runInline(target) {
+  const inline = document.createElement("script");
+  inline.textContent = "/* combined-inline-needle */ result." + target + " = sample();";
+  document.head.appendChild(inline);
+}
+runInline("fromFileInline");
+const originalError = window.Error;
+window.Error = function ReplacementError() {};
+try { runInline("afterErrorReplacement"); }
+finally { window.Error = originalError; }'''
+            mime = "application/javascript"
         elif path == "/stack-admiral/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run"), output = {};
@@ -2580,7 +2700,9 @@ fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const values = {now:localStorage.getItem('ts-now'), iso:sessionStorage.getItem('ts-iso'),
   date:localStorage.getItem('ts-date'), embedded:sessionStorage.getItem('ts-embedded'),
-  literal:localStorage.getItem('ts-literal')};
+  literal:localStorage.getItem('ts-literal'), alias:sessionStorage.getItem('ts-alias'),
+  malformed:localStorage.getItem('ts-malformed'), unquoted:localStorage.getItem('ts-unquoted'),
+  trailing:localStorage.getItem('ts-trailing')};
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify({values, observed:Date.now(),
   isoParsed:values.iso === null ? null : Date.parse(values.iso),
   dateParsed:values.date === null ? null : Date.parse(values.date)})});
@@ -5036,11 +5158,11 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
-def check_html_rule(args, stand, profile_root, report):
+def check_html_rule(args, stand, profile_root, report, script_id=False, script_alternation=False):
     rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
     script_rules = ("site.dromyuq.test##^script:has-text(NREUM)\n"
                     "except.site.dromyuq.test#@#^script:has-text(NREUM)\n")
-    row = report["html_rule"] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
+    section = "html_script_id" if script_id else "html_rule"
     scenarios = (("active", "site.dromyuq.test", "valid", False),
                  ("exception", "except.site.dromyuq.test", "valid", True),
                  ("out-of-scope", "other.test", "valid", True),
@@ -5053,8 +5175,37 @@ def check_html_rule(args, stand, profile_root, report):
                  ("script-attribute", "site.dromyuq.test", "script-attribute", True),
                  ("script-raw-less-than", "site.dromyuq.test", "script-raw-less-than", True),
                  ("script-mixed", "site.dromyuq.test", "script-mixed", False))
+    if script_id:
+        script_rules = ("site.dromyuq.test##^script#tracked-script\n"
+                        "except.site.dromyuq.test#@#^script#tracked-script\n"
+                        "site.dromyuq.test#@#^#tracked-script\n")
+        scenarios = (("active", "site.dromyuq.test", "script-id", True),
+                     ("exception", "except.site.dromyuq.test", "script-id", True),
+                     ("out-of-scope", "other.test", "script-id", True),
+                     ("wrong-tag", "site.dromyuq.test", "script-id-other-element", True),
+                     ("duplicate", "site.dromyuq.test", "script-id-duplicate", True),
+                     ("duplicate-before", "site.dromyuq.test", "script-id-duplicate-before", True),
+                     ("attribute", "site.dromyuq.test", "script-id-attribute", True),
+                     ("generic-id", "site.dromyuq.test", "script-id", True))
+    if script_alternation:
+        section = "html_script_alternation"
+        pattern = "/adBottomWrap|doubleclick/"
+        script_rules = (f"site.dromyuq.test##^script:has-text({pattern})\n"
+                        f"except.site.dromyuq.test#@#^script:has-text({pattern})\n"
+                        "nearby.site.dromyuq.test#@#^script:has-text(doubleclick)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM.*/)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM|example/i)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM|a|b|c|d/)\n")
+        scenarios = (("first", "site.dromyuq.test", "script-alt-first", True),
+                     ("second", "site.dromyuq.test", "script-alt-second", True),
+                     ("exception", "except.site.dromyuq.test", "script-alt-first", True),
+                     ("typed-exception", "nearby.site.dromyuq.test", "script-alt-second", True),
+                     ("out-of-scope", "other.test", "script-alt-second", True),
+                     ("case-sensitive", "site.dromyuq.test", "script-alt-case", True),
+                     ("unsupported-patterns", "site.dromyuq.test", "script", True))
+    row = report[section] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
     for label, host, form, ad_present in scenarios:
-        profile = create_profile(profile_root, "html-rule-" + label)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
@@ -5063,6 +5214,10 @@ def check_html_rule(args, stand, profile_root, report):
         selected_rules = script_rules if form.startswith("script") else rules
         if form == "script-mixed":
             selected_rules = rules + script_rules
+        if script_id and label == "generic-id":
+            selected_rules = "site.dromyuq.test##^#tracked-script\n"
+        if script_id and label == "duplicate-before":
+            selected_rules += "site.dromyuq.test##^#ad\n"
         (profile / "dromyuq-imported-filters.txt").write_text(selected_rules, encoding="utf-8")
         warm, run = stand.new_run("html-rule-warm-" + label), stand.new_run("html-rule-" + label)
         browser = Browser(args.browser, profile, stand.url(warm))
@@ -5080,8 +5235,14 @@ def check_html_rule(args, stand, profile_root, report):
                 item["http"] = list(case["requests"])
             expected = {"standards": True, "ad": ad_present, "text": "Привет 광고 Werbung", "tail": "original-tail"}
             if form.startswith("script"):
-                target_kept = host != "site.dromyuq.test" or form not in ("script", "script-mixed")
+                target_kept = (label not in ("active", "generic-id") if script_id else
+                               host != "site.dromyuq.test" or form not in ("script", "script-mixed"))
+                if script_alternation:
+                    target_kept = label not in ("first", "second", "typed-exception")
                 expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
+                if script_id:
+                    expected["trackedTag"] = {"wrong-tag": "DIV", "duplicate-before": "SPAN"}.get(
+                        label, "SCRIPT" if target_kept else None)
             samples = [event for event in item["http"]
                        if event["method"] == "GET" and event["path"] == "/html-rule/sample"]
             if item["page"] != expected or len(samples) != 1:
@@ -7532,6 +7693,112 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
+    row = report["html_insert_stack_abort"] = {"scenarios": [], "errors": []}
+    pattern = r"/[A-Z] .+chunks\/\d{4}\./"
+    for excepted in (False, True):
+        label = "exception" if excepted else "active"
+        profile = create_profile(profile_root, "html-insert-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        rules = f"127.0.0.1##+js(aost, HTMLElement.prototype.insertBefore, {pattern})\n"
+        if excepted:
+            rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, HTMLElement.prototype.insertBefore, {pattern})\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("html-insert-stack-warm"), stand.new_run("html-insert-stack")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-insert/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native insertion reload checkpoint")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{label}: invalid reload status")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native insertion stack report")
+            with stand.lock:
+                item["page"] = case["result"]
+            native_call = {"native": True, "inserted": True}
+            trapped_call = native_call if excepted else {"name": "ReferenceError", "scrubbed": True}
+            expected = {"before": {"own": not excepted, "svgNative": True}, "ordinary": native_call, "assigned": True,
+                        "matching": trapped_call, "crossFrame": trapped_call,
+                        "after": {"own": False, "native": True, "saved": None if excepted else True}}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_decode_stack_abort(args, stand, profile_root, probe, report):
+    row = report["decode_stack_abort"] = {"scenarios": [], "errors": []}
+    pattern = r"/(?=^(?!.*\.js))/"
+    for label in ("active", "exception", "overlap"):
+        excepted = label == "exception"
+        profile = create_profile(profile_root, "decode-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        rules = (f"127.0.0.1##+js(aost, decodeURI, {pattern})\n"
+                 "other.test##+js(acs, decodeURI, separate-inline-scope)\n")
+        if excepted:
+            rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, decodeURI, {pattern})\n"
+        if label == "overlap":
+            rules += "127.0.0.1##+js(acs, decodeURI, combined-inline-needle)\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("decode-stack-warm"), stand.new_run("decode-stack-" + label)
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            imported = item["status"].get("import", {})
+            count = "2 active rules" if label == "active" else "3 active rules"
+            if imported.get("imported") != count or imported.get("skipped") != "0":
+                raise RuntimeError(f"{label}: unexpected decodeURI rule import: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-decode/page.js?run={run}#inline"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no negative stack result")
+            with stand.lock:
+                item["page"] = case["result"]
+            blocked = "A" if excepted else "ReferenceError"
+            inline = "ReferenceError" if label == "overlap" else "A"
+            expected = {"trapped": not excepted, "inline": blocked, "file": "A", "route": blocked,
+                        "fromFileInline": inline, "afterErrorReplacement": inline}
+            observed = {key: value for key, value in item["page"].items() if key != "stackExample"}
+            if observed != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_admiral_stack_abort(args, stand, profile_root, probe, report):
     row = report["admiral_stack_abort"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(aost, admiral, .js?)\n"
@@ -8272,20 +8539,29 @@ def check_json_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
-def check_trusted_storage_timestamps(args, stand, profile_root, report):
+def check_trusted_storage_timestamps(args, stand, profile_root, report, quoted_alias=False):
     rules = ("site.dromyuq.test##+js(trusted-set-local-storage-item, ts-now, $now$)\n"
              "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-iso, $currentISODate$)\n"
              "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-date, $currentDate$)\n"
              "site.dromyuq.test##+js(trusted-set-session-storage-item, ts-embedded, prefix$now$/$now$suffix)\n"
              "site.dromyuq.test##+js(trusted-set-local-storage-item, ts-literal, fixed-value)\n")
     exception = "except.site.dromyuq.test#@#+js(trusted-set-local-storage-item, ts-now, $now$)\n"
-    row = report["trusted_storage_timestamps"] = {"scenarios": [], "errors": []}
+    section = "trusted_storage_timestamps"
+    if quoted_alias:
+        section = "quoted_storage_scriptlets"
+        rules += ("site.dromyuq.test#%#//scriptlet('trusted-set-session-storage-item', 'ts-alias', '9999999999999')\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-unquoted', invalid)\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-malformed', 'bad'x)\n"
+                  "site.dromyuq.test#%#//scriptlet('trusted-set-local-storage-item', 'ts-trailing', 'bad',)\n")
+        exception = ("except.site.dromyuq.test#@%#//scriptlet('trusted-set-local-storage-item', 'ts-now', '$now$')\n"
+                     "except.site.dromyuq.test#@#+js(trusted-set-session-storage-item, ts-alias, 9999999999999)\n")
+    row = report[section] = {"scenarios": [], "errors": []}
     cases = (("trusted", "site.dromyuq.test", True, False),
              ("untrusted", "site.dromyuq.test", False, False),
              ("exception", "except.site.dromyuq.test", True, True),
              ("out-of-scope", "other.test", True, False))
     for label, host, trusted, excepted in cases:
-        profile = create_profile(profile_root, "trusted-storage-time-" + label)
+        profile = create_profile(profile_root, section + "-" + label)
         encoded = (rules + (exception if excepted else "")).encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -8318,6 +8594,10 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
             near = lambda value: isinstance(value, (int, float)) and abs(observed - value) <= 30000
             embedded = re.fullmatch(r"prefix([0-9]+)/\1suffix", values["embedded"] or "")
             iso = values["iso"] or ""
+            expected_alias = "9999999999999" if quoted_alias and not excepted else None
+            if values["alias"] != expected_alias or any(values[key] is not None
+                                                        for key in ("malformed", "unquoted", "trailing")):
+                raise RuntimeError(f"Unexpected quoted storage values for {label}: {values!r}")
             if (values["literal"] != "fixed-value" or not embedded or not near(int(embedded.group(1))) or
                     not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", iso) or
                     not near(page["isoParsed"]) or not near(page["dateParsed"]) or
@@ -14650,6 +14930,10 @@ def main():
                          help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
                          help="run the installed XUL dynamic rules editor check only")
+    focused.add_argument("--html-script-id-only", action="store_true",
+                         help="verify scoped HTML script IDs and whole-response fallbacks")
+    focused.add_argument("--html-script-alternation-only", action="store_true",
+                         help="verify bounded alternation in scoped HTML script filters")
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--dynamic-editor-only", action="store_true",
@@ -14690,6 +14974,8 @@ def main():
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
                          help="run trusted storage timestamp expansion checks only")
+    focused.add_argument("--quoted-storage-scriptlets-only", action="store_true",
+                         help="verify scoped quoted storage scriptlets, exceptions and trust")
     focused.add_argument("--trusted-selector-arguments-only", action="store_true",
                          help="run trusted DOM selector argument checks only")
     focused.add_argument("--text-removal-targets-only", action="store_true",
@@ -14704,6 +14990,10 @@ def main():
                          help="run trusted JSON edits and trust revocation browser checks")
     focused.add_argument("--easyprivacy-five-only", action="store_true",
                          help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--html-insert-stack-only", action="store_true",
+                         help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--decode-stack-only", action="store_true",
+                         help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
                          help="run the scoped admiral page-global stack abort and reload check")
     focused.add_argument("--current-script-ordered-only", action="store_true",
@@ -14994,6 +15284,20 @@ def main():
                     package.write(fixture / name, name)
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.html_insert_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.decode_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
         elif args.admiral_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15041,6 +15345,8 @@ def main():
             check_abp_properties_lifecycle(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
+        elif args.quoted_storage_scriptlets_only:
+            check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.trusted_node_text_only:
@@ -15069,6 +15375,10 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
         elif args.xhr_abort_traffic_only:
             check_xhr_abort_traffic(args, stand, profiles, report)
+        elif args.html_script_id_only:
+            check_html_rule(args, stand, profiles, report, script_id=True)
+        elif args.html_script_alternation_only:
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
         elif args.html_rule_only:
             check_html_rule(args, stand, profiles, report)
         elif args.dynamic_editor_only:
@@ -15102,6 +15412,8 @@ def main():
             check_cosmetic_entities(args, stand, profiles, probe, report)
             check_cosmetic_filter(args, stand, profiles, probe, report)
             check_html_rule(args, stand, profiles, report)
+            check_html_rule(args, stand, profiles, report, script_id=True)
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
             check_procedural_text(args, stand, profiles, probe, report)
             check_anchored_alternatives(args, stand, profiles, report)
             check_procedural_regex(args, stand, profiles, probe, report)
@@ -15138,6 +15450,7 @@ def main():
             check_header_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
+            check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
             check_attribute_scriptlet(args, stand, profiles, report)
             check_trusted_set_attr(args, stand, profiles, probe, report)
             check_trusted_set_attr_adoption(args, stand, profiles, report)
@@ -15159,6 +15472,8 @@ def main():
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
             check_admiral_stack_abort(args, stand, profiles, probe, report)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
@@ -15252,6 +15567,8 @@ def main():
         checks.append(report["text_removal_targets"])
     if "trusted_storage_timestamps" in report:
         checks.append(report["trusted_storage_timestamps"])
+    if "quoted_storage_scriptlets" in report:
+        checks.append(report["quoted_storage_scriptlets"])
     if "cookie_remover" in report:
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
@@ -15270,6 +15587,10 @@ def main():
         checks.append(report["native_static_stack"])
     if "admiral_stack_abort" in report:
         checks.append(report["admiral_stack_abort"])
+    if "decode_stack_abort" in report:
+        checks.append(report["decode_stack_abort"])
+    if "html_insert_stack_abort" in report:
+        checks.append(report["html_insert_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
@@ -15336,6 +15657,10 @@ def main():
         checks.append(report["cosmetic_filter"])
     if "html_rule" in report:
         checks.append(report["html_rule"])
+    if "html_script_id" in report:
+        checks.append(report["html_script_id"])
+    if "html_script_alternation" in report:
+        checks.append(report["html_script_alternation"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:

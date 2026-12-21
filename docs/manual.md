@@ -742,6 +742,12 @@ local date and time string) or <code>$currentISODate$</code> (UTC ISO 8601).
 Every marker in an assignment uses the same clock reading. The expanded
 value is limited to 4,096 UTF-16 code units.
 
+Supported scriptlets also accept the quoted compatibility form
+`example.test#%#//scriptlet('trusted-set-local-storage-item', 'key', 'value')`.
+Each argument must be quoted. Its exact exception can use
+`#@%#//scriptlet(...)` or the equivalent `#@#+js(...)` form.
+The same supported names, scope rules, argument limits and source trust apply.
+
 [uBlock Origin's trusted storage syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-set-local-storage-itemjs-)
 
 [uBlock Origin's trusted source settings](https://github.com/gorhill/uBlock/wiki/Advanced-settings#trustedlistprefixes)
@@ -839,11 +845,23 @@ content stack that includes <code>checkBait</code>.
 The filter uses Pale Moon's content stack. It covers top-level HTTP and HTTPS
 documents where the original browser descriptors were captured before page
 scripts. If the page changes the captured error constructor or stack getter,
-the filter leaves the access alone. The importer skips regular expressions,
-negated needles, additional arguments, other targets, and competing traps on the
-same property or on a static method's owning global. Static method reads
+the filter leaves the access alone. The importer skips unsupported regular
+expressions, negated needles, additional arguments, other targets, and
+competing traps on the same property or on a static method's owning global. Static method reads
 preserve the native function when the stack does not match. With an alternate
 receiver, `Reflect.set` can report success for a declined assignment.
+For `decodeURI`, the fixed pattern `/(?=^(?!.*\.js))/` checks that the
+content stack contains no `.js` reference after mapping the document
+URL to the inline-script marker, ignoring fragments for this comparison.
+Named JavaScript files remain visible to the check.
+On a site with both a `decodeURI` current-script rule and this stack rule,
+either matching condition can abort access to the same property.
+For `HTMLElement.prototype.insertBefore`, the fixed pattern
+`/[A-Z] .+chunks\/\d{4}\./` checks normalized content stack frames
+for the pinned EasyPrivacy chunk-script shape. The filter uses the native
+method inherited from `Node.prototype` and applies to HTML elements in the
+matching document. It preserves the native method for other calls and
+removes its own property when reloaded without a matching rule.
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.
@@ -1540,8 +1558,15 @@ The destination hostname determines scope for pages and frames.
 A scoped rule such as `example.test##^script:has-text(NREUM)` removes a
 matching top-level inline script from an eligible response. The needle
 is a case-sensitive ASCII literal up to 64 characters. Use the same
-literal in an exact HTML exception. Script attributes, nested scripts,
-and raw text containing `<` cause the original response to pass through.
+literal in an exact HTML exception. The form
+`example.test##^script:has-text(/adBottomWrap|doubleclick/)` accepts two
+to four case-sensitive literal alternatives of up to 64 ASCII letters,
+digits or underscores each. Use the same pattern for an HTML exception.
+Use `example.test##^script#tracker`
+to match a top-level inline script with the exact `id="tracker"` attribute.
+Its exception uses the same `script#tracker` selector. Additional script
+attributes, nested scripts, duplicate IDs and raw text containing `<`
+cause the original response to pass through.
 
 This subset applies to successful UTF-8 HTML responses of up to 16 KiB
 with a known length and identity encoding. The document must use an

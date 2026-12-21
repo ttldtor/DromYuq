@@ -4,6 +4,7 @@
 
 var EXPORTED_SYMBOLS = ["HTMLResponse"];
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
+const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm", {});
 const MAX_BYTES = 16 * 1024;
 const MAX_CHUNKS = 64;
 const MAX_IDS = 64;
@@ -15,7 +16,7 @@ const ID = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const SCRIPT_TEXT = /^[A-Za-z0-9_ -]{1,64}$/;
 
 // This deliberately accepts only a small, unambiguous subset of HTML. It never parses or constructs a DOM.
-function rewrite(bytes, ids, scriptTexts) {
+function rewrite(bytes, ids, scriptTexts, scriptIDs) {
   try {
     Cu.importGlobalProperties(["TextDecoder"]);
     new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
@@ -32,16 +33,22 @@ function rewrite(bytes, ids, scriptTexts) {
       continue;
     }
     const tail = bytes.slice(position, end);
-    if (tail.startsWith("<script>")) {
+    const script = /^<script(?: id="([A-Za-z_][A-Za-z0-9_-]{0,63})")?>/.exec(tail);
+    if (script) {
       if (stack.length || ++count > MAX_ELEMENTS) return null;
+      const id = script[1];
+      if (id && seen.has(id)) return null;
+      if (id) seen.add(id);
       const start = position;
-      const content = position + "<script>".length;
+      const content = position + script[0].length;
       const next = bytes.indexOf("<", content);
       if (next < 0 || next >= end || !bytes.startsWith("</script>", next)) return null;
       const text = bytes.slice(content, next);
       if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
       position = next + "</script>".length;
-      if (scriptTexts.some(needle => text.includes(needle))) ranges.push([start, position]);
+      if ((id && (ids.has(id) || scriptIDs.has(id))) || scriptTexts.some(needle => text.includes(needle))) {
+        ranges.push([start, position]);
+      }
       continue;
     }
     const close = /^<\/(div|span)>/.exec(tail);
@@ -87,14 +94,22 @@ function inputFor(bytes) {
 // A null return means no listener was installed and onReleased is not called.
 function install(channel, ids, isCurrent, onReleased) {
   try {
-    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS ||
-        ids.some(id => typeof id === "string" ? !ID.test(id) : !id || id.kind !== "script-text" ||
-          typeof id.value !== "string" || !SCRIPT_TEXT.test(id.value)) ||
-        typeof isCurrent !== "function" || typeof onReleased !== "function") return null;
-    const selected = new Set(ids.filter(id => typeof id === "string"));
-    const scriptTexts = ids.filter(id => typeof id !== "string").map(id => id.value);
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS) return null;
+    const selected = new Set(), scriptIDs = new Set(), scriptTexts = new Set();
+    for (const id of ids) {
+      if (typeof id === "string" && ID.test(id)) selected.add(id);
+      else if (!id || typeof id.value !== "string") return null;
+      else if (id.kind === "script-id" && ID.test(id.value)) scriptIDs.add(id.value);
+      else if (id.kind === "script-text" && SCRIPT_TEXT.test(id.value)) scriptTexts.add(id.value);
+      else if (id.kind === "script-alternation") {
+        const alternatives = HTMLFilters.scriptTextAlternatives(id.value);
+        if (!alternatives) return null;
+        for (const alternative of alternatives) scriptTexts.add(alternative);
+      } else return null;
+    }
+    const needles = Array.from(scriptTexts);
     return installStream(channel, isCurrent, onReleased, "text/html",
-      bytes => rewrite(bytes, selected, scriptTexts));
+      bytes => rewrite(bytes, selected, needles, scriptIDs));
   } catch (_) { return null; }
 }
 

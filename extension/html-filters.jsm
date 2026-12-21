@@ -10,8 +10,19 @@ const { HostnameScopes } = Cu.import("chrome://dromyuq/content/hostname-scopes.j
 const MAX_SCOPES_PER_RULE = 32;
 const MAX_RULES = 256;
 const MAX_HOST_PREDICATES = 64;
+const MAX_SCRIPT_ALTERNATIVES = 4;
 const SCOPED_ID_RULE = /^([^#]+?)(##\^|#@#\^)#([A-Za-z_][A-Za-z0-9_-]{0,63})$/;
+const SCOPED_SCRIPT_ID_RULE = /^([^#]+?)(##\^|#@#\^)script#([A-Za-z_][A-Za-z0-9_-]{0,63})$/;
 const SCOPED_SCRIPT_RULE = /^([^#]+?)(##\^|#@#\^)script:has-text\(([A-Za-z0-9_-](?:[A-Za-z0-9_ -]{0,62}[A-Za-z0-9_-])?)\)$/;
+const SCOPED_SCRIPT_ALTERNATION = /^([^#]+?)(##\^|#@#\^)script:has-text\(\/([^/]+)\/\)$/;
+const SCRIPT_ALTERNATIVE = /^[A-Za-z0-9_]{1,64}$/;
+
+function scriptTextAlternatives(value) {
+  if (typeof value !== "string" || value.length > MAX_SCRIPT_ALTERNATIVES * 65 - 1) return null;
+  const alternatives = value.split("|");
+  return alternatives.length >= 2 && alternatives.length <= MAX_SCRIPT_ALTERNATIVES &&
+    alternatives.every(alternative => SCRIPT_ALTERNATIVE.test(alternative)) ? alternatives : null;
+}
 
 function compile(lines) {
   const byHost = new Map();
@@ -19,9 +30,13 @@ function compile(lines) {
   let exhausted = false;
   for (const { line, text } of lines) {
     const idMatch = SCOPED_ID_RULE.exec(text);
-    const match = idMatch || SCOPED_SCRIPT_RULE.exec(text);
+    const scriptIDMatch = SCOPED_SCRIPT_ID_RULE.exec(text);
+    const literalMatch = SCOPED_SCRIPT_RULE.exec(text);
+    const match = idMatch || scriptIDMatch || literalMatch || SCOPED_SCRIPT_ALTERNATION.exec(text);
     if (!match) continue;
-    const [, scope, separator, id] = match;
+    const [, scope, separator, value] = match;
+    const kind = idMatch ? "id" : scriptIDMatch ? "script-id" : literalMatch ? "script-text" : "script-alternation";
+    if (kind === "script-alternation" && !scriptTextAlternatives(value)) continue;
     const domains = HostnameScopes.parseDomains(scope, MAX_SCOPES_PER_RULE);
     if (!domains) continue;
     if (domains.limit) {
@@ -41,7 +56,7 @@ function compile(lines) {
         sameHost = [];
         byHost.set(host, sameHost);
       }
-      sameHost.push({ id, script: !idMatch, exception: separator === "#@#^" });
+      sameHost.push({ kind, value, exception: separator === "#@#^" });
     }
   }
 
@@ -50,16 +65,17 @@ function compile(lines) {
 }
 
 function select(index, host) {
-  const positive = new Set();
+  const positive = new Map();
   const negative = new Set();
   for (const key of HostnameScopes.keys(host, false)) {
     for (const rule of index.get(key) || []) {
-      (rule.exception ? negative : positive).add((rule.script ? "script:" : "id:") + rule.id);
+      const identity = rule.kind + ":" + rule.value;
+      if (rule.exception) negative.add(identity);
+      else positive.set(identity, rule.kind === "id" ? rule.value : { kind: rule.kind, value: rule.value });
     }
   }
   for (const id of negative) positive.delete(id);
-  return positive.size <= MAX_HOST_PREDICATES ? Array.from(positive, value => value.startsWith("id:") ? value.slice(3) :
-    { kind: "script-text", value: value.slice(7) }) : [];
+  return positive.size <= MAX_HOST_PREDICATES ? Array.from(positive.values()) : [];
 }
 
-var HTMLFilters = Object.freeze({ compile, select });
+var HTMLFilters = Object.freeze({ compile, select, scriptTextAlternatives });
