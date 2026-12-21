@@ -2184,6 +2184,28 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/json-descendant-delete/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const source = {playGateQueue:["root"], outside:{advertise:["outside"], playGateQueue:"outside-queue"},
+  bannerConfig:{advertise:{a:1,b:2}, nested:[{advertise:[3,4], playGateQueue:"array-row"},
+    {advertise:17, load:true}, {advertise:{x:{advertise:[5]}}}]}};
+const input = JSON.stringify(source), run = new URLSearchParams(location.search).get("run");
+const result = {}, saved = JSON.parse;
+(async () => {
+  try {
+    result.active = JSON.parse(input);
+    result.reviver = JSON.parse(input, (_, value) => value);
+    const large = JSON.stringify(Array.from({length:257}, () => ({playGateQueue:1})));
+    result.limit = JSON.parse(large).filter(entry => Object.prototype.hasOwnProperty.call(entry, "playGateQueue")).length;
+    const tooManyChildren = JSON.stringify({bannerConfig:{advertise:Array.from({length:257}, (_, index) => index)}});
+    result.childLimit = JSON.parse(tooManyChildren).bannerConfig.advertise.length;
+    await fetch("/json-descendant-filter/hold?run=" + run);
+    result.after = JSON.parse(input);
+    result.stale = saved(input);
+  } catch (error) { result.error = String(error); }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendant-filter/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = JSON.stringify({props: {children: [
@@ -9327,6 +9349,74 @@ def check_json_wildcard_alias(args, stand, profile_root, probe, report):
             row["errors"].append("Wildcard alias proof browser did not quit gracefully")
 
 
+def check_json_descendant_delete(args, stand, profile_root, probe, report):
+    row = report["json_descendant_delete"] = {"scenarios": [], "errors": []}
+    queries = ("..playGateQueue", ".bannerConfig..advertise.*")
+    rules = ("".join(f"site.dromyuq.test##+js(json-edit, {query})\n" for query in queries) +
+             "".join(f"except.site.dromyuq.test#@#+js(json-edit.js, {query})\n" for query in queries) +
+             "site.dromyuq.test##+js(json-edit, ..__proto__)\n"
+             "site.dromyuq.test##+js(json-edit, ..playGateQueue=true)\n")
+    original = {"playGateQueue": ["root"],
+                "outside": {"advertise": ["outside"], "playGateQueue": "outside-queue"},
+                "bannerConfig": {"advertise": {"a": 1, "b": 2},
+                                 "nested": [{"advertise": [3, 4], "playGateQueue": "array-row"},
+                                            {"advertise": 17, "load": True},
+                                            {"advertise": {"x": {"advertise": [5]}}}]}}
+    filtered = {"outside": {"advertise": ["outside"]},
+                "bannerConfig": {"advertise": {}, "nested": [{"advertise": []}, {"advertise": 17, "load": True},
+                                                              {"advertise": {}}]}}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.dromyuq.test")):
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        profile = create_profile(profile_root, "json-descendant-delete-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "json-descendant-filter-reload").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("json-descendant-delete-warm"), stand.new_run("json-descendant-delete")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            imported = item["status"].get("import", {})
+            if imported.get("imported") != "4 active rules" or imported.get("skipped") != "2":
+                raise RuntimeError(f"Unexpected JSON descendant delete import: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-delete/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendant delete reload checkpoint for {label}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Unexpected JSON descendant delete reload: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No JSON descendant delete result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"active": filtered if label == "active" else original, "limit": 257, "childLimit": 257,
+                        "reviver": original, "after": original, "stale": original}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON descendant deletion for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_json_descendant_filter(args, stand, profile_root, probe, report):
     row = report["json_descendant_filter"] = {"scenarios": [], "errors": []}
     first = 'json-edit, ..props.children.*[?.key=="admiral-script"]'
@@ -15161,6 +15251,8 @@ def main():
                          help="run scoped JSON prune wildcard and bounded deletion checks")
     focused.add_argument("--json-descendant-filter-only", action="store_true",
                          help="check scoped delete-only JSON.parse descendant filters")
+    focused.add_argument("--json-descendant-delete-only", action="store_true",
+                         help="verify native deletion of named JSON descendants and their children")
     focused.add_argument("--json-wildcard-alias-only", action="store_true",
                          help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
@@ -15360,12 +15452,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json_response(args, stand, profiles, probe, report)
-        elif args.json_descendant_filter_only:
+        elif args.json_descendant_delete_only or args.json_descendant_filter_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
+            if args.json_descendant_delete_only:
+                check_json_descendant_delete(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.navigator_gpc_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -15594,6 +15688,7 @@ def main():
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
+            check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
@@ -15887,6 +15982,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "json_descendant_filter" in report:
         checks.append(report["json_descendant_filter"])
+    if "json_descendant_delete" in report:
+        checks.append(report["json_descendant_delete"])
     if "navigator_gpc" in report:
         checks.append(report["navigator_gpc"])
     if "document_query_prune" in report:

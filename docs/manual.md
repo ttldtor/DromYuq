@@ -991,6 +991,14 @@ applies to scoped top-level documents where DromYuq captured the original
 parser before page scripts ran. Revivers and inputs outside the traversal
 limits keep their native behavior.
 
+`..playGateQueue` removes every matching own property, including at the
+root and inside array elements. `.bannerConfig..advertise.*` limits the
+search to `bannerConfig` and clears the immediate children of matching
+`advertise` containers. The containers remain as empty objects or arrays.
+These forms accept a single descendant step, up to eight literal property
+names, and an optional terminal wildcard. Use the same selector for an
+exact scriptlet exception.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
