@@ -3210,6 +3210,48 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = DYNAMIC_FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-child":
             body, mime = DYNAMIC_FRAME_CHILD.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/page":
+            targets = ["safe.test", "sub.safe.test", "ads.other.test", "shop.org"]
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get("run");
+const targets = TARGETS, frames = {}, xhr = {}, scripts = {};
+window.addEventListener("message", event => {
+  if (event.data && event.data.run === run) frames[event.data.host] = true;
+});
+for (const host of targets) {
+  const base = "http://" + host + ":" + location.port;
+  const frame = document.createElement("iframe");
+  frame.src = base + "/entity-denyallow/frame?run=" + run + "&host=" + host;
+  document.body.appendChild(frame);
+  fetch(base + "/entity-denyallow/xhr?run=" + run + "&host=" + host)
+    .then(response => response.text()).then(text => { xhr[host] = text; })
+    .catch(() => { xhr[host] = null; });
+  const script = document.createElement("script");
+  script.onload = () => { scripts[host] = true; };
+  script.onerror = () => { scripts[host] = false; };
+  script.src = base + "/entity-denyallow/script?run=" + run + "&host=" + host;
+  document.head.appendChild(script);
+}
+setTimeout(() => fetch("/result?run=" + run, {method:"POST",
+  body:JSON.stringify({frames, xhr, scripts})}), 2200);
+</script>''').replace("TARGETS", json.dumps(targets)).encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/frame":
+            host = parse_qs(urlsplit(self.path).query).get("host", [""])[0]
+            body = ('<!doctype html><script>window.parent.postMessage(' +
+                    json.dumps({"run": run, "host": host}) + ', "*");</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/entity-denyallow/xhr":
+            body = b"allowed"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/entity-denyallow/script":
+            body, mime = b"void 0;", "application/javascript"
         elif path == "/source-domain-test":
             body, mime = SOURCE_DOMAIN_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/source-domain/script.js", "/source-domain/control.js"):
@@ -5850,6 +5892,67 @@ def check_entity_path(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_entity_denyallow(args, stand, profile_root, probe, report):
+    cases = (("frame-only", "*$frame,denyallow=safe.test,domain=shop.*\n"),
+             ("xhr-frame-third", "*$xhr,frame,3p,domain=shop.*,denyallow=safe.test\n"))
+    row = report["entity_denyallow"] = {"scenarios": [], "errors": []}
+    hosts = ("shop.org", "other.test", "safe.test", "sub.safe.test", "ads.other.test")
+    for label, rules in cases:
+        for host in hosts[:2]:
+            profile = create_profile(profile_root, "entity-denyallow-" + label + "-" + host)
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                output.write('\nuser_pref("network.proxy.type", 0);\n'
+                             'user_pref("network.dns.disableIPv6", true);\n'
+                             f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+            stage(profile, args.xpi)
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "import-probe").touch()
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+            warm, run = stand.new_run("entity-denyallow-warm"), stand.new_run("entity-denyallow")
+            port = stand.server_port
+            browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+            item = {"scenario": label, "host": host}
+            row["scenarios"].append(item)
+            try:
+                status = read_status_probe(browser, args.timeout)
+                item["status"] = status
+                if ("error" in status or status.get("import", {}).get("imported") != "1 active rule" or
+                        status.get("import", {}).get("skipped") != "0"):
+                    raise RuntimeError(f"Unexpected entity denyallow import: {status!r}")
+                with stand.lock:
+                    stand.runs[warm]["next"] = f"http://{host}:{port}/entity-denyallow/page?run={run}"
+                case = stand.runs[run]
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No denyallow result for {host}")
+                with stand.lock:
+                    item["page"], item["http"] = case["result"], list(case["requests"])
+                for target in hosts[2:] + ("shop.org",):
+                    blocked_frame = host == "shop.org" and target == "ads.other.test"
+                    if host == "shop.org" and target == "shop.org" and label == "frame-only":
+                        blocked_frame = True
+                    blocked_xhr = host == "shop.org" and target == "ads.other.test" and label == "xhr-frame-third"
+                    for kind, blocked in (("frame", blocked_frame), ("xhr", blocked_xhr), ("script", False)):
+                        hits = [e for e in item["http"] if e["method"] == "GET" and
+                                e["path"] == "/entity-denyallow/" + kind and
+                                parse_qs(e["query"]).get("host") == [target]]
+                        if len(hits) != int(not blocked):
+                            raise RuntimeError(f"{label} {host} {target} {kind}: GETs={len(hits)}")
+                    if bool(item["page"]["frames"].get(target)) != (not blocked_frame):
+                        raise RuntimeError(f"{label} {host} {target}: wrong frame result {item['page']!r}")
+                    if item["page"]["xhr"].get(target) != (None if blocked_xhr else "allowed"):
+                        raise RuntimeError(f"{label} {host} {target}: wrong fetch result {item['page']!r}")
+                    if item["page"]["scripts"].get(target) is not True:
+                        raise RuntimeError(f"{label} {host} {target}: script control failed {item['page']!r}")
+            except (OSError, RuntimeError, KeyError) as error:
+                row["errors"].append(str(error))
+            finally:
+                (profile / "import-stop").touch()
+                browser.close()
+                item["graceful_exit"] = browser.graceful
+                if not browser.graceful:
+                    row["errors"].append(f"{label} {host}: browser did not quit gracefully")
 
 
 def check_source_entities(args, stand, profile_root, probe, report):
@@ -12526,6 +12629,8 @@ def main():
                          help="run bounded trusted JSON descendant editing checks")
     focused.add_argument("--entity-path-only", action="store_true",
                          help="run source entity literal and wildcard path network controls")
+    focused.add_argument("--entity-denyallow-only", action="store_true",
+                         help="run source entity and denyallow frame/fetch controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12595,6 +12700,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_entity_path(args, stand, profiles, probe, report)
+        elif args.entity_denyallow_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_entity_denyallow(args, stand, profiles, probe, report)
         elif args.source_entities_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12938,6 +13050,8 @@ def main():
         checks.append(report["remote_font_switch"])
     if "entity_path" in report:
         checks.append(report["entity_path"])
+    if "entity_denyallow" in report:
+        checks.append(report["entity_denyallow"])
     if "source_entities" in report:
         checks.append(report["source_entities"])
     if "source_domain_filter" in report:

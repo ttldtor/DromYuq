@@ -141,6 +141,12 @@ inline constexpr std::size_t MAX_ENTITY_SCOPE_GROUPS = 16;
 inline constexpr std::size_t MAX_ENTITY_SCOPE_LINES = 64;
 /// Maximum aggregate source-entity input bytes, including scope declarations.
 inline constexpr std::size_t MAX_ENTITY_SCOPE_BYTES = 64 * 1024;
+/// Maximum independent source-entity groups in the late catch-all denyallow reserve.
+inline constexpr std::size_t MAX_ENTITY_DENYALLOW_GROUPS = 4;
+/// Maximum rules and controls in the late source-entity catch-all reserve.
+inline constexpr std::size_t MAX_ENTITY_DENYALLOW_LINES = 8;
+/// Maximum aggregate input bytes in the source-entity catch-all reserve.
+inline constexpr std::size_t MAX_ENTITY_DENYALLOW_BYTES = 8 * 1024;
 /// Separate final reserve for large source-scoped fixed-host exceptions.
 inline constexpr std::size_t MAX_LARGE_EXCEPTION_RULES = 4;
 /// Maximum source hostname memberships charged to the large exception reserve.
@@ -925,17 +931,16 @@ private:
   static std::expected<Rule, std::uint32_t>
   parseFilterRule(std::string_view text, std::uint32_t line, FilterScopes &scopes,
                   CancellationIdentity *identity = nullptr, bool *matchCase = nullptr,
-                  ImportPriority *priority = nullptr, std::size_t scopeLimit = MAX_EXTENDED_SOURCE_DOMAINS);
+                  ImportPriority *priority = nullptr, std::size_t scopeLimit = MAX_EXTENDED_SOURCE_DOMAINS,
+                  bool parentSourceScoped = false);
   static std::optional<HostScope> parseHostScope(std::string_view value, std::size_t &entries, bool &limited,
                                                  std::string *identity, std::size_t scopeLimit);
   static std::expected<Ruleset, std::uint32_t>
-  importList(std::string_view text, std::span<std::uint8_t> dispositions,
-             std::uint32_t &lines, bool extended,
-             std::span<ImportLimitReason> limitReasons = {},
-             GenericNetworkCapacity *capacity = nullptr,
-             std::uint32_t patternLimit = MAX_NETWORK_PATTERNS);
+  importList(std::string_view text, std::span<std::uint8_t> dispositions, std::uint32_t &lines, bool extended,
+             std::span<ImportLimitReason> limitReasons = {}, GenericNetworkCapacity *capacity = nullptr,
+             std::uint32_t patternLimit = MAX_NETWORK_PATTERNS, bool parentSourceScoped = false);
   void importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
-                          std::span<ImportLimitReason> limitReasons);
+                          std::span<ImportLimitReason> limitReasons, bool denyallowFamily);
 
   Match matchImported(std::string_view host, Resource resource, Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
@@ -2003,7 +2008,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseRule(std::string_view 
 std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string_view text, std::uint32_t line,
                                                                      FilterScopes &scopes,
                                                                      CancellationIdentity *identity, bool *matchCase,
-                                                                     ImportPriority *priority, std::size_t scopeLimit) {
+                                                                     ImportPriority *priority, std::size_t scopeLimit,
+                                                                     bool parentSourceScoped) {
   const bool exception = text.starts_with("@@");
 
   if (exception) {
@@ -2231,7 +2237,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
 
   if (denyallow) {
-    if (!scopes.source) {
+    if (!scopes.source && !parentSourceScoped) {
       return std::unexpected(line);
     }
 
@@ -2638,12 +2644,11 @@ Ruleset::measureNetworkPatternLimit(std::string_view text,
   return trial;
 }
 
-std::expected<Ruleset, std::uint32_t>
-Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
-                    std::uint32_t &lines, bool extended,
-                    std::span<ImportLimitReason> limitReasons,
-                    GenericNetworkCapacity *capacity,
-                    std::uint32_t patternLimit) {
+std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
+                                                          std::uint32_t &lines, bool extended,
+                                                          std::span<ImportLimitReason> limitReasons,
+                                                          GenericNetworkCapacity *capacity, std::uint32_t patternLimit,
+                                                          bool parentSourceScoped) {
   lines = 0;
 
   if (text.size() > MAX_IMPORT_BYTES || patternLimit < MAX_NETWORK_PATTERNS ||
@@ -2700,7 +2705,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       CancellationIdentity identity;
       FilterScopes scope;
       auto priority = ImportPriority::BASE;
-      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
+      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority,
+                                        MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped);
       if (!identity.badfilter) {
         return;
       }
@@ -3005,7 +3011,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
         !cancellations.empty() || line.contains("badfilter");
       bool matchCase = false;
       auto priority = ImportPriority::BASE;
-      auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
+      auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority,
+                                             MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped)
                            : parseRule(line, number);
       if (rule && scope.lateLiteralSyntax && !identity.badfilter) {
         if (lateLiteralCancellationLimit != ImportLimitReason::NONE) {
@@ -3735,7 +3742,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   for (const auto &line : deferredScopedLabelExceptions) {
     FilterScopes scope;
     CancellationIdentity identity;
-    auto rule = parseFilterRule(line.text, line.number, scope, &identity);
+    auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr, MAX_EXTENDED_SOURCE_DOMAINS,
+                                parentSourceScoped);
     if (!rule || !identity.key || identity.badfilter || !scope.source)
       continue;
     if (const auto cancelled = cancellations.find(*identity.key); cancelled != cancellations.end()) {
@@ -3803,7 +3811,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     const auto parseLarge = [&](ImportLine line, FilterScopes &scope, CancellationIdentity &identity) {
       if (!line.candidate || !line.text.starts_with("@@||") || !boundedLargeSource(line.text))
         return std::expected<Rule, std::uint32_t>(std::unexpected(line.number));
-      return parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr, MAX_LARGE_EXCEPTION_MEMBERS);
+      return parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr, MAX_LARGE_EXCEPTION_MEMBERS,
+                             parentSourceScoped);
     };
     std::map<std::string, ResourceMask> largeCancellations;
     std::vector<std::uint32_t> controlLines;
@@ -3964,7 +3973,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   output.sourceIndex.finish();
   output.destinationIndex.finish();
   if (extended && originalText.contains(".*")) {
-    output.importEntityScopes(originalText, dispositions, limitReasons);
+    output.importEntityScopes(originalText, dispositions, limitReasons, false);
+    output.importEntityScopes(originalText, dispositions, limitReasons, true);
   }
   lines = number;
 
@@ -3978,7 +3988,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 }
 
 void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
-                                 std::span<ImportLimitReason> limitReasons) {
+                                 std::span<ImportLimitReason> limitReasons, bool denyallowFamily) {
   struct Group {
     EntityScope scope;
     std::string identity;
@@ -3987,6 +3997,10 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
 
   std::vector<Group> groups;
   std::vector<std::uint32_t> candidates;
+  std::vector<std::uint32_t> exceptionCandidates;
+  const auto groupLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_GROUPS : MAX_ENTITY_SCOPE_GROUPS;
+  const auto lineLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_LINES : MAX_ENTITY_SCOPE_LINES;
+  const auto byteLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_BYTES : MAX_ENTITY_SCOPE_BYTES;
   std::size_t bytes = 0;
   bool overflow = false;
   std::uint32_t number = 0;
@@ -4006,13 +4020,14 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     const bool pathPattern = positivePattern.starts_with('/') && !positivePattern.ends_with('/') &&
                              positivePattern.find_first_of("^|") == positivePattern.npos &&
                              (star == positivePattern.npos || star == positivePattern.size() - 1);
-    if ((!hostPattern && !pathPattern) || line.text.ends_with(','))
+    const bool catchAll = positivePattern == "*";
+    if ((denyallowFamily ? !catchAll : !(hostPattern || pathPattern)) || line.text.ends_with(','))
       continue;
     auto options = line.text.substr(at + 1);
     std::string stripped(pattern);
     // The source option makes a bare domain anchor an exact hostname filter. Keep that boundary after stripping it.
-    const auto bareHost = positivePattern.substr(2);
-    if (hostPattern && validTargetHost(bareHost)) {
+    const auto bareHost = hostPattern ? positivePattern.substr(2) : std::string_view{};
+    if (validTargetHost(bareHost)) {
       const auto dot = bareHost.rfind('.');
       // The reference hostname fast path requires a final label with at least two characters.
       if (dot == bareHost.npos || bareHost.size() - dot <= 2)
@@ -4023,6 +4038,8 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     bool valid = true;
     bool hasOption = false;
     bool hasSource = false;
+    bool hasDenyallow = false;
+    ResourceMask explicitResources = 0;
     while (!options.empty()) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
@@ -4034,7 +4051,11 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
         if (source.empty())
           valid = false;
       } else {
-        if (option.empty() || option.starts_with("to=") || option.starts_with("denyallow=") ||
+        if (option.starts_with("denyallow="))
+          hasDenyallow = true;
+        if (const auto type = resourceOption(option))
+          explicitResources |= resourceBit(*type);
+        if (option.empty() || option.starts_with("to=") || (!catchAll && option.starts_with("denyallow=")) ||
             option.starts_with("method="))
           valid = false;
         stripped += hasOption ? ',' : '$';
@@ -4045,7 +4066,8 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
         break;
       options.remove_prefix(comma + 1);
     }
-    if (!valid || !source.contains(".*"))
+    if (!valid || !source.contains(".*") ||
+        (catchAll && (!hasDenyallow || explicitResources == 0 || (explicitResources & ~ALL_HTTP_RESOURCE_MASK) != 0)))
       continue;
     EntityScope scope;
     std::vector<std::string> tokens;
@@ -4081,8 +4103,12 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     // Validate the delegated grammar before claiming a scope or its cancellation controls.
     FilterScopes delegated;
     CancellationIdentity identity;
-    auto parsed = parseFilterRule(stripped, number, delegated, &identity);
-    if (!parsed || delegated.active() || (parsed->resources & ~ALL_HTTP_RESOURCE_MASK) != 0)
+    auto parsed =
+      parseFilterRule(stripped, number, delegated, &identity, nullptr, nullptr, MAX_EXTENDED_SOURCE_DOMAINS, catchAll);
+    const bool delegatedScope =
+      catchAll ? delegated.source.has_value() || delegated.methodPresent || delegated.strictParty != StrictParty::ANY
+               : delegated.active();
+    if (!parsed || delegatedScope || (parsed->resources & ~ALL_HTTP_RESOURCE_MASK) != 0)
       continue;
     std::ranges::sort(tokens);
     std::string key;
@@ -4091,14 +4117,16 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
       key.push_back('|');
     }
     candidates.push_back(number);
-    if (candidates.size() > MAX_ENTITY_SCOPE_LINES || line.text.size() > MAX_ENTITY_SCOPE_BYTES - bytes) {
+    if (parsed->isException() && !identity.badfilter)
+      exceptionCandidates.push_back(number);
+    if (candidates.size() > lineLimit || line.text.size() > byteLimit - bytes) {
       overflow = true;
       continue;
     }
     bytes += line.text.size();
     auto found = std::ranges::find(groups, key, &Group::identity);
     if (found == groups.end()) {
-      if (groups.size() == MAX_ENTITY_SCOPE_GROUPS) {
+      if (groups.size() == groupLimit) {
         overflow = true;
         continue;
       }
@@ -4109,6 +4137,18 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     found->input += stripped;
     found->input.push_back('\n');
   }
+  const auto withholdEntityBanks = [&] {
+    // A discarded catch-all exception can protect an anchored rule from the earlier entity bank.
+    for (const auto &scope : entityScopes) {
+      for (const auto line : scope.lines) {
+        dispositions[line - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty())
+          limitReasons[line - 1] = ImportLimitReason::SCOPE_SETS;
+      }
+    }
+    entityScopes.clear();
+    entityMatchers.clear();
+  };
   if (overflow) {
     // Withhold the complete bank so a discarded exception or control cannot leave an active blocker.
     for (const auto line : candidates) {
@@ -4116,13 +4156,15 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
       if (!limitReasons.empty())
         limitReasons[line - 1] = ImportLimitReason::SCOPE_SETS;
     }
+    if (denyallowFamily && !exceptionCandidates.empty())
+      withholdEntityBanks();
     return;
   }
   for (auto &group : groups) {
     std::vector<std::uint8_t> local(group.scope.lines.size());
     std::vector<ImportLimitReason> reasons(local.size());
     std::uint32_t lines = 0;
-    auto matcher = importList(group.input, local, lines, true, reasons);
+    auto matcher = importList(group.input, local, lines, true, reasons, nullptr, MAX_NETWORK_PATTERNS, true);
     if (!matcher || lines != local.size())
       continue;
     for (std::size_t index = 0; index < local.size(); ++index) {
@@ -4133,6 +4175,12 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     }
     entityScopes.push_back(std::move(group.scope));
     entityMatchers.push_back(std::move(*matcher));
+  }
+  if (denyallowFamily && std::ranges::any_of(exceptionCandidates, [&](auto line) {
+        const auto disposition = static_cast<ImportDisposition>(dispositions[line - 1]);
+        return disposition != ImportDisposition::IMPORTED && disposition != ImportDisposition::CANCELLED;
+      })) {
+    withholdEntityBanks();
   }
 }
 
