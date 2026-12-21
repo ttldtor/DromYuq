@@ -438,10 +438,12 @@ function ownsSession(document, session) {
 
 function detachWindowListeners(session, window) {
   if (!window) return;
-  for (const [type, listener] of [["pagehide", session.onPagehide], ["popstate", session.onPopstate],
-                                   ["load", session.onStyleLoad]]) {
+  for (const [type, listener] of [["pagehide", session.onPagehide], ["popstate", session.onPopstate]]) {
     try { if (listener) window.removeEventListener(type, listener, true); } catch (_) { }
   }
+  try {
+    if (session.onStyleLoad) window.document.removeEventListener("load", session.onStyleLoad, true);
+  } catch (_) { }
 }
 
 function retire(session, window) {
@@ -613,13 +615,16 @@ function start(document, rules) {
     if (session.hasStylesheets) {
       session.onStyleLoad = event => {
         if (!event.isTrusted) return;
-        const current = reference.deref();
+        const current = event.currentTarget;
         if (!current || sessions.get(current) !== session) return;
         const target = Cu.unwaiveXrays(event.target);
         if (target && target.localName === "link" &&
-            Cu.waiveXrays(target.ownerDocument) === Cu.waiveXrays(current)) schedule(reference, session);
+            Cu.waiveXrays(target.ownerDocument) === Cu.waiveXrays(current)) {
+          schedule(new WeakRef(current), session);
+        }
       };
-      document.defaultView.addEventListener("load", session.onStyleLoad, true);
+      // Element load events must be captured on the document itself.
+      document.addEventListener("load", session.onStyleLoad, true);
     }
     schedule(reference, session);
     return "[" + attribute + "]";
