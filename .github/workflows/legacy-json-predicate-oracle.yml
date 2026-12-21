@@ -1,0 +1,60 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-399 Pinned legacy JSON predicate oracle
+on:
+  push:
+    branches:
+      - task/DRYQ-399-CI-oracle-legacy-json-predicates
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record reference JSONPath decisions
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          cd "$RUNNER_TEMP"
+          cp "$source/src/js/jsonpath.js" jsonpath.mjs
+          node --input-type=module - <<'JS' | tee "$RUNNER_TEMP/legacy-json-oracle.json"
+          import { JSONPath } from "./jsonpath.mjs";
+          const query = '[?.kind=="ad"].visibility.status="hidden"';
+          const sample = [
+            { kind: "ad", visibility: { status: "visible", untouched: 1 } },
+            { kind: "story", visibility: { status: "visible" } },
+            { kind: "ad", visibility: {} },
+            { kind: ["ad"], visibility: { status: "visible" } },
+          ];
+          const cases = [
+            { query, input: sample },
+            { query, input: { first: sample[0], second: sample[1] } },
+            { query, input: { kind: "ad", visibility: { status: "visible" } } },
+            { query: ".items" + query, input: { items: sample } },
+            { query: "[?.kind==7].flag=false", input: [{ kind: 7, flag: true }, { kind: "7", flag: true }] },
+          ];
+          for (const test of cases) {
+            const object = structuredClone(test.input);
+            const filter = JSONPath.create(test.query);
+            test.valid = filter.valid;
+            filter.apply(object);
+            test.observed = object;
+          }
+          if (cases[0].observed[0].visibility.status !== "hidden" ||
+              cases[0].observed[1].visibility.status !== "visible") {
+            throw new Error("Oracle controls failed");
+          }
+          process.stdout.write(JSON.stringify({ version: "1.77.4", cases }, null, 2));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-json-oracle
+          path: ${{ runner.temp }}/legacy-json-oracle.json
+          if-no-files-found: error
