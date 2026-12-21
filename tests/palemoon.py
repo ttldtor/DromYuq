@@ -1708,6 +1708,28 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/json-prune-wildcard/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const array = JSON.parse('{"messages":[{"ads":1,"renderedAdsHtml":"a","keep":1},' +
+  '{"ads":2,"renderedAdsHtml":"b","keep":2}]}');
+const object = JSON.parse('{"messages":{"first":{"ads":1,"renderedAdsHtml":"a","keep":1},' +
+  '"second":{"ads":2,"renderedAdsHtml":"b","keep":2}}}');
+const props = JSON.parse('{"one":{"props":{"videoPlayerAds":1,"keep":2}},' +
+  '"two":{"props":{"videoPlayerAds":3,"keep":4}}}');
+const terminal = JSON.parse('{"rot_url":"ad","safe":1,"__proto__":{"keep":1},' +
+  '"constructor":{"keep":2},"prototype":{"keep":3}}');
+const absent = JSON.parse('{"safe":1,"__proto__":{"keep":1}}');
+const needle = JSON.parse('{"*":true,"guard":{"*":true,"prune":1}}');
+const needleAbsent = JSON.parse('{"guard":{"*":true,"prune":1}}');
+const sparse = JSON.parse('{"entries":["a","b","c"]}');
+const tooMany = JSON.parse('{"entries":[' + Array(257).fill('"x"').join(',') + ']}');
+const result = {array, object, props, terminal, absent, needle, needleAbsent,
+  sparse:{length:sparse.entries.length, keys:Object.keys(sparse.entries), values:sparse.entries},
+  tooMany:{length:tooMany.entries.length, keys:Object.keys(tooMany.entries).length},
+  prototypeClean:({}).keep === undefined};
+fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -1809,6 +1831,62 @@ fetch("/native-static-stack/hold" + location.search).then(() => {
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/native-static-stack/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-set-attr/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script class="slot"></script><script>
+(function() {
+  const revoke = new URLSearchParams(location.search).get('revoke') === '1';
+  const read = node => ({trusted:node.getAttribute('data-loaded'), ordinary:node.getAttribute('data-normal'),
+    unsafe:node.hasAttribute('onerror') || node.hasAttribute('src') || node.hasAttribute('style'),
+    copy:node.getAttribute('data-copy')});
+  function insert() { const node = document.createElement('script'); node.className = 'slot';
+    document.body.appendChild(node); return node; }
+  window.addEventListener('load', () => setTimeout(() => {
+    const initial = document.querySelector('script.slot'), late = insert();
+    setTimeout(() => {
+      const before = {body:document.body.getAttribute('data-allok'), initial:read(initial), late:read(late)};
+      function finish() {
+        if (!revoke) {
+          fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before})}); return;
+        }
+        late.setAttribute('data-loaded', 'changed');
+        const afterNode = insert();
+        setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before,
+          after:{body:document.body.getAttribute('data-allok'), late:read(late), newNode:read(afterNode)}})}), 500);
+      }
+      if (revoke) fetch('/trusted-set-attr/hold' + location.search).then(finish); else finish();
+    }, 500);
+  }, 500), {once:true});
+})();</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-set-attr/adoption":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+window.addEventListener('load', () => {
+  const probe = document.createElement('div'); document.body.appendChild(probe);
+  let supported = false;
+  probe.addEventListener('DOMAttrModified', () => { supported = true; }, {once:true});
+  probe.setAttribute('data-probe', '1');
+  const other = document.implementation.createHTMLDocument();
+  const first = document.createElement('script'), second = document.createElement('script');
+  first.className = second.className = 'slot';
+  let adopted = false;
+  first.addEventListener('DOMAttrModified', event => {
+    if (event.attrName !== 'data-loaded' || adopted) return;
+    other.adoptNode(second); adopted = true;
+  });
+  const fragment = document.createDocumentFragment(); fragment.append(first, second);
+  document.body.appendChild(fragment);
+  setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.stringify({supported,
+    adopted, first:first.getAttribute('data-loaded'), second:second.getAttribute('data-loaded'),
+    ownerChanged:second.ownerDocument === other})}), 500);
+}, {once:true});
+</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-set-attr/hold":
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -2294,6 +2372,63 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path == "/native-script-noop/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  function inspect(event) {
+    const node = document.createElement('script');
+    const initial = node['on' + event];
+    const callable = typeof initial === 'function';
+    const returnsUndefined = callable && initial.call(node, new Event(event)) === undefined;
+    let assigned = false, listener = false;
+    node['on' + event] = () => { assigned = true; };
+    node.addEventListener(event, () => { listener = true; });
+    node.dispatchEvent(new Event(event));
+    let inlineCalled = false;
+    window.dryqNoopInline = () => { inlineCalled = true; };
+    const inline = document.createElement('script');
+    inline.setAttribute('on' + event, 'dryqNoopInline()');
+    inline.dispatchEvent(new Event(event));
+    const div = document.createElement('div'); let divCalled = false;
+    div['on' + event] = () => { divCalled = true; }; div.dispatchEvent(new Event(event));
+    const nativeNode = document.createElement('script'); let baseCalled = false;
+    const base = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'on' + event);
+    if (base && base.set) base.set.call(nativeNode, () => { baseCalled = true; });
+    nativeNode.dispatchEvent(new Event(event));
+    return {callable, returnsUndefined, assigned, listener, inlineCalled, divCalled, baseCalled};
+  }
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
+    load:inspect('load'), error:inspect('error'), clean:!Object.prototype.hasOwnProperty('onerror') &&
+      !Object.prototype.hasOwnProperty('onload')})});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-script-noop/reload":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const node = document.createElement('script');
+const descriptor = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'onload');
+const retained = descriptor && descriptor.get;
+const retainedSetter = descriptor && descriptor.set;
+const initial = retained && retained.call(node);
+const before = {callable:typeof initial === 'function', returnsUndefined:initial && initial.call(node) === undefined};
+fetch('/native-script-noop/hold' + location.search).then(() => {
+  const nativeHandler = () => {}, retainedHandler = () => {};
+  node.onload = nativeHandler;
+  const nativeValue = retained.call(node) === nativeHandler;
+  retainedSetter.call(node, retainedHandler);
+  let fakeGetTypeError = false, fakeSetTypeError = false;
+  try { retained.call({}); } catch (error) { fakeGetTypeError = error instanceof TypeError; }
+  try { retainedSetter.call({}, retainedHandler); } catch (error) { fakeSetTypeError = error instanceof TypeError; }
+  const after = {nativeValue, retainedWrite:node.onload === retainedHandler, fakeGetTypeError, fakeSetTypeError};
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before, after})});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-script-noop/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/constant-handlers/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (function() {
@@ -7512,6 +7647,68 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_json_prune_wildcard(args, stand, profile_root, probe, report):
+    queries = ("messages.*.ads messages.*.renderedAdsHtml", "*.props.videoPlayerAds", "*, rot_url", "entries.*",
+               "guard.prune, guard.* *")
+    rules = "".join(f"site.dromyuq.test##+js(json-prune, {query})\n" for query in queries)
+    exceptions = "".join(f"except.site.dromyuq.test#@#+js(json-prune, {query})\n" for query in queries)
+    row = report["json_prune_wildcard"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "json-prune-wildcard-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("json-prune-wildcard-warm"), stand.new_run("json-prune-wildcard")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "10 active rules" or
+                    status.get("import", {}).get("skipped") != "0"):
+                raise RuntimeError(f"Unexpected JSON wildcard import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/json-prune-wildcard/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON wildcard result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            def message(index):
+                value = {"keep": index}
+                if not active:
+                    value.update({"ads": index, "renderedAdsHtml": "a" if index == 1 else "b"})
+                return value
+            props = lambda ad, keep: {"keep": keep} if active else {"videoPlayerAds": ad, "keep": keep}
+            terminal = {"__proto__": {"keep": 1}, "constructor": {"keep": 2}, "prototype": {"keep": 3}}
+            if not active:
+                terminal.update({"rot_url": "ad", "safe": 1})
+            expected = {"array": {"messages": [message(1), message(2)]},
+                        "object": {"messages": {"first": message(1), "second": message(2)}},
+                        "props": {"one": {"props": props(1, 2)}, "two": {"props": props(3, 4)}},
+                        "terminal": terminal, "absent": {"safe": 1, "__proto__": {"keep": 1}},
+                        "needle": {"*": True, "guard": {"*": True} if active else {"*": True, "prune": 1}},
+                        "needleAbsent": {"guard": {"*": True, "prune": 1}},
+                        "sparse": {"length": 3, "keys": [] if active else ["0", "1", "2"],
+                                   "values": [None, None, None] if active else ["a", "b", "c"]},
+                        "tooMany": {"length": 257, "keys": 257}, "prototypeClean": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON wildcard result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -7643,6 +7840,124 @@ def check_trusted_json_edit(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+def check_trusted_set_attr(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js("
+    trusted = ("trusted-set-attr, body, data-allok, y", "trusted-set-attr, script.slot, data-loaded, 'loaded'")
+    rules = ("".join(prefix + rule + ")\n" for rule in trusted) +
+             prefix + "set-attr, script.slot, data-normal, true)\n" +
+             "".join(prefix + "trusted-set-attr, script.slot, " + attr + ")\n"
+                     for attr in ("onerror, x", "src, x", "style, x", "data-copy, [title]")))
+    exceptions = ("except.site.dromyuq.test#@#+js(trusted-set-attr.js, body, data-allok, y)\n"
+                  "except.site.dromyuq.test#@#+js(trusted-set-attr.js, script.slot, data-loaded, 'loaded')\n")
+    encoded = (rules + exceptions).encode("utf-8")
+    row = report["trusted_set_attr"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", "correct"), ("trusted-import", "site.dromyuq.test", "correct"),
+             ("untrusted", "site.dromyuq.test", "absent"),
+             ("wrong-pin", "site.dromyuq.test", "wrong"), ("exception", "except.site.dromyuq.test", "correct"),
+             ("out-of-scope", "other.test", "correct"))
+    for label, host, trust in cases:
+        profile = create_profile(profile_root, "trusted-set-attr-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trust != "absent":
+                pin = hashlib.sha256(encoded).hexdigest() if trust == "correct" else "0" * 64
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{pin}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        revoke = label == "trusted"
+        (profile / ("reload-probe" if revoke else "import-probe")).touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("trusted-set-attr-warm"), stand.new_run("trusted-set-attr")
+        case = stand.runs[run]
+        if revoke:
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if not revoke:
+                expected_count, expected_skipped = (("5 active rules", "4") if trust == "correct" else
+                                                     ("3 active rules", "6"))
+                if (status.get("import", {}).get("imported") != expected_count or
+                        status.get("import", {}).get("skipped") != expected_skipped):
+                    raise RuntimeError(f"Unexpected trusted attribute import for {label}: {status!r}")
+            with stand.lock:
+                suffix = "&revoke=1" if revoke else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-set-attr/page?run={run}{suffix}"
+            if revoke:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No trusted attribute revocation checkpoint")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trusted attribute revocation failed: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No trusted attribute result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = trust == "correct" and host == "site.dromyuq.test"
+            ordinary = host != "other.test"
+            attrs = {"trusted": "loaded" if active else None, "ordinary": "true" if ordinary else None,
+                     "unsafe": False, "copy": None}
+            expected = {"before": {"body": "y" if active else None, "initial": attrs, "late": attrs}}
+            if revoke:
+                expected["after"] = {"body": "y", "late": {**attrs, "trusted": "changed"},
+                                     "newNode": {**attrs, "trusted": None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected trusted attribute result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if revoke:
+                case["hold_release"].set()
+            (profile / ("reload-stop" if revoke else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+def check_trusted_set_attr_adoption(args, stand, profile_root, report):
+    row = report["trusted_set_attr_adoption"] = {"errors": []}
+    profile = create_profile(profile_root, "trusted-set-attr-adoption")
+    rules = b"127.0.0.1##+js(trusted-set-attr, script.slot, data-loaded, 'loaded')\n"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(rules).hexdigest()}");\n')
+    stage(profile, args.xpi)
+    (profile / "dromyuq-imported-filters.txt").write_bytes(rules)
+    warm, run = stand.new_run("trusted-set-attr-adoption-warm"), stand.new_run("trusted-set-attr-adoption")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/trusted-set-attr/adoption?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No trusted attribute adoption result")
+        with stand.lock:
+            row["page"] = case["result"]
+        page = row["page"]
+        if page.get("supported"):
+            expected = {"supported": True, "adopted": True, "first": "loaded", "second": None,
+                        "ownerChanged": True}
+            if page != expected:
+                raise RuntimeError(f"Unexpected trusted attribute adoption: {page!r}")
+        else:
+            row["limitation"] = "Synchronous DOMAttrModified is unavailable in this browser"
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Trusted attribute adoption browser did not quit gracefully")
 
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
@@ -8096,6 +8411,88 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
         if not browser.graceful:
             row["errors"].append("sentinel script browser did not quit gracefully")
 
+
+def check_native_script_noop(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##+js(set, HTMLScriptElement.prototype.onload, noopFunc)\n"
+             "site.dromyuq.test##+js(set, HTMLScriptElement.prototype.onerror, noopFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onload, noopFunc)\n"
+             "except.site.dromyuq.test#@#+js(set-constant, HTMLScriptElement.prototype.onerror, noopFunc)\n")
+    row = report["native_script_noop"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "native-script-noop-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("native-script-noop-warm"), stand.new_run("native-script-noop")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-script-noop/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native script noop result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected_handler = {"callable": active, "returnsUndefined": active, "assigned": not active,
+                                "listener": True, "inlineCalled": True, "divCalled": True, "baseCalled": True}
+            expected = {"load": expected_handler, "error": expected_handler, "clean": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected native script noop result for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+def check_native_script_noop_reload(args, stand, profile_root, probe, report):
+    row = report["native_script_noop_reload"] = {"errors": []}
+    profile = create_profile(profile_root, "native-script-noop-reload")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    stored = profile / "dromyuq-imported-filters.txt"
+    stored.write_text("127.0.0.1##+js(set, HTMLScriptElement.prototype.onload, noopFunc)\n", encoding="utf-8")
+    warm, run = stand.new_run("native-script-noop-reload-warm"), stand.new_run("native-script-noop-reload")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/native-script-noop/reload?run={run}"
+        if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native script noop reload checkpoint")
+        stored.write_text("||noop-reload-control.invalid^\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"Native script noop reload failed: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native script noop reload result")
+        with stand.lock:
+            row["page"] = case["result"]
+        expected = {"before": {"callable": True, "returnsUndefined": True},
+                    "after": {"nativeValue": True, "retainedWrite": True, "fakeGetTypeError": True, "fakeSetTypeError": True}}
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected native script noop cleanup: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Native script noop reload browser did not quit gracefully")
 
 def check_constant_handlers(args, stand, profile_root, report):
     row = report["constant_handlers"] = {"scenarios": [], "errors": []}
@@ -12828,6 +13225,12 @@ def main():
                          help="run empty text image redirects and import controls")
     focused.add_argument("--filtered-json-only", action="store_true",
                          help="run trusted filtered JSON editing controls")
+    focused.add_argument("--native-script-noop-only", action="store_true",
+                         help="run scoped native script event noop controls")
+    focused.add_argument("--json-prune-wildcard-only", action="store_true",
+                         help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--trusted-set-attr-only", action="store_true",
+                         help="run trusted passive attribute and trust revocation checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12931,6 +13334,21 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_script_noop_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_script_noop(args, stand, profiles, report)
+            check_native_script_noop_reload(args, stand, profiles, probe, report)
+        elif args.json_prune_wildcard_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_prune_wildcard(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12968,6 +13386,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_fetch_mode_and_finite_url(args, stand, profiles, probe, report)
+        elif args.trusted_set_attr_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_set_attr(args, stand, profiles, probe, report)
+            check_trusted_set_attr_adoption(args, stand, profiles, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13078,8 +13504,11 @@ def main():
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_attribute_scriptlet(args, stand, profiles, report)
+            check_trusted_set_attr(args, stand, profiles, probe, report)
+            check_trusted_set_attr_adoption(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
+            check_json_prune_wildcard(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
             check_raf_scriptlet(args, stand, profiles, probe, report)
@@ -13087,6 +13516,8 @@ def main():
             check_stack_abort(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
+            check_native_script_noop(args, stand, profiles, report)
+            check_native_script_noop_reload(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
@@ -13135,10 +13566,20 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "filtered_json" in report:
         checks.append(report["filtered_json"])
+    if "native_script_noop_reload" in report:
+        checks.append(report["native_script_noop_reload"])
+    if "native_script_noop" in report:
+        checks.append(report["native_script_noop"])
+    if "json_prune_wildcard" in report:
+        checks.append(report["json_prune_wildcard"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
+    if "trusted_set_attr_adoption" in report:
+        checks.append(report["trusted_set_attr_adoption"])
+    if "trusted_set_attr" in report:
+        checks.append(report["trusted_set_attr"])
     if "trusted_selector_arguments" in report:
         checks.append(report["trusted_selector_arguments"])
     if "text_removal_targets" in report:

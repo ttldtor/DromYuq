@@ -478,14 +478,15 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
-Two native paths are supported separately: `HTMLScriptElement.prototype.onerror`
-and `HTMLImageElement.prototype.onerror`, with the value `undefined` only. These
-scoped rules require unchanged native descriptors captured before page scripts.
-They shadow fresh property assignments on the eligible derived prototype; existing
-handlers, inline attribute handlers and `addEventListener` listeners remain intact.
-The inherited `HTMLElement.prototype` handlers, other elements and frame realms are
-unchanged. Cleanup removes only the owned shadow. `noopFunc`, `onload` and general
-prototype paths are not supported by this native-handler subset.
+The native handler subset supports `undefined` on
+`HTMLScriptElement.prototype.onerror` and `HTMLImageElement.prototype.onerror`.
+It also supports `noopFunc` on `HTMLScriptElement.prototype.onload` and
+`HTMLScriptElement.prototype.onerror`. These scoped rules require unchanged
+native descriptors captured before page scripts. They shadow assignments
+on the selected derived prototype and leave inline event handlers and
+`addEventListener` listeners available. A matching `undefined` rule takes
+precedence over `noopFunc` for the same slot. Cleanup removes the shadow that
+DromYuq installed. General prototype paths are outside this subset.
 
 ### Aborting reads or writes to page properties
 
@@ -776,6 +777,14 @@ Replacing or removing the imported list stops the old rule's observation.
 Attribute values already assigned
 to the document remain in place.
 
+`trusted-set-attr` also accepts literal values such as
+`example.test##+js(trusted-set-attr, body, data-ready, yes)` when the imported
+list's SHA-256 is trusted. The passive attribute allowlist still applies.
+Literal values are limited to 1,024 UTF-16 code units. Control characters
+and bracketed copy-from-attribute values are outside this subset. Revoking
+trust stops further trusted writes in existing documents. Values already
+written remain in the page.
+
 ### Aborting selected inline script accesses
 
 `abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)
@@ -841,10 +850,18 @@ still exists for this check. Each list may contain up to 16 paths with up to
 eight segments per path. The filter examines string inputs up to one million
 UTF-16 code units.
 
-Wildcard path segments, special array selectors, prototype names, stack
-conditions and additional options are outside this subset. Calls that
-supply a reviver keep their ordinary browser path. Scope and scriptlet
-exceptions apply.
+An intermediate `*` visits own enumerable keys of objects and arrays. For
+example, `messages.*.ads` removes the `ads` field of each matching message.
+A terminal `*` in a removal path deletes the selected object's eligible
+keys. On an array, it leaves holes and preserves the length. A terminal
+`*` in a required path matches an own key literally named `*`. Wildcard
+rules accept up to 256 Ki UTF-16 code units and collect up to 256 unique
+deletions before applying the rule. A rule that exceeds its work budget
+leaves the result as it found it.
+
+Special array selectors, prototype names, stack conditions and additional
+options are outside this subset. Calls that supply a reviver keep their
+ordinary browser path. Scope and scriptlet exceptions apply.
 
 ### Editing trusted JSON values
 

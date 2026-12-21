@@ -17,6 +17,7 @@ const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
 const NO_WEBRTC_APP_VERSION = "35.1.0";
 const NATIVE_HANDLER_PATHS = new Map([
   ["HTMLScriptElement.prototype.onerror", "HTMLScriptElement"],
+  ["HTMLScriptElement.prototype.onload", "HTMLScriptElement"],
   ["HTMLImageElement.prototype.onerror", "HTMLImageElement"],
 ]);
 const TRUSTED_LIST_PREF = "extensions.dromyuq.trustedListSHA256";
@@ -297,16 +298,23 @@ const handlerGlobalObserver = {
       const page = Cu.waiveXrays(window);
       const base = handlerConstructor(page, "HTMLElement");
       const inherited = base && handlerAccessor(base.target, "onerror");
-      if (!base || !inherited || !inherited.configurable || handlerBaseSnapshots.has(base.target)) return;
+      if (!base || handlerBaseSnapshots.has(base.target)) return;
       const targets = new Map();
-      for (const name of NATIVE_HANDLER_PATHS.values()) {
-        const target = handlerConstructor(page, name);
-        if (target && handlerParent(target.target, base.target) &&
-            !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+      if (inherited && inherited.configurable) {
+        for (const name of NATIVE_HANDLER_PATHS.values()) {
+          const target = handlerConstructor(page, name);
+          if (target && handlerParent(target.target, base.target) &&
+              !Object.getOwnPropertyDescriptor(target.target, "onerror")) targets.set(name, target);
+        }
       }
-      if (!targets.size) return;
+      const loadInherited = handlerAccessor(base.target, "onload");
+      const scriptTarget = handlerConstructor(page, "HTMLScriptElement");
+      const loadTarget = loadInherited && loadInherited.configurable && scriptTarget &&
+        handlerParent(scriptTarget.target, base.target) &&
+        !Object.getOwnPropertyDescriptor(scriptTarget.target, "onload") ? scriptTarget : null;
+      if (!targets.size && !loadTarget) return;
       const reference = Cu.getWeakReference(document);
-      const snapshot = { document: reference, inner, base, inherited, targets };
+      const snapshot = { document: reference, inner, base, inherited, targets, loadInherited, loadTarget };
       handlerSnapshots.set(document, snapshot);
       handlerBaseSnapshots.set(base.target, snapshot);
       handlerDocuments.add(reference);
@@ -329,13 +337,13 @@ function installNativeHandlers(page, document, window, rules, records) {
     if (!snapshot || !referent || Cu.waiveXrays(referent) !== key || Cu.waiveXrays(window.document) !== key ||
         snapshot.inner !== handlerInner(window) ||
         handlerBaseSnapshots.get(snapshot.base.target) !== snapshot ||
-        !sameHandlerConstructor(page, "HTMLElement", snapshot.base) ||
-        !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited)) return;
-    const names = new Set(rules.map(rule => rule.constructorName));
+        !sameHandlerConstructor(page, "HTMLElement", snapshot.base)) return;
+    const names = new Set(rules.filter(rule => rule.valueToken !== "noopFunc").map(rule => rule.constructorName));
     for (const name of names) {
       try {
         const captured = snapshot.targets.get(name);
-        if (!captured || !sameHandlerConstructor(page, name, captured) ||
+        if (!captured || !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, "onerror"), snapshot.inherited) ||
+            !sameHandlerConstructor(page, name, captured) ||
             !handlerParent(captured.target, snapshot.base.target) ||
             Object.getOwnPropertyDescriptor(captured.target, "onerror")) continue;
         const target = captured.target;
@@ -353,6 +361,35 @@ function installNativeHandlers(page, document, window, rules, records) {
             sameHandlerDescriptor(handlerAccessor(target, "onerror"), descriptor)) installed = descriptor;
       } catch (_) {
         // Reject one changed derived slot without touching its siblings or the inherited native handler.
+      }
+    }
+    for (const rule of rules.filter(item => item.valueToken === "noopFunc")) {
+      try {
+        const event = rule.event;
+        const captured = event === "onload" ? snapshot.loadTarget : snapshot.targets.get("HTMLScriptElement");
+        const inherited = event === "onload" ? snapshot.loadInherited : snapshot.inherited;
+        if (!captured || !inherited || !sameHandlerConstructor(page, "HTMLScriptElement", captured) ||
+            !handlerParent(captured.target, snapshot.base.target) ||
+            !sameHandlerDescriptor(handlerAccessor(snapshot.base.target, event), inherited) ||
+            Object.getOwnPropertyDescriptor(captured.target, event)) continue;
+        const target = captured.target;
+        const noop = Cu.exportFunction(() => undefined, page);
+        let installed = null, live = true;
+        const ownsSlot = () => live && sameHandlerDescriptor(handlerAccessor(target, event), installed);
+        Object.defineProperty(target, event, { configurable: true, enumerable: false,
+          get: Cu.exportFunction(function () {
+            return ownsSlot() ? noop : Reflect.apply(inherited.get, this, []);
+          }, page),
+          set: Cu.exportFunction(function (value) {
+            if (!ownsSlot()) Reflect.apply(inherited.set, this, [value]);
+          }, page) });
+        records.push({ stop() {
+          live = false;
+          if (sameHandlerDescriptor(handlerAccessor(target, event), installed)) Reflect.deleteProperty(target, event);
+        } });
+        installed = handlerAccessor(target, event);
+      } catch (_) {
+        // A changed or unavailable handler slot is left native.
       }
     }
   } catch (_) {
@@ -603,11 +640,11 @@ function parseTimerAdjustment(args, method) {
     key: "adjust:" + method + ":" + JSON.stringify(args.slice(1)) });
 }
 
-function jsonPaths(text) {
+function jsonPaths(text, allowWildcard = false) {
   if (text === "") {
     return [];
   }
-  // Only ASCII spaces separate paths; wildcard and array traversal operators are not literal names.
+  // Only json-prune enables standalone wildcard segments; other traversal operators remain unsupported.
   const paths = text.split(/ +/);
   if (paths.length > MAX_JSON_PATHS_PER_LIST) {
     return null;
@@ -617,7 +654,8 @@ function jsonPaths(text) {
     const segments = path.split(".");
     if (segments.length > MAX_JSON_PATH_DEPTH || segments.some(segment =>
         !segment || segment.length > MAX_JSON_PATH_SEGMENT_LENGTH ||
-        !/^[A-Za-z0-9_$-]+$/.test(segment) || UNSAFE_JSON_NAMES.has(segment))) {
+        (!(allowWildcard && segment === "*") && !/^[A-Za-z0-9_$-]+$/.test(segment)) ||
+        UNSAFE_JSON_NAMES.has(segment))) {
       return null;
     }
     parsed.push(segments);
@@ -629,13 +667,14 @@ function parseJsonPrune(args) {
   if (args.length < 2 || args.length > 3) {
     return null;
   }
-  const prunePaths = jsonPaths(args[1]);
-  const requiredPaths = jsonPaths(args[2] || "");
+  const prunePaths = jsonPaths(args[1], true);
+  const requiredPaths = jsonPaths(args[2] || "", true);
   if (!prunePaths || !prunePaths.length || !requiredPaths) {
     return null;
   }
   const steps = prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0);
-  return { family: "jsonPrune", prunePaths, requiredPaths, steps,
+  const wildcard = prunePaths.concat(requiredPaths).some(path => path.includes("*"));
+  return { family: "jsonPrune", prunePaths, requiredPaths, wildcard, steps: wildcard ? 0 : steps,
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
@@ -775,6 +814,11 @@ function parseAction(body, exception, trustedSource) {
     return attribute ? Object.assign(attribute, { family: "attribute",
       key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
   }
+  if (token === "trusted-set-attr") {
+    const attribute = (trustedSource || exception) && AttributeScriptlets.parseTrusted(args.slice(1));
+    return attribute ? Object.assign(attribute, { family: "attribute", requiresTrust: true,
+      key: "trusted-attribute:" + JSON.stringify(args.slice(1)) }) : null;
+  }
   if (token === "remove-attr" || token === "ra") {
     const attribute = AttributeScriptlets.parseRemoval(args.slice(1));
     return attribute ? Object.assign(attribute, { family: "attribute",
@@ -846,10 +890,12 @@ function parseAction(body, exception, trustedSource) {
       leaf: segments.length > 1 ? segments[segments.length - 1] : null,
       intermediate: segments.length === 3 ? segments[1] : null };
   }
-  if (["set-constant", "set"].includes(token) && args.length === 3 &&
-      NATIVE_HANDLER_PATHS.has(args[1]) && args[2] === "undefined") {
+  if (["set-constant", "set"].includes(token) && args.length === 3 && NATIVE_HANDLER_PATHS.has(args[1]) &&
+      ((args[2] === "undefined" && args[1].endsWith(".onerror")) ||
+       (args[2] === "noopFunc" && args[1].startsWith("HTMLScriptElement.")))) {
     return { family: "nativeHandler", constructorName: NATIVE_HANDLER_PATHS.get(args[1]),
-      key: "set:" + args[1] + ":undefined" };
+      event: args[1].endsWith(".onload") ? "onload" : "onerror", valueToken: args[2],
+      key: "set:" + args[1] + ":" + args[2] };
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -1692,7 +1738,7 @@ function jsonPathTarget(root, path) {
   return null;
 }
 
-function jsonPairedSlot(value, shape, name, work) {
+function jsonPairedSlot(value, shape, name, work, enumerable = true) {
   if (work.remaining < 1) return false;
   --work.remaining;
   if (shape === null || typeof shape !== "object" || !Object.prototype.hasOwnProperty.call(shape, name) ||
@@ -1702,8 +1748,71 @@ function jsonPairedSlot(value, shape, name, work) {
   const target = Cu.waiveXrays(value);
   if (Cu.isProxy(target)) return null;
   const descriptor = Object.getOwnPropertyDescriptor(target, name);
-  return descriptor && descriptor.enumerable && Object.prototype.hasOwnProperty.call(descriptor, "value")
+  return descriptor && (!enumerable || descriptor.enumerable) &&
+    Object.prototype.hasOwnProperty.call(descriptor, "value")
     ? { target, name, descriptor, shape: shape[name] } : null;
+}
+
+function jsonWildcardPruneTargets(root, shape, rule, work) {
+  const targets = [], seen = new WeakMap();
+  const visit = (path, prune) => {
+    const pending = [{value: root, shape, index: 0}];
+    let nodes = 0;
+    while (pending.length) {
+      if (work.remaining < 1 || ++nodes > MAX_JSON_DESCENDANT_NODES) return null;
+      --work.remaining;
+      const current = pending.pop();
+      // Earlier paths and earlier sibling visits remove edges virtually until this whole rule can commit.
+      const removed = current.owner && seen.get(current.owner);
+      if (removed && removed.has(current.name)) continue;
+      const name = path[current.index], final = current.index === path.length - 1;
+      const wildcard = name === "*" && (!final || prune);
+      let keys = [name];
+      if (wildcard) {
+        if (current.shape === null || typeof current.shape !== "object") continue;
+        if (work.remaining < 1) return null;
+        --work.remaining;
+        // Only the private intrinsic shape owns enumeration, including final array-index deletion.
+        keys = Object.keys(current.shape);
+        if (keys.length > work.remaining) return null;
+        work.remaining -= keys.length;
+      }
+      for (let offset = 0; offset < keys.length; ++offset) {
+        // Reverse-push intermediate frames so the stack visits native Object.keys order.
+        const key = keys[final ? offset : keys.length - 1 - offset];
+        if (UNSAFE_JSON_NAMES.has(key)) continue;
+        const found = jsonPairedSlot(current.value, current.shape, key, work, wildcard);
+        if (found === false) return null;
+        if (!found) continue;
+        let names = seen.get(found.target);
+        if (names && names.has(key)) continue;
+        if (!final) {
+          if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+          pending.push({value: found.descriptor.value, shape: found.shape, index: current.index + 1,
+            owner: found.target, name: key});
+          continue;
+        }
+        // A final required '*' is an ordinary own key, not an enumeration instruction.
+        if (!prune) return true;
+        if (!found.descriptor.enumerable || !found.descriptor.configurable) continue;
+        if (!names) { names = new Map(); seen.set(found.target, names); }
+        if (targets.length >= MAX_JSON_DESCENDANT_TARGETS) return null;
+        const target = {target: found.target, name: key, depth: current.index + 1};
+        names.set(key, target);
+        targets.push(target);
+      }
+    }
+    return false;
+  };
+  for (const path of rule.requiredPaths) {
+    const found = visit(path, false);
+    if (found === null) return null;
+    if (!found) return [];
+  }
+  for (const path of rule.prunePaths) {
+    if (visit(path, true) === null) return null;
+  }
+  return targets.sort((left, right) => right.depth - left.depth);
 }
 
 function jsonPredicateTargets(root, shape, rule, work) {
@@ -1832,20 +1941,24 @@ function pruneJSON(page, rules) {
           break;
         }
         work.remaining -= rule.steps;
+        if (rule.family === "jsonEdit" && !mayEdit()) continue;
+        const needsShape = rule.wildcard || (rule.family === "jsonEdit" && (rule.descendant || rule.predicate));
+        if (needsShape) {
+          if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
+          if (!shapeReady) {
+            shapeReady = true;
+            try {
+              // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
+              shape = JSON_SHAPE_PARSE(args[0]);
+            } catch (_) {
+              shapeFailed = true;
+            }
+          }
+          if (shapeFailed) continue;
+        }
         if (rule.family === "jsonEdit") {
           if (!mayEdit()) continue;
           if (rule.descendant || rule.predicate) {
-            if (args[0].length > MAX_JSON_DESCENDANT_TEXT_LENGTH || work.remaining < 1) continue;
-            if (!shapeReady) {
-              shapeReady = true;
-              try {
-                // One extra bounded parse isolates enumeration from page-owned JSON.parse replacements.
-                shape = JSON_SHAPE_PARSE(args[0]);
-              } catch (_) {
-                shapeFailed = true;
-              }
-            }
-            if (shapeFailed) continue;
             const targets = rule.predicate ? jsonPredicateTargets(result, shape, rule, work) :
               jsonDescendantTargets(result, shape, rule.path[0], work);
             if (targets && mayEdit()) {
@@ -1861,6 +1974,13 @@ function pruneJSON(page, rules) {
           if (found && found.descriptor.writable && found.descriptor.enumerable && mayEdit()) {
             // Updating a guarded own data slot preserves its flags and never creates missing keys.
             Object.defineProperty(found.target, found.name, { value: rule.value });
+          }
+          continue;
+        }
+        if (rule.wildcard) {
+          const targets = jsonWildcardPruneTargets(result, shape, rule, work);
+          if (targets && generation === jsonPruneGeneration) {
+            for (const found of targets) Reflect.deleteProperty(found.target, found.name);
           }
           continue;
         }
@@ -2716,7 +2836,11 @@ const observer = {
       }
       const attributeRules = applicable.filter(rule => rule.family === "attribute");
       if (attributeRules.length) {
-        const stop = AttributeScriptlets.start(document, attributeRules);
+        const generation = currentScriptGeneration;
+        const digest = trustedDigest;
+        const stillTrusted = () => generation === currentScriptGeneration && digest !== null &&
+          digest === trustedDigest && digest === configuredTrustDigest();
+        const stop = AttributeScriptlets.start(document, attributeRules, stillTrusted);
         if (stop) {
           records.push({ stop });
         }
