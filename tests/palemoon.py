@@ -7363,6 +7363,66 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         }
 
 
+def check_entity_script_regex(args, stand, profile_root, report):
+    rules = (r"/\/[0-9a-f]{12}\.js$/$script,1p,domain=sample.*|partner.example|~blocked.sample.co.uk" "\n"
+             r"@@/\/except\/[0-9a-f]{12}\.js$/$script,1p,from=sample.*|partner.example|~blocked.sample.co.uk" "\n"
+             r"/\/cancel-[0-9a-f]{12}\.js$/$script,1p,domain=sample.*|partner.example" "\n"
+             r"/\/cancel-[0-9a-f]{12}\.js$/$script,badfilter,first-party,from=PARTNER.example|SAMPLE.*" "\n")
+    row = report["entity_script_regex"] = {"rules": rules, "scenarios": [], "errors": []}
+    hosts = ("www.sample.co.uk", "partner.example", "blocked.sample.co.uk", "other.test")
+    third = "asset.other.test"
+    for host in hosts:
+        profile = create_profile(profile_root, "entity-script-regex-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('user_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{",".join((*hosts, third))}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("entity-script-regex-warm"), stand.new_run("entity-script-regex")
+        port = stand.server_port
+        origin = f"http://{host}:{port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"source": host}
+        row["scenarios"].append(item)
+        fixture = (
+            ("exact", host, "exact/0123456789ab.js", False),
+            ("third-party", third, "third/0123456789ab.js", False),
+            ("image", host, "image/0123456789ab.js", True),
+            ("query", host, "query/0123456789ab.js?version=1", False),
+            ("excepted", host, "except/0123456789ab.js", False),
+            ("cancelled", host, "cancel-0123456789ab.js", False),
+        )
+        requests = [{"name": name, "url": f"http://{target}:{port}/pattern/{run}/{asset}", "image": image}
+                    for name, target, asset, image in fixture]
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            case = stand.runs[run]
+            with stand.lock:
+                case["pattern_cases"] = requests
+                stand.runs[warm]["next"] = f"{origin}/pattern-test?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No browser entity script regex result")
+            with stand.lock:
+                item["page"], events = case["result"], list(case["requests"])
+            for request in requests:
+                name = request["name"]
+                url = urlsplit(request["url"])
+                seen = sum(event["method"] == "GET" and event["host"] == url.netloc and event["path"] == url.path
+                           and event["query"] == url.query for event in events)
+                passed = name != "exact" or host not in hosts[:2]
+                if seen != int(passed) or item["page"].get(name) != {"loaded": passed, "executed": passed}:
+                    raise RuntimeError(f"{host} {name}: page {item['page'].get(name)!r}, GETs={seen}")
+            item["traffic"] = [event for event in events if event["path"].startswith(f"/pattern/{run}/")]
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_entity_path(args, stand, profile_root, probe, report):
     rules = ("/entity391-script.js$script,domain=sample.*\n"
              "/entity391-prefix/*$image,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
@@ -16280,6 +16340,8 @@ def main():
                          help="run source entity and exclusion network controls")
     focused.add_argument("--json-descendants-only", action="store_true",
                          help="run bounded trusted JSON descendant editing checks")
+    focused.add_argument("--entity-script-regex-only", action="store_true",
+                         help="check first-party entity script regexes and existing network matching")
     focused.add_argument("--entity-path-only", action="store_true",
                          help="run source entity literal and wildcard path network controls")
     focused.add_argument("--entity-denyallow-only", action="store_true",
@@ -16434,6 +16496,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_easyprivacy_five(args, stand, profiles, probe, report)
+        elif args.entity_script_regex_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_entity_script_regex(args, stand, profiles, report)
+            check_entity_path(args, stand, profiles, probe, report)
+            check_regex_import(args, stand, profiles, probe, report)
         elif args.entity_path_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -17072,6 +17143,8 @@ def main():
         checks.append(report["font_resource"])
     if "remote_font_switch" in report:
         checks.append(report["remote_font_switch"])
+    if "entity_script_regex" in report:
+        checks.append(report["entity_script_regex"])
     if "entity_path" in report:
         checks.append(report["entity_path"])
     if "entity_denyallow" in report:
