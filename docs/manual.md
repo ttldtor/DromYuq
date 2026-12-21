@@ -634,10 +634,12 @@ rules wrap the same method.
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
 `method:` values in page fetch calls. Either field can also use a supported regular expression.
-A leading `!` negates the predicate.
+A leading `!` negates the predicate. In a fetch URL regular expression, `.`
+matches one character within a fixed-length alternative. Use `mode:no-cors`
+to match an explicit own `mode` field in a plain options object.
 Supported options are a string URL and an optional plain options object with an
-explicit method. A match resolves to a browser Response with an empty body and
-status 200. Scoped exceptions use the original fetch.
+explicit method or the supported mode. A match resolves to a browser Response
+with an empty body and status 200. Scoped exceptions use the original fetch.
 
 Request objects, complex options, custom bodies and response
 overrides remain outside this subset. The importer reports unsupported rule forms
