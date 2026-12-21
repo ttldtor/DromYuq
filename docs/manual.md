@@ -624,8 +624,9 @@ A nonempty literal replaces all its occurrences, up to 128 per script.
 A supported finite regular expression replaces its first match. The
 replacement is literal text, and omitting it removes the match. The
 optional <code>includes</code> and <code>excludes</code> predicates restrict
-the script body. Use <code>sedCount</code> from 1 to 128 to limit how many
-scripts a rule changes. The default is 128.
+the script body. <code>condition</code> supplies the inclusion predicate when
+<code>includes</code> has no value. Use <code>sedCount</code> from 1 to 128
+to limit how many scripts a rule changes. The default is 128.
 
 The observer applies bounded work while the page loads and checks that the
 trusted digest still matches before writing. Scripts covered by hash-based

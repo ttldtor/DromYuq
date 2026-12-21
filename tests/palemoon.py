@@ -11161,13 +11161,21 @@ def check_trusted_node_text(args, stand, profile_root, report):
              ("exception", "except.site.dromyuq.test", True, True),
              ("out-of-scope", "other.test", True, False),
              ("options", "site.dromyuq.test", True, False),
-             ("options-excluded", "site.dromyuq.test", True, False))
+             ("options-excluded", "site.dromyuq.test", True, False),
+             ("condition", "site.dromyuq.test", True, False),
+             ("condition-missed", "site.dromyuq.test", True, False),
+             ("condition-precedence", "site.dromyuq.test", True, False))
     for label, host, trusted, excepted in cases:
         profile = create_profile(profile_root, "trusted-node-text-" + label)
         if label in ("options", "options-excluded"):
             veto = "VETO343" if label == "options" else "D343_ORIGINAL"
             source = ("site.dromyuq.test##+js(trusted-rpnt, script, /D343_ORIGINAL/i, D343_MODIFIED, "
                       f"includes, D343_ORIGINAL, excludes, {veto}, sedCount, 1)\n")
+        elif label.startswith("condition"):
+            condition = "window.value343" if label == "condition" else "VETO343"
+            includes = ", includes, window.value343" if label == "condition-precedence" else ""
+            source = ("site.dromyuq.test##+js(rpnt, script, D343_ORIGINAL, D343_MODIFIED, "
+                      f"condition, {condition}{includes})\n")
         else:
             source = positive + (exception if excepted else "")
         rules = source.encode("utf-8")
@@ -11195,7 +11203,8 @@ def check_trusted_node_text(args, stand, profile_root, report):
                 item["page"] = case["result"]
                 item["http"] = list(case["requests"])
             page = item["page"]
-            target = "D343_MODIFIED" if label in ("trusted", "options") else "D343_ORIGINAL"
+            target = ("D343_MODIFIED" if label in ("trusted", "options", "condition", "condition-precedence")
+                      else "D343_ORIGINAL")
             second = "D343_MODIFIED" if label == "trusted" else "D343_ORIGINAL"
             external_gets = [e for e in item["http"] if e["method"] == "GET" and e["path"] == "/trusted-node-text/external.js"]
             if (page.get("value") != target or page.get("seen") != target or

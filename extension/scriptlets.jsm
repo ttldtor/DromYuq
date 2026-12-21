@@ -772,9 +772,11 @@ function parseReplaceNodeText(args) {
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
   const options = new Map();
   for (let index = 4; index < args.length; index += 2) {
-    if (!["includes", "excludes", "sedCount"].includes(args[index])) return null;
+    if (!["includes", "condition", "excludes", "sedCount"].includes(args[index])) return null;
     options.set(args[index], args[index + 1]);
   }
+  // The pinned scriptlet uses condition as a fallback for includes.
+  if (options.has("condition") && !options.get("includes")) options.set("includes", options.get("condition"));
   const predicates = {};
   for (const name of ["includes", "excludes"]) {
     if (!options.has(name)) continue;
