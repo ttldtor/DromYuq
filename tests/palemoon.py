@@ -1220,6 +1220,11 @@ try {
     retained = effectiveSlot.get;
     try { Reflect.apply(effectiveSlot.get, {}, []); first.foreignReceiver = "accepted"; }
     catch (error) { first.foreignReceiver = error.name; }
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    document.documentElement.appendChild(frame);
+    try { first.foreignNavigator = Reflect.apply(effectiveSlot.get, frame.contentWindow.navigator, []); }
+    finally { frame.remove(); }
   }
 } catch (error) { first.errors.push(String(error).slice(0, 160)); }
 function report(echo, error) {
@@ -7750,14 +7755,15 @@ def check_navigator_gpc(args, stand, profile_root, probe, report):
     instance = "navigator.globalPrivacyControl"
     prototype = "Navigator.prototype.globalPrivacyControl"
     scenarios = (
-        ("native-enabled", True, rule_host, None, False),
-        ("instance", True, rule_host, instance, False),
-        ("prototype", True, rule_host, prototype, False),
-        ("exception", True, rule_host, prototype, True),
-        ("out-of-scope", True, "other.dromyuq.test", prototype, False),
-        ("native-disabled", False, rule_host, None, False),
+        ("native-enabled", True, rule_host, (), False),
+        ("instance", True, rule_host, (instance,), False),
+        ("prototype", True, rule_host, (prototype,), False),
+        ("both", True, rule_host, (instance, prototype), False),
+        ("exception", True, rule_host, (prototype,), True),
+        ("out-of-scope", True, "other.dromyuq.test", (prototype,), False),
+        ("native-disabled", False, rule_host, (), False),
     )
-    for label, enabled, host, target, excepted in scenarios:
+    for label, enabled, host, targets, excepted in scenarios:
         profile = create_profile(profile_root, "navigator-gpc-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -7768,25 +7774,26 @@ def check_navigator_gpc(args, stand, profile_root, probe, report):
         stage(profile, probe, "dromyuq-status-probe")
         (profile / "reload-probe").touch()
         (profile / "navigator-gpc-reload").touch()
-        if target:
-            rule = f"{rule_host}##+js(set-constant, {target}, false)\n"
+        if targets:
+            rule = "".join(f"{rule_host}##+js(set-constant, {target}, false)\n" for target in targets)
             if excepted:
-                rule += f"{host}#@#+js(set.js, {target}, false)\n"
+                rule += "".join(f"{host}#@#+js(set.js, {target}, false)\n" for target in targets)
             (profile / "dromyuq-imported-filters.txt").write_text(rule, encoding="utf-8")
         warm, run = stand.new_run("navigator-gpc-warm"), stand.new_run("navigator-gpc-" + label)
         case = stand.runs[run]
         case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
         browser = Browser(args.browser, profile, stand.url(warm))
-        item = {"scenario": label, "native_pref": enabled, "rule_target": target}
+        item = {"scenario": label, "native_pref": enabled, "rule_targets": targets}
         row["scenarios"].append(item)
         try:
             status = read_status_probe(browser, args.timeout)
             if "error" in status:
                 raise RuntimeError(status["error"])
             item["initial_status"] = status
-            if target:
+            if targets:
                 item["import"] = status.get("import", {})
-                wanted = ("2 active rules", "0") if excepted else ("1 active rule", "0")
+                count = len(targets) * (2 if excepted else 1)
+                wanted = (f"{count} active {'rule' if count == 1 else 'rules'}", "0")
                 actual = (item["import"].get("imported"), item["import"].get("skipped"))
                 if actual != wanted:
                     raise RuntimeError(f"{label}: import counters expected {wanted!r}, got {actual!r}")
@@ -7811,15 +7818,15 @@ def check_navigator_gpc(args, stand, profile_root, probe, report):
             effective = first.get("effective", {})
             if effective.get("type") != "boolean" or not isinstance(effective.get("value"), bool):
                 raise RuntimeError(f"{label}: native GPC API was not a boolean: {first!r}")
-            active = bool(target and host == rule_host and not excepted)
+            active = bool(targets and host == rule_host and not excepted)
             if effective["value"] != (enabled and not active):
                 raise RuntimeError(f"{label}: unexpected page GPC value: {effective!r}")
-            if first.get("foreignReceiver") != "TypeError":
-                raise RuntimeError(f"{label}: expected the native wrong-receiver error: {first!r}")
+            if first.get("foreignReceiver") != "TypeError" or first.get("foreignNavigator") is not enabled:
+                raise RuntimeError(f"{label}: unexpected behavior for a foreign receiver: {first!r}")
             getter = first.get("prototypeGetter", {})
             if (getter.get("error") or getter.get("type") != "boolean" or
-                    getter.get("value") != (enabled and not (active and target == prototype)) or
-                    first.get("ownGPC", {}).get("present") != (active and target == instance)):
+                    getter.get("value") != (enabled and not (active and prototype in targets)) or
+                    first.get("ownGPC", {}).get("present") != (active and instance in targets)):
                 raise RuntimeError(f"{label}: unexpected GPC descriptor or getter: {first!r}")
             expected_header = ["1"] if enabled else []
             for path in ("/navigator-gpc/page", "/navigator-gpc/echo"):

@@ -533,8 +533,9 @@ const gpcGlobalObserver = {
       const page = Cu.waiveXrays(window), inner = handlerInner(window);
       const constructor = handlerConstructor(page, "Navigator");
       const nativeConstructor = handlerConstructor(window, "Navigator");
+      const typeError = handlerConstructor(page, "TypeError");
       const windowGetter = gpcGetter(page, "navigator"), nativeWindowGetter = gpcGetter(window, "navigator");
-      if (inner === null || !constructor || !nativeConstructor || !windowGetter || !nativeWindowGetter ||
+      if (inner === null || !constructor || !nativeConstructor || !typeError || !windowGetter || !nativeWindowGetter ||
           constructor.target !== nativeConstructor.target || gpcPrototypeOwners.has(constructor.target)) return;
       // Only the standard Xray binding is invoked; no page navigator getter participates in capture.
       const navigator = Cu.waiveXrays(Reflect.apply(nativeWindowGetter.get, window, []));
@@ -544,7 +545,7 @@ const gpcGlobalObserver = {
           !nativeGetter || Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") ||
           typeof Reflect.apply(nativeGetter.get, navigator, []) !== "boolean") return;
       const reference = Cu.getWeakReference(document);
-      const snapshot = {document: reference, inner, constructor, windowGetter, navigator, descriptor, nativeGetter};
+      const snapshot = {document: reference, inner, constructor, typeError, windowGetter, navigator, descriptor, nativeGetter};
       gpcSnapshots.set(document, snapshot);
       gpcPrototypeOwners.set(constructor.target, snapshot);
       gpcDocuments.add(reference);
@@ -558,7 +559,7 @@ function installNativeGPC(page, document, window, rules, records) {
   try {
     const key = Cu.waiveXrays(document), snapshot = gpcSnapshots.get(key);
     if (!snapshot) return;
-    const {navigator, constructor, descriptor, nativeGetter} = snapshot;
+    const {navigator, constructor, typeError, descriptor, nativeGetter} = snapshot;
     const generation = currentScriptGeneration;
     const slots = [];
     const currentRealm = () => {
@@ -600,8 +601,20 @@ function installNativeGPC(page, document, window, rules, records) {
         slots.push(slot);
         Object.defineProperty(owner, "globalPrivacyControl", {configurable: true, enumerable: descriptor.enumerable,
           get: Cu.exportFunction(function () {
-            // Preserve the browser's brand check and native result for every unsupported receiver.
-            const nativeValue = Reflect.apply(nativeGetter.get, this, []);
+            let nativeValue;
+            try {
+              nativeValue = Reflect.apply(nativeGetter.get, this, []);
+            } catch (_) {
+              // A native receiver failure crosses the Xray boundary as a privileged object.
+              // Expose a page-owned TypeError with no privileged source or stack.
+              const message = "Invalid receiver for Navigator.globalPrivacyControl";
+              const error = new typeError.slot.value(message, "", 0);
+              for (const [name, value] of [["name", "TypeError"], ["message", message],
+                ["stack", "TypeError: " + message], ["fileName", ""], ["lineNumber", 0], ["columnNumber", 0]]) {
+                Object.defineProperty(error, name, {configurable: false, enumerable: false, writable: false, value});
+              }
+              throw error;
+            }
             try {
               if (live && generation === currentScriptGeneration && owns(slot) && currentRealm() && this &&
                   !Cu.isProxy(this) && Cu.waiveXrays(this) === navigator) return false;
