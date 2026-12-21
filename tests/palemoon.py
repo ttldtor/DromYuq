@@ -1708,6 +1708,64 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/native-fetch-json/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const query = location.search;
+  async function process(name) {
+    const source = await fetch('/native-fetch-json/' + name + query);
+    const length = source.headers.get('content-length');
+    const eligible = length !== null && Number(length) <= 128 &&
+      (source.headers.get('content-type') || '').split(';')[0] === 'application/json';
+    if (!eligible) return {eligible:false, body:await source.text(), url:source.url, type:source.type};
+    const clone = source.clone();
+    const before = {sourceUsed:source.bodyUsed, cloneUsed:clone.bodyUsed,
+      sourceUrl:source.url, cloneUrl:clone.url, sourceType:source.type, cloneType:clone.type};
+    const data = JSON.parse(await clone.text());
+    const afterClone = {sourceUsed:source.bodyUsed, cloneUsed:clone.bodyUsed};
+    data.state = 'after!';
+    const replacement = new Response(JSON.stringify(data), {
+      status:source.status, statusText:source.statusText, headers:source.headers
+    });
+    const copy = replacement.clone();
+    const replacementBefore = {used:replacement.bodyUsed, cloneUsed:copy.bodyUsed,
+      url:replacement.url, type:replacement.type, status:replacement.status, statusText:replacement.statusText,
+      contentType:replacement.headers.get('content-type'), contentLength:replacement.headers.get('content-length')};
+    const replacementBody = await replacement.text();
+    const cloneBody = await copy.text();
+    const originalBody = await source.text();
+    let sourceCloneThrows = false;
+    try { source.clone(); } catch (error) { sourceCloneThrows = error instanceof TypeError; }
+    return {eligible:true, before, afterClone, replacementBefore, replacementBody, cloneBody, originalBody,
+      final:{sourceUsed:source.bodyUsed, replacementUsed:replacement.bodyUsed,
+             replacementCloneUsed:copy.bodyUsed, sourceCloneThrows}};
+  }
+  try {
+    const result = {};
+    for (const name of ['small', 'no-length', 'non-json', 'oversize']) result[name] = await process(name);
+    await fetch('/result' + query, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/result' + query, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/native-fetch-json/"):
+            name = path.rsplit("/", 1)[-1]
+            body = b'{"state":"before"}' if name != "oversize" else b'{"state":"before","padding":"' + b'x' * 160 + b'"}'
+            mime = "text/plain" if name == "non-json" else "application/json"
+            with self.server.lock:
+                self.record("GET", path, run, case, 201, len(body))
+            self.send_response(201)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            if name != "no-length":
+                self.send_header("Content-Length", str(len(body)))
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7512,6 +7570,57 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_native_fetch_json_contract(args, stand, profile_root, report):
+    row = report["native_fetch_json_contract"] = {"errors": []}
+    profile = create_profile(profile_root, "native-fetch-json-contract")
+    run = stand.new_run("native-fetch-json-contract")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/native-fetch-json/page?run={run}")
+    try:
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No native fetch JSON contract result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        page = row["page"]
+        if "error" in page:
+            raise RuntimeError(page["error"])
+        small = page["small"]
+        source_url = f"{origin}/native-fetch-json/small?run={run}"
+        expected = {"eligible": True,
+                    "before": {"sourceUsed": False, "cloneUsed": False, "sourceUrl": source_url,
+                               "cloneUrl": source_url, "sourceType": "basic", "cloneType": "basic"},
+                    "afterClone": {"sourceUsed": False, "cloneUsed": True},
+                    "replacementBefore": {"used": False, "cloneUsed": False, "url": "", "type": "default",
+                                          "status": 201, "statusText": "Created", "contentType": "application/json",
+                                          "contentLength": "18"},
+                    "replacementBody": '{"state":"after!"}', "cloneBody": '{"state":"after!"}',
+                    "originalBody": '{"state":"before"}',
+                    "final": {"sourceUsed": True, "replacementUsed": True, "replacementCloneUsed": True,
+                              "sourceCloneThrows": True}}
+        if small != expected:
+            raise RuntimeError(f"Unexpected native fetch response contract: {small!r}")
+        original = '{"state":"before"}'
+        for name in ("no-length", "non-json", "oversize"):
+            control = page[name]
+            if (control["eligible"] or control["type"] != "basic" or
+                    control["url"] != f"{origin}/native-fetch-json/{name}?run={run}" or
+                    (control["body"] != original if name != "oversize" else len(control["body"]) <= 128)):
+                raise RuntimeError(f"Unexpected control {name}: {control!r}")
+        for name in ("small", "no-length", "non-json", "oversize"):
+            hits = [event for event in row["http"] if event["method"] == "GET" and
+                    event["path"] == "/native-fetch-json/" + name]
+            if len(hits) != 1:
+                raise RuntimeError(f"Expected one origin request for {name}, got {len(hits)}")
+        row["metadata_limitations"] = ["Response constructor does not preserve native URL or response type"]
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Native fetch JSON contract browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -12828,6 +12937,8 @@ def main():
                          help="run empty text image redirects and import controls")
     focused.add_argument("--filtered-json-only", action="store_true",
                          help="run trusted filtered JSON editing controls")
+    focused.add_argument("--native-fetch-json-contract-only", action="store_true",
+                         help="run the local native fetch response reconstruction experiment")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12931,6 +13042,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_fetch_json_contract_only:
+            check_native_fetch_json_contract(args, stand, profiles, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13135,6 +13248,8 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "filtered_json" in report:
         checks.append(report["filtered_json"])
+    if "native_fetch_json_contract" in report:
+        checks.append(report["native_fetch_json_contract"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:
