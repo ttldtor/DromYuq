@@ -839,11 +839,15 @@ content stack that includes <code>checkBait</code>.
 The filter uses Pale Moon's content stack. It covers top-level HTTP and HTTPS
 documents where the original browser descriptors were captured before page
 scripts. If the page changes the captured error constructor or stack getter,
-the filter leaves the access alone. The importer skips regular expressions,
-negated needles, additional arguments, other targets, and competing traps on the
-same property or on a static method's owning global. Static method reads
+the filter leaves the access alone. The importer skips unsupported regular
+expressions, negated needles, additional arguments, other targets, and
+competing traps on the same property or on a static method's owning global. Static method reads
 preserve the native function when the stack does not match. With an alternate
 receiver, `Reflect.set` can report success for a declined assignment.
+For `decodeURI`, the fixed pattern `/(?=^(?!.*\.js))/` checks that the
+content stack contains no `.js` reference after mapping the document
+URL to the inline-script marker. Named JavaScript files remain visible to
+the check.
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.

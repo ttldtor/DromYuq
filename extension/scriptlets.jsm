@@ -61,7 +61,9 @@ const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
 const STACK_EMPTY_PAGE_GLOBAL = "admiral";
-const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all", STACK_EMPTY_PAGE_GLOBAL]);
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all", "decodeURI",
+  STACK_EMPTY_PAGE_GLOBAL]);
+const STACK_WITHOUT_SCRIPT_FILE = "/(?=^(?!.*\\.js))/";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -1217,6 +1219,9 @@ function parseAction(body, exception, trustedSource) {
   if (token === "abort-on-stack-trace" || token === "aost") {
     const name = args[1];
     const needle = args[2];
+    if (args.length === 3 && name === "decodeURI" && needle === STACK_WITHOUT_SCRIPT_FILE) {
+      return {family: "stackAbort", name, withoutScriptFile: true, key: "stack-abort:" + JSON.stringify(args.slice(1))};
+    }
     if (args.length !== 3 || !STACK_TARGETS.has(name) || !needle ||
         needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
       return null;
@@ -2913,6 +2918,25 @@ function verifiedStackSnapshot(page, document, window) {
   return snapshot;
 }
 
+function stackWithoutScriptFile(text, document) {
+  if (typeof document.documentURI !== "string") return false;
+  const pageURL = document.documentURI.replace(/#.*$/, "");
+  let hasContentFrame = false;
+  for (const line of text.split(/[\n\r]+/)) {
+    const frame = /^([^@]*)@(\S+):\d+:\d+$/.exec(line.trim());
+    if (!frame) {
+      if (line.includes(".js")) return false;
+      continue;
+    }
+    hasContentFrame = true;
+    // Inline and injected frames are represented by names in the reference stack.
+    const url = frame[2] === pageURL ? "inlineScript" :
+      frame[2].startsWith("<anonymous>") ? "injectedScript" : frame[2];
+    if (frame[1].includes(".js") || url.includes(".js")) return false;
+  }
+  return hasContentFrame;
+}
+
 function installStackAborts(page, document, window, rules, records) {
   let snapshot;
   try {
@@ -2977,7 +3001,8 @@ function installStackAborts(page, document, window, rules, records) {
           }
           work.patterns -= cost;
           // Preserve the first content frame: privileged helper frames are absent from this rendering.
-          if (!group.some(rule => text.includes(rule.needle))) {
+          if (!group.some(rule => rule.withoutScriptFile ? stackWithoutScriptFile(text, document) :
+            text.includes(rule.needle))) {
             return;
           }
           // A separate page-native error never carries the probe object or a rendered privileged trace.
