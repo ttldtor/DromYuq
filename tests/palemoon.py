@@ -1694,7 +1694,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
         elif path == "/trusted-json-edit/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
-const original = '{"config":{"flag":false,"number":2,"text":"old"},"ads":{"banner":"ad","keep":"ok"}}';
+const original = '{"config":{"flag":false,"number":2,"text":"old","foo-bar":false,"0":false,"$flag":false},' +
+  '"ads":{"banner":"ad","keep":"ok"}}';
 const retained = JSON.parse;
 function sample(parse) {
   const value = parse(original);
@@ -6834,7 +6835,8 @@ def check_trusted_json_edit(args, stand, profile_root, probe, report):
              prefix + '.config.number=17)\n' + prefix + '.config.text="new")\n' +
              "site.dromyuq.test##+js(json-prune, ads.banner)\n" +
              prefix + '.__proto__.polluted=true)\n' + prefix + '.config[0]=true)\n' +
-             prefix + '.config.flag={})\n' + prefix + '.config.text="${now}")\n')
+             prefix + '.config.flag={})\n' + prefix + '.config.text="${now}")\n' +
+             prefix + '.config.foo-bar=true)\n' + prefix + '.config.0=true)\n' + prefix + '.config.$flag=true)\n')
     exception = "except.site.dromyuq.test#@#+js(trusted-json-edit, " + edit + "\n"
     row = report["trusted_json_edit"] = {"scenarios": [], "errors": []}
     cases = (("trusted", "site.dromyuq.test", True, False),
@@ -6877,13 +6879,14 @@ def check_trusted_json_edit(args, stand, profile_root, probe, report):
             with stand.lock:
                 item["page"] = case["result"]
             applies = trusted and label != "out-of-scope"
-            before_config = {"flag": applies and not excepted, "number": 17 if applies else 2,
-                             "text": "new" if applies else "old"}
+            original_config = {"flag": False, "number": 2, "text": "old", "foo-bar": False, "0": False, "$flag": False}
+            before_config = dict(original_config, flag=applies and not excepted, number=17 if applies else 2,
+                                 text="new" if applies else "old")
             initial_ads = {"keep": "ok"} if label != "out-of-scope" else {"banner": "ad", "keep": "ok"}
             before = {"value": {"config": before_config, "ads": initial_ads}, "missing": {"config": {}},
-                      "revived": {"config": {"flag": False, "number": 2, "text": "old"},
+                      "revived": {"config": original_config,
                                   "ads": {"banner": "ad", "keep": "ok"}}, "visits": 1, "invalid": True}
-            after = {"value": {"config": {"flag": False, "number": 2, "text": "old"}, "ads": {"banner": "ad", "keep": "ok"}},
+            after = {"value": {"config": original_config, "ads": {"banner": "ad", "keep": "ok"}},
                      "missing": {"config": {}}, "revived": before["revived"], "visits": 1, "invalid": True}
             if item["page"] != {"before": before, "after": after, "retained": after}:
                 raise RuntimeError(f"Unexpected JSON edit result for {label}: {item['page']!r}")

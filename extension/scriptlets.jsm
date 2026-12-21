@@ -634,7 +634,9 @@ function parseJsonEdit(args) {
   const equal = query.indexOf("=");
   if (equal < 2 || query[0] !== ".") return null;
   const paths = jsonPaths(query.slice(1, equal));
-  if (!paths || paths.length !== 1) return null;
+  if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
+    return null;
+  }
   let value;
   try {
     value = JSON.parse(query.slice(equal + 1));
