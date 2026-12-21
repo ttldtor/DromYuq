@@ -478,6 +478,13 @@ property as an intermediate segment. Proxy objects, inherited properties and
 accessors are outside this scope. Root and intermediate assignments share a
 budget of 64. New rules apply on the next navigation.
 
+For a scoped site, `set` and `set-constant` can expose `false` through
+`navigator.globalPrivacyControl` or `Navigator.prototype.globalPrivacyControl`.
+Each target has its own exception. This affects the page's JavaScript
+property. The browser's Global Privacy Control setting still determines
+the HTTP `Sec-GPC` header. Reloading the rules restores the captured
+native property on the current page.
+
 The native handler subset supports `undefined` on
 `HTMLScriptElement.prototype.onerror` and `HTMLImageElement.prototype.onerror`.
 It also supports `noopFunc` on `HTMLScriptElement.prototype.onload` and

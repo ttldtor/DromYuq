@@ -242,6 +242,9 @@ let handlerDocuments = new Set();
 let innerHTMLSnapshots = new WeakMap();
 let innerHTMLOwners = new WeakMap();
 let innerHTMLDocuments = new Set();
+let gpcSnapshots = new WeakMap();
+let gpcPrototypeOwners = new WeakMap();
+let gpcDocuments = new Set();
 const MAX_INNER_HTML_VALUE = 16 * 1024;
 const MAX_INNER_HTML_TOTAL_TEXT = 1024 * 1024;
 
@@ -506,6 +509,117 @@ function installInnerHTML(page, document, window, rules, records) {
     }});
   } catch (_) {
     // Missing or changed native provenance leaves assignments entirely native.
+  }
+}
+
+function gpcGetter(owner, name) {
+  const descriptor = handlerDescriptor(owner, name);
+  return descriptor && typeof descriptor.get === "function" && descriptor.set === undefined &&
+    !Object.prototype.hasOwnProperty.call(descriptor, "value") && descriptor.configurable ? descriptor : null;
+}
+
+const gpcGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window || !window.document) return;
+      const document = Cu.waiveXrays(window.document);
+      if (gpcSnapshots.has(document)) return;
+      gpcSnapshots.set(document, null);
+      for (const reference of gpcDocuments) {
+        if (!reference.get()) gpcDocuments.delete(reference);
+      }
+      if (gpcDocuments.size >= MAX_DOCUMENTS) return;
+      const page = Cu.waiveXrays(window), inner = handlerInner(window);
+      const constructor = handlerConstructor(page, "Navigator");
+      const nativeConstructor = handlerConstructor(window, "Navigator");
+      const windowGetter = gpcGetter(page, "navigator"), nativeWindowGetter = gpcGetter(window, "navigator");
+      if (inner === null || !constructor || !nativeConstructor || !windowGetter || !nativeWindowGetter ||
+          constructor.target !== nativeConstructor.target || gpcPrototypeOwners.has(constructor.target)) return;
+      // Only the standard Xray binding is invoked; no page navigator getter participates in capture.
+      const navigator = Cu.waiveXrays(Reflect.apply(nativeWindowGetter.get, window, []));
+      const descriptor = gpcGetter(constructor.target, "globalPrivacyControl");
+      const nativeGetter = gpcGetter(window.Navigator.prototype, "globalPrivacyControl");
+      if (!navigator || Cu.isProxy(navigator) || !handlerParent(navigator, constructor.target) || !descriptor ||
+          !nativeGetter || Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") ||
+          typeof Reflect.apply(nativeGetter.get, navigator, []) !== "boolean") return;
+      const reference = Cu.getWeakReference(document);
+      const snapshot = {document: reference, inner, constructor, windowGetter, navigator, descriptor, nativeGetter};
+      gpcSnapshots.set(document, snapshot);
+      gpcPrototypeOwners.set(constructor.target, snapshot);
+      gpcDocuments.add(reference);
+    } catch (_) {
+      // Missing standard bindings or a failed earliest capture cannot authorize a later page replacement.
+    }
+  },
+};
+
+function installNativeGPC(page, document, window, rules, records) {
+  try {
+    const key = Cu.waiveXrays(document), snapshot = gpcSnapshots.get(key);
+    if (!snapshot) return;
+    const {navigator, constructor, descriptor, nativeGetter} = snapshot;
+    const generation = currentScriptGeneration;
+    const slots = [];
+    const currentRealm = () => {
+      const referent = snapshot.document.get();
+      const prototypeSlot = slots.find(slot => slot.owner === constructor.target);
+      const instanceSlot = slots.find(slot => slot.owner === navigator);
+      return referent && Cu.waiveXrays(referent) === key && Cu.waiveXrays(window.document) === key &&
+        window.top === window && snapshot.inner === handlerInner(window) &&
+        gpcPrototypeOwners.get(constructor.target) === snapshot &&
+        sameHandlerConstructor(page, "Navigator", constructor) && handlerParent(navigator, constructor.target) &&
+        sameHandlerDescriptor(gpcGetter(page, "navigator"), snapshot.windowGetter) &&
+        sameHandlerDescriptor(gpcGetter(constructor.target, "globalPrivacyControl"),
+          prototypeSlot ? prototypeSlot.installed : descriptor) &&
+        (instanceSlot ? sameHandlerDescriptor(gpcGetter(navigator, "globalPrivacyControl"), instanceSlot.installed)
+          : !Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl"));
+    };
+    if (!currentRealm()) return;
+    let live = true;
+    const owns = slot => sameHandlerDescriptor(gpcGetter(slot.owner, "globalPrivacyControl"), slot.installed);
+    const stop = () => {
+      live = false;
+      for (const slot of slots) {
+        try {
+          if (!owns(slot)) continue;
+          if (slot.previous) Object.defineProperty(slot.owner, "globalPrivacyControl", slot.previous);
+          else Reflect.deleteProperty(slot.owner, "globalPrivacyControl");
+        } catch (_) {
+          // A closed or replaced target must not prevent the other owned slot from retiring.
+        }
+      }
+    };
+    records.push({stop});
+    // Prototype and instance requests retain distinct keys and do not install the other target implicitly.
+    try {
+      for (const target of new Set(rules.map(rule => rule.target))) {
+        const owner = target === "prototype" ? constructor.target : navigator;
+        const previous = target === "prototype" ? descriptor : null;
+        const slot = {owner, previous, installed: null};
+        slots.push(slot);
+        Object.defineProperty(owner, "globalPrivacyControl", {configurable: true, enumerable: descriptor.enumerable,
+          get: Cu.exportFunction(function () {
+            // Preserve the browser's brand check and native result for every unsupported receiver.
+            const nativeValue = Reflect.apply(nativeGetter.get, this, []);
+            try {
+              if (live && generation === currentScriptGeneration && owns(slot) && currentRealm() && this &&
+                  !Cu.isProxy(this) && Cu.waiveXrays(this) === navigator) return false;
+            } catch (_) { }
+            return nativeValue;
+          }, page)});
+        // Authenticate the actual installed Page accessor, rather than an exportFunction wrapper view.
+        slot.installed = gpcGetter(owner, "globalPrivacyControl");
+        if (!slot.installed || !owns(slot)) {
+          stop();
+          return;
+        }
+      }
+    } catch (_) {
+      stop();
+    }
+  } catch (_) {
+    // Unknown provenance and page-owned descriptor changes leave the native policy untouched.
   }
 }
 
@@ -1095,6 +1209,11 @@ function parseAction(body, exception, trustedSource) {
     return { family: "nativeHandler", constructorName: NATIVE_HANDLER_PATHS.get(args[1]),
       event: args[1].endsWith(".onload") ? "onload" : "onerror", valueToken: args[2],
       key: "set:" + args[1] + ":" + args[2] };
+  }
+  if (["set-constant", "set"].includes(token) && args.length === 3 && args[2] === "false" &&
+      ["navigator.globalPrivacyControl", "Navigator.prototype.globalPrivacyControl"].includes(args[1])) {
+    return {family: "nativeGPC", target: args[1].startsWith("Navigator.") ? "prototype" : "instance",
+      key: "set:" + args[1] + ":false"};
   }
   const segments = (args[1] || "").split(".");
   if (args.length !== 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -3414,6 +3533,8 @@ const observer = {
       if (nativeHandlerRules.length) installNativeHandlers(page, document, window, nativeHandlerRules, records);
       const innerHTMLRules = applicable.filter(rule => rule.family === "innerHTML");
       if (innerHTMLRules.length) installInnerHTML(page, document, window, innerHTMLRules, records);
+      const gpcRules = applicable.filter(rule => rule.family === "nativeGPC");
+      if (gpcRules.length) installNativeGPC(page, document, window, gpcRules, records);
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
@@ -3593,6 +3714,7 @@ const globalCreationObserver = {
     xhrGlobalObserver.observe(subject);
     handlerGlobalObserver.observe(subject);
     innerHTMLGlobalObserver.observe(subject);
+    gpcGlobalObserver.observe(subject);
     jsonParseGlobalObserver.observe(subject);
   }
 };
@@ -3660,6 +3782,9 @@ function stop() {
     innerHTMLSnapshots = new WeakMap();
     innerHTMLOwners = new WeakMap();
     innerHTMLDocuments.clear();
+    gpcSnapshots = new WeakMap();
+    gpcPrototypeOwners = new WeakMap();
+    gpcDocuments.clear();
   }
 }
 

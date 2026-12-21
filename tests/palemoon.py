@@ -1155,6 +1155,8 @@ class Handler(BaseHTTPRequestHandler):
                  "query": urlsplit(self.path).query,
                  "referer": self.headers.get("Referer", ""),
                  "at": datetime.now(timezone.utc).isoformat()}
+        if path.startswith("/navigator-gpc/"):
+            event["sec_gpc"] = self.headers.get_all("Sec-GPC", [])
         case["requests"].append(event)
         self.server.log.write(json.dumps(event) + "\n")
         self.server.log.flush()
@@ -1163,6 +1165,78 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path == "/navigator-gpc/echo":
+            body = json.dumps({"sec_gpc": self.headers.get_all("Sec-GPC", [])}).encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "application/json")
+            return
+        if path == "/navigator-gpc/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
+        if path == "/navigator-gpc/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const first = {errors: []};
+let retained;
+function inspect(owner, key) {
+  if (!owner) return {available: false};
+  const slot = Object.getOwnPropertyDescriptor(owner, key);
+  if (!slot) return {available: true, present: false};
+  const data = Object.prototype.hasOwnProperty.call(slot, "value");
+  return {available: true, present: true, kind: data ? "data" : "accessor",
+    configurable: slot.configurable, enumerable: slot.enumerable,
+    writable: data ? slot.writable : null, valueType: data ? typeof slot.value : null,
+    getterType: typeof slot.get, setterType: typeof slot.set};
+}
+try {
+  first.navigatorType = typeof navigator;
+  first.navigatorClass = Object.prototype.toString.call(navigator);
+  first.constructorType = typeof Navigator;
+  first.windowNavigator = inspect(window, "navigator");
+  first.ownGPC = inspect(navigator, "globalPrivacyControl");
+  const actual = Object.getPrototypeOf(navigator);
+  const exposed = typeof Navigator !== "undefined" && Navigator ? Navigator.prototype : null;
+  first.navigatorPrototype = inspect(exposed, "globalPrivacyControl");
+  first.actualPrototype = inspect(actual, "globalPrivacyControl");
+  first.actualPrototypeMatchesNavigator = exposed ? actual === exposed : null;
+  const value = navigator.globalPrivacyControl;
+  first.effective = {type: typeof value, value: typeof value === "boolean" ? value : null};
+  const slot = (exposed && Object.getOwnPropertyDescriptor(exposed, "globalPrivacyControl")) ||
+    (actual && Object.getOwnPropertyDescriptor(actual, "globalPrivacyControl"));
+  first.prototypeGetter = {available: !!slot && typeof slot.get === "function"};
+  if (first.prototypeGetter.available) {
+    try {
+      const nativeValue = Reflect.apply(slot.get, navigator, []);
+      first.prototypeGetter.type = typeof nativeValue;
+      first.prototypeGetter.value = typeof nativeValue === "boolean" ? nativeValue : null;
+    } catch (error) { first.prototypeGetter.error = String(error).slice(0, 160); }
+  }
+  const effectiveSlot = Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") || slot;
+  if (effectiveSlot && typeof effectiveSlot.get === "function") {
+    retained = effectiveSlot.get;
+    try { Reflect.apply(effectiveSlot.get, {}, []); first.foreignReceiver = "accepted"; }
+    catch (error) { first.foreignReceiver = error.name; }
+  }
+} catch (error) { first.errors.push(String(error).slice(0, 160)); }
+function report(echo, error) {
+  const after = {value: navigator.globalPrivacyControl,
+    own: Object.prototype.hasOwnProperty.call(navigator, "globalPrivacyControl")};
+  try { after.retained = Reflect.apply(retained, navigator, []); }
+  catch (err) { after.error = String(err); }
+  return fetch("/result?run=" + run, {method: "POST",
+    body: JSON.stringify({firstInline: first, fetchEcho: echo, fetchError: error || null, after})});
+}
+fetch("/navigator-gpc/echo?run=" + run).then(response => response.json())
+  .then(echo => fetch("/navigator-gpc/hold?run=" + run).then(() => report(echo, null)),
+        error => report(null, String(error).slice(0, 160)));
+</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "text/html; charset=utf-8")
             return
         if path == "/websocket-resource/asset" and self.headers.get("Upgrade", "").lower() == "websocket":
             key = self.headers.get("Sec-WebSocket-Key", "")
@@ -7668,6 +7742,103 @@ def check_cookie_remover(args, stand, profile_root, report):
             item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_navigator_gpc(args, stand, profile_root, probe, report):
+    row = report["navigator_gpc"] = {"scenarios": [], "errors": []}
+    rule_host = "site.dromyuq.test"
+    instance = "navigator.globalPrivacyControl"
+    prototype = "Navigator.prototype.globalPrivacyControl"
+    scenarios = (
+        ("native-enabled", True, rule_host, None, False),
+        ("instance", True, rule_host, instance, False),
+        ("prototype", True, rule_host, prototype, False),
+        ("exception", True, rule_host, prototype, True),
+        ("out-of-scope", True, "other.dromyuq.test", prototype, False),
+        ("native-disabled", False, rule_host, None, False),
+    )
+    for label, enabled, host, target, excepted in scenarios:
+        profile = create_profile(profile_root, "navigator-gpc-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n'
+                         f'user_pref("privacy.GPCheader.enabled", {json.dumps(enabled)});\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "navigator-gpc-reload").touch()
+        if target:
+            rule = f"{rule_host}##+js(set-constant, {target}, false)\n"
+            if excepted:
+                rule += f"{host}#@#+js(set.js, {target}, false)\n"
+            (profile / "dromyuq-imported-filters.txt").write_text(rule, encoding="utf-8")
+        warm, run = stand.new_run("navigator-gpc-warm"), stand.new_run("navigator-gpc-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, stand.url(warm))
+        item = {"scenario": label, "native_pref": enabled, "rule_target": target}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            item["initial_status"] = status
+            if target:
+                item["import"] = status.get("import", {})
+                wanted = ("2 active rules", "0") if excepted else ("1 active rule", "0")
+                actual = (item["import"].get("imported"), item["import"].get("skipped"))
+                if actual != wanted:
+                    raise RuntimeError(f"{label}: import counters expected {wanted!r}, got {actual!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/navigator-gpc/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No navigator GPC reload checkpoint for {label}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{label}: reload did not restore native bindings: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No navigator GPC report for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["requests"] = list(case["requests"])
+            page = item["page"]
+            first = page["firstInline"]
+            if first.get("errors") or page.get("fetchError"):
+                raise RuntimeError(f"{label}: fixture errors: {page!r}")
+            effective = first.get("effective", {})
+            if effective.get("type") != "boolean" or not isinstance(effective.get("value"), bool):
+                raise RuntimeError(f"{label}: native GPC API was not a boolean: {first!r}")
+            active = bool(target and host == rule_host and not excepted)
+            if effective["value"] != (enabled and not active):
+                raise RuntimeError(f"{label}: unexpected page GPC value: {effective!r}")
+            if first.get("foreignReceiver") != "TypeError":
+                raise RuntimeError(f"{label}: expected the native wrong-receiver error: {first!r}")
+            getter = first.get("prototypeGetter", {})
+            if (getter.get("error") or getter.get("type") != "boolean" or
+                    getter.get("value") != (enabled and not (active and target == prototype)) or
+                    first.get("ownGPC", {}).get("present") != (active and target == instance)):
+                raise RuntimeError(f"{label}: unexpected GPC descriptor or getter: {first!r}")
+            expected_header = ["1"] if enabled else []
+            for path in ("/navigator-gpc/page", "/navigator-gpc/echo"):
+                events = [event for event in item["requests"] if event["method"] == "GET" and event["path"] == path]
+                if len(events) != 1 or events[0].get("sec_gpc") != expected_header:
+                    raise RuntimeError(f"{label}: {path} native Sec-GPC mismatch: {events!r}")
+            if page.get("fetchEcho", {}).get("sec_gpc") != expected_header:
+                raise RuntimeError(f"{label}: fetch header echo differs: {page.get('fetchEcho')!r}")
+            if page.get("after") != {"value": enabled, "own": False, "retained": enabled}:
+                raise RuntimeError(f"{label}: original native API did not return after reload: {page.get('after')!r}")
+        except (OSError, RuntimeError, KeyError, TypeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_nowebrtc(args, stand, profile_root, probe, report):
@@ -14403,6 +14574,8 @@ def main():
                          help="run implicit query pruning and typed request controls")
     focused.add_argument("--document-query-prune-only", action="store_true",
                          help="run top-level document query pruning and navigation controls")
+    focused.add_argument("--navigator-gpc-only", action="store_true",
+                         help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -14577,6 +14750,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_descendant_filter(args, stand, profiles, probe, report)
+        elif args.navigator_gpc_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_navigator_gpc(args, stand, profiles, probe, report)
         elif args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15036,6 +15216,8 @@ def main():
         checks.append(report["navigation_owner"])
     if "json_descendant_filter" in report:
         checks.append(report["json_descendant_filter"])
+    if "navigator_gpc" in report:
+        checks.append(report["navigator_gpc"])
     if "document_query_prune" in report:
         checks.append(report["document_query_prune"])
     if "document_filter" in report:

@@ -248,7 +248,9 @@ async function probe(parent) {
       writeResult(result);
       await runImports(dialog);
     } else if (reload) {
-      if (profileFile("json-descendant-filter-reload").exists()) result.import = importSnapshot(dialog);
+      if (profileFile("json-descendant-filter-reload").exists() || profileFile("navigator-gpc-reload").exists()) {
+        result.import = importSnapshot(dialog);
+      }
       writeResult(result);
       await runReloads(dialog);
     } else if (initial.rules === "Loaded") {
