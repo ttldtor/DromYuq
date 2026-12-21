@@ -848,6 +848,8 @@ For `decodeURI`, the fixed pattern `/(?=^(?!.*\.js))/` checks that the
 content stack contains no `.js` reference after mapping the document
 URL to the inline-script marker, ignoring fragments for this comparison.
 Named JavaScript files remain visible to the check.
+On a site with both a `decodeURI` current-script rule and this stack rule,
+either matching condition can abort access to the same property.
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.

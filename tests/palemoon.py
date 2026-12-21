@@ -2216,6 +2216,10 @@ function load(path) {
         elif path in ("/stack-decode/external.js", "/stack-decode/control"):
             key = "file" if path.endswith(".js") else "route"
             body = f"result[{key!r}] = sample();".encode("ascii")
+            if key == "file":
+                body += b'''const inline = document.createElement("script");
+inline.textContent = "/* combined-inline-needle */ result.fromFileInline = sample();";
+document.head.appendChild(inline);'''
             mime = "application/javascript"
         elif path == "/stack-admiral/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
@@ -7601,8 +7605,8 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
 def check_decode_stack_abort(args, stand, profile_root, probe, report):
     row = report["decode_stack_abort"] = {"scenarios": [], "errors": []}
     pattern = r"/(?=^(?!.*\.js))/"
-    for excepted in (False, True):
-        label = "exception" if excepted else "active"
+    for label in ("active", "exception", "overlap"):
+        excepted = label == "exception"
         profile = create_profile(profile_root, "decode-stack-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -7611,6 +7615,8 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
                  "other.test##+js(acs, decodeURI, separate-inline-scope)\n")
         if excepted:
             rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, decodeURI, {pattern})\n"
+        if label == "overlap":
+            rules += "127.0.0.1##+js(acs, decodeURI, combined-inline-needle)\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("decode-stack-warm"), stand.new_run("decode-stack-" + label)
         origin = f"http://127.0.0.1:{stand.server_port}"
@@ -7620,7 +7626,7 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
         try:
             item["status"] = read_status_probe(browser, args.timeout)
             imported = item["status"].get("import", {})
-            count = "3 active rules" if excepted else "2 active rules"
+            count = "2 active rules" if label == "active" else "3 active rules"
             if imported.get("imported") != count or imported.get("skipped") != "0":
                 raise RuntimeError(f"{label}: unexpected decodeURI rule import: {imported!r}")
             with stand.lock:
@@ -7631,7 +7637,8 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
             with stand.lock:
                 item["page"] = case["result"]
             blocked = "A" if excepted else "ReferenceError"
-            expected = {"trapped": not excepted, "inline": blocked, "file": "A", "route": blocked}
+            expected = {"trapped": not excepted, "inline": blocked, "file": "A", "route": blocked,
+                        "fromFileInline": "ReferenceError" if label == "overlap" else "A"}
             observed = {key: value for key, value in item["page"].items() if key != "stackExample"}
             if observed != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")

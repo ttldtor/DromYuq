@@ -1456,7 +1456,9 @@ function compile(sources, trustedSource = false) {
   const hasStackConflict = rule => {
     if (rule.family !== "stackAbort" || rule.exception) return false;
     if (scopeChecked(rule.name)) {
-      return competingPageGlobals.some(other => (other.root || other.name) === rule.name && scopesOverlap(rule, other));
+      return competingPageGlobals.some(other => (other.root || other.name) === rule.name &&
+        !(rule.name === "decodeURI" && other.family === "currentScriptAbort" && other.target === "decodeURI") &&
+        scopesOverlap(rule, other));
     }
     if (conflictingStackNames.has(rule.name)) return true;
     const dot = rule.name.indexOf(".");
@@ -2943,7 +2945,7 @@ function stackWithoutScriptFile(text, document) {
   return hasContentFrame;
 }
 
-function installStackAborts(page, document, window, rules, records) {
+function installStackAborts(page, document, window, rules, currentRules, currentWork, records) {
   let snapshot;
   try {
     snapshot = verifiedStackSnapshot(page, document, window);
@@ -2953,6 +2955,9 @@ function installStackAborts(page, document, window, rules, records) {
   }
   const generation = stackGeneration;
   const work = { checks: MAX_STACK_CHECKS, patterns: MAX_STACK_PATTERN_WORK };
+  const currentDecodeRules = currentRules.filter(rule => rule.target === "decodeURI");
+  const matchesDecodeScript = currentDecodeRules.length ? currentScriptMatcher(document, currentDecodeRules, currentWork) :
+    null;
   const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
   const token = generator.generateUUID().toString();
   const grouped = new Map();
@@ -2987,30 +2992,27 @@ function installStackAborts(page, document, window, rules, records) {
       let installed = null;
       let get, set;
       const owns = () => installed !== null && sameStackDescriptor(owner, property, installed);
+      function matchesStack() {
+        if (work.checks === 0) return false;
+        work.checks--;
+        // The captured page-native getter renders content-principal frames only. Never throw this probe.
+        const probe = new snapshot.error.value();
+        const text = Reflect.apply(snapshot.getter.get, probe, []);
+        if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) return false;
+        const cost = Math.max(1, text.length) * group.length;
+        if (cost > work.patterns) return false;
+        work.patterns -= cost;
+        return group.some(rule => rule.withoutScriptFile ? stackWithoutScriptFile(text, document) :
+          text.includes(rule.needle));
+      }
       function validate() {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() || !sameRoot() ||
+          if (!live || generation !== stackGeneration || !owns() || !sameRoot() ||
               verifiedStackSnapshot(page, document, window) !== snapshot) {
             return;
           }
-          work.checks--;
-          // The captured page-native getter renders content-principal frames only. Never throw this probe.
-          const probe = new snapshot.error.value();
-          const text = Reflect.apply(snapshot.getter.get, probe, []);
-          if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) {
-            return;
-          }
-          const cost = Math.max(1, text.length) * group.length;
-          if (cost > work.patterns) {
-            return;
-          }
-          work.patterns -= cost;
-          // Preserve the first content frame: privileged helper frames are absent from this rendering.
-          if (!group.some(rule => rule.withoutScriptFile ? stackWithoutScriptFile(text, document) :
-            text.includes(rule.needle))) {
-            return;
-          }
+          if (!(name === "decodeURI" && matchesDecodeScript && matchesDecodeScript()) && !matchesStack()) return;
           // A separate page-native error never carries the probe object or a rendered privileged trace.
           failure = new snapshot.referenceError.value(token, "", 0);
           for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
@@ -3226,7 +3228,28 @@ function currentScriptProperty(target, name, allowInherited) {
   return owner === null && !allowInherited ? { descriptor: null, inherited: false } : null;
 }
 
-function installCurrentScriptAborts(page, document, signal, rules, records) {
+function currentScriptMatcher(document, group, work) {
+  const generation = currentScriptGeneration;
+  const scans = group.reduce((total, rule) => total +
+    (rule.ordered ? rule.literals.length + rule.ordered.length + 1 : 1), 0);
+  return () => {
+    if (generation !== currentScriptGeneration || work.checks === 0 || work.text === 0) return false;
+    work.checks--;
+    let text;
+    try {
+      text = currentScriptText(document, work);
+    } catch (_) {
+      return false;
+    }
+    if (text === null) return false;
+    const cost = Math.max(1, text.length) * scans;
+    if (cost > work.patterns) return false;
+    work.patterns -= cost;
+    return group.some(rule => matchesCurrentScript(rule, text));
+  };
+}
+
+function installCurrentScriptAborts(page, document, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
     if (grouped.has(rule.target)) {
@@ -3235,13 +3258,8 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
       grouped.set(rule.target, [rule]);
     }
   }
-  const installedGeneration = currentScriptGeneration;
-  const work = { checks: MAX_CURRENT_SCRIPT_CHECKS, text: MAX_CURRENT_SCRIPT_TOTAL_TEXT,
-    patterns: MAX_CURRENT_SCRIPT_PATTERN_WORK };
   for (const group of grouped.values()) {
     const { name, documentProperty } = group[0];
-    const scans = group.reduce((total, rule) => total +
-      (rule.ordered ? rule.literals.length + rule.ordered.length + 1 : 1), 0);
     const target = documentProperty ? Cu.waiveXrays(document) : page;
     if (records.some(record => (record.target || page) === target && record.name === name)) {
       continue;
@@ -3254,28 +3272,9 @@ function installCurrentScriptAborts(page, document, signal, rules, records) {
       const { descriptor, inherited } = current;
       let value = descriptor ? descriptor.value : undefined;
       let assigned = false;
+      const matches = currentScriptMatcher(document, group, work);
       function validate() {
-        if (installedGeneration !== currentScriptGeneration || work.checks === 0 || work.text === 0) {
-          return;
-        }
-        work.checks--;
-        let text;
-        try {
-          text = currentScriptText(document, work);
-        } catch (_) {
-          return;
-        }
-        if (text === null) {
-          return;
-        }
-        const cost = Math.max(1, text.length) * scans;
-        if (cost > work.patterns) {
-          return;
-        }
-        work.patterns -= cost;
-        if (group.some(rule => matchesCurrentScript(rule, text))) {
-          signal.throwError();
-        }
+        if (matches()) signal.throwError();
       }
       const get = Cu.exportFunction(() => {
         validate();
@@ -3709,10 +3708,12 @@ const observer = {
       let nestedAbortSignal = null;
       let hasAbortListener = false;
       const stackRules = applicable.filter(rule => rule.family === "stackAbort");
-      if (stackRules.length) {
-        installStackAborts(page, document, window, stackRules, records);
-      }
       const currentScriptRules = applicable.filter(rule => rule.family === "currentScriptAbort");
+      const currentScriptWork = currentScriptRules.length ? {checks: MAX_CURRENT_SCRIPT_CHECKS,
+        text: MAX_CURRENT_SCRIPT_TOTAL_TEXT, patterns: MAX_CURRENT_SCRIPT_PATTERN_WORK} : null;
+      if (stackRules.length) {
+        installStackAborts(page, document, window, stackRules, currentScriptRules, currentScriptWork, records);
+      }
       if (abortRules.length || currentScriptRules.length) {
         const signal = scriptAbortSignal(page, window);
         if (signal) {
@@ -3721,7 +3722,7 @@ const observer = {
             installPropertyAborts(page, signal, abortRules.filter(rule => !rule.root), records);
           }
           if (currentScriptRules.length) {
-            installCurrentScriptAborts(page, document, signal, currentScriptRules, records);
+            installCurrentScriptAborts(page, document, signal, currentScriptRules, currentScriptWork, records);
           }
           if (records.length !== before) {
             records.push(signal.listen());
