@@ -10222,6 +10222,62 @@ def check_ipv6_filter(args, stand, profile_root, report):
             row["errors"].append("IPv6 filter browser did not quit gracefully")
 
 
+def check_empty_text_image(args, stand, profile_root, probe, report):
+    host, port = "127.0.0.1", stand.server_port
+    base = f"||{host}:{port}/empty-text/"
+    rules = (base + "canonical^$image,redirect=nooptext\n" +
+             base + "alias^$image,redirect=noop.txt\n" +
+             base + "excepted^$image,redirect=nooptext\n" +
+             "@@" + base + "excepted^$image\n" +
+             base + "untyped^$redirect=nooptext\n" +
+             base + "xhr^$xmlhttprequest,redirect=nooptext\n")
+    row = report["empty_text_image"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "empty-text-image")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("empty-text-image-warm"), stand.new_run("empty-text-image")
+    requests = [{"name": name, "url": f"http://{host}:{port}/empty-text/{name}?run={run}&pattern={name}",
+                 "image": True, "allowed": allowed}
+                for name, allowed in (("canonical", False), ("alias", False),
+                                      ("excepted", True), ("control", True))]
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"http://{host}:{port}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
+                status.get("import", {}).get("skipped") != "2"):
+            raise RuntimeError(f"Unexpected empty text image import: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No empty text image result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        for request in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [request["name"]]]
+            allowed = request["allowed"]
+            if row["page"].get(request["name"]) != {"loaded": allowed, "executed": allowed} or len(hits) != int(allowed):
+                raise RuntimeError(f"{request['name']}: got {row['page'].get(request['name'])!r}, GETs={len(hits)}")
+        trace = "replacement redirect resource=image uri=data:text/plain;base64,Cg=="
+        native_log = diagnostic_lines(profile)
+        if native_log.count(trace) != 2:
+            raise RuntimeError(f"Expected two empty text channel redirects, found {native_log.count(trace)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        row["native_log"] = diagnostic_lines(profile)
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Empty text image browser did not quit gracefully")
+
+
 def check_easyprivacy_five(args, stand, profile_root, probe, report):
     rules = ("=token376*apiKey=$script,~third-party\n"
              "=token376*page=$script,~third-party\n"
@@ -12684,6 +12740,8 @@ def main():
                          help="run source entity and denyallow frame/fetch controls")
     focused.add_argument("--static-stack-disjoint-only", action="store_true",
                          help="run disjoint and overlapping static stack guard controls")
+    focused.add_argument("--empty-text-image-only", action="store_true",
+                         help="run empty text image redirects and import controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12739,6 +12797,13 @@ def main():
             check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
         elif args.webtracking_domain_only:
             check_webtracking_domain(args, stand, profiles, report)
+        elif args.empty_text_image_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_empty_text_image(args, stand, profiles, probe, report)
         elif args.easyprivacy_five_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13127,6 +13192,8 @@ def main():
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "empty_text_image" in report:
+        checks.append(report["empty_text_image"])
     if "easyprivacy_five" in report:
         checks.append(report["easyprivacy_five"])
     if "dot_js_third_party" in report:

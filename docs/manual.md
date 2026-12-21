@@ -234,9 +234,11 @@ the initiating hostname after removing its public suffix as determined by
 Pale Moon. For example, `shop.*` matches `shop.org` and `sub.shop.co.uk`.
 Ordinary positive source hostnames may appear in the same list. Either kind
 of positive match admits the source, and a matching negative hostname vetoes
-it. This subset applies to supported hostname-anchored network rules. Negative
-entities, destination entities, and wildcard destination patterns in entity
-rules are reported as skipped.
+it. This subset supports hostname anchors and slash-leading literal URL paths,
+including a single terminal `*` on a path. A typed catch-all rule such as
+`*$frame,domain=shop.*,denyallow=safe.test` also exempts the specified destination
+hostname and its subdomains. Negative entities and destination entities are
+reported as skipped.
 
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
@@ -805,6 +807,9 @@ negated needles, additional arguments, other targets, and competing traps on the
 same property or on a static method's owning global. Static method reads
 preserve the native function when the stack does not match. With an alternate
 receiver, `Reflect.set` can report success for a declined assignment.
+Separate positive host scopes can admit both a global and a static method
+rule. Where both apply and the global is already trapped, its rule takes
+precedence over the static method rule.
 uBlock Origin's special inline, injected and stack-depth markers and line
 normalization are outside this subset.
 
@@ -905,6 +910,10 @@ for the Google IMA HTML5 SDK. It exposes the loader, manager, settings, and comm
 ad lifecycle events so a player can resume playback. It sends no ad, media, or
 tracking requests. A redirect can use explicit `$script` or infer the script type
 from this resource token.
+
+With explicit `$image`, `redirect=nooptext` and `redirect=noop.txt` substitute
+a local one-byte `text/plain` response containing a line feed. Image decoders
+reject that payload. Both tokens require the image type in this subset.
 
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
