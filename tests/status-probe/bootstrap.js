@@ -343,9 +343,9 @@ function observeNativeLocalResponse(parent) {
       return {measured: true, value, hex: "0x" + ("00000000" + value.toString(16)).slice(-8), name};
     } catch (_) { return {measured: false}; }
   };
-  const hook = (channel, kind) => {
+  const hook = (channel, kind, phase) => {
     if (result.listeners[kind]) return;
-    const sample = {hook: "guard", starts: 0, dataCalls: 0, bytes: 0, stops: 0, countOverflow: false,
+    const sample = {hook: "guard", hookPhase: phase, starts: 0, dataCalls: 0, bytes: 0, stops: 0, countOverflow: false,
       startForwarded: 0, dataForwarded: 0, stopForwarded: 0, originalThrew: null};
     result.listeners[kind] = sample;
     let original = null;
@@ -416,7 +416,7 @@ function observeNativeLocalResponse(parent) {
       const kind = kindFor(uri);
       if (kind) {
         event(kind, topics[topics.indexOf(topic)]);
-        if (topic === "http-on-opening-request") hook(channel, kind);
+        if (topic === "http-on-modify-request") hook(channel, kind, topic);
       }
     } catch (_) { failure("observe"); }
   }};

@@ -13529,6 +13529,9 @@ def check_native_local_response(args, stand, profile_root, report):
                 if observed.get("assigned") and observed.get("interfaceQueries", 0) < 1:
                     row["errors"].append("Installed adapter interface was not recognized")
                 for kind in ("fetch", "xhr"):
+                    listener = observed.get("listeners", {}).get(kind) or {}
+                    if listener.get("hookPhase") != "http-on-modify-request":
+                        row["errors"].append(f"Native {kind} listener was not attempted at modify-request")
                     phases = [entry["phase"] for entry in observed.get("events", []) if entry["kind"] == kind]
                     if observed.get("prepared", {}).get(kind):
                         if "http-on-opening-request" not in phases or phases.index("prepare") > phases.index(
