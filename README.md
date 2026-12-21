@@ -71,11 +71,11 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The latest pinned [ordinary import audit](https://github.com/ttldtor/DromYuq/actions/runs/50841077278)
-imported 57,084 EasyPrivacy rules with 12 skipped lines and 1,299 rules from
-the uAssets 2026 list with 258 skipped lines. The same uAssets snapshot imported
-1,345 rules with 212 skipped lines when explicitly trusted by its SHA-256
-digest. [Trusted import audit](https://github.com/ttldtor/DromYuq/actions/runs/50841077168)
+The latest pinned [ordinary import audit](https://github.com/ttldtor/DromYuq/actions/runs/50855391456)
+imported 57,085 EasyPrivacy rules with 11 skipped lines and 1,311 rules from
+the uAssets 2026 list with 246 skipped lines. The same uAssets snapshot imported
+1,357 rules with 200 skipped lines when explicitly trusted by its SHA-256
+digest. [Trusted import audit](https://github.com/ttldtor/DromYuq/actions/runs/50855391452)
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
