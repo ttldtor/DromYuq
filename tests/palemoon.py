@@ -1202,11 +1202,26 @@ class Handler(BaseHTTPRequestHandler):
     const node = new Image(); node.onload = resolve; node.onerror = reject; node.src = path;
   });
   const fetched = async path => {
+    const sample = {responseResolved: false, cloneCreated: false, bodyRead: false, cloneBodyRead: false};
+    let phase = "fetch";
     try {
-      const response = await fetch(base + path + suffix), copy = response.clone();
-      return {status: response.status, url: response.url, type: response.type,
-        mime: response.headers.get("Content-Type"), body: await response.text(), cloneBody: await copy.text()};
-    } catch (_) { return {blocked: true}; }
+      const response = await fetch(base + path + suffix);
+      sample.responseResolved = true;
+      phase = "metadata";
+      Object.assign(sample, {status: response.status, url: response.url, type: response.type,
+        mime: response.headers.get("Content-Type")});
+      phase = "clone";
+      const copy = response.clone();
+      sample.cloneCreated = true;
+      phase = "body";
+      sample.body = await response.text();
+      sample.bodyRead = true;
+      phase = "clone-body";
+      sample.cloneBody = await copy.text();
+      sample.cloneBodyRead = true;
+      sample.phase = "complete";
+    } catch (_) { sample.blocked = true; sample.failedAt = phase; }
+    return sample;
   };
   const xhr = path => new Promise(resolve => {
     const request = new XMLHttpRequest(), events = [];

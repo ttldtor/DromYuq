@@ -300,7 +300,7 @@ function observeNativeLocalResponse(parent) {
     checked: {fetch: 0, xhr: 0}, nonSubresource: {fetch: null, xhr: null},
     currentAtPrepare: {fetch: null, xhr: null}, qualified: {fetch: null, xhr: null},
     reset: {fetch: false, xhr: false}, synthesisStep: {fetch: "none", xhr: "none"}, installStep: "none",
-    assigned: false, restored: false, ownerLost: false};
+    listeners: {fetch: null, xhr: null}, assigned: false, restored: false, ownerLost: false};
   const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
   const registered = [], pending = new Set(), claims = new Set();
   let config, document, window, group, previous, installed, adapter, originalController, inner;
@@ -328,11 +328,96 @@ function observeNativeLocalResponse(parent) {
     }
     catch (_) { failure("reset"); }
   };
+  const nativeStatus = read => {
+    try {
+      const raw = read();
+      if (typeof raw !== "number" || !Number.isInteger(raw)) return {measured: false};
+      const value = raw >>> 0;
+      const names = ["NS_OK", "NS_BINDING_ABORTED", "NS_BINDING_FAILED", "NS_ERROR_NET_PARTIAL_TRANSFER",
+        "NS_ERROR_NET_INTERRUPT", "NS_ERROR_CORRUPTED_CONTENT", "NS_ERROR_CACHE_KEY_NOT_FOUND",
+        "NS_ERROR_NOT_AVAILABLE", "NS_BASE_STREAM_CLOSED", "NS_ERROR_INTERCEPTION_FAILED",
+        "NS_ERROR_FAILURE", "NS_ERROR_UNEXPECTED"];
+      const name = names.find(candidate => {
+        try { return (Components.results[candidate] >>> 0) === value; } catch (_) { return false; }
+      }) || null;
+      return {measured: true, value, hex: "0x" + ("00000000" + value.toString(16)).slice(-8), name};
+    } catch (_) { return {measured: false}; }
+  };
+  const hook = (channel, kind) => {
+    if (result.listeners[kind]) return;
+    const sample = {hook: "guard", starts: 0, dataCalls: 0, bytes: 0, stops: 0, countOverflow: false,
+      startForwarded: 0, dataForwarded: 0, stopForwarded: 0, originalThrew: null};
+    result.listeners[kind] = sample;
+    let original = null;
+    const increment = name => {
+      if (!finished) {
+        if (sample[name] < 32) ++sample[name];
+        else sample.countOverflow = true;
+      }
+    };
+    const forward = (phase, callback) => {
+      increment(phase + "Forwarded");
+      try { return callback(); }
+      catch (error) { if (!finished) sample.originalThrew = phase; throw error; }
+    };
+    try {
+      if (!current() || channel.requestMethod !== "GET" || channel.loadGroup !== group ||
+          channel.loadInfo.loadingDocument !== document) {
+        sample.hook = "declined";
+        return;
+      }
+      sample.hook = "interface";
+      const traceable = channel.QueryInterface(Ci.nsITraceableChannel);
+      const listener = {
+        QueryInterface(iid) {
+          if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIRequestObserver) || iid.equals(Ci.nsIStreamListener)) {
+            return this;
+          }
+          throw Components.results.NS_ERROR_NO_INTERFACE;
+        },
+        onStartRequest(request, context) {
+          if (!finished) {
+            increment("starts");
+            sample.startStatus = nativeStatus(() => request.status);
+            try { sample.responseStatus = request.QueryInterface(Ci.nsIHttpChannel).responseStatus; } catch (_) { }
+            try { sample.contentLength = request.QueryInterface(Ci.nsIChannel).contentLength; } catch (_) { }
+          }
+          return forward("start", () => original.onStartRequest(request, context));
+        },
+        onDataAvailable(request, context, input, offset, count) {
+          if (!finished) {
+            increment("dataCalls");
+            if (count > 64 * 1024 - sample.bytes) sample.countOverflow = true;
+            sample.bytes += Math.min(count, 64 * 1024 - sample.bytes);
+          }
+          // Do not consume, copy, wrap, replace or seek the original input stream.
+          return forward("data", () => original.onDataAvailable(request, context, input, offset, count));
+        },
+        onStopRequest(request, context, status) {
+          if (!finished) {
+            increment("stops");
+            sample.stopStatus = nativeStatus(() => status);
+            sample.channelStatus = nativeStatus(() => request.status);
+          }
+          return forward("stop", () => original.onStopRequest(request, context, status));
+        },
+      };
+      sample.hook = "install";
+      original = traceable.setNewListener(listener);
+      sample.hook = original ? "installed" : "missing-original";
+    } catch (error) {
+      sample.hookError = nativeStatus(() => error.result);
+      sample.hook = "unavailable-" + sample.hook;
+    }
+  };
   const observer = {observe(subject, topic) {
     try {
       const channel = subject.QueryInterface(Ci.nsIHttpChannel), uri = channel.URI;
       const kind = kindFor(uri);
-      if (kind) event(kind, topics[topics.indexOf(topic)]);
+      if (kind) {
+        event(kind, topics[topics.indexOf(topic)]);
+        if (topic === "http-on-opening-request") hook(channel, kind);
+      }
     } catch (_) { failure("observe"); }
   }};
   const stop = timedOut => {
@@ -355,7 +440,12 @@ function observeNativeLocalResponse(parent) {
     }
     result.timedOut = Boolean(timedOut);
     result.unreleasedInterceptions = pending.size;
-    result.cleanupComplete = removed === registered.length && pending.size === 0 &&
+    // The native channel owns a pass-through listener through STOP; swapping it back could overwrite another owner.
+    result.unsettledListeners = Object.keys(result.listeners).filter(kind => {
+      const sample = result.listeners[kind];
+      return sample && sample.hook === "installed" && sample.stops !== 1;
+    }).length;
+    result.cleanupComplete = removed === registered.length && pending.size === 0 && result.unsettledListeners === 0 &&
       (!result.assigned || result.restored || result.ownerLost);
     try { writeResult(result, "native-local-response-result.json"); }
     finally {
