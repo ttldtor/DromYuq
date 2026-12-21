@@ -1718,9 +1718,28 @@ const result = {
   own: ["querySelector", "getElementById", "getElementsByClassName"]
     .map(name => Object.prototype.hasOwnProperty.call(document, name))
 };
-fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+function report() {
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+}
+if (new URLSearchParams(location.search).has("revoke")) {
+  const retained = document.querySelector;
+  fetch("/trusted-selectors/hold" + location.search).then(() => {
+    result.after = role(document.querySelector("#ads-original"));
+    result.retained = role(retained.call(document, "#ads-original"));
+    result.ownedAfter = Object.prototype.hasOwnProperty.call(document, "querySelector");
+    report();
+  });
+} else {
+  report();
+}
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-selectors/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -6584,7 +6603,7 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
 
 
 
-def check_trusted_selector_arguments(args, stand, profile_root, report):
+def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
     query = 'document.querySelector, 0, json:"main", condition, ads-original)'
     rules = (prefix + query + "\n" +
@@ -6611,14 +6630,29 @@ def check_trusted_selector_arguments(args, stand, profile_root, report):
         stage(profile, args.xpi)
         (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         warm, run = stand.new_run("selectors-warm"), stand.new_run("selectors")
+        revoke = label == "trusted"
+        case = stand.runs[run]
+        if revoke:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "reload-probe").touch()
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
         item = {"scenario": label, "host": host, "trusted": trusted}
         row["scenarios"].append(item)
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-selectors/page?run={run}"
-            case = stand.runs[run]
+                suffix = "&revoke=1" if revoke else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-selectors/page?run={run}{suffix}"
+            if revoke:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Selector page did not reach the trust-revocation checkpoint")
+                (profile / "revoke-trust-1.go").touch()
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Selector trust revocation reload failed: {item['reload']!r}")
+                case["hold_release"].set()
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No DOM selector result for {label}")
             with stand.lock:
@@ -6634,11 +6668,16 @@ def check_trusted_selector_arguments(args, stand, profile_root, report):
                 "ordinary": "new", "syntaxError": True, "receiverError": True,
             }
             expected["own"] = [enabled, enabled, enabled]
+            if revoke:
+                expected.update(after="query-original", retained="query-original", ownedAfter=False)
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected DOM selector arguments for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
             row["errors"].append(str(error))
         finally:
+            if revoke:
+                case["hold_release"].set()
+                (profile / "reload-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -11424,7 +11463,12 @@ def main():
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
         elif args.trusted_selector_arguments_only:
-            check_trusted_selector_arguments(args, stand, profiles, report)
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_selector_arguments(args, stand, profiles, probe, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
