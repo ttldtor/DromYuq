@@ -1708,6 +1708,32 @@ const result = {array:JSON.parse(array), self:JSON.parse(self), map:JSON.parse(m
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/native-json-stream/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  async function sample(name) {
+    const source = await fetch('/native-json-stream/' + name + location.search);
+    const copy = source.clone();
+    const before = {url:source.url, type:source.type, status:source.status, statusText:source.statusText,
+      length:source.headers.get('content-length'), mime:source.headers.get('content-type'),
+      used:source.bodyUsed, cloneUrl:copy.url, cloneType:copy.type, cloneUsed:copy.bodyUsed};
+    const cloneBody = await copy.text();
+    const during = {used:source.bodyUsed, cloneUsed:copy.bodyUsed};
+    const body = await source.text();
+    let cloneThrows = false;
+    try { source.clone(); } catch (error) { cloneThrows = error instanceof TypeError; }
+    return {before, during, body, cloneBody, after:{used:source.bodyUsed, cloneThrows}};
+  }
+  try {
+    const result = {edit:await sample('edit'), control:await sample('control')};
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path in ("/native-json-stream/edit", "/native-json-stream/control"):
+            body, mime = b'{"value":0}', "application/json; charset=UTF-8"
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7512,6 +7538,62 @@ def check_filtered_json(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_native_json_stream(args, stand, profile_root, probe, report):
+    row = report["native_json_stream"] = {"scenarios": [], "errors": []}
+    for enabled in (True, False):
+        label = "marked" if enabled else "unmarked"
+        profile = create_profile(profile_root, "native-json-stream-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        warm, run = stand.new_run("native-json-stream-warm"), stand.new_run("native-json-stream")
+        port = stand.server_port
+        if enabled:
+            marker = {"run": run, "port": port}
+            (profile / "dromyuq-native-json-stream-probe.json").write_text(json.dumps(marker), encoding="utf-8")
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            if enabled:
+                ready = read_status_probe(browser, args.timeout, "native-json-stream-ready.json")
+                if ready != {"ready": True, "run": run, "port": port}:
+                    raise RuntimeError(f"Unexpected native stream observer readiness: {ready!r}")
+            else:
+                status = read_status_probe(browser, args.timeout)
+                if "error" in status:
+                    raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://127.0.0.1:{port}/native-json-stream/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native JSON stream result for {label}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            if "error" in item["page"]:
+                raise RuntimeError(item["page"]["error"])
+            for name in ("edit", "control"):
+                url = f"http://127.0.0.1:{port}/native-json-stream/{name}?run={run}"
+                body = '{"value":1}' if enabled and name == "edit" else '{"value":0}'
+                expected = {"before": {"url": url, "type": "basic", "status": 200, "statusText": "OK",
+                                       "length": "11", "mime": "application/json; charset=UTF-8",
+                                       "used": False, "cloneUrl": url, "cloneType": "basic", "cloneUsed": False},
+                            "during": {"used": False, "cloneUsed": True}, "body": body, "cloneBody": body,
+                            "after": {"used": True, "cloneThrows": True}}
+                if item["page"].get(name) != expected:
+                    raise RuntimeError(f"Unexpected {label} {name} response: {item['page'].get(name)!r}")
+                hits = [event for event in item["http"] if event["method"] == "GET" and
+                        event["path"] == "/native-json-stream/" + name]
+                if len(hits) != 1:
+                    raise RuntimeError(f"Expected one origin request for {label} {name}, got {len(hits)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -12828,6 +12910,8 @@ def main():
                          help="run empty text image redirects and import controls")
     focused.add_argument("--filtered-json-only", action="store_true",
                          help="run trusted filtered JSON editing controls")
+    focused.add_argument("--native-json-stream-only", action="store_true",
+                         help="run the local native JSON stream experiment")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12931,6 +13015,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_filtered_json(args, stand, profiles, probe, report)
+        elif args.native_json_stream_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_json_stream(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13135,6 +13226,8 @@ def main():
         checks.append(report["trusted_node_text_revocation"])
     if "filtered_json" in report:
         checks.append(report["filtered_json"])
+    if "native_json_stream" in report:
+        checks.append(report["native_json_stream"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:

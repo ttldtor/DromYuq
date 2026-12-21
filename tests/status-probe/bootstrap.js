@@ -3,12 +3,13 @@
 "use strict";
 
 // Test support installed only by the loopback harness in disposable profiles.
-const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
 const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {});
 const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
+let nativeJSONProbe = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -268,13 +269,166 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    if (profileFile("popup-probe").exists()) {
+    if (profileFile("dromyuq-native-json-stream-probe.json").exists()) {
+      startNativeJSONProbe();
+    } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
     } else {
       probe(subject);
     }
   }
 };
+
+function nativeJSONMarker() {
+  const file = profileFile("dromyuq-native-json-stream-probe.json");
+  if (!file.isFile() || file.fileSize <= 0 || file.fileSize > 256) return null;
+  const input = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
+  input.init(file, 1, 0, 0);
+  try {
+    const reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+    reader.setInputStream(input);
+    const marker = JSON.parse(reader.readBytes(file.fileSize));
+    return marker && typeof marker.run === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(marker.run) &&
+      Number.isInteger(marker.port) &&
+      marker.port > 0 && marker.port <= 65535 ? marker : null;
+  } finally { input.close(); }
+}
+
+function nativeJSONInput(bytes) {
+  const storage = Cc["@mozilla.org/storagestream;1"].createInstance(Ci.nsIStorageStream);
+  storage.init(4096, bytes.length, null);
+  const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+  output.setOutputStream(storage.getOutputStream(0));
+  try { output.writeBytes(bytes, bytes.length); } finally { output.close(); }
+  return storage.newInputStream(0);
+}
+
+function startNativeJSONProbe() {
+  let marker;
+  try { marker = nativeJSONMarker(); } catch (_) { }
+  if (!marker) {
+    writeResult({ready: false, error: "Invalid native JSON fixture marker"}, "native-json-stream-ready.json");
+    return;
+  }
+  const expected = '{"value":0}', changed = '{"value":1}';
+  const url = "http://127.0.0.1:" + marker.port + "/native-json-stream/edit?run=" + marker.run;
+  const session = { active: new Set(), entries: [] };
+  const publish = () => writeResult({run: marker.run, entries: session.entries}, "native-json-stream-probe.json");
+  const observer = {
+    observe(subject) {
+      try {
+        const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+        if (nativeJSONProbe !== session || channel.URI.asciiSpec !== url || session.entries.length >= 16 ||
+            session.active.size >= 16) return;
+        let encoding = "";
+        try { encoding = channel.getResponseHeader("Content-Encoding").trim().toLowerCase(); } catch (_) { }
+        if (channel.status !== Cr.NS_OK || channel.responseStatus !== 200 || channel.requestMethod !== "GET" ||
+            channel.contentType !== "application/json" || channel.contentCharset.toLowerCase() !== "utf-8" ||
+            (encoding !== "" && encoding !== "identity") || channel.contentLength !== expected.length ||
+            channel.getResponseHeader("Content-Length").trim() !== String(expected.length)) return;
+        const entry = {edited: false, stopped: false};
+        session.entries.push(entry);
+        let original = null, records = [], offset = 0;
+        let started = false, stopped = false, invalid = false, fatal = false, readFailed = false;
+        let downstreamStatus = Cr.NS_OK;
+        const active = request => {
+          if (!original) return false;
+          const status = request.QueryInterface(Ci.nsIRequest).status;
+          if (!Components.isSuccessCode(status)) downstreamStatus = status;
+          return Components.isSuccessCode(downstreamStatus);
+        };
+        const forward = (record, bytes = record.bytes) => {
+          if (!active(record.request)) return false;
+          original.onDataAvailable(record.request, record.context, nativeJSONInput(bytes), record.offset, record.count);
+          return active(record.request);
+        };
+        const flush = () => {
+          const held = records;
+          records = [];
+          for (const record of held) {
+            if (!active(record.request)) break;
+            forward(record);
+          }
+        };
+        const listener = {
+          QueryInterface(iid) {
+            if (iid.equals(Ci.nsISupports) || iid.equals(Ci.nsIStreamListener) || iid.equals(Ci.nsIRequestObserver))
+              return this;
+            throw Cr.NS_ERROR_NO_INTERFACE;
+          },
+          invalidate() { invalid = true; },
+          onStartRequest(request, context) {
+            if (started || stopped) throw Cr.NS_ERROR_UNEXPECTED;
+            started = true;
+            try { original.onStartRequest(request, context); } catch (error) { fatal = true; throw error; }
+          },
+          onDataAvailable(request, context, input, position, count) {
+            if (!started || stopped || fatal) throw Cr.NS_ERROR_UNEXPECTED;
+            if (invalid || position !== offset || !Number.isSafeInteger(count) || count <= 0 ||
+                count > expected.length - offset || records.length >= 16) {
+              invalid = true;
+              try {
+                flush();
+                if (active(request)) {
+                  original.onDataAvailable(request, context, input, position, count);
+                  active(request);
+                }
+              } catch (error) { fatal = true; throw error; }
+              return;
+            }
+            try {
+              const reader = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+              reader.setInputStream(input);
+              const bytes = reader.readBytes(count);
+              if (bytes.length !== count) throw Cr.NS_ERROR_FAILURE;
+              records.push({request, context, offset: position, count, bytes});
+              offset += count;
+            } catch (error) { fatal = readFailed = true; throw error; }
+          },
+          onStopRequest(request, context, status) {
+            if (stopped) return;
+            stopped = true;
+            let finalStatus = status;
+            try {
+              if ((status >>> 0) === (Cr.NS_BINDING_ABORTED >>> 0)) {
+                records = [];
+              } else if (!fatal) {
+                const bytes = records.map(record => record.bytes).join("");
+                if (started && !invalid && status === Cr.NS_OK && offset === expected.length &&
+                    nativeJSONProbe === session && bytes === expected) {
+                  const record = records[0];
+                  records = [];
+                  entry.edited = forward({request, context: record.context, offset: 0, count: changed.length}, changed);
+                } else flush();
+              } else if (readFailed) flush();
+            } catch (_) { fatal = true; }
+            finally {
+              if (fatal && status === Cr.NS_OK) finalStatus = Cr.NS_ERROR_FAILURE;
+              else if (status === Cr.NS_OK && !Components.isSuccessCode(downstreamStatus)) {
+                finalStatus = downstreamStatus;
+              }
+              try { original.onStopRequest(request, context, finalStatus); } catch (_) { }
+              records = [];
+              original = null;
+              session.active.delete(listener);
+              entry.stopped = true;
+              entry.status = finalStatus;
+              try { publish(); } catch (_) { }
+            }
+          },
+        };
+        original = channel.QueryInterface(Ci.nsITraceableChannel).setNewListener(listener);
+        session.active.add(listener);
+      } catch (_) {
+        // A nonmatching or unavailable lab channel retains its original listener and headers.
+      }
+    },
+  };
+  session.observer = observer;
+  Services.obs.addObserver(observer, "http-on-examine-response", false);
+  nativeJSONProbe = session;
+  writeResult({ready: true, run: marker.run, port: marker.port}, "native-json-stream-ready.json");
+}
 
 // Observer-only fixture: record the load context of its own loopback targets.
 function observePopupFixture(parent) {
@@ -361,6 +515,12 @@ function shutdown() {
   if (waiting) {
     waiting = false;
     Services.obs.removeObserver(ready, BROWSER_READY);
+  }
+  const session = nativeJSONProbe;
+  nativeJSONProbe = null;
+  if (session) {
+    try { Services.obs.removeObserver(session.observer, "http-on-examine-response"); }
+    finally { for (const listener of session.active) listener.invalidate(); }
   }
 }
 
