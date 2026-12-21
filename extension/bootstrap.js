@@ -1495,18 +1495,20 @@ function appendCspPolicies(channel, policies, type, path) {
 
 const MAX_RESPONSE_HEADER_VALUE = 8192;
 
-function filterResponseHeaders(state, channel, uri, info) {
-  // This slice evaluates only explicitly typed XHR/Fetch response conditions.
+function filterResponseHeaders(state, channel, uri, info, resource = RESOURCE_XMLHTTPREQUEST) {
   if (!state.imported || !state.headerRules.length || channel.status !== Cr.NS_OK) {
     return;
   }
+  const requestHeaders = resource === RESOURCE_SCRIPT;
+  const groups = state.headerRules.filter(group => Boolean(group.request) === requestHeaders);
+  if (!groups.length) return;
   const host = uri.asciiHost;
   const path = requestPath(uri);
   const spec = filterURL(uri);
   if (!spec || !host || host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
     return;
   }
-  if (state.dynamic && dynamicMatch(state, channel, host, RESOURCE_XMLHTTPREQUEST, spec) === "allow") {
+  if (state.dynamic && dynamicMatch(state, channel, host, resource, spec) === "allow") {
     return;
   }
   const { ctypes } = state;
@@ -1514,7 +1516,7 @@ function filterResponseHeaders(state, channel, uri, info) {
   const destination = ctypes.char.array()(host);
   const requestPathBytes = ctypes.char.array()(path);
   const request = [scheme, scheme.length - 1, destination, destination.length - 1,
-                   requestPathBytes, requestPathBytes.length - 1, RESOURCE_XMLHTTPREQUEST];
+                   requestPathBytes, requestPathBytes.length - 1, resource];
   const url = ctypes.char.array()(spec);
   const sourceHost = loadingHost(info);
   const context = nativeSourceContext(state, host, sourceHost);
@@ -1528,7 +1530,7 @@ function filterResponseHeaders(state, channel, uri, info) {
   }
   const values = new Map();
   let blocked = false;
-  for (const group of state.headerRules) {
+  for (const group of groups) {
     const result = matchImportedWithContext(state, group.handle, request, url, context, outputs);
     if (result !== 0) {
       return;
@@ -1550,6 +1552,15 @@ function filterResponseHeaders(state, channel, uri, info) {
       } catch (error) {
         if (error.result !== Cr.NS_ERROR_NOT_AVAILABLE) {
           return;
+        }
+      }
+      if (requestHeaders && value === null) {
+        try {
+          // The pinned engine searches response fields before its request snapshot, even for requestheader.
+          // Read only the admitted Cookie field, after the native request context has matched.
+          value = channel.getRequestHeader("Cookie");
+        } catch (error) {
+          if (error.result !== Cr.NS_ERROR_NOT_AVAILABLE) return;
         }
       }
       if (value !== null && value.length > MAX_RESPONSE_HEADER_VALUE) {
@@ -1694,6 +1705,10 @@ const responseObserver = {
         const eligibleJSON = jsonRules && htmlResponse && htmlResponse.acceptJSON(channel);
         filterResponseHeaders(state, channel, uri, info);
         if (eligibleJSON && channel.status === Cr.NS_OK) installJSONResponse(state, channel, info, type);
+        return;
+      }
+      if (type === Ci.nsIContentPolicy.TYPE_SCRIPT) {
+        if (topic === "http-on-examine-response") filterResponseHeaders(state, channel, uri, info, RESOURCE_SCRIPT);
         return;
       }
       if (type !== Ci.nsIContentPolicy.TYPE_DOCUMENT && type !== Ci.nsIContentPolicy.TYPE_SUBDOCUMENT) {

@@ -1104,6 +1104,19 @@ otherwise matching header filter. A bare `$header` exception is unsupported,
 as in the pinned uBlock Origin 1.77.4 compiler. These rules cancel the response
 after the request has reached the server.
 
+### Request Cookie conditions
+
+`||example.test/script.js$script,3p,requestheader=Cookie:*tracking.example*`
+checks for an ASCII substring in a script's Cookie header, ignoring case.
+The matching response is cancelled after the request reaches the server.
+Use an exact modifier with `@@` for an exception. Ordinary network
+exceptions also apply. The first received Cookie header takes precedence
+over the sent Cookie header, matching the pinned uBlock Origin header lookup.
+
+DromYuq evaluates this subset on fresh script responses. Cached responses
+keep their normal behavior. If an unsupported header exception could apply
+to scripts in the imported list, the request Cookie rules are withheld.
+
 ### Regular expressions
 
 Imported network rules can use a slash-delimited ASCII regular expression.

@@ -1148,6 +1148,73 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass
 
+    def serve_request_cookie_filter(self, path, run, case):
+        base = "/request-cookie-filter/"
+        route = path[len(base):]
+        config = case.get("request_cookie_filter")
+        if not config:
+            self.send(404)
+            return
+        suffix = "?run=" + run
+        if route in ("seed-third", "seed-first"):
+            if route == "seed-third":
+                cookies = (("blocked.js", "marker.DOUBLECLICK.net"), ("nonmatch.js", "other.test"),
+                           ("header-except.js", "marker.DOUBLECLICK.net"),
+                           ("ordinary-except.js", "marker.DOUBLECLICK.net"),
+                           ("response-override.js", "marker.DOUBLECLICK.net"))
+                next_page = "seed-first"
+            else:
+                cookies, next_page = (("first.js", "marker.DOUBLECLICK.net"),), "page"
+            self.send_response(302)
+            for name, value in cookies:
+                self.send_header("Set-Cookie", f"d469_cookie={value}; Path={base}{name}; HttpOnly")
+            self.send_header("Location", config["origin"] + base + next_page + suffix)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if route in config["scripts"]:
+            cookie = self.headers.get("Cookie")
+            with self.server.lock:
+                case["request_cookie_wire"].append({"kind": route, "headerPresent": cookie is not None,
+                                                    "matched": bool(cookie and "doubleclick.net" in cookie.lower())})
+            script = ("window.d469Seen.push(" + json.dumps(route) + ");").encode("ascii")
+            response_cookie = {"response-match.js": "marker.DOUBLECLICK.net",
+                               "response-override.js": "other.test"}.get(route)
+            if response_cookie is None:
+                self.send(200, script, "application/javascript")
+            else:
+                self.send_response(200)
+                self.send_header("Cookie", response_cookie)
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(script)))
+                self.end_headers()
+                self.wfile.write(script)
+            return
+        if route != "page":
+            self.send(404)
+            return
+        body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const fixture = D469_CONFIG, base = "/request-cookie-filter/", suffix = location.search;
+window.d469Seen = [];
+async function load(kind) {
+  const origin = kind === "first.js" ? fixture.origin : fixture.thirdOrigin;
+  return new Promise(resolve => {
+    const script = document.createElement("script");
+    script.onload = () => resolve("load");
+    script.onerror = () => resolve("error");
+    script.src = origin + base + kind + suffix;
+    document.head.appendChild(script);
+  });
+}
+(async () => {
+  const outcomes = {};
+  for (const kind of fixture.scripts) outcomes[kind] = await load(kind);
+  await fetch("/result" + suffix, {method:"POST", body: JSON.stringify({outcomes, seen: window.d469Seen})});
+})();
+</script>'''.replace(b"D469_CONFIG", json.dumps(config).encode("ascii"))
+        self.send(200, body, "text/html; charset=utf-8")
+
     def record(self, method, path, run, case, status, size):
         event = {"method": method, "path": path, "run": run, "status": status,
                  "bytes": size, "host": self.headers.get("Host", ""),
@@ -1165,6 +1232,9 @@ class Handler(BaseHTTPRequestHandler):
         path, run, case = self.route()
         if case is None:
             self.send(404)
+            return
+        if path.startswith("/request-cookie-filter/"):
+            self.serve_request_cookie_filter(path, run, case)
             return
         if path == "/navigator-gpc/echo":
             body = json.dumps({"sec_gpc": self.headers.get_all("Sec-GPC", [])}).encode("ascii")
@@ -10362,6 +10432,63 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
+def check_request_cookie_filter(args, stand, profile_root, report):
+    row = report["request_cookie_filter"] = {"scenarios": [], "errors": []}
+    base = "/request-cookie-filter/"
+    target = "asset.other.test" + base
+    first = "first.dromyuq.test" + base
+    condition = "$script,3p,requestheader=Cookie:*doubleclick.net*"
+    active_rules = (f"||{target}*{condition}\n||{first}*{condition}\n"
+                    f"@@||{target}header-except.js{condition}\n@@||{target}ordinary-except.js$script,3p\n")
+    expected_wire = {"blocked.js": (True, True), "nonmatch.js": (True, False), "missing.js": (False, False),
+                     "header-except.js": (True, True), "ordinary-except.js": (True, True), "first.js": (True, True),
+                     "response-match.js": (False, False), "response-override.js": (True, True)}
+    scripts = list(expected_wire)
+    for label, rules, blocked in (
+            ("enabled", active_rules, {"blocked.js", "response-match.js"}),
+            ("unavailable-exception", active_rules + f"@@||{target}*$script,3p,requestheader=Cookie:/excluded/i\n", set()),
+            ("cross-token-exception", active_rules + f"@@||{target}*$script,3p,responseheader=Cookie:other.test\n", set()),
+            ("no-list", "", set())):
+        profile = create_profile(profile_root, "request-cookie-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+            preferences.write('\nuser_pref("network.proxy.type", 0);\n'
+                              'user_pref("network.dns.disableIPv6", true);\n'
+                              'user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
+        stage(profile, args.xpi)
+        if rules:
+            (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("request-cookie-filter-warm"), stand.new_run("request-cookie-filter-" + label)
+        origin, third = f"http://first.dromyuq.test:{stand.server_port}", f"http://asset.other.test:{stand.server_port}"
+        case = stand.runs[run]
+        case["request_cookie_filter"] = {"origin": origin, "thirdOrigin": third, "scripts": scripts}
+        case["request_cookie_wire"] = []
+        browser = Browser(args.browser, profile, stand.url(warm))
+        scenario = {"scenario": label}
+        row["scenarios"].append(scenario)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{third}{base}seed-third?run={run}"
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No request Cookie result for {label}")
+            with stand.lock:
+                scenario["page"], scenario["wire"] = case["result"], list(case["request_cookie_wire"])
+            expected_page = {"outcomes": {kind: "error" if kind in blocked else "load" for kind in scripts},
+                             "seen": [kind for kind in scripts if kind not in blocked]}
+            if scenario["page"] != expected_page:
+                raise RuntimeError(f"Unexpected request Cookie filter behavior for {label}: {scenario['page']!r}")
+            wire = {event["kind"]: (event["headerPresent"], event["matched"]) for event in scenario["wire"]}
+            if wire != expected_wire or len(scenario["wire"]) != len(expected_wire):
+                raise RuntimeError(f"Unexpected outgoing request Cookie controls for {label}: {wire!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            scenario["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_header_filter(args, stand, profile_root, report):
     row = report["header_filter"] = {"errors": []}
     profile = create_profile(profile_root, "header-filter")
@@ -14926,6 +15053,8 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--request-cookie-filter-only", action="store_true",
+                         help="exercise Cookie request predicates and replay the related response-header control")
     focused.add_argument("--filter-list-only", action="store_true",
                          help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
@@ -15086,7 +15215,10 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.filter_list_only:
+        if args.request_cookie_filter_only:
+            check_request_cookie_filter(args, stand, profiles, report)
+            check_header_filter(args, stand, profiles, report)
+        elif args.filter_list_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -15448,6 +15580,7 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
+            check_request_cookie_filter(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
@@ -15681,6 +15814,8 @@ def main():
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
         checks.append(report["header_filter"])
+    if "request_cookie_filter" in report:
+        checks.append(report["request_cookie_filter"])
     if "http_methods" in report:
         checks.append(report["http_methods"])
     if "dddata_popup_filter" in report:
