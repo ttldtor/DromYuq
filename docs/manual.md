@@ -904,6 +904,21 @@ timing. It pads shortened JSON with whitespace to preserve the original
 length. Invalid JSON, larger output, unsupported options, and work budget
 overflows leave the original bytes intact.
 
+### Pruning selected entries from a JSON response
+
+`json-edit-fetch-response` and `json-edit-xhr-response` can remove children
+whose own property equals a JSON scalar.
+
+~~~text
+example.test##+js(json-edit-xhr-response, .result.timeline.*[?.type=="ad"], propsToMatch, /api/timeline)
+~~~
+
+Use a direct dotted path followed by a wildcard and one scalar equality
+predicate. Matching array entries are removed and the remaining entries
+keep their order. Matching object keys are removed. The response, URL
+substring, and exception rules follow the same limits as JSON response
+pruning.
+
 ### Editing trusted JSON values
 
 In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing

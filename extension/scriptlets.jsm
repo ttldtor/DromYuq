@@ -12,6 +12,7 @@ const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-sc
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const JSON_SHAPE_PARSE = JSON.parse;
 const JSON_RESPONSE_STRINGIFY = JSON.stringify;
+const JSON_RESPONSE_SPLICE = Array.prototype.splice;
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
 const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
@@ -785,20 +786,45 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function jsonResponseURL(args, option) {
+  if (args.length <= option) return "";
+  const needle = args[option + 1];
+  return args.length === option + 2 && args[option] === "propsToMatch" && needle && !needle.startsWith("!") &&
+    !/^\/(.+)\/([gimsu]*)$/.test(needle) && !/[\s:\0]/.test(needle) ? needle : null;
+}
+
 function parseJSONResponse(args, transport) {
   if (args.length !== 2 && args.length !== 3 && args.length !== 5) return null;
   const prunePaths = jsonPaths(args[1] || "");
   const requiredPaths = jsonPaths(args[2] || "");
   if (!prunePaths || !prunePaths.length || !requiredPaths) return null;
-  let urlNeedle = "";
-  if (args.length === 5) {
-    urlNeedle = args[4];
-    if (args[3] !== "propsToMatch" || !urlNeedle || urlNeedle.startsWith("!") ||
-        /^\/(.+)\/([gimsu]*)$/.test(urlNeedle) || /[\s:\0]/.test(urlNeedle)) return null;
-  }
+  const urlNeedle = jsonResponseURL(args, 3);
+  if (urlNeedle === null) return null;
   return { family: transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse", prunePaths, requiredPaths,
     urlNeedle, steps: prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0),
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
+}
+
+function parseJSONFilterResponse(args, transport) {
+  if (args.length !== 2 && args.length !== 4) return null;
+  const query = args[1] || "", at = query.indexOf(".*[?.");
+  if (!query.startsWith(".") || at < 2) return null;
+  const paths = jsonPaths(query.slice(1, at));
+  if (!paths || paths.length !== 1 || paths[0].some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) return null;
+  const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)==/.exec(tail);
+  if (!field || field[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(field[1])) return null;
+  const literal = tail.slice(field[0].length);
+  const primitive = /^"(?:[^"\\]|\\.)*"/.exec(literal) ||
+    /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(literal);
+  if (!primitive || literal.slice(primitive[0].length) !== "]") return null;
+  let value;
+  try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
+  if (typeof value === "number" && !Number.isFinite(value)) return null;
+  const urlNeedle = jsonResponseURL(args, 2);
+  if (urlNeedle === null) return null;
+  return {family: transport === "fetch" ? "jsonFetchFilterResponse" : "jsonXHRFilterResponse",
+    selectionPath: paths[0], condition: {name: field[1], value}, steps: paths[0].length, urlNeedle,
+    key: "json-filter-response:" + transport + ":" + JSON.stringify(args.slice(1))};
 }
 
 function parseJsonEdit(args) {
@@ -967,6 +993,9 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "json-prune-fetch-response" || token === "json-prune-xhr-response") {
     return parseJSONResponse(args, token === "json-prune-fetch-response" ? "fetch" : "xhr");
+  }
+  if (token === "json-edit-fetch-response" || token === "json-edit-xhr-response") {
+    return parseJSONFilterResponse(args, token === "json-edit-fetch-response" ? "fetch" : "xhr");
   }
   if (token === "prevent-innerHTML") {
     const needle = args[2] || "";
@@ -1237,6 +1266,52 @@ function compile(sources, trustedSource = false) {
   return { rules, acceptedLines, limitedLines };
 }
 
+function isJSONResponse(rule) {
+  return ["jsonFetchResponse", "jsonXHRResponse", "jsonFetchFilterResponse", "jsonXHRFilterResponse"]
+    .includes(rule.family);
+}
+
+function pruneJSONResponseChildren(root, rule, work) {
+  const found = jsonPathTarget(root, rule.selectionPath);
+  const container = found && found.descriptor.value;
+  if (container === null || typeof container !== "object") return true;
+  if (work.remaining < 1) return false;
+  --work.remaining;
+  // The tree came from the captured privileged JSON parser; page-owned properties are never enumerated.
+  const keys = Object.keys(container), targets = [];
+  if (keys.length > MAX_JSON_DESCENDANT_NODES || keys.length > work.remaining) return false;
+  work.remaining -= keys.length;
+  const array = Array.isArray(container);
+  for (const key of keys) {
+    if (UNSAFE_JSON_NAMES.has(key)) continue;
+    if (work.remaining < 2) return false;
+    work.remaining -= 2;
+    const slot = Object.getOwnPropertyDescriptor(container, key);
+    if (!slot || !slot.enumerable || !slot.configurable ||
+        !Object.prototype.hasOwnProperty.call(slot, "value")) continue;
+    const child = slot.value;
+    if (child === null || typeof child !== "object") continue;
+    const condition = Object.getOwnPropertyDescriptor(child, rule.condition.name);
+    if (!condition || !Object.prototype.hasOwnProperty.call(condition, "value") ||
+        condition.value !== rule.condition.value) continue;
+    if (targets.length >= MAX_JSON_DESCENDANT_TARGETS - work.changed) return false;
+    const target = array ? Number(key) : key;
+    if (array && (!Number.isSafeInteger(target) || target < 0 || String(target) !== key ||
+        target >= container.length)) return false;
+    targets.push(target);
+  }
+  // Reverse selection order preserves array indices. Account native splice shifting before each mutation.
+  for (let index = targets.length - 1; index >= 0; --index) {
+    const key = targets[index], cost = array ? container.length - key : 1;
+    if (cost > work.remaining) return false;
+    work.remaining -= cost;
+    if (array) Reflect.apply(JSON_RESPONSE_SPLICE, container, [key, 1]);
+    else if (!Reflect.deleteProperty(container, key)) return false;
+    ++work.changed;
+  }
+  return true;
+}
+
 function hasJSONResponses() {
   return jsonResponsesActive;
 }
@@ -1247,11 +1322,12 @@ function selectJSONResponse(host, transport, url) {
   const normalized = host.toLowerCase().replace(/\.$/, "");
   if (!normalized.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
   const family = transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse";
+  const filterFamily = transport === "fetch" ? "jsonFetchFilterResponse" : "jsonXHRFilterResponse";
   const snapshot = active, generation = jsonPruneGeneration;
   const keys = new Set(HostnameScopes.keys(normalized, hasEntityScopes));
   const selected = [], exceptions = new Set();
   for (const rule of snapshot) {
-    if (rule.family !== family && rule.family !== "all") continue;
+    if (rule.family !== family && rule.family !== filterFamily && rule.family !== "all") continue;
     const positive = rule.global || rule.positive.some(domain => keys.has(domain));
     if (rule.exception) {
       if (positive && rule.broad) return null;
@@ -1269,20 +1345,24 @@ function selectJSONResponse(host, transport, url) {
     try {
       const result = JSON_SHAPE_PARSE(text);
       if (result === null || typeof result !== "object") return null;
-      let remaining = MAX_JSON_DESCRIPTOR_STEPS, deleted = 0;
+      const work = {remaining: MAX_JSON_DESCRIPTOR_STEPS, changed: 0};
       for (const rule of rules) {
         // The entire response is private until serialization, so any later overflow rejects every edit.
-        if (rule.steps > remaining) return null;
-        remaining -= rule.steps;
+        if (rule.steps > work.remaining) return null;
+        work.remaining -= rule.steps;
+        if (rule.selectionPath) {
+          if (!pruneJSONResponseChildren(result, rule, work)) return null;
+          continue;
+        }
         if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
         for (const path of rule.prunePaths) {
           const found = jsonPathTarget(result, path);
           if (!found || !found.descriptor.enumerable || !found.descriptor.configurable) continue;
-          if (deleted >= MAX_JSON_DESCENDANT_TARGETS) return null;
-          if (Reflect.deleteProperty(found.target, found.name)) ++deleted;
+          if (work.changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          if (Reflect.deleteProperty(found.target, found.name)) ++work.changed;
         }
       }
-      if (!deleted || !isCurrent()) return null;
+      if (!work.changed || !isCurrent()) return null;
       const output = JSON_RESPONSE_STRINGIFY(result);
       if (!isCurrent() || typeof output !== "string" || output.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
       return output;
@@ -2937,7 +3017,7 @@ const observer = {
       const selected = [];
       const exceptions = new Set();
       for (const rule of active) {
-        if (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") continue;
+        if (isJSONResponse(rule)) continue;
         const positive = rule.global || rule.positive.some(domain => keys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
@@ -3189,8 +3269,7 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
-  jsonResponsesActive = active.some(rule => !rule.exception &&
-    (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") && rule.positive.length);
+  jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
