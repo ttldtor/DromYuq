@@ -4427,15 +4427,26 @@ setTimeout(() => { const first = snapshot(); document.getElementById('late').cla
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/matches-pseudo/page":
-            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+            body = br'''<!doctype html><link rel="icon" href="data:,"><style>
 .before::before { content: "Sponsored"; } .after::after { content: "Advertisement"; }
 .wrong::after { content: "Sponsored"; } .near::before { content: "Ordinary"; }
+.mixed-prefix::before { content: "Advertising"; } .mixed-short::before { content: "Advertis"; }
+.mixed-exact::before { content: "Werbung"; } .mixed-case::before { content: "werbung"; }
+.mixed-chinese::before { content: "\5e7f\544a"; } .mixed-near::before { content: "Werbungen"; }
+.mixed-after::after { content: "Werbung"; }
 .other { color: red; }
 </style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
 <div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control"
 class="other">x</div>
-<script>setTimeout(function() { const result = {};
-['before','after','wrong','near','control'].forEach(function(id) {
+<div id="mixed-prefix" class="mixed mixed-prefix">x</div><div id="mixed-short" class="mixed mixed-short">x</div>
+<div id="mixed-exact" class="mixed mixed-exact">x</div><div id="mixed-case" class="mixed mixed-case">x</div>
+<div id="mixed-chinese" class="mixed mixed-chinese">x</div><div id="mixed-near" class="mixed mixed-near">x</div>
+<div id="mixed-after" class="mixed mixed-after">x</div><div id="mixed-late" class="mixed">x</div>
+<script>
+setTimeout(() => document.getElementById('mixed-late').classList.add('mixed-chinese'), 400);
+setTimeout(function() { const result = {};
+['before','after','wrong','near','control','mixed-prefix','mixed-short','mixed-exact','mixed-case',
+ 'mixed-chinese','mixed-near','mixed-after','mixed-late'].forEach(function(id) {
 const s = getComputedStyle(document.getElementById(id));
 result[id] = s.display === 'none' || s.visibility === 'hidden'; });
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
@@ -6548,9 +6559,11 @@ def check_matches_css_base(args, stand, profile_root, report):
 
 
 def check_matches_pseudo(args, stand, profile_root, report):
+    mixed = r'.mixed:matches-css-before(content: /^\s*\"(Advertis.+|Werbung|广告)\"\s*$/)'
     rules = ('site.dromyuq.test#?#.probe:matches-css-before(content: "Sponsored")\n'
              'site.dromyuq.test#?#.probe:matches-css-after(content: /^"Advertisement"$/)\n'
-             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n')
+             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n' +
+             f"site.dromyuq.test##{mixed}\nexcept.site.dromyuq.test#@#{mixed}\n")
     row = report["matches_pseudo"] = {"rules": rules, "scenarios": [], "errors": []}
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "matches-pseudo-" + host)
@@ -6572,6 +6585,10 @@ def check_matches_pseudo(args, stand, profile_root, report):
                 item["page"] = case["result"]
             expected = {"before": host == "site.dromyuq.test", "after": host != "other.test",
                         "wrong": False, "near": False, "control": False}
+            active = host == "site.dromyuq.test"
+            expected.update({"mixed-prefix": active, "mixed-short": False, "mixed-exact": active,
+                             "mixed-case": False, "mixed-chinese": active, "mixed-near": False,
+                             "mixed-after": False, "mixed-late": active})
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -15462,6 +15479,8 @@ def main():
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
+    focused.add_argument("--matches-pseudo-only", action="store_true",
+                         help="verify bounded computed pseudo-content matching")
     focused.add_argument("--matches-path-only", action="store_true",
                          help="verify scoped path guards, structural selectors and mutations")
     focused.add_argument("--watch-attr-class-only", action="store_true",
@@ -15611,6 +15630,8 @@ def main():
             check_matches_path(args, stand, profiles, report)
         elif args.watch_attr_class_only:
             check_watch_attr_class(args, stand, profiles, report)
+        elif args.matches_pseudo_only:
+            check_matches_pseudo(args, stand, profiles, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"

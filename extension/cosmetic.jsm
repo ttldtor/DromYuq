@@ -171,6 +171,34 @@ function parseTextRegex(argument) {
   return null;
 }
 
+function parseQuotedContentAlternatives({pattern, ignoreCase}) {
+  const leading = "^\\s*", trailing = "\\s*$";
+  if (ignoreCase || !pattern.startsWith(leading) || !pattern.endsWith(trailing)) return null;
+  const quoted = pattern.slice(leading.length, -trailing.length);
+  const first = quoted.startsWith('\\"') ? 2 : quoted.startsWith('"') ? 1 : 0;
+  const last = quoted.endsWith('\\"') ? 2 : quoted.endsWith('"') ? 1 : 0;
+  if (!first || !last) return null;
+  const group = quoted.slice(first, -last);
+  const opening = group.startsWith("(?:") ? 3 : group.startsWith("(") ? 1 : 0;
+  if (!opening || !group.endsWith(")")) return null;
+  const choices = group.slice(opening, -1).split("|");
+  if (choices.length > MAX_ANCHORED_ALTERNATIVES) return null;
+  const branches = [];
+  for (const choice of choices) {
+    const tail = choice.endsWith(".+");
+    const literal = tail ? choice.slice(0, -2) : choice;
+    if (!literal) return null;
+    for (let index = 0; index < literal.length; ++index) {
+      const character = literal.charAt(index), code = literal.charCodeAt(index);
+      if (code < 0x20 || code === 0x7F || code === 0x2028 || code === 0x2029 ||
+          '^$.*+?()[]{}\\"'.includes(character)) return null;
+    }
+    branches.push({literal, tail});
+  }
+  // Matching normalizes only the delimiters; exact exceptions retain the original expression spelling.
+  return {branches, source: pattern};
+}
+
 function parseExactUnicodeAlternatives(pattern) {
   const group = /^\^\(\?:([^()]+)\)\$$/.exec(pattern);
   if (!group) {
@@ -730,6 +758,8 @@ function parseComputedStyle(selector, position, operator, fragment) {
     { pseudo: operator === BEFORE_CONTENT_OPERATOR ? "::before" : "::after" };
   if (value.startsWith("/")) {
     const regex = parseTextRegex(value);
+    const quotedAlternatives = !ordinary && regex && parseQuotedContentAlternatives(regex);
+    if (quotedAlternatives) return {subject, computedContent: {...properties, quotedAlternatives}};
     return regex ? { subject, computedContent: { ...properties, regex } } : null;
   }
   if (ordinary && name === "background-image") return null;
@@ -1096,8 +1126,13 @@ function effectsForHost(host, modes) {
       if (rule.stylesheetProperties) sum += rule.stylesheetProperties.source.length;
       if (rule.computedContent) {
         const predicate = rule.computedContent;
-        sum += (predicate.pseudo || "").length + (predicate.name || "").length +
-          (predicate.regex ? predicate.regex.pattern.length : predicate.literal.length);
+        sum += (predicate.pseudo || "").length + (predicate.name || "").length;
+        if (predicate.quotedAlternatives) {
+          sum += predicate.quotedAlternatives.source.length + predicate.quotedAlternatives.branches.reduce(
+            (length, branch) => length + branch.literal.length, 0);
+        } else {
+          sum += predicate.regex ? predicate.regex.pattern.length : predicate.literal.length;
+        }
       }
       if (typeof rule.upward === "string") {
         sum += rule.upward.length;

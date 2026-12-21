@@ -1411,6 +1411,11 @@ computed content. Literal matching includes the quotation marks in the
 CSSOM value. The supported finite ASCII regex syntax also accepts the
 optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
 
+The case-sensitive form `/^\s*\"(Advertis.+|Werbung|广告)\"\s*$/` also
+matches a single quoted CSSOM string against bounded literal alternatives.
+A branch ending in `.+` requires a nonempty suffix on the same line.
+The matcher reads the serialized CSSOM text as supplied by Pale Moon.
+
 These terminal operators require a hostname scope and an explicit CSS
 selector. Other CSS properties and procedural chaining are skipped. The
 procedural pass is limited to 256 computed-style reads. DOM mutations
