@@ -363,7 +363,11 @@ const pathDecisions = pathFixture.scenarios.map(item => {
   const applies = url.hostname === "site.dromyuq.test" || url.hostname === "except.site.dromyuq.test";
   const expected = {shop: applies && url.hostname !== "except.site.dromyuq.test" && matches("/shop"),
     "not-fanza": applies && !matches("/fanza/"), escaped: applies && matches("%2Fshop"), control: false};
-  assert.deepEqual(item.page, expected, item.scenario);
+  for (const stage of ["initial", "after"]) {
+    const snapshot = item.page[stage];
+    const observed = Object.fromEntries(Object.keys(expected).map(key => [key, snapshot[key]]));
+    assert.deepEqual(observed, expected, `${item.scenario} ${stage}`);
+  }
   return {scenario: item.scenario, expected};
 });
 pathFixture.reference = {version: "uBlock Origin 1.77.4 source tag", compiled: pathCompiled, decisions: pathDecisions};
