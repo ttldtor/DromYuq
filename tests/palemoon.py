@@ -1166,6 +1166,103 @@ class Handler(BaseHTTPRequestHandler):
         if case is None:
             self.send(404)
             return
+        if path in ("/chunks/1234.js", "/native-insert-before/control.js") and case["label"] == "native-insert-before":
+            label = "matching" if path == "/chunks/1234.js" else "control"
+            body = b'''(function () {
+  function Q() {
+    const observation = {label: __LABEL__, stack: String(new Error("call site").stack).slice(0, 2048)};
+    try {
+      const element = document.createElement("div"), node = document.createTextNode("benign text");
+      const candidate = typeof HTMLElement === "function" ? HTMLElement.prototype.insertBefore : undefined;
+      const method = typeof candidate === "function" ? candidate : element.insertBefore;
+      observation.methodSource = typeof candidate === "function" ? "HTMLElement.prototype" : "div-fallback";
+      observation.methodType = typeof method;
+      if (typeof method !== "function") {
+        observation.bindingAbsent = true;
+        return observation;
+      }
+      observation.returnedNode = Reflect.apply(method, element, [node, null]) === node;
+      observation.insertedText = element.firstChild === node && element.childNodes.length === 1 &&
+        node.data === "benign text";
+      try {
+        Reflect.apply(method, {}, [document.createTextNode("brand check"), null]);
+        observation.invalidReceiver = {threw: false};
+      } catch (error) {
+        observation.invalidReceiver = {threw: true, name: error.name,
+          stack: typeof error.stack === "string" ? error.stack.slice(0, 2048) : null};
+      }
+    } catch (error) { observation.error = String(error).slice(0, 256); }
+    return observation;
+  }
+  window.__dryqInsertBefore.calls.push(Q());
+})();'''.replace(b"__LABEL__", json.dumps(label).encode("ascii"))
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "application/javascript")
+            return
+        if path == "/native-insert-before/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+window.__dryqInsertBefore = {shape: {}, calls: [], fixtureErrors: []};
+try {
+  const known = [];
+  for (const name of ["HTMLDivElement", "HTMLSpanElement", "HTMLElement", "SVGElement", "Element", "Node",
+                      "EventTarget", "Object"]) {
+    const constructor = window[name];
+    if (constructor && constructor.prototype) known.push([name + ".prototype", constructor.prototype]);
+  }
+  const label = value => { const entry = known.find(item => item[1] === value); return entry ? entry[0] : "unknown"; };
+  function descriptor(slot) {
+    if (!slot) return null;
+    const data = Object.prototype.hasOwnProperty.call(slot, "value");
+    return {kind: data ? "data" : "accessor", configurable: slot.configurable, enumerable: slot.enumerable,
+      writable: data ? slot.writable : null, valueType: data ? typeof slot.value : null,
+      getterType: typeof slot.get, setterType: typeof slot.set};
+  }
+  function chain(start) {
+    const result = {links: [], declaring: null};
+    let owner = start;
+    for (let depth = 0; owner && depth < 12; ++depth) {
+      const slot = Object.getOwnPropertyDescriptor(owner, "insertBefore");
+      const name = label(owner);
+      result.links.push({depth, prototype: name, slot: descriptor(slot)});
+      if (slot && !result.declaring) result.declaring = name;
+      owner = Object.getPrototypeOf(owner);
+    }
+    result.truncated = !!owner;
+    return result;
+  }
+  const html = typeof HTMLElement === "function" ? HTMLElement.prototype : null;
+  const node = typeof Node === "function" ? Node.prototype : null;
+  const element = typeof Element === "function" ? Element.prototype : null;
+  const div = document.createElement("div"), span = document.createElement("span");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  const htmlMethod = html ? html.insertBefore : undefined, nodeMethod = node ? node.insertBefore : undefined;
+  const candidate = Object.getOwnPropertyDescriptor(html || {}, "insertBefore");
+  const shape = window.__dryqInsertBefore.shape;
+  shape.constructorType = typeof HTMLElement;
+  shape.candidateType = typeof htmlMethod;
+  shape.candidateState = !html ? "absent-root" : typeof htmlMethod === "undefined" ? "absent-method" :
+    typeof htmlMethod === "function" ? "function" : "unexpected-shape";
+  shape.own = descriptor(candidate);
+  shape.inherited = !!html && !candidate && typeof htmlMethod === "function";
+  shape.chain = chain(html);
+  shape.divChain = chain(Object.getPrototypeOf(div));
+  shape.methodTypes = {div: typeof div.insertBefore, span: typeof span.insertBefore,
+    svg: typeof svg.insertBefore, node: typeof nodeMethod, element: element ? typeof element.insertBefore : "absent"};
+  const sameMethod = (left, right) => typeof left === "function" && typeof right === "function" ? left === right : null;
+  shape.identities = {htmlToNode: sameMethod(htmlMethod, nodeMethod), htmlToDiv: sameMethod(htmlMethod, div.insertBefore),
+    divToSpan: sameMethod(div.insertBefore, span.insertBefore), divToSVG: sameMethod(div.insertBefore, svg.insertBefore),
+    divToNode: sameMethod(div.insertBefore, nodeMethod),
+    divToElement: element ? sameMethod(div.insertBefore, element.insertBefore) : null};
+} catch (error) { window.__dryqInsertBefore.fixtureErrors.push(String(error).slice(0, 256)); }
+</script><script src="/chunks/1234.js?run=__RUN__"></script>
+<script src="/native-insert-before/control.js?run=__RUN__"></script><script>
+fetch("/result" + location.search, {method: "POST", body: JSON.stringify(window.__dryqInsertBefore)});
+</script>'''.replace(b"__RUN__", run.encode("ascii"))
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "text/html; charset=utf-8")
+            return
         if path == "/navigator-gpc/echo":
             body = json.dumps({"sec_gpc": self.headers.get_all("Sec-GPC", [])}).encode("ascii")
             with self.server.lock:
@@ -4407,6 +4504,8 @@ setTimeout(function() {
             self.send(200, body)
             return
         report_limit = 4096
+        if case is not None and case["label"] == "native-insert-before" and path == "/result":
+            report_limit = 32 * 1024
         if case is not None and case["label"] == "json-response-prune" and path == "/json-response/report":
             # Preserve the oversize control's complete raw, clone, and parsed representations.
             report_limit = 128 * 1024
@@ -7499,6 +7598,66 @@ def check_native_static_conflict(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_native_insert_before(args, stand, profile_root, report):
+    row = report["native_insert_before"] = {"errors": [], "product_installed": False}
+    profile = create_profile(profile_root, "native-insert-before")
+    host = "site.dromyuq.test"
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{host}");\n')
+    # Deliberately do not stage DromYuq or the status probe: this is a stock native binding measurement.
+    run = stand.new_run("native-insert-before")
+    browser = Browser(args.browser, profile,
+                      f"http://{host}:{stand.server_port}/native-insert-before/page?run={run}")
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("No stock insertBefore feasibility report")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["requests"] = list(case["requests"])
+        page = row["page"]
+        if page.get("fixtureErrors"):
+            raise RuntimeError(f"Native insertBefore fixture errors: {page['fixtureErrors']!r}")
+        shape = page["shape"]
+        if shape.get("candidateState") not in ("function", "absent-root", "absent-method"):
+            raise RuntimeError(f"Unexpected native candidate shape: {shape!r}")
+        row["binding_measured_absent"] = shape["candidateState"] != "function"
+        if shape.get("methodTypes", {}).get("div") != "function":
+            raise RuntimeError(f"Native div insertion baseline unavailable: {shape!r}")
+        if shape.get("chain", {}).get("truncated") or shape.get("divChain", {}).get("truncated"):
+            raise RuntimeError("Native prototype inspection exceeded its bounded chain")
+        calls = page.get("calls", [])
+        if [item.get("label") for item in calls] != ["matching", "control"]:
+            raise RuntimeError(f"Missing named Q call-site measurements: {calls!r}")
+        paths = {"matching": "/chunks/1234.js", "control": "/native-insert-before/control.js"}
+        for item in calls:
+            if item.get("error") or not item.get("returnedNode") or not item.get("insertedText"):
+                raise RuntimeError(f"Native benign insertBefore baseline failed: {item!r}")
+            stack = item.get("stack", "")
+            if not re.search(r"(?:^|\n)Q(?:@|\s)", stack) or paths[item["label"]] not in stack:
+                raise RuntimeError(f"Named Q frame or source route missing from actual content stack: {item!r}")
+            if item["label"] == "control" and "/chunks/1234.js" in stack:
+                raise RuntimeError("Control content stack unexpectedly includes matching chunk source")
+            item["pinned_pattern_matches_raw_stack"] = bool(re.search(r"[A-Z] .+chunks/\d{4}\.", stack))
+            if not item.get("invalidReceiver", {}).get("threw"):
+                raise RuntimeError(f"Native insertion did not reject an invalid receiver: {item!r}")
+        for path in ("/native-insert-before/page", "/chunks/1234.js", "/native-insert-before/control.js"):
+            events = [event for event in row["requests"] if event["method"] == "GET" and event["path"] == path]
+            if len(events) != 1:
+                raise RuntimeError(f"Expected one native fixture GET for {path}: {events!r}")
+    except (OSError, RuntimeError, KeyError, TypeError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Native insertion fixture browser did not quit gracefully")
 
 
 def check_native_static_stack(args, stand, profile_root, probe, report):
@@ -14791,6 +14950,8 @@ def main():
                          help="verify bounded ordered literals in current-script rules")
     focused.add_argument("--native-static-stack-only", action="store_true",
                          help="run native static stack guards and reload checks")
+    focused.add_argument("--native-insert-before-only", action="store_true",
+                         help="measure stock insertBefore prototype identity and named content stacks")
     focused.add_argument("--fetch-mode-and-finite-url-only", action="store_true",
                          help="run fetch mode, finite URL and reload controls")
     focused.add_argument("--source-entities-only", action="store_true",
@@ -15091,6 +15252,8 @@ def main():
             check_admiral_stack_abort(args, stand, profiles, probe, report)
         elif args.current_script_ordered_only:
             check_current_script_ordered(args, stand, profiles, report)
+        elif args.native_insert_before_only:
+            check_native_insert_before(args, stand, profiles, report)
         elif args.native_static_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15354,6 +15517,8 @@ def main():
         checks.append(report["static_stack_disjoint"])
     if "native_static_conflict" in report:
         checks.append(report["native_static_conflict"])
+    if "native_insert_before" in report:
+        checks.append(report["native_insert_before"])
     if "native_static_stack" in report:
         checks.append(report["native_static_stack"])
     if "admiral_stack_abort" in report:
