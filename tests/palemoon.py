@@ -15009,7 +15009,8 @@ def check_document_filter(args, stand, profile_root, report, regex=False, destin
     label = "document-regex-filter" if regex else "document-filter"
     if destination_scoped:
         label = "destination-document-regex-filter"
-    package_path = args.evidence / f"{label}-probe.xpi"
+    package_name = f"{label}-probe.xpi" if regex else "blocked-document-probe.xpi"
+    package_path = args.evidence / package_name
     with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
         for name in ("install.rdf", "bootstrap.js"):
             package.write(fixture / name, name)
