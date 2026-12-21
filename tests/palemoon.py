@@ -2627,6 +2627,62 @@ setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.st
             self.end_headers(); self.wfile.write(body); return
         elif path == "/trusted-node-text/external.js":
             body, mime = b"window.order343.push('external');window.external343='D343_ORIGINAL';", "application/javascript"
+        elif path == "/ima-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><div id="ad"></div><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run"), results = {};
+  for (const label of ["canonical", "excepted", "control", "important"]) {
+    delete window.google;
+    window.imaOriginal = false;
+    const loaded = await new Promise(resolve => {
+      const tag = document.createElement("script");
+      tag.onload = () => resolve(true);
+      tag.onerror = () => resolve(false);
+      tag.src = "/ima-resource/" + label + ".js?run=" + run;
+      document.head.appendChild(tag);
+    });
+    const ima = window.google && window.google.ima;
+    const item = results[label] = {loaded, original:window.imaOriginal, hasAPI:!!ima};
+    if (!ima) continue;
+    try {
+      const events = [], errors = [];
+      const container = new ima.AdDisplayContainer(document.getElementById("ad"));
+      container.initialize();
+      const loader = new ima.AdsLoader(container);
+      const request = new ima.AdsRequest();
+      loader.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, event => {
+        errors.push(Boolean(event && event.getError()));
+      });
+      loader.addEventListener(ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, event => {
+        events.push("loaded");
+        const manager = event.getAdsManager(document.createElement("video"));
+        manager.addEventListener(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => events.push("resume"));
+        manager.init(640, 360, ima.ViewMode.NORMAL);
+        manager.start();
+      });
+      const cancelled = new ima.AdsLoader(container);
+      let cancelledCalls = 0;
+      cancelled.addEventListener(ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, () => cancelledCalls++);
+      cancelled.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, () => cancelledCalls++);
+      cancelled.requestAds(new ima.AdsRequest());
+      cancelled.destroy();
+      loader.requestAds(request);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      item.events = events;
+      item.errors = errors;
+      item.cancelledCalls = cancelledCalls;
+      if (typeof loader.destroy === "function") loader.destroy();
+      if (typeof container.destroy === "function") container.destroy();
+    } catch (error) {
+      item.error = String(error);
+    }
+  }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/ima-resource/") and path.endswith(".js"):
+            body, mime = b"window.imaOriginal = true;", "application/javascript"
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -7829,6 +7885,50 @@ def check_trusted_node_text_hash_csp(args, stand, profile_root, report):
             row["errors"].append("Hash CSP browser did not quit gracefully")
 
 
+def check_ima_resource(args, stand, profile_root, report):
+    row = report["ima_resource"] = {"errors": []}
+    profile = create_profile(profile_root, "ima-resource")
+    stage(profile, args.xpi)
+    template = "/ima-resource/{}.js$script,redirect=google-ima.js{}\n"
+    rules = (template.format("canonical", "") + template.format("excepted", "") +
+             template.format("important", ",important") +
+             "@@/ima-resource/excepted.js$script\n@@/ima-resource/important.js$script\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    row["rules"] = rules
+    warm, run = stand.new_run("ima-warm"), stand.new_run("ima-resource")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/ima-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No IMA replacement browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"] if e["method"] == "GET" and
+                       e["path"].startswith("/ima-resource/"))
+        for label in ("canonical", "excepted", "control", "important"):
+            original = label in ("excepted", "control")
+            item = row["page"].get(label)
+            if not item or not item["loaded"] or item["original"] is not original or item["hasAPI"] is original:
+                raise RuntimeError(f"Unexpected IMA resource {label}: {item!r}")
+            if gets[f"/ima-resource/{label}.js"] != int(original):
+                raise RuntimeError(f"Unexpected IMA origin request for {label}: {gets!r}")
+            if not original and (item.get("events") != ["loaded", "resume"] or
+                                 item.get("errors") != [True] or item.get("cancelledCalls") != 0):
+                raise RuntimeError(f"Unexpected IMA lifecycle for {label}: {item!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("IMA resource browser did not quit gracefully")
+
+
 def check_chartbeat_resource(args, stand, profile_root, report):
     row = report["chartbeat_resource"] = {"errors": []}
     profile = create_profile(profile_root, "chartbeat-resource")
@@ -11474,6 +11574,8 @@ def main():
                          help="run trusted DOM selector argument checks only")
     focused.add_argument("--text-removal-targets-only", action="store_true",
                          help="run removal of ordinary text and noscript nodes and the existing rmnt checks")
+    focused.add_argument("--ima-resource-only", action="store_true",
+                         help="run the IMA redirect and SDK lifecycle browser checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11559,6 +11661,8 @@ def main():
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
+        elif args.ima_resource_only:
+            check_ima_resource(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -11679,6 +11783,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "ima_resource" in report:
+        checks.append(report["ima_resource"])
     if "chartbeat_resource" in report:
         checks.append(report["chartbeat_resource"])
     if "fingerprint2_redirect" in report:

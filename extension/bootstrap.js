@@ -69,8 +69,250 @@ const FINGERPRINT2_REPLACEMENT = "data:application/javascript," + encodeURICompo
   window.Fingerprint2 = FingerprintFacade;
   window.Fingerprint = FingerprintFacade;
 })();`);
+// Original IMA compatibility events for pages that must resume content without an ad request.
+const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURIComponent(`
+(() => {
+  "use strict";
+  try {
+    const googleSlot = Object.getOwnPropertyDescriptor(window, "google");
+    if (googleSlot && (!Object.prototype.hasOwnProperty.call(googleSlot, "value") ||
+        !googleSlot.value || (typeof googleSlot.value !== "object" && typeof googleSlot.value !== "function"))) return;
+    if (googleSlot && !googleSlot.configurable && !googleSlot.writable) return;
+    const google = googleSlot ? googleSlot.value : {};
+    if ("ima" in google || !Object.isExtensible(google)) return;
+    if (!googleSlot && !Object.isExtensible(window)) return;
+
+    const MAX_LISTENERS = 64;
+    const MAX_PENDING_TASKS = 32;
+    const MAX_REQUESTS = 16;
+    const later = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    const states = new WeakMap();
+    const events = Object.freeze({
+      LOADED: "loaded", STARTED: "start", CONTENT_PAUSE_REQUESTED: "contentPauseRequested",
+      AD_BUFFERING: "adBuffering", FIRST_QUARTILE: "firstQuartile", MIDPOINT: "midpoint",
+      THIRD_QUARTILE: "thirdQuartile", COMPLETE: "complete", ALL_ADS_COMPLETED: "allAdsCompleted",
+      CONTENT_RESUME_REQUESTED: "contentResumeRequested", PAUSED: "pause", RESUMED: "resume",
+      SKIPPED: "skip", VOLUME_CHANGED: "volumeChange", VOLUME_MUTED: "volumeMuted",
+      CLICK: "click", DURATION_CHANGE: "durationChange", LOG: "log", AD_METADATA: "adMetadata",
+      AD_BREAK_READY: "adBreakReady", AD_BREAK_FETCH_ERROR: "adBreakFetchError", AD_CAN_PLAY: "adCanPlay",
+      AD_PROGRESS: "adProgress", IMPRESSION: "impression", INTERACTION: "interaction", LINEAR_CHANGED: "linearChanged",
+      SKIPPABLE_STATE_CHANGED: "skippableStateChanged", USER_CLOSE: "userClose", VIDEO_CLICKED: "videoClicked",
+      VIDEO_ICON_CLICKED: "videoIconClicked",
+    });
+
+    class EventSource {
+      constructor() {
+        states.set(this, { alive: true, listeners: [], tasks: new Set() });
+      }
+      addEventListener(type, listener, capture, scope) {
+        const state = states.get(this);
+        if (!state || !state.alive || typeof type !== "string" || type.length > 64 ||
+            typeof listener !== "function" || state.listeners.length >= MAX_LISTENERS) return;
+        if (!state.listeners.some(item => item.type === type && item.listener === listener && item.scope === scope)) {
+          state.listeners.push({ type, listener, scope });
+        }
+      }
+      removeEventListener(type, listener, capture, scope) {
+        const state = states.get(this);
+        if (state) state.listeners = state.listeners.filter(item =>
+          item.type !== type || item.listener !== listener || item.scope !== scope);
+      }
+      destroy() {
+        const state = states.get(this);
+        if (!state || !state.alive) return;
+        state.alive = false;
+        state.listeners = [];
+        for (const task of state.tasks) cancel(task);
+        state.tasks.clear();
+      }
+    }
+
+    function enqueue(source, action) {
+      const state = states.get(source);
+      if (!state || !state.alive || state.tasks.size >= MAX_PENDING_TASKS) return;
+      const task = later(() => {
+        state.tasks.delete(task);
+        if (state.alive) action();
+      }, 1);
+      state.tasks.add(task);
+    }
+    function emit(source, event) {
+      const state = states.get(source);
+      if (!state || !state.alive) return;
+      for (const item of state.listeners.slice()) {
+        if (!state.alive) break;
+        if (item.type !== event.type || !state.listeners.includes(item)) continue;
+        try { item.listener.call(item.scope === undefined ? source : item.scope, event); } catch (_) {}
+      }
+    }
+
+    class Ad {
+      getAdId() { return ""; }
+      getAdSystem() { return ""; }
+      getTitle() { return ""; }
+      getDescription() { return ""; }
+      getDuration() { return 0; }
+      getSkipTimeOffset() { return 0; }
+      getMediaUrl() { return ""; }
+      getContentType() { return ""; }
+      getHeight() { return 0; }
+      getWidth() { return 0; }
+      isLinear() { return true; }
+      isSkippable() { return true; }
+      getCompanionAds() { return []; }
+      getAdPodInfo() {
+        return { getAdPosition: () => 1, getTotalAds: () => 1, getIsBumper: () => false,
+          getMaxDuration: () => 0, getPodIndex: () => 0, getTimeOffset: () => 0 };
+      }
+    }
+    class AdEvent {
+      constructor(type, ad = null, data = {}) { this.type = type; this.ad = ad; this.data = data; }
+      getAd() { return this.ad; }
+      getAdData() { return this.data; }
+      getType() { return this.type; }
+    }
+    AdEvent.Type = events;
+    class AdError {
+      getErrorCode() { return 303; }
+      getVastErrorCode() { return 303; }
+      getType() { return "adLoadError"; }
+      getMessage() { return "No ads available."; }
+      getInnerError() { return null; }
+      toString() { return this.getMessage(); }
+    }
+    AdError.Type = Object.freeze({ AD_LOAD: "adLoadError", AD_PLAY: "adPlayError" });
+    class AdErrorEvent extends AdEvent {
+      constructor(error, context) { super("adError"); this.error = error; this.context = context; }
+      getError() { return this.error; }
+      getUserRequestContext() { return this.context; }
+    }
+    AdErrorEvent.Type = Object.freeze({ AD_ERROR: "adError" });
+
+    class AdsRenderingSettings {
+      constructor() { this.enablePreloading = false; this.restoreCustomPlaybackStateOnAdBreakComplete = false; }
+    }
+    class AdsRequest {
+      setAdWillAutoPlay() {}
+      setAdWillPlayMuted() {}
+      setContinuousPlayback() {}
+    }
+    class AdDisplayContainer {
+      initialize() {}
+      destroy() {}
+    }
+    class AdsManager extends EventSource {
+      constructor() {
+        super();
+        Object.assign(states.get(this), { preloading: false, loaded: false, started: false, volume: 1 });
+      }
+      init() {
+        const state = states.get(this);
+        if (state && state.alive && state.preloading && !state.loaded) {
+          state.loaded = true;
+          enqueue(this, () => emit(this, new AdEvent("loaded", new Ad())));
+        }
+      }
+      start() {
+        const state = states.get(this);
+        if (!state || !state.alive || state.started) return;
+        state.started = true;
+        const sequence = [
+          "start", "contentPauseRequested", "adBuffering", "firstQuartile", "midpoint", "thirdQuartile",
+          "complete", "allAdsCompleted", "contentResumeRequested",
+        ];
+        if (!state.loaded) {
+          state.loaded = true;
+          sequence.unshift("loaded");
+        }
+        let index = 0;
+        const next = () => {
+          emit(this, new AdEvent(sequence[index++], new Ad()));
+          if (index < sequence.length) enqueue(this, next);
+        };
+        enqueue(this, next);
+      }
+      getCuePoints() { return []; }
+      getRemainingTime() { return 0; }
+      getAdSkippableState() { return true; }
+      isCustomClickTrackingUsed() { return false; }
+      isCustomPlaybackUsed() { return false; }
+      getVolume() { const state = states.get(this); return state ? state.volume : 1; }
+      setVolume(value) {
+        const state = states.get(this);
+        if (state && state.alive && typeof value === "number" && Number.isFinite(value)) {
+          state.volume = Math.max(0, Math.min(1, value));
+        }
+      }
+      resize() {}
+      pause() {}
+      resume() {}
+      skip() {}
+      stop() { this.destroy(); }
+      focus() {}
+      collapse() {}
+      expand() {}
+      updateAdsRenderingSettings(value) {
+        const state = states.get(this);
+        if (state && state.alive) state.preloading = Boolean(value && value.enablePreloading);
+      }
+    }
+    class AdsManagerLoadedEvent extends AdEvent {
+      constructor(manager, context) { super("adsManagerLoaded"); this.manager = manager; this.context = context; }
+      getAdsManager(playback, settings) {
+        this.manager.updateAdsRenderingSettings(settings);
+        return this.manager;
+      }
+      getUserRequestContext() { return this.context; }
+    }
+    AdsManagerLoadedEvent.Type = Object.freeze({ ADS_MANAGER_LOADED: "adsManagerLoaded" });
+    class AdsLoader extends EventSource {
+      constructor() {
+        super();
+        Object.assign(states.get(this), { managers: new Set(), requests: 0 });
+      }
+      requestAds(request, context) {
+        const state = states.get(this);
+        if (!state || !state.alive || state.requests >= MAX_REQUESTS) return;
+        state.requests++;
+        const manager = new AdsManager();
+        state.managers.add(manager);
+        enqueue(this, () => {
+          emit(this, new AdsManagerLoadedEvent(manager, context));
+          enqueue(this, () => emit(this, new AdErrorEvent(new AdError(), context)));
+        });
+      }
+      getSettings() { return settings; }
+      contentComplete() {}
+      destroy() {
+        const state = states.get(this);
+        if (!state) return;
+        super.destroy();
+        for (const manager of state.managers) EventSource.prototype.destroy.call(manager);
+        state.managers.clear();
+      }
+    }
+    const settings = Object.freeze({
+      setAutoPlayAdBreaks() {}, setVpaidMode() {}, setLocale() {}, setPlayerType() {}, setPlayerVersion() {},
+      setCookiesEnabled() {}, setDisableCustomPlaybackForIOS10Plus() {},
+      getVpaidMode() { return 0; }, getLocale() { return ""; }, getPlayerType() { return ""; },
+    });
+    const ima = {
+      Ad, AdEvent, AdError, AdErrorEvent, AdsRequest, AdsRenderingSettings, AdDisplayContainer,
+      AdsManager, AdsManagerLoadedEvent, AdsLoader, settings,
+      ViewMode: Object.freeze({ NORMAL: "normal", FULLSCREEN: "fullscreen" }),
+      ImaSdkSettings: { VpaidMode: Object.freeze({ DISABLED: 0, ENABLED: 1, INSECURE: 2 }) },
+      UiElements: Object.freeze({ AD_ATTRIBUTION: "adAttribution", COUNTDOWN: "countdown" }),
+    };
+    Object.defineProperty(google, "ima", { configurable: true, enumerable: true, writable: true, value: ima });
+    if (!googleSlot) Object.defineProperty(window, "google", {
+      configurable: true, enumerable: true, writable: true, value: google,
+    });
+  } catch (_) {}
+})();`);
 const SCRIPT_REPLACEMENTS = new Map([
-  ["", SCRIPT_REPLACEMENT], ["chartbeat.js", CHARTBEAT_REPLACEMENT], ["fingerprint2.js", FINGERPRINT2_REPLACEMENT]
+  ["", SCRIPT_REPLACEMENT], ["chartbeat.js", CHARTBEAT_REPLACEMENT], ["fingerprint2.js", FINGERPRINT2_REPLACEMENT],
+  ["google-ima.js", GOOGLE_IMA_REPLACEMENT]
 ]);
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
 const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
