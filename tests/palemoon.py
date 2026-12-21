@@ -5669,11 +5669,12 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
 
 
 def check_source_entities(args, stand, profile_root, probe, report):
-    rules = ("/entity381-domain.js$script,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
-             "/entity381-from.js$script,from=sample.*|partner.example|~blocked.sample.co.uk\n"
-             "/entity381-invalid.js$script,domain=~sample.*\n"
-             "@@/entity381-exception.js$script,domain=sample.*\n"
-             "/entity381-exception.js$script,domain=sample.*\n")
+    destination = f"||asset.other.test:{stand.server_port}"
+    rules = (f"{destination}/entity381-domain.js$script,domain=sample.*|partner.example|~blocked.sample.co.uk\n"
+             f"{destination}/entity381-from.js$script,from=sample.*|partner.example|~blocked.sample.co.uk\n"
+             f"{destination}/entity381-invalid.js$script,domain=~sample.*\n"
+             f"@@{destination}/entity381-exception.js$script,domain=sample.*\n"
+             f"{destination}/entity381-exception.js$script,domain=sample.*\n")
     row = report["source_entities"] = {"rules": rules, "scenarios": [], "errors": []}
     hosts = ("sample.org", "www.sample.org", "sample.co.uk", "deep.sample.co.uk",
              "blocked.sample.co.uk", "child.blocked.sample.co.uk", "notsample.org",
