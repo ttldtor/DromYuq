@@ -222,6 +222,13 @@ embedded documents, XHR and Fetch, audio or video (`$media`), and remote
 fonts (`$font`). The tilde
 excludes the indicated resource type. See the [Adblock Plus filter reference](https://adblockplus.org/filter-cheatsheet).
 
+Supported EasyPrivacy patterns include an initial `=` with one wildcard and
+a final `=` for first-party scripts, and a literal image pattern between two
+`^` separators. For example, `^endpoint=track^$image` also matches an image URL
+ending at `endpoint=track`. An unanchored hostname with at least three DNS
+labels and `$image` matches that hostname and its subdomains. A matching
+`$badfilter` may use the equivalent `||hostname^` form.
+
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
@@ -634,10 +641,12 @@ rules wrap the same method.
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
 `method:` values in page fetch calls. Either field can also use a supported regular expression.
-A leading `!` negates the predicate.
+A leading `!` negates the predicate. In a fetch URL regular expression, `.`
+matches one character within a fixed-length alternative. Use `mode:no-cors`
+to match an explicit own `mode` field in a plain options object.
 Supported options are a string URL and an optional plain options object with an
-explicit method. A match resolves to a browser Response with an empty body and
-status 200. Scoped exceptions use the original fetch.
+explicit method or the supported mode. A match resolves to a browser Response
+with an empty body and status 200. Scoped exceptions use the original fetch.
 
 Request objects, complex options, custom bodies and response
 overrides remain outside this subset. The importer reports unsupported rule forms
@@ -773,7 +782,8 @@ code units per inline script and shares a bounded inspection budget per document
 ### Aborting property access by call stack
 
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
-writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals.
+writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals
+and the native static methods <code>Math.floor</code> and <code>Promise.all</code>.
 The second argument is a nonempty literal of up to 128 characters. For example,
 <code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
 content stack that includes <code>checkBait</code>.
@@ -783,8 +793,11 @@ documents where the original browser descriptors were captured before page
 scripts. If the page changes the captured error constructor or stack getter,
 the filter leaves the access alone. The importer skips regular expressions,
 negated needles, additional arguments, other targets, and competing traps on the
-same property. uBlock Origin's special inline, injected and stack-depth
-markers and line normalization are outside this subset.
+same property or on a static method's owning global. Static method reads
+preserve the native function when the stack does not match. With an alternate
+receiver, `Reflect.set` can report success for a declined assignment.
+uBlock Origin's special inline, injected and stack-depth markers and line
+normalization are outside this subset.
 
 [uBlock Origin abort-on-stack-trace](https://github.com/gorhill/uBlock/wiki/Resources-Library#abort-on-stack-tracejs-)
 

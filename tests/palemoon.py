@@ -1720,6 +1720,72 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/native-static-stack/conflict":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+function dryqRootConflictNeedle() {
+  try { return {type:typeof window.Promise, error:null}; }
+  catch (error) { return {type:null, error:error.name}; }
+}
+function dryqNestedConflictNeedle() {
+  try { return {type:typeof window.Promise.all, error:null}; }
+  catch (error) { return {type:null, error:error.name}; }
+}
+fetch("/result" + location.search, {method:"POST",
+  body:JSON.stringify({root:dryqRootConflictNeedle(), nested:dryqNestedConflictNeedle()})});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-static-stack/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const originalFloor = Math.floor, originalAll = Promise.all;
+const getterFloor = Object.getOwnPropertyDescriptor(Math, "floor").get;
+const getterAll = Object.getOwnPropertyDescriptor(Promise, "all").get;
+const setterFloor = Object.getOwnPropertyDescriptor(Math, "floor").set;
+const alternate = {};
+Object.defineProperty(alternate, "floor", {value:"before", writable:true, configurable:false, enumerable:false});
+const denied = {};
+Object.defineProperty(denied, "floor", {value:"fixed", writable:false, configurable:false, enumerable:false});
+let proxyCalls = 0;
+const proxy = new Proxy({}, {getOwnPropertyDescriptor() { proxyCalls++; return undefined; },
+  defineProperty() { proxyCalls++; return true; }});
+if (setterFloor) {
+  setterFloor.call(alternate, "after");
+  setterFloor.call(denied, "changed");
+  setterFloor.call(proxy, "changed");
+}
+const alternativeDescriptor = Object.getOwnPropertyDescriptor(alternate, "floor");
+const setterChecks = {value:alternativeDescriptor.value, writable:alternativeDescriptor.writable,
+  enumerable:alternativeDescriptor.enumerable, configurable:alternativeDescriptor.configurable,
+  denied:denied.floor, proxyCalls};
+function attempt(callback) {
+  try { return {value:callback(), error:null}; }
+  catch (error) { return {value:null, error:error.name}; }
+}
+function dryqStaticFloorNeedle() { return attempt(() => Math.floor); }
+function dryqStaticFloorWriteNeedle() { return attempt(() => { Math.floor = originalFloor; return true; }); }
+function dryqStaticPromiseNeedle() { return attempt(() => Promise.all); }
+function ordinary() {
+  let invalid = false;
+  try { originalFloor(Symbol("invalid")); } catch (error) { invalid = error.name === "TypeError"; }
+  return {floor:Math.floor(2.8), floorIdentity:Math.floor === originalFloor,
+          allIdentity:Promise.all === originalAll, invalid};
+}
+const result = {floorRead:dryqStaticFloorNeedle().error, floorWrite:dryqStaticFloorWriteNeedle().error,
+                promiseRead:dryqStaticPromiseNeedle().error, ordinary:ordinary(), setterChecks};
+fetch("/native-static-stack/hold" + location.search).then(() => {
+  result.after = {floor:dryqStaticFloorNeedle().error, promise:dryqStaticPromiseNeedle().error,
+                  getterFloor:getterFloor ? attempt(() => getterFloor.call(Math)).error : null,
+                  getterAll:getterAll ? attempt(() => getterAll.call(Promise)).error : null,
+                  ordinary:ordinary()};
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/native-static-stack/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/trusted-selectors/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <main id="replacement" class="rewritten" data-role="new"></main>
@@ -1998,6 +2064,49 @@ const report = data => fetch("/result?run=" + run, {method: "POST", body: JSON.s
 try { ACTION } catch (error) { report({error: String(error)}); }
 </script>''').replace("ACTION", action).encode("ascii")
             mime = "text/html; charset=utf-8"
+        elif path == "/fetch-mode-finite/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = name => "/fetch-mode-finite/" + name + "?run=" + run;
+  const retained = fetch;
+  async function observe(name, options, call = fetch) {
+    try {
+      const response = options === undefined ? await call(url(name)) : await call(url(name), options);
+      return {status:response.status, body:await response.text(), error:null};
+    } catch (error) { return {status:null, body:null, error:error.name}; }
+  }
+  let reads = 0;
+  const getter = {get mode() { reads++; return "no-cors"; }};
+  const inherited = Object.create({mode:"no-cors"});
+  const result = {};
+  result.mode = await observe("mode", {mode:"no-cors"});
+  result.default = await observe("default");
+  result.cors = await observe("cors", {mode:"cors"});
+  result.regexA = await observe("regexXa");
+  result.regexB = await observe("regexYb");
+  result.regexNear = await observe("regexXYa");
+  result.regexCase = await observe("REGEXXa");
+  result.getter = await observe("getter", getter);
+  result.inherited = await observe("inherited", inherited);
+  result.request = await observe("request", undefined, input => fetch(new Request(input, {mode:"no-cors"})));
+  result.invalid = await observe("invalid", {mode:"not-a-mode"});
+  result.reads = reads;
+  await fetch("/fetch-mode-finite/hold?run=" + run);
+  result.after = await observe("after", {mode:"no-cors"});
+  result.retained = await observe("retained", {mode:"no-cors"}, retained);
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/fetch-mode-finite/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
+        elif path.startswith("/fetch-mode-finite/"):
+            body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -6315,6 +6424,113 @@ def check_attribute_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_native_static_conflict(args, stand, profile_root, probe, report):
+    root_rule = "127.0.0.1##+js(aost, Promise, dryqRootConflictNeedle)\n"
+    nested_rule = "127.0.0.1##+js(aost, Promise.all, dryqNestedConflictNeedle)\n"
+    row = report["native_static_conflict"] = {"scenarios": [], "errors": []}
+    for label, rules in (("root-first", root_rule + nested_rule), ("nested-first", nested_rule + root_rule)):
+        profile = create_profile(profile_root, "native-static-conflict-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("native-static-conflict-warm"), stand.new_run("native-static-conflict")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "1 active rule" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected conflicting stack import for {label}: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/native-static-stack/conflict?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static conflict result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"root": {"type": None, "error": "ReferenceError"},
+                        "nested": {"type": "function", "error": None}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected stack conflict for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_native_static_stack(args, stand, profile_root, probe, report):
+    rules = ("site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorNeedle)\n"
+             "site.dromyuq.test##+js(aost, Math.floor, dryqStaticFloorWriteNeedle)\n"
+             "site.dromyuq.test##+js(abort-on-stack-trace, Promise.all, dryqStaticPromiseNeedle)\n")
+    exceptions = ("except.site.dromyuq.test#@#+js(abort-on-stack-trace, Math.floor, dryqStaticFloorNeedle)\n"
+                  "except.site.dromyuq.test#@#+js(aost, Math.floor, dryqStaticFloorWriteNeedle)\n"
+                  "except.site.dromyuq.test#@#+js(aost, Promise.all, dryqStaticPromiseNeedle)\n")
+    row = report["native_static_stack"] = {"scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "native-static-stack-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("native-static-warm"), stand.new_run("native-static")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/native-static-stack/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static checkpoint for {host}")
+            stored.write_text("||unused-native-static-reload.example^\n", encoding="utf-8")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Native static reload failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No native static result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host == "site.dromyuq.test"
+            ordinary = {"floor": 2, "floorIdentity": True, "allIdentity": True, "invalid": True}
+            before = "ReferenceError" if active else None
+            setter_checks = {"value": "after" if active else "before", "writable": True, "enumerable": False,
+                             "configurable": False, "denied": "fixed", "proxyCalls": 0}
+            expected = {"floorRead": before, "floorWrite": before, "promiseRead": before, "ordinary": ordinary,
+                        "setterChecks": setter_checks,
+                        "after": {"floor": None, "promise": None, "getterFloor": None, "getterAll": None,
+                                  "ordinary": ordinary}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected native static stack for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_stack_abort(args, stand, profile_root, report):
     row = report["stack_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(aost, Promise, dryqStackReadNeedle)\n"
@@ -7188,6 +7404,71 @@ def check_storage_scriptlet(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_fetch_mode_and_finite_url(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js(no-fetch-if, "
+    mode = "mode:no-cors)"
+    regex = r"url:/regex.a|regex.b/)"
+    rules = "||fetch-mode-reload-control.invalid^\n" + prefix + mode + "\n" + prefix + regex + "\n"
+    exceptions = ("except.site.dromyuq.test#@#+js(prevent-fetch, " + mode + "\n" +
+                  "except.site.dromyuq.test#@#+js(prevent-fetch, " + regex + "\n")
+    row = report["fetch_mode_and_finite_url"] = {"scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "fetch-mode-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + exceptions, encoding="utf-8")
+        warm, run = stand.new_run("fetch-mode-warm"), stand.new_run("fetch-mode")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/fetch-mode-finite/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No fetch checkpoint for {host}")
+            stored.write_text("||unused-fetch-mode-reload.example^\n", encoding="utf-8")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Fetch reload failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No fetch mode result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            synthetic = {"mode", "regexA", "regexB"} if host == "site.dromyuq.test" else set()
+            paths = {"regexA":"regexXa", "regexB":"regexYb", "regexNear":"regexXYa", "regexCase":"REGEXXa"}
+            for name in ("mode", "default", "cors", "regexA", "regexB", "regexNear", "regexCase",
+                         "getter", "inherited", "request", "after", "retained"):
+                expected = {"status": 200, "body": "" if name in synthetic else "real response", "error": None}
+                if item["page"].get(name) != expected:
+                    raise RuntimeError(f"{host} {name}: unexpected response {item['page'].get(name)!r}")
+                path = "/fetch-mode-finite/" + paths.get(name, name)
+                hits = sum(e["method"] == "GET" and e["path"] == path for e in item["http"])
+                if hits != int(name not in synthetic):
+                    raise RuntimeError(f"{host} {name}: unexpected origin GET count {hits}")
+            if item["page"].get("invalid", {}).get("error") != "TypeError" or item["page"].get("reads") != 1:
+                raise RuntimeError(f"{host}: native option behavior changed: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_fetch_scriptlet(args, stand, profile_root, report):
@@ -9592,6 +9873,85 @@ def check_ipv6_filter(args, stand, profile_root, report):
             row["errors"].append("IPv6 filter browser did not quit gracefully")
 
 
+def check_easyprivacy_five(args, stand, profile_root, probe, report):
+    rules = ("=token376*apiKey=$script,~third-party\n"
+             "=token376*page=$script,~third-party\n"
+             "^endpoint=track^$image\n"
+             "img.asset376.test$image\n"
+             "omni.asset376.test$image\n")
+    row = report["easyprivacy_five"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "easyprivacy-five")
+    hosts = ("app.dromyuq.test", "third.other.test", "img.asset376.test", "sub.img.asset376.test",
+             "img.asset376.test.other.test", "omni.asset376.test", "sub.omni.asset376.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("easyprivacy-five-warm"), stand.new_run("easyprivacy-five")
+    port = stand.server_port
+    first, third = hosts[:2]
+    definitions = [
+        ("key-first", first, "/asset?token=token376&apiKey=value", False, False),
+        ("key-case", first, "/asset?token=TOKEN376&apikey=value", False, False),
+        ("key-third", third, "/asset?token=token376&apiKey=value", False, True),
+        ("key-image", first, "/asset?token=token376&apiKey=value", True, True),
+        ("page-first", first, "/asset?token=token376&page=value", False, False),
+        ("page-near", first, "/asset?token=token37&page=value", False, True),
+        ("endpoint", first, "/asset?endpoint=track&more=yes", True, False),
+        ("endpoint-before", first, "/asset?myendpoint=track&more=yes", True, True),
+        ("endpoint-after", first, "/asset?endpoint=tracker&more=yes", True, True),
+        ("endpoint-script", first, "/asset?endpoint=track&more=yes", False, True),
+    ]
+    for name, base, sub in (("image-a", hosts[2], hosts[3]), ("image-b", hosts[5], hosts[6])):
+        definitions.extend([
+            (name + "-base", base, "/asset?image=1", True, False),
+            (name + "-sub", sub, "/asset?image=1", True, False),
+            (name + "-path", first, "/" + base + "/asset?image=1", True, True),
+            (name + "-query", first, "/asset?target=" + base, True, True),
+            (name + "-script", base, "/asset?image=1", False, True),
+        ])
+    definitions.append(("image-suffix", hosts[4], "/asset?image=1", True, True))
+    requests = [{"name": name, "url": f"http://{host}:{port}{path}&run={run}&pattern={name}",
+                 "image": image, "allowed": allowed}
+                for name, host, path, image, allowed in definitions]
+    requests.append({"name": "endpoint-eof",
+                     "url": f"http://{first}:{port}/asset?run={run}&pattern=endpoint-eof&endpoint=track",
+                     "image": True, "allowed": False})
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if ("error" in status or status.get("import", {}).get("imported") != "5 active rules" or
+                status.get("import", {}).get("skipped") != "0"):
+            raise RuntimeError(f"Unexpected EasyPrivacy import: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://{first}:{port}/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No EasyPrivacy pattern result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        for request in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [request["name"]]]
+            allowed = request["allowed"]
+            if row["page"].get(request["name"]) != {"loaded": allowed, "executed": allowed} or len(hits) != int(allowed):
+                raise RuntimeError(f"{request['name']}: got {row['page'].get(request['name'])!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("EasyPrivacy pattern browser did not quit gracefully")
+
+
 def check_dot_js_third_party(args, stand, profile_root, report):
     fragments = (".1.1.1.l80.js", ".n.2.1.js", ".n.2.1.l50.js", ".n.2.1.l60.js")
     rules = "".join(fragment + "^$third-party\n" for fragment in fragments)
@@ -11959,6 +12319,12 @@ def main():
                          help="run custom-scheme popup filtering controls")
     focused.add_argument("--trusted-json-edit-only", action="store_true",
                          help="run trusted JSON edits and trust revocation browser checks")
+    focused.add_argument("--easyprivacy-five-only", action="store_true",
+                         help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--native-static-stack-only", action="store_true",
+                         help="run native static stack guards and reload checks")
+    focused.add_argument("--fetch-mode-and-finite-url-only", action="store_true",
+                         help="run fetch mode, finite URL and reload controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12014,6 +12380,13 @@ def main():
             check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
         elif args.webtracking_domain_only:
             check_webtracking_domain(args, stand, profiles, report)
+        elif args.easyprivacy_five_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_easyprivacy_five(args, stand, profiles, probe, report)
         elif args.dot_js_third_party_only:
             check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
@@ -12027,6 +12400,21 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_json_edit(args, stand, profiles, probe, report)
+        elif args.native_static_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_static_stack(args, stand, profiles, probe, report)
+            check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.fetch_mode_and_finite_url_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_fetch_mode_and_finite_url(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -12170,6 +12558,8 @@ def main():
         checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
         checks.append(report["rmnt_scriptlet"])
+    if "fetch_mode_and_finite_url" in report:
+        checks.append(report["fetch_mode_and_finite_url"])
     if "fetch_scriptlet" in report:
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:
@@ -12208,6 +12598,10 @@ def main():
         checks.append(report["raf_scriptlet"])
     if "aopr_chain" in report:
         checks.append(report["aopr_chain"])
+    if "native_static_conflict" in report:
+        checks.append(report["native_static_conflict"])
+    if "native_static_stack" in report:
+        checks.append(report["native_static_stack"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:
@@ -12328,6 +12722,8 @@ def main():
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "easyprivacy_five" in report:
+        checks.append(report["easyprivacy_five"])
     if "dot_js_third_party" in report:
         checks.append(report["dot_js_third_party"])
     if "webtracking_domain" in report:

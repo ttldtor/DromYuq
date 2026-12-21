@@ -56,7 +56,7 @@ const COOKIE_NAME = /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
-const STACK_TARGETS = new Set(["Promise", "ResizeObserver"]);
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all"]);
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -211,6 +211,7 @@ function xhrCaptureMatches(window, document) {
 }
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
+let fetchGeneration = 0;
 let currentScriptGeneration = 0;
 let stackGeneration = 0;
 let cookieGeneration = 0;
@@ -406,10 +407,10 @@ function scriptletArguments(body) {
   return args;
 }
 
-function methodPredicate(pattern) {
+function methodPredicate(pattern, singleDot = false) {
   const negated = pattern.startsWith("!");
   const value = negated ? pattern.slice(1) : pattern;
-  const parsed = parseFinitePattern(value);
+  const parsed = parseFinitePattern(value, singleDot);
   if (!parsed || (negated && !value)) {
     return null;
   }
@@ -500,7 +501,7 @@ function parseReplaceNodeText(args) {
     sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
 }
 
-function parseFetch(args) {
+function parseFetch(args, fetchOptions = false) {
   const properties = args.length === 2 ? args[1] : null;
   if (!properties) {
     return null;
@@ -509,12 +510,15 @@ function parseFetch(args) {
   for (const token of properties.trim().split(/\s+/)) {
     const colon = token.indexOf(":");
     const property = colon < 0 ? "url" : token.slice(0, colon);
-    if ((property !== "url" && property !== "method") || predicates.has(property) ||
+    if ((property !== "url" && property !== "method" && (!fetchOptions || property !== "mode")) ||
+        predicates.has(property) ||
         (colon >= 0 && token.indexOf(":", colon + 1) >= 0)) {
       return null;
     }
     // Inner quotes belong to the property value. Only the complete argument is unquoted.
-    const predicate = methodPredicate(colon < 0 ? token : token.slice(colon + 1));
+    const value = colon < 0 ? token : token.slice(colon + 1);
+    if (property === "mode" && value !== "no-cors") return null;
+    const predicate = methodPredicate(value, fetchOptions && property === "url");
     if (!predicate || !hasPattern(predicate)) {
       return null;
     }
@@ -523,7 +527,7 @@ function parseFetch(args) {
   return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
-function parseFinitePattern(pattern) {
+function parseFinitePattern(pattern, singleDot = false) {
   const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
   if (!expression) {
     return pattern.length <= MAX_METHOD_PREDICATE_LENGTH ? { literal: pattern } : null;
@@ -534,7 +538,9 @@ function parseFinitePattern(pattern) {
     return null;
   }
   const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
-  const finite = /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
+  const finite = singleDot ?
+    /^\^?(?:(?![\\^$*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/ :
+    /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
   if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body ||
       branches.some(branch => !finite.test(branch))) {
     return null;
@@ -756,7 +762,7 @@ function parseAction(body, exception, trustedSource) {
       key: "remove-class:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
-    return parseFetch(args);
+    return parseFetch(args, true);
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     const request = parseFetch(args);
@@ -942,11 +948,19 @@ function compile(sources, trustedSource = false) {
   const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
     ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
     .map(({ rule }) => rule.root || rule.name));
+  const conflictingStackRoots = new Set(conflictingStackNames);
+  for (const { rule } of candidates) {
+    if (rule.exception) continue;
+    if (rule.family === "stackAbort" && !rule.name.includes(".")) conflictingStackRoots.add(rule.name);
+    if (rule.family === "nativeHandler") conflictingStackRoots.add(rule.constructorName);
+  }
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
     if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
+        (rule.family === "stackAbort" && !rule.exception &&
+          (conflictingStackNames.has(rule.name) ||
+            (rule.name.includes(".") && conflictingStackRoots.has(rule.name.split(".")[0]))))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1475,12 +1489,12 @@ function fetchMethod(options, objectPrototype) {
     return null;
   }
   const init = Cu.waiveXrays(options);
+  if (Cu.isProxy(init)) return null;
   const prototype = Object.getPrototypeOf(init);
   if (prototype !== null && prototype !== objectPrototype) {
     return null;
   }
-
-  let method;
+  let method, mode;
   for (const key of FETCH_INIT_KEYS) {
     // Exotic options, including inherited RequestInit properties, keep native fetch behavior.
     if (prototype && Object.getOwnPropertyDescriptor(prototype, key)) {
@@ -1490,23 +1504,25 @@ function fetchMethod(options, objectPrototype) {
     if (!descriptor) {
       continue;
     }
-    if (key !== "method" || typeof descriptor.value !== "string") {
+    if ((key !== "method" && key !== "mode") || typeof descriptor.value !== "string") {
       return null;
     }
-    method = descriptor.value;
+    if (key === "method") method = descriptor.value;
+    else mode = descriptor.value;
   }
-  return { method };
+  return { method, mode };
 }
 
-function fetchMatches(rule, url, method) {
+function fetchMatches(rule, url, method, mode) {
   let matched = false;
   for (const [property, predicate] of rule.predicates) {
-    const value = property === "url" ? url : method;
+    const value = property === "url" ? url : property === "mode" ? mode : method;
     if (value === undefined) {
+      if (property === "mode") return false;
       continue;
     }
     if ((predicate.regex && value.length > MAX_FETCH_URL_LENGTH) ||
-        patternMatches(predicate, value) === predicate.negated) {
+        patternMatches(predicate, value, property === "mode") === predicate.negated) {
       return false;
     }
     matched = true;
@@ -1521,6 +1537,7 @@ function preventFetch(page, rules) {
   }
   const objectPrototype = Cu.waiveXrays(PageObject.prototype);
   const resolve = Promise.resolve;
+  const generation = fetchGeneration;
   const headers = Cu.waiveXrays(Cu.cloneInto({ "content-length": "0" }, page));
   Object.setPrototypeOf(headers, null);
   const responseInit = Cu.waiveXrays(Cu.cloneInto({}, page));
@@ -1529,19 +1546,25 @@ function preventFetch(page, rules) {
 
   return wrapPageMethod(page, "fetch", (original, receiver, args) => {
     const [url, options] = args;
-    if (typeof url === "string" && url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
+    if (generation === fetchGeneration && typeof url === "string" &&
+        url.length <= MAX_FETCH_URL_LENGTH && args.length <= 2) {
       try {
         const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
         const details = ownCall ? fetchMethod(options, objectPrototype) : null;
-        if (details && rules.some(rule => fetchMatches(rule, url, details.method))) {
-          // Let the browser validate the URL and method before substituting the response.
-          if (details.method === undefined) {
+        if (details && rules.some(rule => (details.mode === undefined || rule.predicates.has("mode")) &&
+            fetchMatches(rule, url, details.method, details.mode))) {
+          // Validate the same literal method and mode before substituting the response.
+          if (details.method === undefined && details.mode === undefined) {
             new Request(url);
           } else {
-            const requestInit = Cu.waiveXrays(Cu.cloneInto({ method: details.method }, page));
+            const fields = {};
+            if (details.method !== undefined) fields.method = details.method;
+            if (details.mode !== undefined) fields.mode = details.mode;
+            const requestInit = Cu.waiveXrays(Cu.cloneInto(fields, page));
             Object.setPrototypeOf(requestInit, null);
             new Request(url, requestInit);
           }
+          if (generation !== fetchGeneration) return Reflect.apply(original, receiver, args);
           const response = new Response("", responseInit);
           Object.defineProperties(Cu.waiveXrays(response), {
             url: { value: url },
@@ -1729,10 +1752,17 @@ const stackCreationObserver = {
       }
       const reference = Cu.getWeakReference(key);
       const targets = new Map();
-      for (const name of STACK_TARGETS) {
-        const descriptor = stackDescriptor(page, name);
+      for (const path of STACK_TARGETS) {
+        const dot = path.indexOf(".");
+        const rootName = dot < 0 ? null : path.slice(0, dot);
+        const rootSlot = rootName ? stackDescriptor(page, rootName) : null;
+        if (rootName && (!rootSlot || !rootSlot.configurable || !rootSlot.writable || !rootSlot.value ||
+            (typeof rootSlot.value !== "object" && typeof rootSlot.value !== "function"))) continue;
+        const owner = rootSlot ? rootSlot.value : page;
+        const name = dot < 0 ? path : path.slice(dot + 1);
+        const descriptor = stackDescriptor(owner, name);
         if (descriptor && typeof descriptor.value === "function" && descriptor.configurable && descriptor.writable) {
-          targets.set(name, descriptor);
+          targets.set(path, { owner, name, descriptor, rootName, rootSlot });
         }
       }
       const snapshot = { error, referenceError, getter, targets, inner, document: reference };
@@ -1791,10 +1821,13 @@ function installStackAborts(page, document, window, rules, records) {
   for (const [name, group] of grouped) {
     try {
       const captured = snapshot.targets.get(name);
-      if (!captured || !sameStackDescriptor(page, name, captured)) {
-        continue;
-      }
-      const current = currentScriptProperty(page, name, false);
+      if (!captured) continue;
+      const owner = captured.owner;
+      const property = captured.name;
+      const sameRoot = () => !captured.rootName ||
+        sameStackDescriptor(page, captured.rootName, captured.rootSlot);
+      if (!sameRoot() || !sameStackDescriptor(owner, property, captured.descriptor)) continue;
+      const current = currentScriptProperty(owner, property, false);
       if (!current || !current.descriptor || current.inherited ||
           typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
         continue;
@@ -1804,11 +1837,11 @@ function installStackAborts(page, document, window, rules, records) {
       let live = true;
       let installed = null;
       let get, set;
-      const owns = () => installed !== null && sameStackDescriptor(page, name, installed);
+      const owns = () => installed !== null && sameStackDescriptor(owner, property, installed);
       function validate() {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() ||
+          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() || !sameRoot() ||
               verifiedStackSnapshot(page, document, window) !== snapshot) {
             return;
           }
@@ -1843,18 +1876,50 @@ function installStackAborts(page, document, window, rules, records) {
         throw failure;
       }
       get = Cu.exportFunction(() => { validate(); return value; }, page);
-      set = Cu.exportFunction(next => { validate(); value = next; }, page);
-      Object.defineProperty(page, name, { configurable: true, enumerable: previous.enumerable, get, set });
+      set = Cu.exportFunction(function (next) {
+        if (!captured.rootName) {
+          validate();
+          value = next;
+          return;
+        }
+        let receiver, descriptor;
+        try {
+          if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
+          receiver = Cu.waiveXrays(this);
+          if (Cu.isProxy(receiver)) return;
+          if (receiver !== owner) {
+            if (!samePageChainObject(receiver, page)) return;
+            descriptor = Object.getOwnPropertyDescriptor(receiver, property);
+            if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
+                !Object.isExtensible(receiver)) return;
+          }
+        } catch (_) {
+          return;
+        }
+        validate();
+        if (receiver === owner) {
+          value = next;
+          return;
+        }
+        try {
+          // A writable own data field keeps its flags; a missing field receives ordinary assignment flags.
+          Reflect.defineProperty(receiver, property, descriptor ? { value: next } :
+            { configurable: true, enumerable: true, writable: true, value: next });
+        } catch (_) {
+          // Guarded receiver failure leaves the captured owner untouched.
+        }
+      }, page);
+      Object.defineProperty(owner, property, { configurable: true, enumerable: previous.enumerable, get, set });
       records.push({ name, stop() {
         live = false;
         if (owns()) {
-          Object.defineProperty(page, name, Object.assign({}, previous, { value }));
+          Object.defineProperty(owner, property, Object.assign({}, previous, { value }));
         }
       } });
       try {
-        // Native Window definition and read-back invoke no page callbacks. Authenticate subsequent access
+        // Defining and reading this captured native data slot invokes no page callbacks. Authenticate access
         // with these actual page accessors, not the differently wrapped exportFunction return values.
-        const descriptor = stackDescriptor(page, name);
+        const descriptor = stackDescriptor(owner, property);
         if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
             !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
             Object.prototype.hasOwnProperty.call(descriptor, "value")) {
@@ -2239,6 +2304,7 @@ function clear() {
   XHRScriptlets.clear();
   // A page may retain a wrapper after its owned method descriptor has been restored or replaced.
   jsonPruneGeneration++;
+  fetchGeneration++;
   currentScriptGeneration++;
   stackGeneration++;
   animationFrameGeneration++;
