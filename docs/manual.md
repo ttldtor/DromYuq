@@ -846,8 +846,8 @@ preserve the native function when the stack does not match. With an alternate
 receiver, `Reflect.set` can report success for a declined assignment.
 For `decodeURI`, the fixed pattern `/(?=^(?!.*\.js))/` checks that the
 content stack contains no `.js` reference after mapping the document
-URL to the inline-script marker. Named JavaScript files remain visible to
-the check.
+URL to the inline-script marker, ignoring fragments for this comparison.
+Named JavaScript files remain visible to the check.
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.
