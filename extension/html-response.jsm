@@ -93,16 +93,63 @@ function install(channel, ids, isCurrent, onReleased) {
         typeof isCurrent !== "function" || typeof onReleased !== "function") return null;
     const selected = new Set(ids.filter(id => typeof id === "string"));
     const scriptTexts = ids.filter(id => typeof id !== "string").map(id => id.value);
+    return installStream(channel, isCurrent, onReleased, "text/html",
+      bytes => rewrite(bytes, selected, scriptTexts));
+  } catch (_) { return null; }
+}
+
+function acceptJSON(channel) {
+  try {
+    const http = channel.QueryInterface(Ci.nsIHttpChannel);
+    if (http.status !== Cr.NS_OK || http.responseStatus !== 200 || http.requestMethod !== "GET" ||
+        http.contentType !== "application/json" || http.contentCharset.toLowerCase() !== "utf-8" ||
+        !Number.isSafeInteger(http.contentLength) || http.contentLength <= 0 || http.contentLength > MAX_BYTES ||
+        http.getResponseHeader("Content-Length").trim() !== String(http.contentLength)) return false;
+    const cache = http.getResponseHeader("Cache-Control").toLowerCase().split(',').map(part => part.trim());
+    if (!cache.includes("no-store")) return false;
+    for (const name of ["Content-Encoding", "ETag", "Last-Modified", "Digest", "Content-Digest", "Content-MD5",
+                        "Content-Range", "Accept-Ranges", "Integrity"]) {
+      try {
+        const value = http.getResponseHeader(name).trim();
+        if (value && !(name === "Content-Encoding" && value.toLowerCase() === "identity")) return false;
+      } catch (_) { }
+    }
+    return true;
+  } catch (_) { return false; }
+}
+
+function installJSON(channel, plan, isCurrent, onReleased) {
+  if (!plan || typeof plan.transform !== "function" || typeof plan.isCurrent !== "function" || !acceptJSON(channel))
+    return null;
+  return installStream(channel, () => isCurrent() && plan.isCurrent(), onReleased, "application/json", bytes => {
+    try {
+      Cu.importGlobalProperties(["TextDecoder", "TextEncoder"]);
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
+      const transformed = plan.transform(text);
+      if (typeof transformed !== "string") return null;
+      const encoded = new TextEncoder().encode(transformed);
+      if (encoded.length > bytes.length) return null;
+      let output = "";
+      for (const byte of encoded) output += String.fromCharCode(byte);
+      return output + " ".repeat(bytes.length - encoded.length);
+    } catch (_) { return null; }
+  });
+}
+
+function installStream(channel, isCurrent, onReleased, contentType, transform) {
+  try {
+    if (typeof isCurrent !== "function" || typeof onReleased !== "function") return null;
     const http = channel.QueryInterface(Ci.nsIHttpChannel);
     let encoding = "";
     try { encoding = http.getResponseHeader("Content-Encoding").trim().toLowerCase(); } catch (_) { }
     if (http.status !== Cr.NS_OK || http.responseStatus !== 200 || http.requestMethod !== "GET" ||
-        http.contentType !== "text/html" || http.contentCharset.toLowerCase() !== "utf-8" ||
+        http.contentType !== contentType || http.contentCharset.toLowerCase() !== "utf-8" ||
         (encoding !== "" && encoding !== "identity") || !Number.isSafeInteger(http.contentLength) ||
         http.contentLength <= 0 || http.contentLength > MAX_BYTES) return null;
     const expected = http.contentLength;
     let original = null, records = [], offset = 0;
     let started = false, stopped = false, invalid = false, fatal = false, readFailed = false;
+    const liveCurrent = () => { try { return isCurrent(); } catch (_) { return false; } };
     let downstreamStatus = Cr.NS_OK;
     const active = request => {
       // A downstream callback can already have released the listener through STOP.
@@ -169,10 +216,10 @@ function install(channel, ids, isCurrent, onReleased) {
             records = [];
           } else if (!fatal) {
             let changed = null;
-            let current = false;
-            try { current = isCurrent(); } catch (_) { }
+            const current = liveCurrent();
             if (started && !invalid && status === Cr.NS_OK && offset === expected && current)
-              changed = rewrite(records.map(record => record.bytes).join(""), selected, scriptTexts);
+              changed = transform(records.map(record => record.bytes).join(""));
+            if (changed !== null && contentType === "application/json" && (!liveCurrent() || invalid)) changed = null;
             if (changed !== null) {
               const record = records[0];
               records = [];
@@ -201,4 +248,4 @@ function install(channel, ids, isCurrent, onReleased) {
   } catch (_) { return null; }
 }
 
-var HTMLResponse = { install };
+var HTMLResponse = { install, installJSON, acceptJSON };

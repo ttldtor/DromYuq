@@ -71,8 +71,11 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The corresponding [EasyPrivacy audit](https://github.com/ttldtor/DromYuq/actions/runs/50820923416)
-imported 57,082 rules and reported 14 skipped lines.
+The latest pinned [ordinary import audit](https://github.com/ttldtor/DromYuq/actions/runs/50841077278)
+imported 57,084 EasyPrivacy rules with 12 skipped lines and 1,299 rules from
+the uAssets 2026 list with 258 skipped lines. The same uAssets snapshot imported
+1,345 rules with 212 skipped lines when explicitly trusted by its SHA-256
+digest. [Trusted import audit](https://github.com/ttldtor/DromYuq/actions/runs/50841077168)
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
@@ -82,7 +85,7 @@ imported 57,082 rules and reported 14 skipped lines.
 | Procedural cosmetics | [Text and element relationships](docs/manual.md#procedural-text-hiding), [ancestor selection](docs/manual.md#selecting-an-ancestor-with-upward), [document path](docs/manual.md#scoping-cosmetic-rules-by-document-path), [attribute tests](docs/manual.md#matching-attributes-in-a-cosmetic-rule), [media queries](docs/manual.md#responsive-cosmetic-filters), [computed styles](docs/manual.md#computed-element-styles), and [legacy ABP stylesheet properties](docs/manual.md#legacy-abp-stylesheet-properties) within the documented subsets. |
 | HTML rules | [Scoped removal by element ID](docs/manual.md#html-filtering-before-parsing) in small UTF-8 documents with supported markup. |
 | Network modifiers | [Local redirects and exact redirect exceptions](docs/manual.md#local-replacements), CSP, [query parameter removal](docs/manual.md#query-parameter-removal), and [response header conditions](docs/manual.md#response-headers). |
-| Scriptlets | [Constants and property traps](docs/manual.md#constant-scriptlets), selected DOM actions, [JSON pruning](docs/manual.md#pruning-parsed-json-fields) and [trusted JSON edits](docs/manual.md#editing-trusted-json-values), storage, timer and animation-frame filters, bounded fetch and XHR predicates, and aliases and exceptions documented in the manual. |
+| Scriptlets | [Constants and property traps](docs/manual.md#constant-scriptlets), selected DOM actions, [JSON pruning](docs/manual.md#pruning-parsed-json-fields), [JSON response pruning](docs/manual.md#pruning-json-responses), and [trusted JSON edits](docs/manual.md#editing-trusted-json-values), storage, timer and animation-frame filters, bounded fetch and XHR predicates, and aliases and exceptions documented in the manual. |
 | Dynamic filtering | [Hostname, resource, and URL-prefix rules and site switches](docs/manual.md#dynamic-rules-and-site-switches). The status window can apply temporary rules, save them, and restore the saved copy. |
 | List directives | [Conditional directives and relative includes](docs/manual.md#filter-list-bundles) in supported ZIP bundles. |
 

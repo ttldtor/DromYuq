@@ -785,6 +785,21 @@ and bracketed copy-from-attribute values are outside this subset. Revoking
 trust stops further trusted writes in existing documents. Values already
 written remain in the page.
 
+### Preventing selected innerHTML assignments
+
+`prevent-innerHTML` can ignore matching string assignments to the native
+`innerHTML` property of HTML elements in the current top-level document.
+
+~~~text
+example.test##+js(prevent-innerHTML, *, /-logo\.svg/i)
+~~~
+
+This subset uses the `*` selector with a nonempty literal or a supported
+finite regular expression. It applies to elements owned by the current
+document, including detached elements. Browser conversion of non-string
+values and native accessors retain their ordinary behavior. Exact scriptlet
+exceptions and removal of the imported rule stop filtering.
+
 ### Aborting selected inline script accesses
 
 `abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)
@@ -862,6 +877,32 @@ leaves the result as it found it.
 Special array selectors, prototype names, stack conditions and additional
 options are outside this subset. Calls that supply a reviver keep their
 ordinary browser path. Scope and scriptlet exceptions apply.
+
+### Pruning JSON responses
+
+`json-prune-fetch-response` and `json-prune-xhr-response` remove
+own fields from eligible Fetch and XHR responses, respectively.
+
+~~~text
+example.test##+js(json-prune-fetch-response, data.ads, , propsToMatch, /api/config)
+~~~
+
+Separate literal dotted paths with spaces. The optional second argument lists
+paths that must all exist before any field is removed. An empty second
+argument leaves that check disabled. `propsToMatch` accepts a literal
+substring of the resolved request URL. Use a matching scriptlet exception
+to cancel the rule for an eligible document.
+
+This subset applies to direct same-origin GET responses loaded by the current
+top-level document. It accepts fresh status 200 `application/json` responses
+with UTF-8, identity encoding, `Cache-Control: no-store`, and an explicit
+`Content-Length` up to 16 KiB. Integrity and cache validators, frames, and
+unknown owners leave the response intact. The original and current request
+URLs must agree. The browser keeps its native status, URL, and headers.
+DromYuq buffers the body until the response ends, which can affect progress
+timing. It pads shortened JSON with whitespace to preserve the original
+length. Invalid JSON, larger output, unsupported options, and work budget
+overflows leave the original bytes intact.
 
 ### Editing trusted JSON values
 

@@ -1730,6 +1730,147 @@ const result = {array, object, props, terminal, absent, needle, needleAbsent,
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/json-reload/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  try {
+    async function read(name) {
+      const response = await fetch('/json-reload/' + name + location.search);
+      const metadata = {status:response.status, url:response.url, type:response.type,
+        length:response.headers.get('content-length'), mime:response.headers.get('content-type')};
+      if (name === 'edit-hold') await fetch('/json-reload/header-seen' + location.search);
+      return {metadata, raw:await response.text()};
+    }
+    const result = {before:await read('edit-before'), hold:await read('edit-hold'),
+      after:await read('edit-after'), control:await read('control')};
+    await fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) { await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({error:String(error)})}); }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/json-reload/header-seen":
+            case["header_seen"].set()
+            body, mime = b"ok", "text/plain"
+        elif path in ("/json-reload/edit-before", "/json-reload/edit-hold", "/json-reload/edit-after",
+                      "/json-reload/control"):
+            body = b'{"ads":{"banner":"ad","keep":"ok"},"meta":{"enabled":true}}'
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.flush()
+            if path.endswith("/edit-hold"):
+                case["hold_headers"].set()
+                if not case["hold_release"].wait(60): return
+            self.wfile.write(body)
+            return
+        elif path == "/json-response/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const params = new URLSearchParams(location.search), run = params.get('run'), child = params.has('child');
+  const names = child ? ['eligible-normal'] : ['eligible-normal', 'eligible-no-needle', 'nomatch',
+    'eligible-nostore', 'eligible-oversize', 'eligible-redirect', 'ordered'];
+  function url(name, api) { return '/json-response/' + name + '?run=' + run + '&api=' + api +
+    (child ? '&child=1' : ''); }
+  async function fetchCase(name) {
+    const response = await fetch(url(name, 'fetch')), copy = response.clone();
+    const metadata = {status:response.status, url:response.url, type:response.type,
+      length:response.headers.get('content-length'), mime:response.headers.get('content-type')};
+    const clone = await copy.text(), raw = await response.text();
+    return {metadata, raw, clone, parsed:JSON.parse(raw)};
+  }
+  function xhrCase(name) { return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(); xhr.open('GET', url(name, 'xhr'));
+    xhr.onload = () => resolve({metadata:{status:xhr.status, url:xhr.responseURL,
+      length:xhr.getResponseHeader('content-length'), mime:xhr.getResponseHeader('content-type')},
+      raw:xhr.responseText, parsed:JSON.parse(xhr.responseText)});
+    xhr.onerror = () => reject(new Error('XHR failed: ' + name)); xhr.send();
+  }); }
+  try {
+    const result = {};
+    for (const name of names) result[name] = {fetch:await fetchCase(name), xhr:await xhrCase(name)};
+    if (child) { parent.postMessage({kind:'json-response-child', result}, '*'); return; }
+    result.child = await new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      window.addEventListener('message', function receive(event) {
+        if (event.source !== frame.contentWindow || !event.data || event.data.kind !== 'json-response-child') return;
+        window.removeEventListener('message', receive); resolve(event.data.result);
+      });
+      frame.src = '/json-response/page?run=' + run + '&child=1'; document.body.appendChild(frame);
+    });
+    await fetch('/json-response/report?run=' + run, {method:'POST', body:JSON.stringify(result)});
+  } catch (error) {
+    await fetch('/json-response/report?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/json-response/"):
+            name = path.rsplit("/", 1)[-1]
+            if name == "eligible-redirect":
+                target = "/json-response/eligible-target?" + urlsplit(self.path).query
+                with self.server.lock:
+                    self.record("GET", path, run, case, 302, 0)
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers(); return
+            data = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
+            if name == "eligible-no-needle":
+                data["meta"] = {}
+            if name == "ordered":
+                data = {"rows": ["one", "gone", "keep"], "ad": 1}
+            if name == "eligible-oversize":
+                data["padding"] = "x" * (16 * 1024)
+            body = json.dumps(data, separators=(",", ":")).encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if name != "eligible-nostore":
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/prevent-innerhtml/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const revoke = new URLSearchParams(location.search).has('reload');
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML') ||
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerHTML');
+  const setter = descriptor.set, getter = descriptor.get;
+  const target = document.createElement('div'); target.textContent = 'seed';
+  setter.call(target, '<b>brand-LOGO.svg</b>');
+  const blocked = getter.call(target);
+  const normal = document.createElement('div'); normal.innerHTML = '<b>ordinary</b>';
+  let conversions = 0;
+  const object = document.createElement('div');
+  object.innerHTML = {toString() { conversions++; return '<b>brand-logo.svg</b>'; }};
+  const foreign = document.implementation.createHTMLDocument().createElement('div');
+  setter.call(foreign, '<b>brand-logo.svg</b>');
+  let badSetter = false, badGetter = false;
+  try { setter.call({}, 'plain'); } catch (error) { badSetter = error instanceof TypeError; }
+  try { getter.call({}); } catch (error) { badGetter = error instanceof TypeError; }
+  const before = {blocked, normal:normal.innerHTML, object:object.innerHTML, foreign:getter.call(foreign),
+    conversions, badSetter, badGetter};
+  function finish() {
+    if (!revoke) { fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before})}); return; }
+    const after = document.createElement('div'); after.textContent = 'seed';
+    setter.call(after, '<b>brand-logo.svg</b>');
+    let badAfter = false;
+    try { setter.call({}, 'plain'); } catch (error) { badAfter = error instanceof TypeError; }
+    fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before,
+      after:{value:getter.call(after), badSetter:badAfter}})});
+  }
+  if (revoke) fetch('/prevent-innerhtml/hold' + location.search).then(finish); else finish();
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/prevent-innerhtml/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -3824,7 +3965,14 @@ setTimeout(function() {
                 self.record("POST", path, run, case, 200, len(body))
             self.send(200, body)
             return
-        if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
+        report_limit = 4096
+        if case is not None and case["label"] == "json-response-prune" and path == "/json-response/report":
+            # Preserve the oversize control's complete raw, clone, and parsed representations.
+            report_limit = 128 * 1024
+        elif path not in ("/result", "/cosmetic-observation", "/popup27-seen"):
+            self.send(404)
+            return
+        if case is None or not 0 < length <= report_limit:
             self.send(404)
             return
         result = json.loads(self.rfile.read(length))
@@ -7708,6 +7856,262 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+def check_json_response_reload(args, stand, profile_root, probe, report):
+    row = report["json_response_reload"] = {"errors": []}
+    host = "site.dromyuq.test"
+    profile = create_profile(profile_root, "json-response-reload")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{host}");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    stored = profile / "dromyuq-imported-filters.txt"
+    stored.write_text(host + "##+js(json-prune-fetch-response, ads.banner, meta.enabled, propsToMatch, /json-reload/edit-)\n",
+                      encoding="utf-8")
+    warm, run = stand.new_run("json-response-reload-warm"), stand.new_run("json-response-reload")
+    case = stand.runs[run]
+    case["hold_headers"], case["header_seen"], case["hold_release"] = threading.Event(), threading.Event(), threading.Event()
+    port = stand.server_port
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://{host}:{port}/json-reload/page?run={run}"
+        if not case["hold_headers"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No held JSON response headers")
+        row["headers_flushed"] = True
+        row["fetch_headers_seen_before_reload"] = case["header_seen"].wait(2)
+        stored.write_text("||json-reload-control.invalid^\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"JSON response reload failed: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No JSON response reload result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        original = '{"ads":{"banner":"ad","keep":"ok"},"meta":{"enabled":true}}'
+        edited = '{"ads":{"keep":"ok"},"meta":{"enabled":true}}'.ljust(len(original))
+        for key, name in (("before", "edit-before"), ("hold", "edit-hold"), ("after", "edit-after"),
+                          ("control", "control")):
+            url = f"http://{host}:{port}/json-reload/{name}?run={run}"
+            expected = {"metadata": {"status": 200, "url": url, "type": "basic", "length": str(len(original)),
+                                     "mime": "application/json; charset=utf-8"},
+                        "raw": edited if key == "before" else original}
+            if row["page"].get(key) != expected:
+                raise RuntimeError(f"Unexpected JSON reload {key}: {row['page'].get(key)!r}")
+            hits = [event for event in row["http"] if event["method"] == "GET" and event["path"] == "/json-reload/" + name]
+            if len(hits) != 1:
+                raise RuntimeError(f"Expected one origin GET for {name}, got {len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("JSON response reload browser did not quit gracefully")
+
+
+def check_json_response_prune(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js("
+    fetch_rule = "json-prune-fetch-response, ads.banner, meta.enabled, propsToMatch, /json-response/eligible"
+    xhr_rule = "json-prune-xhr-response, ads.keep, meta.enabled, propsToMatch, /json-response/eligible"
+    rules = (prefix + fetch_rule + ")\n" + prefix + xhr_rule + ")\n" +
+             "except.site.dromyuq.test#@#+js(" + fetch_rule.replace("json-prune-fetch-response,", "json-prune-fetch-response.js,") + ")\n" +
+             "except.site.dromyuq.test#@#+js(" + xhr_rule.replace("json-prune-xhr-response,", "json-prune-xhr-response.js,") + ")\n" +
+             prefix + "json-prune-fetch-response, __proto__.polluted)\n" +
+             prefix + "json-prune-xhr-response, ads.*)\n")
+    for operation in ("rows.1, ", "ad, rows.1"):
+        ordered = f"json-prune-fetch-response, {operation}, propsToMatch, /json-response/ordered"
+        rules += prefix + ordered + ")\n"
+        rules += "except.site.dromyuq.test#@#+js(" + ordered + ")\n"
+    row = report["json_response_prune"] = {"scenarios": [], "errors": []}
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "json-response-prune-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("json-response-prune-warm"), stand.new_run("json-response-prune")
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if ("error" in status or status.get("import", {}).get("imported") != "8 active rules" or
+                    status.get("import", {}).get("skipped") != "2"):
+                raise RuntimeError(f"Unexpected JSON response import: {status!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/json-response/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON response result for {host}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            if "error" in item["page"]:
+                raise RuntimeError(item["page"]["error"])
+            names = ("eligible-normal", "eligible-no-needle", "nomatch", "eligible-nostore",
+                     "eligible-oversize", "eligible-redirect", "ordered")
+            for child in (False, True):
+                values = item["page"]["child"] if child else item["page"]
+                for name in (("eligible-normal",) if child else names):
+                    for api in ("fetch", "xhr"):
+                        original = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
+                        if name == "eligible-no-needle":
+                            original["meta"] = {}
+                        if name == "eligible-oversize":
+                            original["padding"] = "x" * (16 * 1024)
+                        if name == "ordered":
+                            original = {"rows": ["one", "gone", "keep"], "ad": 1}
+                        raw = json.dumps(original, separators=(",", ":"))
+                        parsed = json.loads(raw)
+                        if active and not child and name == "eligible-normal":
+                            del parsed["ads"]["banner" if api == "fetch" else "keep"]
+                            compact = json.dumps(parsed, separators=(",", ":"))
+                            raw = compact + " " * (len(raw) - len(compact))
+                        if active and not child and name == "ordered" and api == "fetch":
+                            parsed["rows"][1] = None
+                            del parsed["ad"]
+                            compact = json.dumps(parsed, separators=(",", ":"))
+                            raw = compact + " " * (len(raw) - len(compact))
+                        path = "eligible-target" if name == "eligible-redirect" else name
+                        url = f"http://{host}:{port}/json-response/{path}?run={run}&api={api}"
+                        if child:
+                            url += "&child=1"
+                        metadata = {"status": 200, "url": url, "length": str(len(raw)),
+                                    "mime": "application/json; charset=utf-8"}
+                        if api == "fetch":
+                            metadata["type"] = "basic"
+                        expected = {"metadata": metadata, "raw": raw, "parsed": parsed}
+                        if api == "fetch":
+                            expected["clone"] = raw
+                        observed = values[name][api]
+                        if observed != expected:
+                            raise RuntimeError(f"Unexpected {host} child={child} {name} {api}: {observed!r}")
+                        requested = [event for event in item["http"] if event["method"] == "GET" and
+                                     event["path"] == "/json-response/" + name and
+                                     parse_qs(event["query"]).get("api") == [api] and
+                                     ("child" in parse_qs(event["query"])) == child]
+                        if len(requested) != 1:
+                            raise RuntimeError(f"Unexpected origin GET count for {name} {api}: {len(requested)}")
+                        if name == "eligible-redirect":
+                            targets = [event for event in item["http"] if event["method"] == "GET" and
+                                       event["path"] == "/json-response/eligible-target" and
+                                       parse_qs(event["query"]).get("api") == [api]]
+                            if len(targets) != 1:
+                                raise RuntimeError(f"Unexpected redirected GET count for {api}: {len(targets)}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+def check_prevent_innerhtml(args, stand, profile_root, probe, report):
+    query = r"prevent-innerHTML, *, /-logo\.svg/i"
+    rules = (f"site.dromyuq.test##+js({query})\n" +
+             f"except.site.dromyuq.test#@#+js({query.replace('prevent-innerHTML,', 'prevent-innerHTML.js,')})\n" +
+             "site.dromyuq.test##+js(prevent-innerHTML, .unsafe, marker)\n" +
+             "site.dromyuq.test##+js(prevent-innerHTML, *, /unsafe.+/)\n")
+    row = report["prevent_innerhtml"] = {"scenarios": [], "errors": []}
+    for label, host, active in (("active", "site.dromyuq.test", True),
+                                ("exception", "except.site.dromyuq.test", False),
+                                ("foreign", "other.test", False)):
+        profile = create_profile(profile_root, "prevent-innerhtml-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if active else "import-probe")).touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("prevent-innerhtml-warm"), stand.new_run("prevent-innerhtml")
+        case = stand.runs[run]
+        if active:
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if not active and (status.get("import", {}).get("imported") != "2 active rules" or
+                               status.get("import", {}).get("skipped") != "2"):
+                raise RuntimeError(f"Unexpected prevent-innerHTML import: {status!r}")
+            with stand.lock:
+                suffix = "&reload=1" if active else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/prevent-innerhtml/page?run={run}{suffix}"
+            if active:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No prevent-innerHTML reload checkpoint")
+                stored.write_text("||innerhtml-reload-control.invalid^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"prevent-innerHTML reload failed: {item['reload']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No prevent-innerHTML result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            before = {"blocked": "seed" if active else "<b>brand-LOGO.svg</b>", "normal": "<b>ordinary</b>",
+                      "object": "<b>brand-logo.svg</b>", "foreign": "<b>brand-logo.svg</b>",
+                      "conversions": 1, "badSetter": True, "badGetter": True}
+            expected = {"before": before}
+            if active:
+                expected["after"] = {"value": "<b>brand-logo.svg</b>", "badSetter": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected prevent-innerHTML result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if active:
+                case["hold_release"].set()
+            (profile / ("reload-stop" if active else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+def check_json_wildcard_alias(args, stand, profile_root, probe, report):
+    row = report["json_wildcard_alias"] = {"errors": []}
+    profile = create_profile(profile_root, "json-wildcard-alias")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "json-wildcard-alias-probe").touch()
+    run = stand.new_run("json-wildcard-alias")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={run}")
+    try:
+        evidence = read_status_probe(browser, args.timeout, "json-wildcard-alias-result.json")
+        row["evidence"] = evidence
+        if evidence != {"result": {"firstHasA": False, "firstBX": 1, "secondHasB": False, "detachedB": 1}}:
+            raise RuntimeError(f"Unexpected wildcard alias result: {evidence!r}")
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Wildcard alias proof browser did not quit gracefully")
+
 
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
@@ -13229,8 +13633,16 @@ def main():
                          help="run scoped native script event noop controls")
     focused.add_argument("--json-prune-wildcard-only", action="store_true",
                          help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--json-wildcard-alias-only", action="store_true",
+                         help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
                          help="run trusted passive attribute and trust revocation checks")
+    focused.add_argument("--json-response-prune-only", action="store_true",
+                         help="run imported JSON response pruning and pass-through checks")
+    focused.add_argument("--prevent-innerhtml-only", action="store_true",
+                         help="run scoped native innerHTML prevention and reload controls")
+    focused.add_argument("--json-response-reload-only", action="store_true",
+                         help="run in-flight JSON response rule reload checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13349,6 +13761,34 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_prune_wildcard(args, stand, profiles, probe, report)
+        elif args.json_response_reload_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_response_reload(args, stand, profiles, probe, report)
+        elif args.json_response_prune_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_response_prune(args, stand, profiles, probe, report)
+        elif args.prevent_innerhtml_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_prevent_innerhtml(args, stand, profiles, probe, report)
+        elif args.json_wildcard_alias_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_wildcard_alias(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13509,6 +13949,10 @@ def main():
             check_xhr_scriptlet(args, stand, profiles, report)
             check_json_scriptlet(args, stand, profiles, report)
             check_json_prune_wildcard(args, stand, profiles, probe, report)
+            check_json_wildcard_alias(args, stand, profiles, probe, report)
+            check_json_response_prune(args, stand, profiles, probe, report)
+            check_json_response_reload(args, stand, profiles, probe, report)
+            check_prevent_innerhtml(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
             check_raf_scriptlet(args, stand, profiles, probe, report)
@@ -13572,8 +14016,16 @@ def main():
         checks.append(report["native_script_noop"])
     if "json_prune_wildcard" in report:
         checks.append(report["json_prune_wildcard"])
+    if "json_response_prune" in report:
+        checks.append(report["json_response_prune"])
+    if "prevent_innerhtml" in report:
+        checks.append(report["prevent_innerhtml"])
+    if "json_response_reload" in report:
+        checks.append(report["json_response_reload"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
+    if "json_wildcard_alias" in report:
+        checks.append(report["json_wildcard_alias"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
     if "trusted_set_attr_adoption" in report:

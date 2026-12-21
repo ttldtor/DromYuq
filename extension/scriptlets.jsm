@@ -11,6 +11,7 @@ const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scr
 const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const JSON_SHAPE_PARSE = JSON.parse;
+const JSON_RESPONSE_STRINGIFY = JSON.stringify;
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
 const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
@@ -65,6 +66,8 @@ const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
 const MAX_JSON_DESCRIPTOR_STEPS = 8192;
+const MAX_JSON_RESPONSE_TEXT_LENGTH = 16 * 1024;
+const MAX_JSON_RESPONSE_SERIALIZED_UNITS = 16 * MAX_JSON_RESPONSE_TEXT_LENGTH;
 const MAX_JSON_DESCENDANT_TEXT_LENGTH = 256 * 1024;
 const MAX_JSON_DESCENDANT_NODES = 1024;
 const MAX_JSON_DESCENDANT_DEPTH = 64;
@@ -133,6 +136,7 @@ const CALLABLES = new Map([
 ]);
 
 let active = [];
+let jsonResponsesActive = false;
 let trustedDigest = null;
 let hasEntityScopes = false;
 let registered = false;
@@ -232,6 +236,11 @@ let stackDocuments = new Set();
 let handlerSnapshots = new WeakMap();
 let handlerBaseSnapshots = new WeakMap();
 let handlerDocuments = new Set();
+let innerHTMLSnapshots = new WeakMap();
+let innerHTMLOwners = new WeakMap();
+let innerHTMLDocuments = new Set();
+const MAX_INNER_HTML_VALUE = 16 * 1024;
+const MAX_INNER_HTML_TOTAL_TEXT = 1024 * 1024;
 
 function handlerInner(window) {
   const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
@@ -397,6 +406,105 @@ function installNativeHandlers(page, document, window, rules, records) {
   }
 }
 
+
+function innerHTMLGetter(owner, name) {
+  const descriptor = handlerDescriptor(owner, name);
+  return descriptor && typeof descriptor.get === "function" && !Cu.isProxy(descriptor.get) ? descriptor : null;
+}
+
+const innerHTMLGlobalObserver = {
+  observe(subject) {
+    try {
+      const window = subject.QueryInterface(Ci.nsIDOMWindow);
+      if (window.top !== window || !window.document) return;
+      const document = Cu.waiveXrays(window.document);
+      if (innerHTMLSnapshots.has(document)) return;
+      innerHTMLSnapshots.set(document, null);
+      for (const reference of innerHTMLDocuments) {
+        if (!reference.get()) innerHTMLDocuments.delete(reference);
+      }
+      if (innerHTMLDocuments.size >= MAX_DOCUMENTS) return;
+      const page = Cu.waiveXrays(window);
+      const node = handlerConstructor(page, "Node"), element = handlerConstructor(page, "Element");
+      const html = handlerConstructor(page, "HTMLElement"), inner = handlerInner(window);
+      if (!node || !element || !html || inner === null) return;
+      const ownerDocument = innerHTMLGetter(node.target, "ownerDocument");
+      const nodeType = innerHTMLGetter(node.target, "nodeType");
+      const namespace = innerHTMLGetter(element.target, "namespaceURI") || innerHTMLGetter(node.target, "namespaceURI");
+      const ownerName = handlerAccessor(element.target, "innerHTML") ? "Element" : "HTMLElement";
+      const owner = ownerName === "Element" ? element.target : html.target;
+      const descriptor = handlerAccessor(owner, "innerHTML");
+      if (!ownerDocument || !nodeType || !namespace || !descriptor || !descriptor.configurable ||
+          Cu.isProxy(descriptor.get) || Cu.isProxy(descriptor.set) || innerHTMLOwners.has(owner)) return;
+      const reference = Cu.getWeakReference(document);
+      const snapshot = {document: reference, inner, node, element, html, ownerName, owner, descriptor,
+        ownerDocument, nodeType, namespace, namespaceOwner: innerHTMLGetter(element.target, "namespaceURI")
+          ? element.target : node.target};
+      innerHTMLSnapshots.set(document, snapshot);
+      innerHTMLOwners.set(owner, snapshot);
+      innerHTMLDocuments.add(reference);
+    } catch (_) {
+      // Only a successful pre-content capture can authorize these fixed native accessors.
+    }
+  },
+};
+
+function installInnerHTML(page, document, window, rules, records) {
+  try {
+    const key = Cu.waiveXrays(document), snapshot = innerHTMLSnapshots.get(key);
+    if (!snapshot || typeof Cu.getGlobalForObject !== "function") return;
+    const pageGlobal = Cu.waiveXrays(Cu.getGlobalForObject(page));
+    const {owner, descriptor} = snapshot;
+    const currentRealm = () => {
+      const referent = snapshot.document.get();
+      return referent && Cu.waiveXrays(referent) === key && Cu.waiveXrays(window.document) === key &&
+        window.top === window && snapshot.inner === handlerInner(window) && innerHTMLOwners.get(owner) === snapshot &&
+        sameHandlerConstructor(page, "Node", snapshot.node) &&
+        sameHandlerConstructor(page, "Element", snapshot.element) &&
+        sameHandlerConstructor(page, "HTMLElement", snapshot.html) &&
+        sameHandlerDescriptor(innerHTMLGetter(snapshot.node.target, "ownerDocument"), snapshot.ownerDocument) &&
+        sameHandlerDescriptor(innerHTMLGetter(snapshot.node.target, "nodeType"), snapshot.nodeType) &&
+        sameHandlerDescriptor(innerHTMLGetter(snapshot.namespaceOwner, "namespaceURI"), snapshot.namespace);
+    };
+    if (!currentRealm() || !sameHandlerDescriptor(handlerAccessor(owner, "innerHTML"), descriptor)) return;
+    const generation = currentScriptGeneration;
+    const work = {checks: MAX_STACK_CHECKS, text: MAX_INNER_HTML_TOTAL_TEXT, patterns: MAX_STACK_PATTERN_WORK};
+    let live = true, installed = null;
+    const owns = () => sameHandlerDescriptor(handlerAccessor(owner, "innerHTML"), installed);
+    Object.defineProperty(owner, "innerHTML", {configurable: descriptor.configurable, enumerable: descriptor.enumerable,
+      get: Cu.exportFunction(function () { return Reflect.apply(descriptor.get, this, []); }, page),
+      set: Cu.exportFunction(function (value) {
+        let prevent = false;
+        try {
+          if (live && generation === currentScriptGeneration && typeof value === "string" && work.checks > 0 &&
+              value.length <= MAX_INNER_HTML_VALUE && value.length <= work.text && owns() && currentRealm() &&
+              this && !Cu.isProxy(this)) {
+            --work.checks;
+            const receiver = Cu.waiveXrays(this);
+            if (!Cu.isProxy(receiver) && Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === pageGlobal &&
+                Cu.waiveXrays(Reflect.apply(snapshot.ownerDocument.get, receiver, [])) === key &&
+                Reflect.apply(snapshot.nodeType.get, receiver, []) === 1 &&
+                Reflect.apply(snapshot.namespace.get, receiver, []) === "http://www.w3.org/1999/xhtml") {
+              const cost = Math.max(1, value.length) * rules.length;
+              if (cost <= work.patterns) {
+                work.text -= value.length;
+                work.patterns -= cost;
+                prevent = rules.some(rule => patternMatches(rule, value));
+              }
+            }
+          }
+        } catch (_) { }
+        if (!prevent) return Reflect.apply(descriptor.set, this, [value]);
+      }, page)});
+    installed = handlerAccessor(owner, "innerHTML");
+    records.push({stop() {
+      live = false;
+      if (owns()) Object.defineProperty(owner, "innerHTML", descriptor);
+    }});
+  } catch (_) {
+    // Missing or changed native provenance leaves assignments entirely native.
+  }
+}
 
 function configuredTrustDigest() {
   try {
@@ -678,6 +786,22 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function parseJSONResponse(args, transport) {
+  if (args.length !== 2 && args.length !== 3 && args.length !== 5) return null;
+  const prunePaths = jsonPaths(args[1] || "");
+  const requiredPaths = jsonPaths(args[2] || "");
+  if (!prunePaths || !prunePaths.length || !requiredPaths) return null;
+  let urlNeedle = "";
+  if (args.length === 5) {
+    urlNeedle = args[4];
+    if (args[3] !== "propsToMatch" || !urlNeedle || urlNeedle.startsWith("!") ||
+        /^\/(.+)\/([gimsu]*)$/.test(urlNeedle) || /[\s:\0]/.test(urlNeedle)) return null;
+  }
+  return { family: transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse", prunePaths, requiredPaths,
+    urlNeedle, steps: prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0),
+    key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
+}
+
 function parseJsonEdit(args) {
   if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
   let query = args[1];
@@ -841,6 +965,16 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
+  }
+  if (token === "json-prune-fetch-response" || token === "json-prune-xhr-response") {
+    return parseJSONResponse(args, token === "json-prune-fetch-response" ? "fetch" : "xhr");
+  }
+  if (token === "prevent-innerHTML") {
+    const needle = args[2] || "";
+    const predicate = parseFinitePattern(needle);
+    return args.length === 3 && args[1] === "*" && needle && !needle.startsWith("!") &&
+      predicate && hasPattern(predicate) ? Object.assign(predicate, {family: "innerHTML",
+        key: "inner-html:" + JSON.stringify(args.slice(1))}) : null;
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
@@ -1102,6 +1236,71 @@ function compile(sources, trustedSource = false) {
     }
   }
   return { rules, acceptedLines, limitedLines };
+}
+
+function hasJSONResponses() {
+  return jsonResponsesActive;
+}
+
+function selectJSONResponse(host, transport, url) {
+  if (!jsonResponsesActive || (transport !== "fetch" && transport !== "xhr") || typeof host !== "string" ||
+      !host || host.length > 253 || typeof url !== "string" || url.length > MAX_FETCH_URL_LENGTH) return null;
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  if (!normalized.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  const family = transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse";
+  const snapshot = active, generation = jsonPruneGeneration;
+  const keys = new Set(HostnameScopes.keys(normalized, hasEntityScopes));
+  const selected = [], exceptions = new Set();
+  for (const rule of snapshot) {
+    if (rule.family !== family && rule.family !== "all") continue;
+    const positive = rule.global || rule.positive.some(domain => keys.has(domain));
+    if (rule.exception) {
+      if (positive && rule.broad) return null;
+      if (positive) exceptions.add(rule.key);
+      continue;
+    }
+    if (rule.negative.some(domain => keys.has(domain))) exceptions.add(rule.key);
+    if (positive && (!rule.urlNeedle || url.includes(rule.urlNeedle))) selected.push(rule);
+  }
+  const rules = selected.filter(rule => !exceptions.has(rule.key));
+  if (!rules.length) return null;
+  const isCurrent = () => active === snapshot && generation === jsonPruneGeneration;
+  return Object.freeze({ isCurrent, transform(text) {
+    if (!isCurrent() || typeof text !== "string" || text.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+    try {
+      let result = JSON_SHAPE_PARSE(text);
+      if (result === null || typeof result !== "object") return null;
+      let remaining = MAX_JSON_DESCRIPTOR_STEPS, deleted = 0;
+      let serializedUnits = 0, output = null, reparse = false;
+      for (const rule of rules) {
+        // Apply each rule to the JSON that the preceding response scriptlet would have serialized.
+        if (reparse) {
+          result = JSON_SHAPE_PARSE(output);
+          reparse = false;
+        }
+        if (rule.steps > remaining) return null;
+        remaining -= rule.steps;
+        if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
+        const before = deleted;
+        for (const path of rule.prunePaths) {
+          const found = jsonPathTarget(result, path);
+          if (!found || !found.descriptor.enumerable || !found.descriptor.configurable) continue;
+          if (deleted >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          if (Reflect.deleteProperty(found.target, found.name)) ++deleted;
+        }
+        if (deleted === before) continue;
+        const compact = JSON_RESPONSE_STRINGIFY(result);
+        if (typeof compact !== "string" || compact.length > MAX_JSON_RESPONSE_TEXT_LENGTH ||
+            compact.length > MAX_JSON_RESPONSE_SERIALIZED_UNITS - serializedUnits) return null;
+        serializedUnits += compact.length;
+        output = compact;
+        reparse = true;
+      }
+      return isCurrent() ? output : null;
+    } catch (_) {
+      return null;
+    }
+  } });
 }
 
 function constantForPage(rule, page) {
@@ -2749,6 +2948,7 @@ const observer = {
       const selected = [];
       const exceptions = new Set();
       for (const rule of active) {
+        if (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") continue;
         const positive = rule.global || rule.positive.some(domain => keys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
@@ -2800,6 +3000,8 @@ const observer = {
       }
       const nativeHandlerRules = applicable.filter(rule => rule.family === "nativeHandler");
       if (nativeHandlerRules.length) installNativeHandlers(page, document, window, nativeHandlerRules, records);
+      const innerHTMLRules = applicable.filter(rule => rule.family === "innerHTML");
+      if (innerHTMLRules.length) installInnerHTML(page, document, window, innerHTMLRules, records);
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
@@ -2977,6 +3179,7 @@ const globalCreationObserver = {
     stackCreationObserver.observe(subject);
     xhrGlobalObserver.observe(subject);
     handlerGlobalObserver.observe(subject);
+    innerHTMLGlobalObserver.observe(subject);
   }
 };
 function start() {
@@ -2997,6 +3200,8 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
+  jsonResponsesActive = active.some(rule => !rule.exception &&
+    (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") && rule.positive.length);
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
@@ -3012,6 +3217,7 @@ function stop() {
   cookieReloads.clear();
   cookieReloadKeys = 0;
   active = [];
+  jsonResponsesActive = false;
   revokeTrust();
   hasEntityScopes = false;
   try {
@@ -3035,7 +3241,11 @@ function stop() {
     handlerSnapshots = new WeakMap();
     handlerBaseSnapshots = new WeakMap();
     handlerDocuments.clear();
+    innerHTMLSnapshots = new WeakMap();
+    innerHTMLOwners = new WeakMap();
+    innerHTMLDocuments.clear();
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop,
+                                       hasJSONResponses, selectJSONResponse });
