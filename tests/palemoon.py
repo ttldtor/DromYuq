@@ -1609,6 +1609,7 @@ function sample() {
 X.unshift */ result.lineBreak = sample();</script>
 <script>/* .unshiftXArray.isArray */ result.reverse = sample();</script>
 <script>/* |pubads */ result.pubads = sample();</script>
+<script>/* pubads */ result.pubadsNear = sample();</script>
 <script>/* blocker */ result.other = sample();</script>
 <script>
 fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
@@ -8051,7 +8052,7 @@ def check_current_script_ordered(args, stand, profile_root, report):
                 item["page"] = case["result"]
             matched = "A" if excepted else "ReferenceError"
             expected = {"gap": matched, "noGap": "A", "lineBreak": "A", "reverse": "A",
-                        "pubads": matched, "other": matched}
+                        "pubads": matched, "pubadsNear": "A", "other": matched}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
@@ -15151,10 +15152,13 @@ def main():
             check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
             check_prevent_innerhtml(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
+            check_current_script_ordered(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
             check_raf_scriptlet(args, stand, profiles, probe, report)
             check_aopr_chain(args, stand, profiles, probe, report)
             check_stack_abort(args, stand, profiles, report)
+            check_admiral_stack_abort(args, stand, profiles, probe, report)
+            check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
