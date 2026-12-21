@@ -5,6 +5,7 @@
 var EXPORTED_SYMBOLS = ["ProceduralText"];
 
 const { classes: Cc, interfaces: Ci, utils: Cu } = Components;
+const { Services } = Cu.import("resource://gre/modules/Services.jsm", {});
 const { ProceduralXPath } = Cu.import("chrome://dromyuq/content/procedural-xpath.jsm", {});
 
 const ELEMENT_NODE = 1;
@@ -22,6 +23,13 @@ const MAX_REGEX_TEXT_UNITS = 17000;
 const MAX_REGEX_OPERATIONS = 1000000;
 const MAX_ATTRIBUTES_PER_ELEMENT = 64;
 const MAX_COMPUTED_STYLE_READS = 256;
+const MAX_AUTHOR_STYLESHEETS = 64;
+const MAX_AUTHOR_STYLE_RULES = 2048;
+const MAX_STYLE_DECLARATIONS = 64;
+const MAX_STYLE_DECLARATION_UNITS = 32768;
+const MAX_STYLE_SELECTOR_UNITS = 4096;
+const MAX_STYLE_MATCHES = 1024;
+const MAX_STYLE_PATTERN_WORK = 4 * 1024 * 1024;
 const JS_WHITESPACE = /\s/;
 
 const sessions = new WeakMap();
@@ -177,7 +185,88 @@ function matchesComputedContent(document, element, predicate, budget) {
   return /[^\x00-\x7F]/.test(value) ? false : predicate.match(value, budget);
 }
 
+function stylesheetSelectors(document, rules, budget, ownedMarker) {
+  const result = new Map(rules.filter(rule => rule.stylesheetProperties).map(rule => [rule, []]));
+  if (!result.size) return result;
+  const sheets = Cu.unwaiveXrays(document).styleSheets;
+  if (sheets.length > MAX_AUTHOR_STYLESHEETS) return null;
+  let remaining = MAX_AUTHOR_STYLE_RULES;
+  let work = MAX_STYLE_PATTERN_WORK;
+  let matches = MAX_STYLE_MATCHES;
+  for (let sheetIndex = 0; sheetIndex < sheets.length; sheetIndex++) {
+    const sheet = Cu.unwaiveXrays(sheets.item(sheetIndex));
+    const rawMedia = sheet.media.mediaText;
+    if (rawMedia.length > MAX_STYLE_SELECTOR_UNITS) continue;
+    const media = rawMedia.trim().toLowerCase();
+    if (sheet.disabled || (media && media !== "all" && media !== "screen")) continue;
+    let entries;
+    try {
+      const href = sheet.href;
+      if (href) {
+        if (href.length > MAX_REGEX_TEXT_UNITS) continue;
+        const uri = Services.io.newURI(href, null, null);
+        if (uri.prePath !== document.nodePrincipal.URI.prePath) continue;
+      }
+      entries = Cu.unwaiveXrays(sheet.cssRules);
+    } catch (_) {
+      // Cross-origin stylesheet declarations remain outside the accessible CSSOM.
+      continue;
+    }
+    if (entries.length > remaining) return null;
+    remaining -= entries.length;
+    for (let index = 0; index < entries.length; index++) {
+      const entry = Cu.unwaiveXrays(entries.item(index));
+      // Grouping rules and imported stylesheets require their own applicability semantics.
+      if (entry.type !== 1) continue;
+      const selector = entry.selectorText;
+      if (!selector || selector.length > MAX_STYLE_SELECTOR_UNITS || selector.includes(ownedMarker) ||
+          selector.includes("::")) continue;
+      const style = Cu.unwaiveXrays(entry.style);
+      if (style.length > MAX_STYLE_DECLARATIONS) return null;
+      const declarations = [];
+      let size = 0;
+      for (let propertyIndex = 0; propertyIndex < style.length; propertyIndex++) {
+        const name = style.item(propertyIndex);
+        const value = style.getPropertyValue(name);
+        const priority = style.getPropertyPriority(name);
+        if (name.length + value.length + priority.length + 5 > MAX_STYLE_DECLARATION_UNITS - size) return null;
+        const declaration = name + ": " + value + (priority ? " !" + priority : "") + ";";
+        size += declaration.length;
+        if (size > MAX_STYLE_DECLARATION_UNITS) return null;
+        declarations.push(declaration);
+      }
+      const text = declarations.sort().join(" ").toLowerCase();
+      budget.text -= text.length;
+      if (budget.text < 0) return null;
+      for (const [rule, selectors] of result) {
+        const parts = rule.stylesheetProperties.parts;
+        work -= Math.max(1, text.length) * parts.length;
+        if (work < 0) return null;
+        let from = 0;
+        const matched = parts.every(part => {
+          const index = text.indexOf(part, from);
+          if (index < 0) return false;
+          from = index + part.length;
+          return true;
+        });
+        if (matched) {
+          if (--matches < 0) return null;
+          selectors.push(selector);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 function matchesRule(document, element, rule, budget, ownedMarker) {
+  if (rule.stylesheetProperties) {
+    for (const selector of budget.stylesheetSelectors.get(rule)) {
+      if (--budget.selectors < 0) return null;
+      if (Cu.unwaiveXrays(element).matches(selector)) return true;
+    }
+    return false;
+  }
   if (rule.computedContent) return matchesComputedContent(document, element, rule.computedContent, budget);
   if (rule.attributes) return matchesAttributes(element, rule.attributes, budget, ownedMarker);
   if (rule.xpath) {
@@ -258,6 +347,8 @@ function collect(document, session) {
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS,
                    styles: MAX_COMPUTED_STYLE_READS, xpathRoots: new WeakMap() };
+  budget.stylesheetSelectors = stylesheetSelectors(document, session.rules, budget, session.attribute);
+  if (!budget.stylesheetSelectors) return null;
   let rules = session.rules;
   if (session.hasPath) {
     // The document and Location stay protected; page-defined properties and hash text are not consulted.
@@ -347,7 +438,8 @@ function ownsSession(document, session) {
 
 function detachWindowListeners(session, window) {
   if (!window) return;
-  for (const [type, listener] of [["pagehide", session.onPagehide], ["popstate", session.onPopstate]]) {
+  for (const [type, listener] of [["pagehide", session.onPagehide], ["popstate", session.onPopstate],
+                                   ["load", session.onStyleLoad]]) {
     try { if (listener) window.removeEventListener(type, listener, true); } catch (_) { }
   }
 }
@@ -487,6 +579,7 @@ function start(document, rules) {
       hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),
       hasPath: rules.some(rule => rule.path),
+      hasStylesheets: rules.some(rule => rule.stylesheetProperties),
       timer: Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer),
     };
     session.observer = new document.defaultView.MutationObserver(records => {
@@ -516,6 +609,17 @@ function start(document, rules) {
         if (current && sessions.get(current) === session) schedule(reference, session);
       };
       document.defaultView.addEventListener("popstate", session.onPopstate, true);
+    }
+    if (session.hasStylesheets) {
+      session.onStyleLoad = event => {
+        if (!event.isTrusted) return;
+        const current = reference.deref();
+        if (!current || sessions.get(current) !== session) return;
+        const target = Cu.unwaiveXrays(event.target);
+        if (target && target.localName === "link" &&
+            Cu.waiveXrays(target.ownerDocument) === Cu.waiveXrays(current)) schedule(reference, session);
+      };
+      document.defaultView.addEventListener("load", session.onStyleLoad, true);
     }
     schedule(reference, session);
     return "[" + attribute + "]";

@@ -24,6 +24,8 @@ const UPWARD_OPERATOR = ":upward(";
 const PATH_OPERATOR = ":matches-path(";
 const ATTRIBUTE_OPERATOR = ":matches-attr(";
 const COMPUTED_STYLE_OPERATOR = ":matches-css(";
+const STYLESHEET_PROPERTIES_OPERATOR = ":-abp-properties(";
+const MAX_STYLESHEET_PATTERN_PARTS = 8;
 const BEFORE_CONTENT_OPERATOR = ":matches-css-before(";
 const AFTER_CONTENT_OPERATOR = ":matches-css-after(";
 // Display and used dimensions depend on our owned display:none and need separate measurement semantics.
@@ -717,6 +719,18 @@ function parseComputedStyle(selector, position, operator, fragment) {
   return { subject, computedContent: { ...properties, literal: value } };
 }
 
+function parseStylesheetProperties(selector, position, fragment) {
+  if (!selector.endsWith(")")) return null;
+  const subject = selector.slice(0, position) || "*";
+  if (!isTextSubject(fragment, subject)) return null;
+  const source = selector.slice(position + STYLESHEET_PROPERTIES_OPERATOR.length, -1);
+  if (!source || source.length > MAX_TEXT_ARGUMENT_LENGTH || /[^\x20-\x7E]/.test(source) ||
+      source.startsWith("/") || source.includes(STYLESHEET_PROPERTIES_OPERATOR)) return null;
+  const parts = source.toLowerCase().split("*").filter(part => part.length);
+  if (!parts.length || parts.length > MAX_STYLESHEET_PATTERN_PARTS) return null;
+  return { subject, stylesheetProperties: { source, parts } };
+}
+
 function parseCosmetic(text, fragment, declaration) {
   const separator = /^([^#]*)(#@?[?$]?#)/.exec(text);
   if (!separator) {
@@ -728,6 +742,14 @@ function parseCosmetic(text, fragment, declaration) {
     return null;
   }
   const original = text.slice(separator[0].length).trim();
+  const propertiesAt = selectorTokenAt(original, STYLESHEET_PROPERTIES_OPERATOR, true);
+  if (propertiesAt >= 0) {
+    if (marker.includes("$") || (!domains.limit && !domains.positive.length)) return null;
+    const bytes = selectorBytes(original);
+    if (domains.limit || bytes > MAX_SELECTOR_BYTES) return { limit: true };
+    const selector = parseStylesheetProperties(original, propertiesAt, fragment);
+    return selector ? { domains, selector, bytes, exception: marker.includes("@") } : null;
+  }
   const flattened = flattenNestedTextHas(original, fragment);
   const selector = flattened || original;
   for (const operator of [COMPUTED_STYLE_OPERATOR, BEFORE_CONTENT_OPERATOR, AFTER_CONTENT_OPERATOR]) {
@@ -1049,6 +1071,7 @@ function effectsForHost(host, modes) {
           sum += predicate.regex ? predicate.regex.pattern.length : predicate.literal.length;
         }
       }
+      if (rule.stylesheetProperties) sum += rule.stylesheetProperties.source.length;
       if (rule.computedContent) {
         const predicate = rule.computedContent;
         sum += (predicate.pseudo || "").length + (predicate.name || "").length +

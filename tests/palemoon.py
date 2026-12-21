@@ -1692,6 +1692,31 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/abp-properties/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<style>
+.pair { width:315px; height:300px; }
+.split { width:315px; }
+.split { height:300px; }
+.wild { background-image:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"); }
+.except { position:absolute; margin-left:123px; }
+</style>
+<link rel="stylesheet" href="/abp-properties/style.css">
+<div id="pair" class="pair"></div><div id="split" class="split"></div>
+<div id="inline" style="width:315px;height:300px"></div>
+<div id="wild" class="wild"></div><div id="external" class="external"></div>
+<div id="except" class="except"></div><div id="control"></div>
+<script>
+setTimeout(() => {
+  const values = {};
+  for (const id of ["pair", "split", "inline", "wild", "external", "except", "control"])
+    values[id] = getComputedStyle(document.getElementById(id)).display === "none";
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(values)});
+}, 1200);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/style.css":
+            body, mime = b".external { padding-left: 37px; }", "text/css"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -4918,6 +4943,45 @@ def check_xpath_inequality(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_abp_properties(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##:-abp-properties(height: 300px; width: 315px;)\n"
+             "site.dromyuq.test#?#:-abp-properties(*data:image*)\n"
+             "site.dromyuq.test##:-abp-properties(padding-left: 37px;)\n"
+             "site.dromyuq.test##:-abp-properties(margin-left: 123px; position: absolute;)\n"
+             "except.site.dromyuq.test#@#:-abp-properties(margin-left: 123px; position: absolute;)\n")
+    row = report["abp_properties"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "abp-properties-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("abp-properties-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/abp-properties/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No ABP properties result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = host != "other.test"
+            expected = {"pair": active, "split": False, "inline": False, "wild": active,
+                        "external": active, "except": host == "site.dromyuq.test", "control": False}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected stylesheet properties for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
 def check_matches_css_base(args, stand, profile_root, report):
@@ -11274,6 +11338,8 @@ def main():
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
                          help="run trusted storage timestamp expansion checks only")
+    focused.add_argument("--abp-properties-only", action="store_true",
+                         help="run scoped stylesheet-property and normal cosmetic controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11335,6 +11401,8 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.abp_properties_only:
+            check_abp_properties(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
@@ -11539,6 +11607,8 @@ def main():
         checks.append(report["matches_media"])
     if "matches_pseudo" in report:
         checks.append(report["matches_pseudo"])
+    if "abp_properties" in report:
+        checks.append(report["abp_properties"])
     if "matches_css_base" in report:
         checks.append(report["matches_css_base"])
     if "procedural_regex" in report:
