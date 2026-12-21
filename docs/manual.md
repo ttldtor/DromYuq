@@ -1412,7 +1412,8 @@ CSSOM value. The supported finite ASCII regex syntax also accepts the
 optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
 
 The case-sensitive form `/^\s*\"(Advertis.+|Werbung|广告)\"\s*$/` also
-matches a single quoted CSSOM string against bounded literal alternatives.
+matches a single quoted CSSOM string against bounded literal alternatives
+when a branch contains non-ASCII text.
 A branch ending in `.+` requires a nonempty suffix on the same line.
 The matcher reads the serialized CSSOM text as supplied by Pale Moon.
 

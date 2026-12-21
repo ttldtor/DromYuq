@@ -184,6 +184,7 @@ function parseQuotedContentAlternatives({pattern, ignoreCase}) {
   const choices = group.slice(opening, -1).split("|");
   if (choices.length > MAX_ANCHORED_ALTERNATIVES) return null;
   const branches = [];
+  let unicode = false;
   for (const choice of choices) {
     const tail = choice.endsWith(".+");
     const literal = tail ? choice.slice(0, -2) : choice;
@@ -192,11 +193,13 @@ function parseQuotedContentAlternatives({pattern, ignoreCase}) {
       const character = literal.charAt(index), code = literal.charCodeAt(index);
       if (code < 0x20 || code === 0x7F || code === 0x2028 || code === 0x2029 ||
           '^$.*+?()[]{}\\"'.includes(character)) return null;
+      unicode = unicode || code > 0x7F;
     }
     branches.push({literal, tail});
   }
+  // Preserve every previously supported ASCII native pattern, including matches across CSSOM string lists.
   // Matching normalizes only the delimiters; exact exceptions retain the original expression spelling.
-  return {branches, source: pattern};
+  return unicode ? {branches, source: pattern} : null;
 }
 
 function parseExactUnicodeAlternatives(pattern) {

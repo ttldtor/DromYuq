@@ -4434,6 +4434,7 @@ setTimeout(() => { const first = snapshot(); document.getElementById('late').cla
 .mixed-exact::before { content: "Werbung"; } .mixed-case::before { content: "werbung"; }
 .mixed-chinese::before { content: "\5e7f\544a"; } .mixed-near::before { content: "Werbungen"; }
 .mixed-after::after { content: "Werbung"; }
+.legacy-content::before { content: "Advertis" "ing"; }
 .other { color: red; }
 </style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
 <div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control"
@@ -4442,11 +4443,12 @@ class="other">x</div>
 <div id="mixed-exact" class="mixed mixed-exact">x</div><div id="mixed-case" class="mixed mixed-case">x</div>
 <div id="mixed-chinese" class="mixed mixed-chinese">x</div><div id="mixed-near" class="mixed mixed-near">x</div>
 <div id="mixed-after" class="mixed mixed-after">x</div><div id="mixed-late" class="mixed">x</div>
+<div id="legacy-content" class="legacy-content">x</div>
 <script>
 setTimeout(() => document.getElementById('mixed-late').classList.add('mixed-chinese'), 400);
 setTimeout(function() { const result = {};
 ['before','after','wrong','near','control','mixed-prefix','mixed-short','mixed-exact','mixed-case',
- 'mixed-chinese','mixed-near','mixed-after','mixed-late'].forEach(function(id) {
+ 'mixed-chinese','mixed-near','mixed-after','mixed-late','legacy-content'].forEach(function(id) {
 const s = getComputedStyle(document.getElementById(id));
 result[id] = s.display === 'none' || s.visibility === 'hidden'; });
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
@@ -6560,10 +6562,11 @@ def check_matches_css_base(args, stand, profile_root, report):
 
 def check_matches_pseudo(args, stand, profile_root, report):
     mixed = r'.mixed:matches-css-before(content: /^\s*\"(Advertis.+|Werbung|广告)\"\s*$/)'
+    legacy = r'.legacy-content:matches-css-before(content: /^\s*"(Advertis.+|Werbung)"\s*$/)'
     rules = ('site.dromyuq.test#?#.probe:matches-css-before(content: "Sponsored")\n'
              'site.dromyuq.test#?#.probe:matches-css-after(content: /^"Advertisement"$/)\n'
              'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n' +
-             f"site.dromyuq.test##{mixed}\nexcept.site.dromyuq.test#@#{mixed}\n")
+             f"site.dromyuq.test##{mixed}\nexcept.site.dromyuq.test#@#{mixed}\nsite.dromyuq.test##{legacy}\n")
     row = report["matches_pseudo"] = {"rules": rules, "scenarios": [], "errors": []}
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "matches-pseudo-" + host)
@@ -6588,7 +6591,7 @@ def check_matches_pseudo(args, stand, profile_root, report):
             active = host == "site.dromyuq.test"
             expected.update({"mixed-prefix": active, "mixed-short": False, "mixed-exact": active,
                              "mixed-case": False, "mixed-chinese": active, "mixed-near": False,
-                             "mixed-after": False, "mixed-late": active})
+                             "mixed-after": False, "mixed-late": active, "legacy-content": host != "other.test"})
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
