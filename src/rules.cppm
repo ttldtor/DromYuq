@@ -4004,6 +4004,7 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     const bool hostPattern = positivePattern.starts_with("||") && !positivePattern.contains('*');
     const auto star = positivePattern.find('*');
     const bool pathPattern = positivePattern.starts_with('/') && !positivePattern.ends_with('/') &&
+                             positivePattern.find_first_of("^|") == positivePattern.npos &&
                              (star == positivePattern.npos || star == positivePattern.size() - 1);
     if ((!hostPattern && !pathPattern) || line.text.ends_with(','))
       continue;
