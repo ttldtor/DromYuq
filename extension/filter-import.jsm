@@ -634,6 +634,7 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=chartbeat.js", "script"],
   ["redirect=static.chartbeat.com/chartbeat.js", "script"],
   ["redirect=fingerprint2.js", "script"],
+  ["redirect=google-ima.js", "script"],
   ["redirect=noopmp4-1s", "media"],
   ["redirect=noop-1s.mp4", "media"],
   ["redirect=1x1.gif", "image"],
@@ -673,7 +674,7 @@ function parseRedirect(source) {
       token = resource === "image" ? match[1] :
         resource === "script" && (match[1] === "chartbeat.js" ||
           match[1] === "static.chartbeat.com/chartbeat.js") ? "chartbeat.js" :
-        resource === "script" && match[1] === "fingerprint2.js" ? "fingerprint2.js" : "";
+        resource === "script" && (match[1] === "fingerprint2.js" || match[1] === "google-ima.js") ? match[1] : "";
     }
     if (!resource) return null;
   }
