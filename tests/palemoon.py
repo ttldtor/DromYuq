@@ -1794,6 +1794,45 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
                 self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
+        elif path == "/prevent-innerhtml/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(function() {
+  const revoke = new URLSearchParams(location.search).has('reload');
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML') ||
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerHTML');
+  const setter = descriptor.set, getter = descriptor.get;
+  const target = document.createElement('div'); target.textContent = 'seed';
+  setter.call(target, '<b>brand-LOGO.svg</b>');
+  const blocked = getter.call(target);
+  const normal = document.createElement('div'); normal.innerHTML = '<b>ordinary</b>';
+  let conversions = 0;
+  const object = document.createElement('div');
+  object.innerHTML = {toString() { conversions++; return '<b>brand-logo.svg</b>'; }};
+  const foreign = document.implementation.createHTMLDocument().createElement('div');
+  setter.call(foreign, '<b>brand-logo.svg</b>');
+  let badSetter = false, badGetter = false;
+  try { setter.call({}, 'plain'); } catch (error) { badSetter = error instanceof TypeError; }
+  try { getter.call({}); } catch (error) { badGetter = error instanceof TypeError; }
+  const before = {blocked, normal:normal.innerHTML, object:object.innerHTML, foreign:getter.call(foreign),
+    conversions, badSetter, badGetter};
+  function finish() {
+    if (!revoke) { fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before})}); return; }
+    const after = document.createElement('div'); after.textContent = 'seed';
+    setter.call(after, '<b>brand-logo.svg</b>');
+    let badAfter = false;
+    try { setter.call({}, 'plain'); } catch (error) { badAfter = error instanceof TypeError; }
+    fetch('/result' + location.search, {method:'POST', body:JSON.stringify({before,
+      after:{value:getter.call(after), badSetter:badAfter}})});
+  }
+  if (revoke) fetch('/prevent-innerhtml/hold' + location.search).then(finish); else finish();
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/prevent-innerhtml/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/json-descendants/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = '{"flag":false,"nested":{"flag":{"prior":1},"list":[{"flag":[1,2]},{"other":1}]},"__proto__":{"flag":false}}';
@@ -7872,6 +7911,76 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_prevent_innerhtml(args, stand, profile_root, probe, report):
+    query = r"prevent-innerHTML, *, /-logo\.svg/i"
+    rules = (f"site.dromyuq.test##+js({query})\n" +
+             f"except.site.dromyuq.test#@#+js({query.replace('prevent-innerHTML,', 'prevent-innerHTML.js,')})\n" +
+             "site.dromyuq.test##+js(prevent-innerHTML, .unsafe, marker)\n" +
+             "site.dromyuq.test##+js(prevent-innerHTML, *, /unsafe.+/)\n")
+    row = report["prevent_innerhtml"] = {"scenarios": [], "errors": []}
+    for label, host, active in (("active", "site.dromyuq.test", True),
+                                ("exception", "except.site.dromyuq.test", False),
+                                ("foreign", "other.test", False)):
+        profile = create_profile(profile_root, "prevent-innerhtml-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if active else "import-probe")).touch()
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("prevent-innerhtml-warm"), stand.new_run("prevent-innerhtml")
+        case = stand.runs[run]
+        if active:
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if not active and (status.get("import", {}).get("imported") != "2 active rules" or
+                               status.get("import", {}).get("skipped") != "2"):
+                raise RuntimeError(f"Unexpected prevent-innerHTML import: {status!r}")
+            with stand.lock:
+                suffix = "&reload=1" if active else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/prevent-innerhtml/page?run={run}{suffix}"
+            if active:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No prevent-innerHTML reload checkpoint")
+                stored.write_text("||innerhtml-reload-control.invalid^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"prevent-innerHTML reload failed: {item['reload']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No prevent-innerHTML result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            before = {"blocked": "seed" if active else "<b>brand-LOGO.svg</b>", "normal": "<b>ordinary</b>",
+                      "object": "<b>brand-logo.svg</b>", "foreign": "<b>brand-logo.svg</b>",
+                      "conversions": 1, "badSetter": True, "badGetter": True}
+            expected = {"before": before}
+            if active:
+                expected["after"] = {"value": "<b>brand-logo.svg</b>", "badSetter": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected prevent-innerHTML result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if active:
+                case["hold_release"].set()
+            (profile / ("reload-stop" if active else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -13396,6 +13505,8 @@ def main():
                          help="run trusted passive attribute and trust revocation checks")
     focused.add_argument("--json-response-prune-only", action="store_true",
                          help="run imported JSON response pruning and pass-through checks")
+    focused.add_argument("--prevent-innerhtml-only", action="store_true",
+                         help="run scoped native innerHTML prevention and reload controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13521,6 +13632,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_response_prune(args, stand, profiles, probe, report)
+        elif args.prevent_innerhtml_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_prevent_innerhtml(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13746,6 +13864,8 @@ def main():
         checks.append(report["json_prune_wildcard"])
     if "json_response_prune" in report:
         checks.append(report["json_response_prune"])
+    if "prevent_innerhtml" in report:
+        checks.append(report["prevent_innerhtml"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
     if "trusted_json_edit" in report:

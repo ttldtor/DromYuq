@@ -785,6 +785,21 @@ and bracketed copy-from-attribute values are outside this subset. Revoking
 trust stops further trusted writes in existing documents. Values already
 written remain in the page.
 
+### Preventing selected innerHTML assignments
+
+`prevent-innerHTML` can ignore matching string assignments to the native
+`innerHTML` property of HTML elements in the current top-level document.
+
+~~~text
+example.test##+js(prevent-innerHTML, *, /-logo\.svg/i)
+~~~
+
+This subset uses the `*` selector with a nonempty literal or a supported
+finite regular expression. It applies to elements owned by the current
+document, including detached elements. Browser conversion of non-string
+values and native accessors retain their ordinary behavior. Exact scriptlet
+exceptions and removal of the imported rule stop filtering.
+
 ### Aborting selected inline script accesses
 
 `abort-current-script` (also `acs`, `acis`, and `abort-current-inline-script`)
