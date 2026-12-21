@@ -341,8 +341,11 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
-// Transparent bitmaps generated for the requested dimensions.
+const NOOP_TEXT_REPLACEMENT = "data:text/plain;base64,Cg==";
+// Code-owned image-request replacements, including transparent bitmaps of the requested dimensions.
 const IMAGE_REPLACEMENTS = new Map([
+  ["nooptext", NOOP_TEXT_REPLACEMENT],
+  ["noop.txt", NOOP_TEXT_REPLACEMENT],
   ["1x1.gif", "data:image/gif;base64," +
     "R0lGODlhAQABAIAAAPDw8A2qHCH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="],
   ["2x2.png", "data:image/png;base64," +
@@ -1889,6 +1892,9 @@ const observer = {
                 line.value = replacement.line;
                 ++state.blockedRequests;
                 redirected = true;
+                if (diagnostics && DIAGNOSTIC_HOSTS.has(host) && replacement.uri === NOOP_TEXT_REPLACEMENT) {
+                  writeTestLog("replacement redirect resource=image uri=" + NOOP_TEXT_REPLACEMENT);
+                }
               } catch (error) {
                 // A failed replacement retains the blocking decision.
                 writeTestLog("replacement redirect failed");
