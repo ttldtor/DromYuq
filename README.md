@@ -66,9 +66,11 @@ is the reference for expanding filter compatibility. The table describes
 the behavior implemented in this DromYuq checkout. EasyList changes over
 time. Linux CI records the [upstream list](https://easylist.to/easylist/easylist.txt)
 version and SHA-256 for each import check.
-A development audit imported 82,400 rules from EasyList snapshot
-`202612171406` and reported two skipped lines in the
-[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50812415094).
+A development audit imported 82,401 rules from EasyList snapshot
+`202612171406` and reported one skipped line in the
+[pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
+The remaining rule is anchored to a bare IP address at the start of the URL.
+Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
@@ -78,7 +80,7 @@ A development audit imported 82,400 rules from EasyList snapshot
 | Procedural cosmetics | [Text and element relationships](docs/manual.md#procedural-text-hiding), [ancestor selection](docs/manual.md#selecting-an-ancestor-with-upward), [document path](docs/manual.md#scoping-cosmetic-rules-by-document-path), [attribute tests](docs/manual.md#matching-attributes-in-a-cosmetic-rule), [media queries](docs/manual.md#responsive-cosmetic-filters), [computed styles](docs/manual.md#computed-element-styles), and [legacy ABP stylesheet properties](docs/manual.md#legacy-abp-stylesheet-properties) within the documented subsets. |
 | HTML rules | [Scoped removal by element ID](docs/manual.md#html-filtering-before-parsing) in small UTF-8 documents with supported markup. |
 | Network modifiers | [Local redirects and exact redirect exceptions](docs/manual.md#local-replacements), CSP, [query parameter removal](docs/manual.md#query-parameter-removal), and [response header conditions](docs/manual.md#response-headers). |
-| Scriptlets | [Constants and property traps](docs/manual.md#constant-scriptlets), selected DOM and JSON edits, storage, timer and animation-frame filters, bounded fetch and XHR predicates, and aliases and exceptions documented in the manual. |
+| Scriptlets | [Constants and property traps](docs/manual.md#constant-scriptlets), selected DOM and [trusted JSON edits](docs/manual.md#editing-trusted-json-values), storage, timer and animation-frame filters, bounded fetch and XHR predicates, and aliases and exceptions documented in the manual. |
 | Dynamic filtering | [Hostname, resource, and URL-prefix rules and site switches](docs/manual.md#dynamic-rules-and-site-switches). The status window can apply temporary rules, save them, and restore the saved copy. |
 | List directives | [Conditional directives and relative includes](docs/manual.md#filter-list-bundles) in supported ZIP bundles. |
 
