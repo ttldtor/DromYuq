@@ -454,6 +454,7 @@ segments, such as `settings.player.exampleFlag`, and an explicit hostname or ent
 `www.example.co.uk`. Prefix a scope with `~` to exclude it. Supported values
 include `true`, `false`, `null`, `undefined`, the empty string, signed integers from −32,767 to 32,767,
 and empty arrays or objects. Use `[]` or `emptyArr` for an array and `{}` or `emptyObj` for an object.
+Omit the value to set an empty string. An exact exception preserves whether a value was supplied.
 Each page receives its own empty container. Fixed callables use `noopFunc`,
 `trueFunc`, `falseFunc` or `throwFunc`. When called they return `undefined`,
 `true`, `false` or throw an empty string, respectively. A scoped `#@#+js()` exempts the site from all
@@ -1662,6 +1663,27 @@ explicit standards-mode HTML, head, and body. The body can contain text
 and balanced div and span elements with optional unique ASCII IDs, plus the inline scripts described above.
 Other markup, cached responses and compressed responses retain their
 original bytes. Reloading the rules cancels any pending rewrite.
+
+For eligible HTML head responses, these scoped selectors can remove a `meta`
+element whose `content` contains a literal, or a supported head element with a
+`rel` value of `preload` and a matching `href` substring.
+
+```text
+example.test##^meta[content*="tracking.example"]
+example.*##^[rel="preload"][href*="tracking-asset"]
+except.example.test#@#^[rel="preload"][href*="tracking-asset"]
+```
+
+Entity scope is available for these attribute selectors. The substrings are
+case-sensitive ASCII literals of up to 64 characters. The `rel` value matches
+case-insensitively and must equal `preload`. Exceptions match the exact
+selector after quote normalization.
+
+This form accepts bounded `meta` and `link` markup in the head of a fresh
+response marked `no-store`, with a single fixed `Content-Length` and no
+validators, header-driven links, or refresh directives. It preserves the
+header values, body length, and document mode. Ineligible headers, duplicate
+attributes, and unsupported markup leave the original response intact.
 
 [uBlock Origin HTML filter syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#html-filters)
 

@@ -16318,6 +16318,7 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+            check_html_head_attributes(args, stand, profiles, report, extended=False)
             check_procedural_text(args, stand, profiles, probe, report)
             check_anchored_alternatives(args, stand, profiles, report)
             check_procedural_regex(args, stand, profiles, probe, report)
