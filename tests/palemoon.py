@@ -10432,22 +10432,23 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
-def check_request_cookie_filter(args, stand, profile_root, report):
+def check_request_cookie_filter(args, stand, profile_root, probe, report):
     row = report["request_cookie_filter"] = {"scenarios": [], "errors": []}
     base = "/request-cookie-filter/"
-    target = "asset.other.test" + base
-    first = "first.dromyuq.test" + base
-    condition = "$script,3p,requestheader=Cookie:*doubleclick.net*"
-    active_rules = (f"||{target}*{condition}\n||{first}*{condition}\n"
-                    f"@@||{target}header-except.js{condition}\n@@||{target}ordinary-except.js$script,3p\n")
+    # The fixture has an explicit port between the host and path. Scope the path with to=.
+    target = "$script,3p,to=asset.other.test"
+    first = "$script,3p,to=first.dromyuq.test"
+    condition = ",requestheader=Cookie:*doubleclick.net*"
+    active_rules = (f"{base}{target}{condition}\n{base}{first}{condition}\n"
+                    f"@@{base}header-except.js{target}{condition}\n@@{base}ordinary-except.js{target}\n")
     expected_wire = {"blocked.js": (True, True), "nonmatch.js": (True, False), "missing.js": (False, False),
                      "header-except.js": (True, True), "ordinary-except.js": (True, True), "first.js": (True, True),
                      "response-match.js": (False, False), "response-override.js": (True, True)}
     scripts = list(expected_wire)
     for label, rules, blocked in (
             ("enabled", active_rules, {"blocked.js", "response-match.js"}),
-            ("unavailable-exception", active_rules + f"@@||{target}*$script,3p,requestheader=Cookie:/excluded/i\n", set()),
-            ("cross-token-exception", active_rules + f"@@||{target}*$script,3p,responseheader=Cookie:other.test\n", set()),
+            ("unavailable-exception", active_rules + f"@@{base}{target},requestheader=Cookie:/excluded/i\n", set()),
+            ("cross-token-exception", active_rules + f"@@{base}{target},responseheader=Cookie:other.test\n", set()),
             ("no-list", "", set())):
         profile = create_profile(profile_root, "request-cookie-filter-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -10455,6 +10456,8 @@ def check_request_cookie_filter(args, stand, profile_root, report):
                               'user_pref("network.dns.disableIPv6", true);\n'
                               'user_pref("network.dns.localDomains", "first.dromyuq.test,asset.other.test");\n')
         stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
         if rules:
             (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("request-cookie-filter-warm"), stand.new_run("request-cookie-filter-" + label)
@@ -10467,6 +10470,12 @@ def check_request_cookie_filter(args, stand, profile_root, report):
         row["scenarios"].append(scenario)
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            scenario["status"] = read_status_probe(browser, args.timeout)
+            if rules:
+                imported = scenario["status"].get("import", {})
+                expected_import = ("4 active rules", "0") if label == "enabled" else ("1 active rules", "4")
+                if (imported.get("imported"), imported.get("skipped")) != expected_import:
+                    raise RuntimeError(f"Unexpected request Cookie import for {label}: {imported!r}")
             with stand.lock:
                 stand.runs[warm]["next"] = f"{third}{base}seed-third?run={run}"
             if not case["ready"].wait(args.timeout):
@@ -10483,6 +10492,7 @@ def check_request_cookie_filter(args, stand, profile_root, report):
         except (OSError, RuntimeError, KeyError, ValueError) as error:
             row["errors"].append(str(error))
         finally:
+            (profile / "import-stop").touch()
             browser.close()
             scenario["graceful_exit"] = browser.graceful
             if not browser.graceful:
@@ -15216,7 +15226,12 @@ def main():
     worker.start()
     try:
         if args.request_cookie_filter_only:
-            check_request_cookie_filter(args, stand, profiles, report)
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "request-cookie-status-probe.xpi"
+            with zipfile.ZipFile(probe, "w", zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_request_cookie_filter(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
         elif args.filter_list_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -15580,7 +15595,7 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
-            check_request_cookie_filter(args, stand, profiles, report)
+            check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
