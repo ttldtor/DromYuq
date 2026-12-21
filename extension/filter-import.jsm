@@ -512,6 +512,8 @@ const MAX_QUERY_KEYS = 32;
 const MAX_QUERY_RULES = 128;
 const MAX_QUERY_RULE_BYTES = 4096;
 const IMPLICIT_QUERY_TYPES = ["xmlhttprequest", "script", "image", "stylesheet", "font", "media", "document"];
+const MAX_URI_TRANSFORM_TYPES = 32;
+const MAX_URI_TRANSFORM_LITERAL = 128;
 
 function closingQueryRegex(text, open) {
   let inClass = false;
@@ -686,6 +688,109 @@ function compileQueryRules(engine, importedHandle, bytes, dispositions, lines) {
     throw error;
   }
 }
+
+function uriTransformLiteral(text, replacement) {
+  let literal = "";
+  for (let index = 0; index < text.length; ++index) {
+    const character = text[index];
+    if (character === "\\") {
+      const next = text[++index];
+      if (next !== "/" && (replacement || next !== ".")) return null;
+      literal += next;
+    } else {
+      const allowed = replacement ? /^[A-Za-z0-9_.-]$/ : /^[A-Za-z0-9_-]$/;
+      if (!allowed.test(character)) return null;
+      literal += character;
+    }
+    if (literal.length > MAX_URI_TRANSFORM_LITERAL) return null;
+  }
+  if ((!replacement && !literal) || literal.includes("//") ||
+      literal.split("/").some(part => part === "." || part === "..")) return null;
+  return literal;
+}
+
+function parseURITransform(source) {
+  if (source.length > MAX_QUERY_RULE_BYTES || /[^\x20-\x7E]/.test(source)) return null;
+  const at = queryOptionStart(source);
+  if (at < 0) return null;
+  const options = source.slice(at + 1).split(",");
+  const modifiers = options.filter(option => option === "uritransform" || option.startsWith("uritransform="));
+  if (modifiers.length !== 1) return null;
+  const exception = source.startsWith("@@"), modifier = modifiers[0];
+  const raw = modifier === "uritransform" ? "" : modifier.slice("uritransform=".length);
+  let needle = null, replacement = null;
+  if (raw) {
+    if (raw[0] !== "/") return null;
+    const close = closingQueryRegex(raw, 0), end = close < 0 ? -1 : closingQueryRegex(raw, close);
+    if (close < 1 || end !== raw.length - 1) return null;
+    needle = uriTransformLiteral(raw.slice(1, close), false);
+    replacement = uriTransformLiteral(raw.slice(close + 1, end), true);
+    if (needle === null || replacement === null) return null;
+  } else if (!exception) return null;
+  const conditions = options.filter(option => option !== modifier);
+  const types = conditions.filter(option => option === "doc" || option === "document");
+  if (types.length > 1 || (!exception && types.length !== 1) || conditions.some(option =>
+      !["doc", "document", "third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"]
+        .includes(option) && !option.startsWith("domain=") && !option.startsWith("from=") &&
+      !option.startsWith("to="))) return null;
+  const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
+  return {raw, needle, replacement, exception, rule: (exception ? "@@" : "") + pattern + "$" +
+    conditions.filter(option => !types.includes(option)).concat("document").join(",")};
+}
+
+function compileURITransforms(engine, bytes, dispositions, lines, trustedSource) {
+  const candidates = [], transforms = new Map();
+  let uncertain = false;
+  for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
+    const parsed = parseURITransform(source.text);
+    if (parsed && (parsed.exception || trustedSource)) {
+      candidates.push({...parsed, line: source.line});
+      if (parsed.raw) transforms.set(parsed.raw, {needle: parsed.needle, replacement: parsed.replacement});
+    } else if ((source.text.startsWith("@@") && /(?:\$|,)~?uritransform(?:=|,|$)/i.test(source.text)) ||
+        (/(?:\$|,)uritransform=/i.test(source.text) && /(?:\$|,)badfilter(?:,|$)/i.test(source.text))) {
+      uncertain = true;
+    }
+  }
+  // Unknown exception/cancellation scope cannot authorize a positive transform by omission.
+  if (uncertain) return [];
+  if (candidates.length > MAX_QUERY_RULES || transforms.size > MAX_URI_TRANSFORM_TYPES) {
+    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
+    return [];
+  }
+  if (!candidates.length) return [];
+  if (!transforms.size) transforms.set("", {needle: null, replacement: null});
+  const groups = [], accepted = new Set();
+  try {
+    for (const [raw, transform] of transforms) {
+      const selected = candidates.filter(row => row.raw === raw || (row.exception && !row.raw));
+      const text = selected.map(row => row.rule).join("\n") + "\n";
+      const buffer = asciiBuffer(engine, text), outcomes = engine.ctypes.uint8_t.array(selected.length)();
+      const handle = engine.pointer(), actual = engine.ctypes.uint32_t();
+      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+        handle.address(), actual.address());
+      if (!handle.isNull()) groups.push({raw, ...transform, handle});
+      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+        throw new ImportError("Could not compile URI transform filters.");
+      }
+      if (selected.some((row, index) => row.exception && outcomes[index] !== IMPORTED)) {
+        releaseCsp(engine, groups);
+        return [];
+      }
+      let any = false;
+      selected.forEach((row, index) => {
+        if (outcomes[index] === IMPORTED) { accepted.add(row.line); any = true; }
+        else if (outcomes[index] === NETWORK_LIMIT) dispositions[row.line - 1] = NETWORK_LIMIT;
+      });
+      if (!any) { groups.pop(); engine.release(handle); }
+    }
+    for (const line of accepted) dispositions[line - 1] = IMPORTED;
+    return groups;
+  } catch (error) {
+    releaseCsp(engine, groups);
+    throw error;
+  }
+}
+
 const MAX_REDIRECT_RULES = 128;
 const MAX_REDIRECT_RULE_BYTES = 4096;
 const REDIRECT_RESOURCES = new Map([
@@ -1050,6 +1155,7 @@ function compile(engine, bytes) {
   let csp = [];
   let redirects = [];
   let queryRules = [];
+  let uriTransforms = [];
   let headerRules = [];
   try {
     if (actualLines.value !== lines) {
@@ -1080,6 +1186,7 @@ function compile(engine, bytes) {
     csp = compileCsp(engine, bytes, dispositions, lines);
     redirects = compileRedirects(engine, bytes, dispositions, lines);
     queryRules = compileQueryRules(engine, handle, bytes, dispositions, lines);
+    uriTransforms = compileURITransforms(engine, bytes, dispositions, lines, trustedSource);
     headerRules = compileHeaderRules(engine, bytes, dispositions, lines);
     if (archive) {
       for (let index = 0; index < lines; ++index) {
@@ -1098,9 +1205,10 @@ function compile(engine, bytes) {
     report.networkCount = report.accepted - report.cosmeticCount - report.scriptletCount - report.htmlCount;
     report.preview = preview(report);
     return { handle, report, trustedDigest: digest, cosmetics: compiled.cosmetics, scriptlets: scriptlets.rules,
-             csp, redirects, queryRules, headerRules, html: html.index };
+             csp, redirects, queryRules, uriTransforms, headerRules, html: html.index };
   } catch (error) {
     releaseCsp(engine, headerRules);
+    releaseCsp(engine, uriTransforms);
     releaseCsp(engine, queryRules);
     releaseCsp(engine, redirects);
     releaseCsp(engine, csp);

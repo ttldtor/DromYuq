@@ -411,6 +411,7 @@ const RESOURCE_INLINE_FONT = 17;
 const QUERY_PRUNE_RESOURCES = new Set([
   RESOURCE_XMLHTTPREQUEST, RESOURCE_SCRIPT, RESOURCE_IMAGE, RESOURCE_STYLESHEET, RESOURCE_FONT, RESOURCE_MEDIA
 ]);
+const URI_TRANSFORM_ATTEMPT_PROPERTY = "dromyuq.uriTransformAttempted";
 const COSMETIC_CONTEXTS = [[1, RESOURCE_GENERICHIDE], [2, RESOURCE_SPECIFICHIDE]];
 const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_SCRIPT]: "script",
@@ -643,7 +644,7 @@ function openNative(data) {
              matchWithSiteAndMethod, matchWithSiteAndMethodAndSourceEntity, httpMethodBuffers, matchPopupURL,
              getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
-             handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
+             handle: null, imported: null, csp: [], redirects: [], queryRules: [], uriTransforms: [], headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, html: null, dynamic: null, dynamicEditor: null,
              dynamicRules: "Not loaded", dynamicDetail: "",
@@ -877,12 +878,14 @@ function loadImport(state, file, mode) {
     const previousCsp = state.csp;
     const previousRedirects = state.redirects;
     const previousQueryRules = state.queryRules;
+    const previousURITransforms = state.uriTransforms;
     const previousHeaderRules = state.headerRules;
     state.imported = candidate.handle;
     state.trustedImportDigest = candidate.trustedDigest;
     state.csp = candidate.csp;
     state.redirects = candidate.redirects;
     state.queryRules = candidate.queryRules;
+    state.uriTransforms = candidate.uriTransforms;
     state.headerRules = candidate.headerRules;
     replaceHTMLIndex(state, candidate.html);
     state.importedCount = candidate.report.accepted;
@@ -901,6 +904,7 @@ function loadImport(state, file, mode) {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
       listTools.releaseCsp(state, previousQueryRules);
+      listTools.releaseCsp(state, previousURITransforms);
       listTools.releaseCsp(state, previousHeaderRules);
       if (previous) {
         state.release(previous);
@@ -918,6 +922,7 @@ function loadImport(state, file, mode) {
       listTools.releaseCsp(state, candidate.csp);
       listTools.releaseCsp(state, candidate.redirects);
       listTools.releaseCsp(state, candidate.queryRules);
+      listTools.releaseCsp(state, candidate.uriTransforms);
       listTools.releaseCsp(state, candidate.headerRules);
       state.release(candidate.handle);
     }
@@ -968,11 +973,13 @@ function removeImport() {
     const previousCsp = state.csp;
     const previousRedirects = state.redirects;
     const previousQueryRules = state.queryRules;
+    const previousURITransforms = state.uriTransforms;
     const previousHeaderRules = state.headerRules;
     state.imported = null;
     state.csp = [];
     state.redirects = [];
     state.queryRules = [];
+    state.uriTransforms = [];
     state.headerRules = [];
     replaceHTMLIndex(state, null);
     state.importedCount = 0;
@@ -991,6 +998,7 @@ function removeImport() {
       listTools.releaseCsp(state, previousCsp);
       listTools.releaseCsp(state, previousRedirects);
       listTools.releaseCsp(state, previousQueryRules);
+      listTools.releaseCsp(state, previousURITransforms);
       listTools.releaseCsp(state, previousHeaderRules);
       state.release(previous);
     }
@@ -1362,6 +1370,64 @@ function canPruneQuery(channel, resource, navigation) {
       channel.loadInfo.externalContentPolicyType === Ci.nsIContentPolicy.TYPE_DOCUMENT);
   }
   return QUERY_PRUNE_RESOURCES.has(resource);
+}
+
+function transformNavigationURI(state, channel, request, spec, context, navigation) {
+  if (!state.uriTransforms.length || !spec || request[request.length - 1] !== RESOURCE_DOCUMENT ||
+      !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation)) return false;
+  const snapshot = state.uriTransforms, digest = state.trustedImportDigest;
+  let ownerDocument = null;
+  const current = () => engine === state && state.uriTransforms === snapshot && digest !== null &&
+    digest === state.trustedImportDigest && digest === scriptletTools.configuredTrustDigest() &&
+    ownerDocument !== null && ownerDocument === navigation.browser.contentDocument &&
+    navigation.previousURI === navigation.browser.currentURI.spec;
+  try {
+    ownerDocument = navigation.previousDocument.deref();
+    if (!current() || channel.QueryInterface(Ci.nsIUploadChannel).uploadStream) return false;
+    const attempts = channel.QueryInterface(Ci.nsIWritablePropertyBag2);
+    if (attempts.hasKey(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
+    const uri = channel.URI, original = uri.asciiSpec, source = uri.QueryInterface(Ci.nsIURL);
+    const path = source.filePath, prefix = uri.prePath + path;
+    const tail = original.slice(prefix.length);
+    const boundedPath = original.length <= MAX_FILTER_URL_BYTES && original.startsWith(prefix) &&
+      (!tail || tail[0] === "?" || tail[0] === "#");
+    const {ctypes} = state, url = ctypes.char.array()(spec);
+    const decision = ctypes.int32_t(), line = ctypes.uint32_t();
+    let selected = null;
+    for (const group of snapshot) {
+      const result = matchImportedWithContext(state, group.handle, request, url, context,
+        [decision.address(), line.address()]);
+      if (result !== 0) return true;
+      if (decision.value !== BLOCK || !group.needle) continue;
+      if (!boundedPath) return true;
+      const at = path.indexOf(group.needle);
+      // The pinned expression scans the full URL; only its first, wholly-path occurrence belongs to this slice.
+      if (at < 0 || original.indexOf(group.needle) !== uri.prePath.length + at) continue;
+      const changed = path.slice(0, at) + group.replacement + path.slice(at + group.needle.length);
+      if (changed === path) continue;
+      if (selected !== null && selected !== changed) return true;
+      selected = changed;
+    }
+    if (selected === null) return false;
+    const target = uri.clone().QueryInterface(Ci.nsIURL);
+    target.filePath = selected;
+    if (target.asciiSpec.length > MAX_FILTER_URL_BYTES || target.asciiSpec !== uri.prePath + selected + tail ||
+        target.scheme !== uri.scheme || target.asciiHost !== uri.asciiHost || target.port !== uri.port ||
+        target.userPass !== uri.userPass || target.prePath !== uri.prePath ||
+        target.query !== source.query || target.ref !== uri.ref) return true;
+    if (!current() || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation) || channel.URI.asciiSpec !== original) {
+      return true;
+    }
+    // Use only native redirect; never replay a body, rewrite headers or fall back to loadURI.
+    // Native channel properties survive replacement without retaining XPConnect wrappers as weak keys.
+    attempts.setPropertyAsBool(URI_TRANSFORM_ATTEMPT_PROPERTY, true);
+    if (!attempts.getPropertyAsBool(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
+    channel.redirectTo(target);
+    return true;
+  } catch (_) {
+    // A failed or uncertain transform leaves this request intact and cannot stack a query rewrite after it.
+    return true;
+  }
 }
 
 function pruneQuery(state, channel, request, spec, context, navigation) {
@@ -2002,7 +2068,9 @@ const observer = {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = navigation ? host : loadingHost(info);
         const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
-        pruneQuery(state, channel, request, spec, context, navigation);
+        if (!transformNavigationURI(state, channel, request, spec, context, navigation)) {
+          pruneQuery(state, channel, request, spec, context, navigation);
+        }
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
@@ -2101,10 +2169,12 @@ function closeNative(state) {
     listTools.releaseCsp(state, state.csp);
     listTools.releaseCsp(state, state.redirects);
     listTools.releaseCsp(state, state.queryRules);
+    listTools.releaseCsp(state, state.uriTransforms);
     listTools.releaseCsp(state, state.headerRules);
     state.csp = [];
     state.redirects = [];
     state.queryRules = [];
+    state.uriTransforms = [];
     state.headerRules = [];
     replaceHTMLIndex(state, null);
     try {

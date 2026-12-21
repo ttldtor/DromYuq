@@ -168,6 +168,27 @@ function matchesAttributes(element, predicates, budget, ownedMarker) {
   return false;
 }
 
+function matchesQuotedContent(value, alternatives, budget) {
+  // trim() uses ECMAScript whitespace, just like the admitted leading/trailing \s* tokens.
+  const quoted = value.trim();
+  budget.regex -= value.length * 2 + Math.max(1, quoted.length) * alternatives.branches.length;
+  if (budget.regex < 0) return null;
+  if (quoted.length < 2 || quoted.charAt(0) !== '"' || !quoted.endsWith('"')) return false;
+  const end = quoted.length - 1;
+  for (let index = 1; index < end; ++index) {
+    const character = quoted.charAt(index), code = quoted.charCodeAt(index);
+    if (code < 0x20 || code === 0x7F || code === 0x2028 || code === 0x2029 || character === '"') return false;
+    if (character !== "\\") continue;
+    if (++index >= end) return false;
+    const escaped = quoted.charCodeAt(index);
+    if (escaped < 0x20 || escaped === 0x7F || escaped === 0x2028 || escaped === 0x2029) return false;
+  }
+  // Keep CSSOM escapes raw and accept only one quoted value, never a list or generated-content function.
+  const content = quoted.slice(1, -1);
+  return alternatives.branches.some(({literal, tail}) => tail ?
+    content.length > literal.length && content.startsWith(literal) : content === literal);
+}
+
 function matchesComputedContent(document, element, predicate, budget) {
   if (--budget.styles < 0) return null;
   let value;
@@ -181,6 +202,7 @@ function matchesComputedContent(document, element, predicate, budget) {
   if (typeof value !== "string" || value.length > MAX_REGEX_TEXT_UNITS) return null;
   budget.text -= value.length;
   if (budget.text < 0) return null;
+  if (predicate.quotedAlternatives) return matchesQuotedContent(value, predicate.quotedAlternatives, budget);
   if (!predicate.match) return value === predicate.literal;
   return /[^\x00-\x7F]/.test(value) ? false : predicate.match(value, budget);
 }

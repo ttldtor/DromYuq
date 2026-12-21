@@ -209,16 +209,25 @@ const pseudoTasks = runInNewContext(
   "\n[PSelectorMatchesCSSTask, PSelectorMatchesCSSBeforeTask, PSelectorMatchesCSSAfterTask];",
   {window: pseudoWindow}, {timeout: 1000});
 const pseudoNodes = {before: {'::before': '"Sponsored"'}, after: {'::after': '"Advertisement"'},
-  wrong: {'::after': '"Sponsored"'}, near: {'::before': '"Ordinary"'}, control: {}};
+  wrong: {'::after': '"Sponsored"'}, near: {'::before': '"Ordinary"'}, control: {},
+  "mixed-prefix": {'::before': '"Advertising"'}, "mixed-short": {'::before': '"Advertis"'},
+  "mixed-exact": {'::before': '"Werbung"'}, "mixed-case": {'::before': '"werbung"'},
+  "mixed-chinese": {'::before': '"广告"'}, "mixed-near": {'::before': '"Werbungen"'},
+  "mixed-after": {'::after': '"Werbung"'}, "mixed-late": {'::before': '"广告"'},
+  "legacy-content": {'::before': '"Advertis" "ing"'}};
 const pseudoDecisions = pseudoFixture.scenarios.map(({host, page}) => {
   const expected = Object.fromEntries(Object.keys(pseudoNodes).map(key => [key, false]));
-  if (host !== 'other.test') for (const [index, rule] of pseudoRules.entries()) {
-    if (rule.exception || (index === 0 && host === 'except.site.dromyuq.test')) continue;
+  const exceptions = new Set(host === "except.site.dromyuq.test"
+    ? pseudoRules.filter(rule => rule.exception).map(rule => JSON.stringify(rule.compiled)) : []);
+  if (host !== 'other.test') for (const rule of pseudoRules) {
+    if (rule.exception || exceptions.has(JSON.stringify(rule.compiled))) continue;
     const task = rule.compiled.tasks[0];
     const Task = task[0] === 'matches-css-before' ? pseudoTasks[1] :
       task[0] === 'matches-css-after' ? pseudoTasks[2] : pseudoTasks[0];
     for (const [key, node] of Object.entries(pseudoNodes)) {
       if (key === 'control') continue;
+      const selector = key.startsWith("mixed-") ? ".mixed" : key === "legacy-content" ? ".legacy-content" : ".probe";
+      if (rule.compiled.selector !== selector) continue;
       const output = []; new Task(task).transpose(node, output);
       if (output.length) expected[key] = true;
     }

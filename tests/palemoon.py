@@ -4046,6 +4046,54 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             else:
                 body = (Path(__file__).parent / "fixtures" / "fonts" / "ahem.ttf").read_bytes()
                 mime = "font/ttf"
+        elif path == "/uri-transform/seed":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+setInterval(async () => {
+  const next = await fetch('/next' + location.search);
+  if (next.ok) location.replace(await next.text());
+}, 100);
+</script>'''
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Set-Cookie", "dryq479=before; Path=/uri-transform/allowed/watch.php/; HttpOnly")
+            self.send_header("Set-Cookie", "dryq479=after; Path=/uri-transform/allowed/video.php/; HttpOnly")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/uri-transform/server-hop":
+            with self.server.lock:
+                self.record("GET", path, run, case, 302, 0)
+            self.send_response(302)
+            self.send_header("Location", "/uri-transform/redirected/watch.php?" + urlsplit(self.path).query)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif path == "/uri-transform/frame":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get("run");
+const frame = document.createElement("iframe");
+window.addEventListener("message", event => {
+  if (event.source !== frame.contentWindow || !event.data || event.data.kind !== "dryq479") return;
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:event.data.href})});
+});
+frame.src = "/uri-transform/iframe/watch.php?run=" + run + "&track=old&p=%2f#fragment";
+document.body.appendChild(frame);
+</script></body>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/uri-transform/"):
+            if path.startswith("/uri-transform/allowed/"):
+                cookie = self.headers.get("Cookie", "")
+                with self.server.lock:
+                    case["uri_transform_cookie"] = {"old": "dryq479=before" in cookie, "new": "dryq479=after" in cookie}
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+if (parent !== window) parent.postMessage({kind:"dryq479", href:location.href}, location.origin);
+else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:location.href})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/document-query/frame":
             body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
 const run = new URLSearchParams(location.search).get('run');
@@ -4379,15 +4427,28 @@ setTimeout(() => { const first = snapshot(); document.getElementById('late').cla
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/matches-pseudo/page":
-            body = b'''<!doctype html><link rel="icon" href="data:,"><style>
+            body = br'''<!doctype html><link rel="icon" href="data:,"><style>
 .before::before { content: "Sponsored"; } .after::after { content: "Advertisement"; }
 .wrong::after { content: "Sponsored"; } .near::before { content: "Ordinary"; }
+.mixed-prefix::before { content: "Advertising"; } .mixed-short::before { content: "Advertis"; }
+.mixed-exact::before { content: "Werbung"; } .mixed-case::before { content: "werbung"; }
+.mixed-chinese::before { content: "\5e7f\544a"; } .mixed-near::before { content: "Werbungen"; }
+.mixed-after::after { content: "Werbung"; }
+.legacy-content::before { content: "Advertis" "ing"; }
 .other { color: red; }
 </style><div id="before" class="probe before">x</div><div id="after" class="probe after">x</div>
 <div id="wrong" class="probe wrong">x</div><div id="near" class="probe near">x</div><div id="control"
 class="other">x</div>
-<script>setTimeout(function() { const result = {};
-['before','after','wrong','near','control'].forEach(function(id) {
+<div id="mixed-prefix" class="mixed mixed-prefix">x</div><div id="mixed-short" class="mixed mixed-short">x</div>
+<div id="mixed-exact" class="mixed mixed-exact">x</div><div id="mixed-case" class="mixed mixed-case">x</div>
+<div id="mixed-chinese" class="mixed mixed-chinese">x</div><div id="mixed-near" class="mixed mixed-near">x</div>
+<div id="mixed-after" class="mixed mixed-after">x</div><div id="mixed-late" class="mixed">x</div>
+<div id="legacy-content" class="legacy-content">x</div>
+<script>
+setTimeout(() => document.getElementById('mixed-late').classList.add('mixed-chinese'), 400);
+setTimeout(function() { const result = {};
+['before','after','wrong','near','control','mixed-prefix','mixed-short','mixed-exact','mixed-case',
+ 'mixed-chinese','mixed-near','mixed-after','mixed-late','legacy-content'].forEach(function(id) {
 const s = getComputedStyle(document.getElementById(id));
 result[id] = s.display === 'none' || s.visibility === 'hidden'; });
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)}); }, 1000);</script>'''
@@ -4436,6 +4497,28 @@ setTimeout(function() {
     .forEach(function(id) { const style = getComputedStyle(document.getElementById(id));
       result[id] = style.display === 'none' || style.visibility === 'hidden'; });
   fetch('/result' + location.search, {method: 'POST', body: JSON.stringify(result)});
+}, 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/watch-attr-class/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<button id="watch" class="pi-btn--play pi-btn is-locked">Watch</button>
+<button id="unrelated" class="pi-btn--play is-locked">Unrelated</button>
+<button id="ordinary" class="ordinary is-locked">Ordinary</button>
+<button id="malformed" class="malformed is-locked">Malformed</button>
+<script>
+const ids = ["watch", "unrelated", "ordinary", "malformed"];
+const snapshot = () => ids.map(id => document.getElementById(id).classList.contains("is-locked"));
+setTimeout(() => {
+  const initial = snapshot();
+  const button = document.getElementById("watch");
+  button.classList.add("is-locked");
+  button.disabled = true;
+  setTimeout(() => {
+    const after = snapshot();
+    fetch('/result' + location.search, {method: 'POST',
+      body: JSON.stringify({initial, after, disabled: button.disabled})});
+  }, 500);
 }, 1000);
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -6478,9 +6561,12 @@ def check_matches_css_base(args, stand, profile_root, report):
 
 
 def check_matches_pseudo(args, stand, profile_root, report):
+    mixed = r'.mixed:matches-css-before(content: /^\s*\"(Advertis.+|Werbung|广告)\"\s*$/)'
+    legacy = r'.legacy-content:matches-css-before(content: /^\s*"(Advertis.+|Werbung)"\s*$/)'
     rules = ('site.dromyuq.test#?#.probe:matches-css-before(content: "Sponsored")\n'
              'site.dromyuq.test#?#.probe:matches-css-after(content: /^"Advertisement"$/)\n'
-             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n')
+             'except.site.dromyuq.test#@?#.probe:matches-css-before(content: "Sponsored")\n' +
+             f"site.dromyuq.test##{mixed}\nexcept.site.dromyuq.test#@#{mixed}\nsite.dromyuq.test##{legacy}\n")
     row = report["matches_pseudo"] = {"rules": rules, "scenarios": [], "errors": []}
     for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
         profile = create_profile(profile_root, "matches-pseudo-" + host)
@@ -6502,6 +6588,10 @@ def check_matches_pseudo(args, stand, profile_root, report):
                 item["page"] = case["result"]
             expected = {"before": host == "site.dromyuq.test", "after": host != "other.test",
                         "wrong": False, "near": False, "control": False}
+            active = host == "site.dromyuq.test"
+            expected.update({"mixed-prefix": active, "mixed-short": False, "mixed-exact": active,
+                             "mixed-case": False, "mixed-chinese": active, "mixed-near": False,
+                             "mixed-after": False, "mixed-late": active, "legacy-content": host != "other.test"})
             if item["page"] != expected:
                 raise RuntimeError(f"{host}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -6603,6 +6693,44 @@ def check_matches_attr(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_watch_attr_class(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##.pi-btn--play.pi-btn:watch-attr(disabled):remove-class(is-locked)\n"
+             "except.site.dromyuq.test#@#.pi-btn--play.pi-btn:watch-attrs(disabled):remove-class(is-locked)\n"
+             "site.dromyuq.test##.ordinary:remove-class(is-locked)\n"
+             "site.dromyuq.test##.malformed:watch-attr([disabled]):remove-class(is-locked)\n")
+    row = report["watch_attr_class"] = {"scenarios": [], "errors": []}
+    for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
+                        ("out-of-scope", "other.test")):
+        profile = create_profile(profile_root, "watch-attr-class-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("watch-attr-class-" + label)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/watch-attr-class/page?run={run}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No watch-attr class result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            locked = [label != "active", True, label == "out-of-scope", True]
+            expected = {"initial": locked, "after": locked, "disabled": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_matches_path(args, stand, profile_root, report):
@@ -13978,6 +14106,127 @@ def check_strict_site_switch(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_trusted_uri_transform(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_uri_transform"] = {"scenarios": [], "errors": []}
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    base = f"{origin}/uri-transform/"
+    fixture = Path(__file__).with_name("blocked-document-probe")
+    blocked_probe = args.evidence / "uri-transform-blocked-probe.xpi"
+    with zipfile.ZipFile(blocked_probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    watch = r"/watch\.php/video.php/"
+    erase = r"/manga\/window\.location\.href//"
+    routes = {
+        "allowed": "allowed/watch.php/watch.php", "empty": "empty/manga/window.location.href",
+        "ordinary-allow": "ordinary-allow/watch.php", "exact-exception": "exact-exception/watch.php",
+        "broad-exception": "broad-exception/watch.php", "untrusted": "untrusted/watch.php",
+        "revoked": "revoked/watch.php", "bypass": "bypass/watch.php", "blocked": "blocked/watch.php",
+        "target-blocked": "target-blocked/watch.php", "redirected": "redirected/watch.php", "iframe": "iframe/watch.php",
+        "query-only": "query-only/index.php", "conflict": "conflict/watch.php",
+    }
+    rules = "".join(f"|{base}{route}?$doc,uritransform={erase if label == 'empty' else watch}\n"
+                    for label, route in routes.items())
+    rules += (f"@@|{base}{routes['ordinary-allow']}?$doc\n"
+              f"@@|{base}{routes['exact-exception']}?$doc,uritransform={watch}\n"
+              f"@@|{base}{routes['broad-exception']}?$doc,uritransform\n"
+              f"|{base}{routes['allowed']}?$removeparam=track\n"
+              f"|{base}{routes['conflict']}?$doc,uritransform=/watch\\.php/other.php/\n"
+              f"|{base}{routes['blocked']}?$doc\n"
+              f"|{base}target-blocked/video.php?$doc\n"
+              f"|{base}unsupported/watch.php?$doc,frame,uritransform={watch}\n")
+    encoded = rules.encode("utf-8")
+    for label in (routes if extended else ("allowed", "blocked")):
+        route = routes[label]
+        blocked = label in ("blocked", "target-blocked")
+        profile = create_profile(profile_root, "uri-transform-" + label)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        if label == "bypass":
+            (profile / "dromyuq-dynamic-rules.txt").write_text("no-strict-blocking: 127.0.0.1 on\n", encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        stage(profile, args.xpi)
+        stage(profile, blocked_probe if blocked else probe,
+              "blocked-document-probe" if blocked else "dromyuq-status-probe")
+        if label == "revoked":
+            (profile / "reload-probe").touch()
+        elif not blocked:
+            (profile / "import-probe").touch()
+        warm, run = stand.new_run("uri-transform-warm"), stand.new_run("uri-transform-" + label)
+        query = f"run={run}&track=old&p=%2f" + ("&src=watch.php" if label == "query-only" else "")
+        direct = f"{base}{route}?{query}#fragment"
+        expected_route = (route.replace("watch.php", "video.php", 1) if label in ("allowed", "ordinary-allow") else
+                          route.replace("manga/window.location.href", "", 1) if label == "empty" else route)
+        expected_url = f"{base}{expected_route}?{query}#fragment"
+        initial = "about:blank" if blocked else f"{base}seed?run={warm}"
+        browser = Browser(args.browser, profile, initial)
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if blocked:
+                ready = read_status_probe(browser, args.timeout, "document-ready.json")
+                if not ready.get("ready"):
+                    raise RuntimeError("Blocked document probe did not start")
+                baseline = f"{base}seed?run={run}"
+                publish_document_command(profile, 1, {"action": "navigate", "url": baseline})
+                item["baseline"] = read_status_probe(browser, args.timeout, "document-result-1.json")
+                if item["baseline"].get("url") != baseline:
+                    raise RuntimeError(f"Document baseline failed: {item['baseline']!r}")
+                publish_document_command(profile, 2, {"action": "block", "url": direct})
+                item["block"] = read_status_probe(browser, args.timeout, "document-result-2.json")
+                if not item["block"].get("url", "").startswith("chrome://dromyuq/content/blocked-document.xul#"):
+                    raise RuntimeError(f"Expected strict document block: {item['block']!r}")
+                if label == "blocked":
+                    publish_document_command(profile, 3, {"action": "proceed", "url": direct})
+                    item["proceed"] = read_status_probe(browser, args.timeout, "document-result-3.json")
+                    if item["proceed"] != {"pressed": True, "url": direct}:
+                        raise RuntimeError(f"Unexpected original proceed result: {item['proceed']!r}")
+            else:
+                item["status"] = read_status_probe(browser, args.timeout)
+                if "error" in item["status"]:
+                    raise RuntimeError(f"URI transform startup failed: {item['status']!r}")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"Trust was not revoked: {item['revoke']!r}")
+                navigate = direct
+                if label in ("iframe", "redirected"):
+                    target = "frame" if label == "iframe" else "server-hop"
+                    navigate = f"{base}{target}?{query}#fragment"
+                with stand.lock:
+                    stand.runs[warm]["next"] = navigate
+            if label != "target-blocked":
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No URI transform result for {label}")
+                item["page"] = case["result"]
+                if item["page"] != {"href": expected_url}:
+                    raise RuntimeError(f"Unexpected URI transform for {label}: {item['page']!r}")
+            with stand.lock:
+                item["http"] = list(case["requests"])
+                item["cookie"] = case.get("uri_transform_cookie")
+            requests = [entry for entry in item["http"] if entry["method"] == "GET" and
+                        entry["path"].startswith("/uri-transform/") and
+                        entry["path"] not in ("/uri-transform/seed", "/uri-transform/frame", "/uri-transform/server-hop")]
+            expected_gets = [] if label == "target-blocked" else [("/uri-transform/" + expected_route, query)]
+            if [(entry["path"], entry["query"]) for entry in requests] != expected_gets:
+                raise RuntimeError(f"Unexpected URI transform wire requests for {label}: {requests!r}")
+            if label == "allowed" and item["cookie"] != {"old": False, "new": True}:
+                raise RuntimeError(f"Destination path cookies were not recomputed: {item['cookie']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            stop = "document-stop" if blocked else "reload-stop" if label == "revoked" else "import-stop"
+            (profile / stop).touch()
+            browser.close()
+            item["native_log"] = diagnostic_lines(profile)
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_document_query_prune(args, stand, profile_root, probe, report):
     row = report["document_query_prune"] = {"scenarios": [], "errors": []}
     port = stand.server_port
@@ -15234,8 +15483,12 @@ def main():
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
+    focused.add_argument("--matches-pseudo-only", action="store_true",
+                         help="verify bounded computed pseudo-content matching")
     focused.add_argument("--matches-path-only", action="store_true",
                          help="verify scoped path guards, structural selectors and mutations")
+    focused.add_argument("--watch-attr-class-only", action="store_true",
+                         help="verify watched class removal, mutations, and cosmetic exceptions")
     parser.add_argument("--procedural-marker-gc", action="store_true",
                         help="force a test-only garbage collection before procedural text removal")
     focused.add_argument("--chartbeat-resource-only", action="store_true",
@@ -15318,6 +15571,8 @@ def main():
                          help="run implicit query pruning and typed request controls")
     focused.add_argument("--document-query-prune-only", action="store_true",
                          help="run top-level document query pruning and navigation controls")
+    focused.add_argument("--trusted-uri-transform-only", action="store_true",
+                         help="verify literal URI transforms, native redirects, trust and document controls")
     focused.add_argument("--navigator-gpc-only", action="store_true",
                          help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
@@ -15377,6 +15632,10 @@ def main():
             check_real_list(args, profiles, probe, report)
         elif args.matches_path_only:
             check_matches_path(args, stand, profiles, report)
+        elif args.watch_attr_class_only:
+            check_watch_attr_class(args, stand, profiles, report)
+        elif args.matches_pseudo_only:
+            check_matches_pseudo(args, stand, profiles, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15513,12 +15772,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_navigator_gpc(args, stand, profiles, probe, report)
-        elif args.document_query_prune_only:
+        elif args.trusted_uri_transform_only or args.document_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
+            if args.trusted_uri_transform_only:
+                check_trusted_uri_transform(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -15705,6 +15966,7 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
             check_procedural_relations(args, stand, profiles, probe, report)
             check_matches_path(args, stand, profiles, report)
+            check_watch_attr_class(args, stand, profiles, report)
             check_matches_attr(args, stand, profiles, report)
             check_matches_media(args, stand, profiles, report)
             check_matches_pseudo(args, stand, profiles, report)
@@ -15732,6 +15994,7 @@ def main():
             check_query_prune(args, stand, profiles, report)
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
+            check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
@@ -15922,6 +16185,8 @@ def main():
         checks.append(report["procedural_relations"])
     if "matches_path" in report:
         checks.append(report["matches_path"])
+    if "watch_attr_class" in report:
+        checks.append(report["watch_attr_class"])
     if "matches_attr" in report:
         checks.append(report["matches_attr"])
     if "matches_media" in report:
@@ -16034,6 +16299,8 @@ def main():
         checks.append(report["navigator_gpc"])
     if "document_query_prune" in report:
         checks.append(report["document_query_prune"])
+    if "trusted_uri_transform" in report:
+        checks.append(report["trusted_uri_transform"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
     if "regex_import" in report:

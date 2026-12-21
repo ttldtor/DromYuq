@@ -1104,6 +1104,28 @@ keeps the destination origin and fragment and applies the same matching rules
 as for the document. Popup attribution, frames, redirect chains, and
 navigations covered by a strict-blocking bypass remain outside this subset.
 
+### Trusted navigation path transforms
+
+A list trusted by its SHA-256 digest can replace the first exact occurrence in a
+direct top-level HTTP(S) GET path with a rule like this one.
+
+```text
+||example.test/watch.php?$doc,uritransform=/watch\.php/video.php/
+```
+
+Use an empty replacement to delete the matched text. The pattern is a literal
+with escaped dots or slashes, and the replacement is literal path text.
+The destination keeps its authority, query and fragment. The browser handles
+the redirect and applies its normal policy to the new URL.
+
+Use a matching `@@` rule with the same full modifier to exempt that transform,
+or a bare `uritransform` exception to exempt all matching transforms. Strict
+document blocking takes precedence, and query removal is considered only
+when no URI transform is applied. Frame navigations and requests already
+redirected are outside this subset.
+
+[uBlock Origin URI transform syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#uritransform)
+
 ### Response headers
 
 For explicit XHR and Fetch rules, `$header=Name` and `$responseheader=Name` check
@@ -1244,8 +1266,10 @@ actions are planned.
 Scoped actions such as `example.test##.banner:remove-attr(data-promo)` and
 `example.test##.banner:remove-class(promo)` remove one literal name from each
 matching element. Plain CSS and supported terminal text conditions can select
-elements. The action must end the selector. A matching `#@#` exception cancels
-that action on its scope.
+elements. A plain class-removal selector can also name one watched attribute,
+as in `.player:watch-attr(disabled):remove-class(locked)`. The bounded observer
+reevaluates the rule on attribute mutations. The action must end the selector.
+A matching `#@#` exception cancels that action on its scope.
 
 Names use the supported ASCII attribute or class syntax, up to 128 characters.
 Regular expression arguments are reported as skipped. The actions apply to new
@@ -1390,6 +1414,16 @@ hide the selected element when its pseudo-element has the specified
 computed content. Literal matching includes the quotation marks in the
 CSSOM value. The supported finite ASCII regex syntax also accepts the
 optional case-insensitive flag. The usual scoped cosmetic exceptions apply.
+
+This case-sensitive form matches a single quoted CSSOM string against bounded
+literal alternatives when a branch contains non-ASCII text.
+
+```text
+/^\s*\"(Advertis.+|Werbung|广告)\"\s*$/
+```
+
+A branch ending in `.+` requires a nonempty suffix on the same line.
+The matcher reads the serialized CSSOM text as supplied by Pale Moon.
 
 These terminal operators require a hostname scope and an explicit CSS
 selector. Other CSS properties and procedural chaining are skipped. The
