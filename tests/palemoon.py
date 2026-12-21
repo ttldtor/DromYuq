@@ -7737,6 +7737,17 @@ def check_native_json_origin(args, stand, profile_root, probe, report):
                     "originalURI", "externalType", "internalType", "typeFetch", "typeXHR",
                     "loadingPrincipal", "associated", "top", "associatedIsTop")):
                 raise RuntimeError(f"Invalid origin observation: {entry!r}")
+            prefix = f"http://127.0.0.1:{port}/native-json-origin/"
+            original = prefix + ("redirect" if name == "redirect-target" else name) + f"?run={run}"
+            page = prefix + f"page?run={run}"
+            is_top = name != "frame-fetch"
+            owner = page if is_top else prefix + f"frame?run={run}"
+            expected_kind = entry["typeXHR"] if name == "xhr" else entry["typeFetch"]
+            if (not isinstance(expected_kind, int) or entry["typeXHR"] == entry["typeFetch"] or
+                    entry["externalType"] != expected_kind or entry["originalURI"] != original or
+                    entry["associatedIsTop"] != is_top or entry["associated"] != owner or
+                    entry["top"] != page or entry["loadingPrincipal"] != owner):
+                raise RuntimeError(f"Unexpected native request ownership or kind: {entry!r}")
         for name in names:
             hits = [event for event in row["http"] if event["method"] == "GET" and
                     event["path"] == "/native-json-origin/" + name]

@@ -508,7 +508,12 @@ function startNativeJSONOrigin(marker) {
   const prefix = "http://127.0.0.1:" + marker.port + "/native-json-origin/";
   const names = ["fetch", "xhr", "frame-fetch", "redirect", "redirect-target"];
   const urls = new Map(names.map(name => [prefix + name + "?run=" + marker.run, name]));
-  const safe = read => { try { return read(); } catch (_) { return null; } };
+  const safe = read => {
+    try {
+      const value = read();
+      return value === undefined ? null : value;
+    } catch (_) { return null; }
+  };
   const session = { active: new Set(), entries: [], topics: ["http-on-modify-request", "http-on-examine-response"] };
   const observer = { observe(subject, topic) {
     try {
