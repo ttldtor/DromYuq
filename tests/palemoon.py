@@ -1692,6 +1692,144 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/trusted-selectors/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<main id="replacement" class="rewritten" data-role="new"></main>
+<div id="AbCdEf" data-role="original"></div><div id="AbCdEfGh" data-role="prototype"></div>
+<div class="legacy" data-role="class-original"></div>
+<div id="ads-original" data-role="query-original"></div>
+<div id="chain-origin" data-role="chain-original"></div><div id="chain-middle" data-role="intermediate"></div>
+<script>
+const role = value => value && value.dataset.role;
+const detached = document.implementation.createHTMLDocument();
+detached.body.innerHTML = '<div id="AbCdEfGh" data-role="detached"></div>';
+let syntaxError = false, receiverError = false;
+try { document.querySelector("["); } catch (error) { syntaxError = error.name === "SyntaxError"; }
+try { document.querySelector.call({}, "#ads-original"); } catch (error) { receiverError = error.name === "TypeError"; }
+const result = {
+  query: role(document.querySelector("#ads-original")),
+  chain: role(document.querySelector("#chain-origin")),
+  id: role(document.getElementById("AbCdEf")),
+  prototype: role(Document.prototype.getElementById.call(document, "AbCdEfGh")),
+  classes: role(document.getElementsByClassName("legacy")[0]),
+  otherReceiver: role(Document.prototype.getElementById.call(detached, "AbCdEfGh")),
+  nonString: role(document.querySelector({toString() { return "#ads-original"; }})),
+  ordinary: role(document.querySelector("main")), syntaxError, receiverError,
+  own: ["querySelector", "getElementById", "getElementsByClassName"]
+    .map(name => Object.prototype.hasOwnProperty.call(document, name))
+};
+function report() {
+  fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
+}
+if (new URLSearchParams(location.search).has("revoke")) {
+  const retained = document.querySelector;
+  fetch("/trusted-selectors/hold" + location.search).then(() => {
+    result.after = role(document.querySelector("#ads-original"));
+    result.retained = role(retained.call(document, "#ads-original"));
+    result.ownedAfter = Object.prototype.hasOwnProperty.call(document, "querySelector");
+    report();
+  });
+} else {
+  report();
+}
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-selectors/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
+        elif path == "/text-targets/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<p id="remove">REMOVE354</p><p id="keep">KEEP354</p><p id="changed">initial</p>
+<noscript id="fallback">FALLBACK354</noscript><noscript id="other">KEEP354</noscript>
+<script>
+window.inline354 = "REMOVE354";
+document.getElementById("changed").firstChild.data = "REMOVE354";
+</script>
+<script src="/text-targets/wait.js"></script>
+<script>
+window.addEventListener("load", () => {
+  const values = {};
+  for (const id of ["remove", "keep", "changed", "fallback", "other"]) {
+    values[id] = document.getElementById(id).textContent;
+  }
+  values.inline = window.inline354;
+  document.getElementById("changed").textContent = "REMOVE354";
+  setTimeout(() => {
+    values.afterLoad = document.getElementById("changed").textContent;
+    fetch("/result" + location.search, {method: "POST", body: JSON.stringify(values)});
+  }, 50);
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/text-targets/wait.js":
+            time.sleep(0.1)
+            body, mime = b"", "application/javascript"
+        elif path == "/abp-properties/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<style>
+.pair { width:315px; height:300px; }
+.split { width:315px; }
+.split { height:300px; }
+.wild { background-image:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"); }
+.except { position:absolute; margin-left:123px; }
+</style>
+<link rel="stylesheet" href="/abp-properties/style.css?run=RUNID">
+<div id="pair" class="pair"></div><div id="split" class="split"></div>
+<div id="inline" style="width:315px;height:300px"></div>
+<div id="wild" class="wild"></div><div id="external" class="external"></div>
+<div id="except" class="except"></div><div id="control"></div>
+<script>
+setTimeout(() => {
+  const values = {};
+  for (const id of ["pair", "split", "inline", "wild", "external", "except", "control"])
+    values[id] = getComputedStyle(document.getElementById(id)).display === "none";
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(values)});
+}, 1200);
+</script>'''.replace(b"RUNID", run.encode("ascii"))
+            mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/delayed":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<div id="target" class="delayed"></div><div id="classic" class="classic"></div>
+<script>
+const q = location.search;
+const hidden = id => getComputedStyle(document.getElementById(id)).display === "none";
+setTimeout(() => {
+  const before = hidden("target");
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "/abp-properties/delayed.css" + q;
+  link.onload = () => setTimeout(() => {
+    fetch("/result" + q, {method:"POST", body:JSON.stringify({before, after:hidden("target"), classic:hidden("classic")})});
+  }, 700);
+  document.head.appendChild(link);
+}, 400);
+let seen = 0;
+setInterval(() => fetch("/cosmetic-command" + q).then(r => r.status === 200 ? r.json() : null).then(c => {
+  if (!c || c.index <= seen) return;
+  seen = c.index;
+  setTimeout(() => fetch("/cosmetic-observation" + q, {method:"POST",
+    body:JSON.stringify({index:seen, page:{target:hidden("target"), classic:hidden("classic")}})}), 500);
+}), 100);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/delayed.css":
+            time.sleep(0.3)
+            body, mime = b".delayed { padding-left: 37px; }", "text/css"
+        elif path == "/abp-properties/overflow":
+            css = "".join(f".unused{i} {{ color: red; }}" for i in range(2050))
+            body = (f'<!doctype html><link rel="icon" href="data:,"><style>{css}'
+                    '.overflow { padding-left: 37px; }</style>'
+                    '<div id="target" class="overflow"></div><div id="classic" class="classic"></div>'
+                    '<script>setTimeout(() => fetch("/result" + location.search, {method:"POST",'
+                    'body:JSON.stringify({target:getComputedStyle(document.getElementById("target")).display === "none",'
+                    'classic:getComputedStyle(document.getElementById("classic")).display === "none"})}), 1200);'
+                    '</script>').encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/abp-properties/style.css":
+            body, mime = b".external { padding-left: 37px; }", "text/css"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -4920,6 +5058,113 @@ def check_xpath_inequality(args, stand, profile_root, report):
                 row["errors"].append(browser.close_message)
 
 
+def check_abp_properties_lifecycle(args, stand, profile_root, report):
+    rules = ("127.0.0.1##:-abp-properties(padding-left: 37px;)\n"
+             "127.0.0.1##.classic\n"
+             "127.0.0.1##:-abp-properties(padding-left: 37px;):remove()\n")
+    row = report["abp_properties_lifecycle"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "abp-properties-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for label in ("delayed", "overflow"):
+        profile = create_profile(profile_root, "abp-properties-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("abp-lifecycle-warm"), stand.new_run("abp-lifecycle")
+        browser = Browser(args.browser, profile, stand.url(warm))
+        case = stand.runs[run]
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            if item["import"].get("imported") != "2 active rules" or item["import"].get("skipped") != "1":
+                raise RuntimeError(f"Unexpected ABP import report: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://127.0.0.1:{stand.server_port}/abp-properties/{label}?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No ABP lifecycle result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = ({"before": False, "after": True, "classic": True} if label == "delayed"
+                        else {"target": False, "classic": True})
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected ABP {label} result: {item['page']!r}")
+            if label == "delayed":
+                (profile / "import-2.remove").touch()
+                (profile / "import-2.go").touch()
+                item["removed"] = read_status_probe(browser, args.timeout, "import-2.json")
+                if item["removed"].get("imported") != "None":
+                    raise RuntimeError(f"Could not remove ABP rules: {item['removed']!r}")
+                with stand.lock:
+                    case["cosmetic_command"] = {"index": 1}
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        item["after_removal"] = case["cosmetic_observations"].get(1)
+                    if item["after_removal"] is not None:
+                        break
+                    time.sleep(0.1)
+                if item.get("after_removal") != {"target": False, "classic": False}:
+                    raise RuntimeError(f"ABP styles survived removal: {item.get('after_removal')!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_abp_properties(args, stand, profile_root, report):
+    rules = ("site.dromyuq.test##:-abp-properties(height: 300px; width: 315px;)\n"
+             "site.dromyuq.test#?#:-abp-properties(*data:image*)\n"
+             "site.dromyuq.test##:-abp-properties(padding-left: 37px;)\n"
+             "site.dromyuq.test##:-abp-properties(margin-left: 123px; position: absolute;)\n"
+             "except.site.dromyuq.test#@#:-abp-properties(margin-left: 123px; position: absolute;)\n")
+    row = report["abp_properties"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+        profile = create_profile(profile_root, "abp-properties-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("abp-properties-" + host)
+        browser = Browser(args.browser, profile, f"http://{host}:{stand.server_port}/abp-properties/page?run={run}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No ABP properties result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+            stylesheet = next((request for request in case["requests"]
+                               if request["path"] == "/abp-properties/style.css"), None)
+            if not stylesheet or stylesheet["status"] != 200:
+                raise RuntimeError(f"Missing same-origin stylesheet response for {host}")
+            active = host != "other.test"
+            expected = {"pair": active, "split": False, "inline": False, "wild": active,
+                        "external": active, "except": host == "site.dromyuq.test", "control": False}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected stylesheet properties for {host}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
 def check_matches_css_base(args, stand, profile_root, report):
     rules = ("site.dromyuq.test#?#.position-probe:matches-css(position: absolute)\n"
              "site.dromyuq.test#?#.position-except:matches-css(position: absolute)\n"
@@ -6554,6 +6799,88 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+
+def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
+    query = 'document.querySelector, 0, json:"main", condition, ads-original)'
+    rules = ("||selector-reload-control.invalid^\n" + prefix + query + "\n" +
+             prefix + 'document.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{6}$/)\n' +
+             prefix + 'Document.prototype.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{8}$/)\n' +
+             prefix + 'document.getElementsByClassName, 0, json:"rewritten", condition, legacy)\n' +
+             prefix + 'document.querySelector, 0, json:"main", condition, chain-middle)\n' +
+             prefix + 'document.querySelector, 0, json:"#chain-middle", condition, chain-origin)\n')
+    exception = "except.site.dromyuq.test#@#+js(trusted-replace-argument.js, " + query + "\n"
+    row = report["trusted_selector_arguments"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "trusted-selectors-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("selectors-warm"), stand.new_run("selectors")
+        revoke = label == "trusted"
+        case = stand.runs[run]
+        if revoke:
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "reload-probe").touch()
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host, "trusted": trusted}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                suffix = "&revoke=1" if revoke else ""
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-selectors/page?run={run}{suffix}"
+            if revoke:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Selector page did not reach the trust-revocation checkpoint")
+                (profile / "revoke-trust-1.go").touch()
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Selector trust revocation reload failed: {item['reload']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No DOM selector result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            enabled = trusted and label != "out-of-scope"
+            expected = {
+                "query": "new" if enabled and not excepted else "query-original",
+                "chain": "new" if enabled else "chain-original",
+                "id": "new" if enabled else "original",
+                "prototype": "new" if enabled else "prototype",
+                "classes": "new" if enabled else "class-original",
+                "otherReceiver": "detached", "nonString": "query-original",
+                "ordinary": "new", "syntaxError": True, "receiverError": True,
+            }
+            expected["own"] = [enabled, enabled, enabled]
+            if revoke:
+                expected.update(after="query-original", retained="query-original", ownedAfter=False)
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected DOM selector arguments for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if revoke:
+                case["hold_release"].set()
+                (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_storage_scriptlet(args, stand, profile_root, probe, report):
     row = report["storage_scriptlet"] = {"scenarios": [], "errors": []}
     rules = (
@@ -6727,6 +7054,45 @@ def check_fetch_scriptlet(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_text_removal_targets(args, stand, profile_root, report):
+    row = report["text_removal_targets"] = {"scenarios": [], "errors": []}
+    rules = ("127.0.0.1##+js(rmnt, #text, /remove354/i)\n"
+             "127.0.0.1##+js(remove-node-text, noscript, FALLBACK354)\n")
+    for label in ("active", "exception"):
+        profile = create_profile(profile_root, "text-targets-" + label)
+        stage(profile, args.xpi)
+        source = rules
+        if label == "exception":
+            source += rules.replace("##", "#@#").replace("rmnt, #text", "remove-node-text, #text")
+        (profile / "dromyuq-imported-filters.txt").write_text(source, encoding="utf-8")
+        warm, run = stand.new_run("text-targets-warm"), stand.new_run("text-targets")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/text-targets/page?run={run}"
+            if not stand.runs[run]["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No text target result for {label}")
+            with stand.lock:
+                item["page"] = stand.runs[run]["result"]
+            text = "" if label == "active" else "REMOVE354"
+            fallback = "" if label == "active" else "FALLBACK354"
+            expected = {"remove": text, "keep": "KEEP354", "changed": text, "fallback": fallback,
+                        "other": "KEEP354", "inline": "REMOVE354", "afterLoad": "REMOVE354"}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected text targets for {label}: {item['page']!r}")
+        except (OSError, RuntimeError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
 def check_rmnt_scriptlet(args, stand, profile_root, report):
@@ -11274,6 +11640,12 @@ def main():
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
                          help="run trusted storage timestamp expansion checks only")
+    focused.add_argument("--trusted-selector-arguments-only", action="store_true",
+                         help="run trusted DOM selector argument checks only")
+    focused.add_argument("--text-removal-targets-only", action="store_true",
+                         help="run removal of ordinary text and noscript nodes and the existing rmnt checks")
+    focused.add_argument("--abp-properties-only", action="store_true",
+                         help="run scoped stylesheet-property and normal cosmetic controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11335,6 +11707,19 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.trusted_selector_arguments_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_selector_arguments(args, stand, profiles, probe, report)
+        elif args.text_removal_targets_only:
+            check_text_removal_targets(args, stand, profiles, report)
+            check_rmnt_scriptlet(args, stand, profiles, report)
+        elif args.abp_properties_only:
+            check_abp_properties(args, stand, profiles, report)
+            check_abp_properties_lifecycle(args, stand, profiles, report)
         elif args.trusted_storage_timestamps_only:
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.fingerprint2_redirect_only:
@@ -11479,6 +11864,10 @@ def main():
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
         checks.append(report["trusted_node_text_revocation"])
+    if "trusted_selector_arguments" in report:
+        checks.append(report["trusted_selector_arguments"])
+    if "text_removal_targets" in report:
+        checks.append(report["text_removal_targets"])
     if "trusted_storage_timestamps" in report:
         checks.append(report["trusted_storage_timestamps"])
     if "cookie_remover" in report:
@@ -11539,6 +11928,10 @@ def main():
         checks.append(report["matches_media"])
     if "matches_pseudo" in report:
         checks.append(report["matches_pseudo"])
+    if "abp_properties_lifecycle" in report:
+        checks.append(report["abp_properties_lifecycle"])
+    if "abp_properties" in report:
+        checks.append(report["abp_properties"])
     if "matches_css_base" in report:
         checks.append(report["matches_css_base"])
     if "procedural_regex" in report:

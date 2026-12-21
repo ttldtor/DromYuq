@@ -25,6 +25,14 @@ const MAX_EXPANDED_DOMAINS = 128;
 const MAX_EXPANDED_RULES_PER_FAMILY = 16;
 const MAX_EXPANDED_MEMBERSHIPS = 4096;
 const MAX_METHOD_PREDICATE_LENGTH = 128;
+const MAX_SELECTOR_INPUT = 4096;
+const MAX_SELECTOR_PROTOTYPES = 8;
+const SELECTOR_ARGUMENT_TARGETS = new Map([
+  ["document.querySelector", "querySelector"],
+  ["document.getElementById", "getElementById"],
+  ["Document.prototype.getElementById", "getElementById"],
+  ["document.getElementsByClassName", "getElementsByClassName"],
+]);
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
@@ -447,7 +455,7 @@ function parseNodeText(args) {
   const nodeName = args[1] || "";
   const optionCount = args.length - 3;
   if (optionCount < 0 || optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2 ||
-      !/^(?:script|style)$/i.test(nodeName)) return null;
+      !/^(?:script|style|noscript|#text)$/i.test(nodeName)) return null;
   const options = new Map();
   for (let index = 3; index < args.length; index += 2) {
     if (args[index] !== "includes" && args[index] !== "excludes") return null;
@@ -627,12 +635,42 @@ function browserHasNoWebRTC() {
   } catch (_) { return false; }
 }
 
+function parseSelectorArgument(args) {
+  const target = args[1];
+  const method = SELECTOR_ARGUMENT_TARGETS.get(target);
+  const raw = args[3] || "";
+  if (!method || args[2] !== "0" || (args.length !== 4 && args.length !== 6) ||
+      !raw.startsWith("json:") || raw.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  let replacement;
+  try {
+    replacement = JSON.parse(raw.slice(5));
+  } catch (_) {
+    return null;
+  }
+  if (typeof replacement !== "string") return null;
+  let condition = null;
+  if (args.length === 6) {
+    if (args[4] !== "condition" || !args[5]) return null;
+    const pattern = args[5];
+    const asciiLength = /^\/\^\[a-zA-Z\]\{([1-9][0-9]?)\}\$\/$/.exec(pattern);
+    condition = asciiLength ? { asciiLength: Number(asciiLength[1]) } : parseFinitePattern(pattern);
+    if (!condition || (!asciiLength && (!hasPattern(condition) || (pattern.startsWith("/") && !condition.regex)))) {
+      return null;
+    }
+  }
+  return { family: "selectorArgument", target, method, replacement, condition, requiresTrust: true,
+    key: "selector-argument:" + JSON.stringify(args.slice(1)) };
+}
+
 function parseAction(body, exception, trustedSource) {
   if (exception && !body.trim()) {
     return { family: "all", broad: true };
   }
   const args = scriptletArguments(body);
   const token = (args[0] || "").replace(/\.js$/, "");
+  if (token === "trusted-replace-argument") {
+    return trustedSource || exception ? parseSelectorArgument(args) : null;
+  }
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
   }
@@ -1199,12 +1237,12 @@ function installConstantChain(page, name, rules, target = page, budget = { assig
   return slot;
 }
 
-function wrapPageMethod(page, name, apply, target = page) {
+function wrapPageMethod(page, name, apply, target = page, inherited) {
   const previous = Object.getOwnPropertyDescriptor(target, name);
   if (previous && (!previous.configurable || !Object.prototype.hasOwnProperty.call(previous, "value"))) {
     return null;
   }
-  const original = previous ? previous.value : target[name];
+  const original = previous ? previous.value : inherited === undefined ? target[name] : inherited;
   if (typeof original !== "function") {
     return null;
   }
@@ -1217,6 +1255,62 @@ function wrapPageMethod(page, name, apply, target = page) {
     writable: previous ? previous.writable : true, value: wrapped
   });
   return { name, target, previous, installed: Object.getOwnPropertyDescriptor(target, name) };
+}
+
+function selectorBinding(target, name) {
+  for (let depth = 0; target && depth < MAX_SELECTOR_PROTOTYPES; depth++, target = Object.getPrototypeOf(target)) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, name);
+    if (descriptor) return typeof descriptor.value === "function" ? descriptor.value : null;
+  }
+  return null;
+}
+
+function installSelectorArguments(page, window, document, rules, records) {
+  const element = Cu.waiveXrays(document);
+  const prototype = Cu.waiveXrays(window.Document.prototype);
+  const generation = currentScriptGeneration;
+  const digest = trustedDigest;
+  const groups = new Map();
+  for (const rule of rules) {
+    const group = groups.get(rule.target) || [];
+    group.push(rule);
+    groups.set(rule.target, group);
+  }
+
+  // Capture document methods before changing their prototype's bindings.
+  const bindings = Array.from(groups.values(), group => {
+    const { target, method } = group[0];
+    const owner = target.startsWith("Document.") ? prototype : element;
+    const selectors = owner === element && method === "getElementById" ?
+      rules.filter(rule => rule.method === method) : group;
+    return { owner, method, selectors, original: selectorBinding(owner, method) };
+  });
+  for (const { owner, method, selectors, original } of bindings) {
+    if (!original) continue;
+    try {
+      const record = wrapPageMethod(page, method, (native, receiver, args) => {
+        if (typeof args[0] === "string" && args[0].length <= MAX_SELECTOR_INPUT &&
+            receiver && typeof receiver === "object" && Cu.waiveXrays(receiver) === element &&
+            generation === currentScriptGeneration && digest !== null && digest === trustedDigest &&
+            digest === configuredTrustDigest()) {
+          // A later wrapper receives the call before the binding it wrapped.
+          for (let index = selectors.length - 1; index >= 0; index--) {
+            const { condition, replacement } = selectors[index];
+            const value = args[0];
+            if (!condition || (condition.asciiLength ?
+                value.length === condition.asciiLength && /^[A-Za-z]+$/.test(value) :
+                patternMatches(condition, value))) {
+              args[0] = replacement;
+            }
+          }
+        }
+        return Reflect.apply(native, receiver, args);
+      }, owner, original);
+      if (record) records.push(record);
+    } catch (_) {
+      // A locked method leaves that binding unchanged.
+    }
+  }
 }
 
 function preventWindowOpen(page, rules) {
@@ -2313,6 +2407,14 @@ const observer = {
         const fetch = preventFetch(page, fetchRules);
         if (fetch) {
           records.push(fetch);
+        }
+      }
+      const selectorRules = applicable.filter(rule => rule.family === "selectorArgument");
+      if (selectorRules.length) {
+        try {
+          installSelectorArguments(page, window, document, selectorRules, records);
+        } catch (_) {
+          // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
       const jsonRules = applicable.filter(rule => rule.family === "jsonPrune");
