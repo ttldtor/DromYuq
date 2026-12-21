@@ -9592,6 +9592,85 @@ def check_ipv6_filter(args, stand, profile_root, report):
             row["errors"].append("IPv6 filter browser did not quit gracefully")
 
 
+def check_easyprivacy_five(args, stand, profile_root, probe, report):
+    rules = ("=token376*apiKey=$script,~third-party\n"
+             "=token376*page=$script,~third-party\n"
+             "^endpoint=track^$image\n"
+             "img.asset376.test$image\n"
+             "omni.asset376.test$image\n")
+    row = report["easyprivacy_five"] = {"rules": rules, "errors": []}
+    profile = create_profile(profile_root, "easyprivacy-five")
+    hosts = ("app.dromyuq.test", "third.other.test", "img.asset376.test", "sub.img.asset376.test",
+             "img.asset376.test.other.test", "omni.asset376.test", "sub.omni.asset376.test")
+    with (profile / "user.js").open("a", encoding="utf-8") as output:
+        output.write('\nuser_pref("network.proxy.type", 0);\n'
+                     'user_pref("network.dns.disableIPv6", true);\n'
+                     f'user_pref("network.dns.localDomains", "{",".join(hosts)}");\n')
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "import-probe").touch()
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    warm, run = stand.new_run("easyprivacy-five-warm"), stand.new_run("easyprivacy-five")
+    port = stand.server_port
+    first, third = hosts[:2]
+    definitions = [
+        ("key-first", first, "/asset?token=token376&apiKey=value", False, False),
+        ("key-case", first, "/asset?token=TOKEN376&apikey=value", False, False),
+        ("key-third", third, "/asset?token=token376&apiKey=value", False, True),
+        ("key-image", first, "/asset?token=token376&apiKey=value", True, True),
+        ("page-first", first, "/asset?token=token376&page=value", False, False),
+        ("page-near", first, "/asset?token=token37&page=value", False, True),
+        ("endpoint", first, "/asset?endpoint=track&more=yes", True, False),
+        ("endpoint-before", first, "/asset?myendpoint=track&more=yes", True, True),
+        ("endpoint-after", first, "/asset?endpoint=tracker&more=yes", True, True),
+        ("endpoint-script", first, "/asset?endpoint=track&more=yes", False, True),
+    ]
+    for name, base, sub in (("image-a", hosts[2], hosts[3]), ("image-b", hosts[5], hosts[6])):
+        definitions.extend([
+            (name + "-base", base, "/asset?image=1", True, False),
+            (name + "-sub", sub, "/asset?image=1", True, False),
+            (name + "-path", first, "/" + base + "/asset?image=1", True, True),
+            (name + "-query", first, "/asset?target=" + base, True, True),
+            (name + "-script", base, "/asset?image=1", False, True),
+        ])
+    definitions.append(("image-suffix", hosts[4], "/asset?image=1", True, True))
+    requests = [{"name": name, "url": f"http://{host}:{port}{path}&run={run}&pattern={name}",
+                 "image": image, "allowed": allowed}
+                for name, host, path, image, allowed in definitions]
+    requests.append({"name": "endpoint-eof",
+                     "url": f"http://{first}:{port}/asset?run={run}&pattern=endpoint-eof&endpoint=track",
+                     "image": True, "allowed": False})
+    stand.runs[run]["pattern_cases"] = requests
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        row["status"] = status
+        if ("error" in status or status.get("import", {}).get("imported") != "5 active rules" or
+                status.get("import", {}).get("skipped") != "0"):
+            raise RuntimeError(f"Unexpected EasyPrivacy import: {status!r}")
+        with stand.lock:
+            stand.runs[warm]["next"] = f"http://{first}:{port}/pattern-test?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No EasyPrivacy pattern result")
+        with stand.lock:
+            row["page"], row["http"] = case["result"], list(case["requests"])
+        for request in requests:
+            hits = [e for e in row["http"] if e["method"] == "GET" and
+                    parse_qs(e["query"]).get("pattern") == [request["name"]]]
+            allowed = request["allowed"]
+            if row["page"].get(request["name"]) != {"loaded": allowed, "executed": allowed} or len(hits) != int(allowed):
+                raise RuntimeError(f"{request['name']}: got {row['page'].get(request['name'])!r}, GETs={len(hits)}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        (profile / "import-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("EasyPrivacy pattern browser did not quit gracefully")
+
+
 def check_dot_js_third_party(args, stand, profile_root, report):
     fragments = (".1.1.1.l80.js", ".n.2.1.js", ".n.2.1.l50.js", ".n.2.1.l60.js")
     rules = "".join(fragment + "^$third-party\n" for fragment in fragments)
@@ -11959,6 +12038,8 @@ def main():
                          help="run custom-scheme popup filtering controls")
     focused.add_argument("--trusted-json-edit-only", action="store_true",
                          help="run trusted JSON edits and trust revocation browser checks")
+    focused.add_argument("--easyprivacy-five-only", action="store_true",
+                         help="run five EasyPrivacy pattern and request controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -12014,6 +12095,13 @@ def main():
             check_webtracking_domain(args, stand, profiles, report, saturated=True, probe=probe)
         elif args.webtracking_domain_only:
             check_webtracking_domain(args, stand, profiles, report)
+        elif args.easyprivacy_five_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_easyprivacy_five(args, stand, profiles, probe, report)
         elif args.dot_js_third_party_only:
             check_dot_js_third_party(args, stand, profiles, report)
         elif args.query_brackets_only:
@@ -12328,6 +12416,8 @@ def main():
         checks.append(report["hostname_underscore"])
     if "query_brackets" in report:
         checks.append(report["query_brackets"])
+    if "easyprivacy_five" in report:
+        checks.append(report["easyprivacy_five"])
     if "dot_js_third_party" in report:
         checks.append(report["dot_js_third_party"])
     if "webtracking_domain" in report:
