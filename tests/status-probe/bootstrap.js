@@ -535,6 +535,11 @@ function startNativeJSONOrigin(marker) {
         typeFetch: safe(() => Ci.nsIContentPolicy.TYPE_FETCH),
         typeXHR: safe(() => Ci.nsIContentPolicy.TYPE_XMLHTTPREQUEST),
         loadingPrincipal: info ? safe(() => info.loadingPrincipal.URI.spec) : null,
+        loadingDocument: info ? safe(() => info.loadingDocument.documentURI) : null,
+        loadingDocumentIsOwner: info && associated ? safe(() => {
+          const document = info.loadingDocument;
+          return document ? document === associated.document : null;
+        }) : null,
         associated: associated ? safe(() => associated.location.href) : null,
         top: top ? safe(() => top.location.href) : null,
         associatedIsTop: associated && top ? associated === top : null };
