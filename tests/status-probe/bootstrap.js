@@ -276,13 +276,45 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    if (profileFile("popup-probe").exists()) {
+    if (profileFile("json-wildcard-alias-probe").exists()) {
+      observeJSONWildcardAliases();
+    } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
     } else {
       probe(subject);
     }
   }
 };
+
+// Test-only sandbox: exercise the private implementation without exporting product APIs.
+function observeJSONWildcardAliases() {
+  try {
+    const sandbox = Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(), { wantComponents: true });
+    Services.scriptloader.loadSubScript("chrome://dromyuq/content/scriptlets.jsm", sandbox, "UTF-8");
+    const result = Cu.evalInSandbox(`(() => {
+      const shared = {x: 1};
+      const first = {a: shared, b: shared, c: {}};
+      const firstShape = JSON.parse('{"a":{"x":1},"b":{"x":1},"c":{}}');
+      const firstTargets = jsonWildcardPruneTargets(first, firstShape,
+        {requiredPaths: [], prunePaths: [["a"], ["a", "x"], ["c", "*"]]}, {remaining: 10000});
+      if (!firstTargets) throw new Error("First target plan unavailable");
+      for (const item of firstTargets) Reflect.deleteProperty(item.target, item.name);
+      const detached = {b: 1};
+      // Match the native enumeration order used in the original cyclic object.
+      const ordered = {}; ordered.a = ordered; ordered.b = detached;
+      const orderedShape = JSON.parse('{"a":{"b":{"b":1}},"b":{"b":1}}');
+      const secondTargets = jsonWildcardPruneTargets(ordered, orderedShape,
+        {requiredPaths: [], prunePaths: [["*", "b"]]}, {remaining: 10000});
+      if (!secondTargets) throw new Error("Second target plan unavailable");
+      for (const item of secondTargets) Reflect.deleteProperty(item.target, item.name);
+      return {firstHasA: Object.prototype.hasOwnProperty.call(first, "a"), firstBX: first.b.x,
+        secondHasB: Object.prototype.hasOwnProperty.call(ordered, "b"), detachedB: detached.b};
+    })()`, sandbox);
+    writeResult({result}, "json-wildcard-alias-result.json");
+  } catch (error) {
+    writeResult({error: String(error)}, "json-wildcard-alias-result.json");
+  }
+}
 
 // Observer-only fixture: record the load context of its own loopback targets.
 function observePopupFixture(parent) {

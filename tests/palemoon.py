@@ -8078,6 +8078,28 @@ def check_prevent_innerhtml(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+def check_json_wildcard_alias(args, stand, profile_root, probe, report):
+    row = report["json_wildcard_alias"] = {"errors": []}
+    profile = create_profile(profile_root, "json-wildcard-alias")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "json-wildcard-alias-probe").touch()
+    run = stand.new_run("json-wildcard-alias")
+    browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={run}")
+    try:
+        evidence = read_status_probe(browser, args.timeout, "json-wildcard-alias-result.json")
+        row["evidence"] = evidence
+        if evidence != {"result": {"firstHasA": False, "firstBX": 1, "secondHasB": False, "detachedB": 1}}:
+            raise RuntimeError(f"Unexpected wildcard alias result: {evidence!r}")
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Wildcard alias proof browser did not quit gracefully")
+
+
 def check_json_descendants(args, stand, profile_root, probe, report):
     edit = "trusted-json-edit, ..flag=true)"
     rules = ("site.dromyuq.test##+js(" + edit + "\n"
@@ -13598,6 +13620,8 @@ def main():
                          help="run scoped native script event noop controls")
     focused.add_argument("--json-prune-wildcard-only", action="store_true",
                          help="run scoped JSON prune wildcard and bounded deletion checks")
+    focused.add_argument("--json-wildcard-alias-only", action="store_true",
+                         help="run privileged private wildcard alias regression proof")
     focused.add_argument("--trusted-set-attr-only", action="store_true",
                          help="run trusted passive attribute and trust revocation checks")
     focused.add_argument("--json-response-prune-only", action="store_true",
@@ -13745,6 +13769,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_prevent_innerhtml(args, stand, profiles, probe, report)
+        elif args.json_wildcard_alias_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_json_wildcard_alias(args, stand, profiles, probe, report)
         elif args.json_descendants_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13976,6 +14007,8 @@ def main():
         checks.append(report["json_response_reload"])
     if "json_descendants" in report:
         checks.append(report["json_descendants"])
+    if "json_wildcard_alias" in report:
+        checks.append(report["json_wildcard_alias"])
     if "trusted_json_edit" in report:
         checks.append(report["trusted_json_edit"])
     if "trusted_set_attr_adoption" in report:
