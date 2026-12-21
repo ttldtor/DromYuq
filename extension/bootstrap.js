@@ -1956,6 +1956,7 @@ function installJSONResponse(state, channel, info, type) {
 const responseObserver = {
   observe(subject, topic) {
     const state = engine;
+    const dynamic = state && state.dynamic && (state.dynamic.hosts.size || state.dynamic.urls.size);
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
     const htmlRules = state && state.html && topic === "http-on-examine-response";
@@ -1963,7 +1964,7 @@ const responseObserver = {
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
     const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
     const jsonRules = state && topic === "http-on-examine-response" && scriptletTools && scriptletTools.hasJSONResponses();
-    if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
+    if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies && !dynamic &&
                    !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules && !jsonRules)) {
       return;
     }
@@ -2004,6 +2005,17 @@ const responseObserver = {
       }
       const path = requestPath(uri);
       const spec = filterURL(uri);
+      let inlineAction = null;
+      if (!scriptingDisabled && dynamic && topHost && spec && host &&
+          host.length <= MAX_HOST_BYTES && path.length <= MAX_PATH_BYTES) {
+        const party = requestParty(host, topHost);
+        const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
+        // Dynamic rules use the top site; their virtual target is the protected document.
+        inlineAction = dynamicTools.match(state.dynamic, topHost, host, "inline-script", thirdParty, spec);
+        if (inlineAction === "block") {
+          policies.push(NO_INLINE_SCRIPT_CSP);
+        }
+      }
       if (!state.imported || (!state.csp.length && !inlinePolicies) || !spec || !host ||
           host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         appendCspPolicies(channel, policies, type, path);
@@ -2028,6 +2040,7 @@ const responseObserver = {
 
       // Inline scripts use the protected document. Inline fonts keep the normal frame initiator.
       if ((inlinePolicies & INLINE_SCRIPT_POLICY) && !scriptingDisabled &&
+          inlineAction !== "block" && inlineAction !== "allow" &&
           matchInline(RESOURCE_INLINE_SCRIPT, nativeSourceContext(state, host, host))) {
         policies.push(NO_INLINE_SCRIPT_CSP);
       }

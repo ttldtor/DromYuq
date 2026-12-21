@@ -12,9 +12,10 @@ const FILE_NAME = "dromyuq-dynamic-rules.txt";
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_COMMAND_LENGTH = MAX_FILE_BYTES * 6 + 1024;
 const WRITE_TRUNCATE_CREATE = 0x02 | 0x08 | 0x20;
-const TYPES = new Set(["*", "image", "1p-script", "3p", "3p-script", "3p-frame"]);
+const TYPES = new Set(["*", "image", "inline-script", "1p-script", "3p", "3p-script", "3p-frame"]);
 const URL_TYPES = new Set([
-  "*", "script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font", "websocket", "popup"
+  "*", "script", "inline-script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font",
+  "websocket", "popup"
 ]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
@@ -325,8 +326,8 @@ function matchHostname(index, sources, target, type, thirdParty) {
   if (thirdParty) {
     ruleTypes.push("3p");
   }
-  if (type === "image") {
-    ruleTypes.push("image");
+  if (type === "image" || type === "inline-script") {
+    ruleTypes.push(type);
   }
   for (const ruleType of ruleTypes) {
     const action = fromSources("*", ruleType);
