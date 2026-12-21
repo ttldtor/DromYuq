@@ -1771,7 +1771,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
 (async function() {
   const params = new URLSearchParams(location.search), run = params.get('run'), child = params.has('child');
   const names = child ? ['eligible-normal'] : ['eligible-normal', 'eligible-no-needle', 'nomatch',
-    'eligible-nostore', 'eligible-oversize', 'eligible-redirect'];
+    'eligible-nostore', 'eligible-oversize', 'eligible-redirect', 'ordered'];
   function url(name, api) { return '/json-response/' + name + '?run=' + run + '&api=' + api +
     (child ? '&child=1' : ''); }
   async function fetchCase(name) {
@@ -1819,6 +1819,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             data = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
             if name == "eligible-no-needle":
                 data["meta"] = {}
+            if name == "ordered":
+                data = {"rows": ["one", "gone", "keep"], "ad": 1}
             if name == "eligible-oversize":
                 data["padding"] = "x" * (16 * 1024)
             body = json.dumps(data, separators=(",", ":")).encode("ascii")
@@ -7925,6 +7927,10 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
              "except.site.dromyuq.test#@#+js(" + xhr_rule.replace("json-prune-xhr-response,", "json-prune-xhr-response.js,") + ")\n" +
              prefix + "json-prune-fetch-response, __proto__.polluted)\n" +
              prefix + "json-prune-xhr-response, ads.*)\n")
+    for operation in ("rows.1, ", "ad, rows.1"):
+        ordered = f"json-prune-fetch-response, {operation}, propsToMatch, /json-response/ordered"
+        rules += prefix + ordered + ")\n"
+        rules += "except.site.dromyuq.test#@#+js(" + ordered + ")\n"
     row = report["json_response_prune"] = {"scenarios": [], "errors": []}
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
         profile = create_profile(profile_root, "json-response-prune-" + host)
@@ -7944,7 +7950,7 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
+            if ("error" in status or status.get("import", {}).get("imported") != "8 active rules" or
                     status.get("import", {}).get("skipped") != "2"):
                 raise RuntimeError(f"Unexpected JSON response import: {status!r}")
             with stand.lock:
@@ -7957,7 +7963,7 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
             if "error" in item["page"]:
                 raise RuntimeError(item["page"]["error"])
             names = ("eligible-normal", "eligible-no-needle", "nomatch", "eligible-nostore",
-                     "eligible-oversize", "eligible-redirect")
+                     "eligible-oversize", "eligible-redirect", "ordered")
             for child in (False, True):
                 values = item["page"]["child"] if child else item["page"]
                 for name in (("eligible-normal",) if child else names):
@@ -7967,10 +7973,17 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
                             original["meta"] = {}
                         if name == "eligible-oversize":
                             original["padding"] = "x" * (16 * 1024)
+                        if name == "ordered":
+                            original = {"rows": ["one", "gone", "keep"], "ad": 1}
                         raw = json.dumps(original, separators=(",", ":"))
                         parsed = json.loads(raw)
                         if active and not child and name == "eligible-normal":
                             del parsed["ads"]["banner" if api == "fetch" else "keep"]
+                            compact = json.dumps(parsed, separators=(",", ":"))
+                            raw = compact + " " * (len(raw) - len(compact))
+                        if active and not child and name == "ordered" and api == "fetch":
+                            parsed["rows"][1] = None
+                            del parsed["ad"]
                             compact = json.dumps(parsed, separators=(",", ":"))
                             raw = compact + " " * (len(raw) - len(compact))
                         path = "eligible-target" if name == "eligible-redirect" else name

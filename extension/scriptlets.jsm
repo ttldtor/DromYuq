@@ -67,6 +67,7 @@ const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
 const MAX_JSON_DESCRIPTOR_STEPS = 8192;
 const MAX_JSON_RESPONSE_TEXT_LENGTH = 16 * 1024;
+const MAX_JSON_RESPONSE_SERIALIZED_UNITS = 16 * MAX_JSON_RESPONSE_TEXT_LENGTH;
 const MAX_JSON_DESCENDANT_TEXT_LENGTH = 256 * 1024;
 const MAX_JSON_DESCENDANT_NODES = 1024;
 const MAX_JSON_DESCENDANT_DEPTH = 64;
@@ -1267,25 +1268,35 @@ function selectJSONResponse(host, transport, url) {
   return Object.freeze({ isCurrent, transform(text) {
     if (!isCurrent() || typeof text !== "string" || text.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
     try {
-      const result = JSON_SHAPE_PARSE(text);
+      let result = JSON_SHAPE_PARSE(text);
       if (result === null || typeof result !== "object") return null;
       let remaining = MAX_JSON_DESCRIPTOR_STEPS, deleted = 0;
+      let serializedUnits = 0, output = null, reparse = false;
       for (const rule of rules) {
-        // The entire response is private until serialization, so any later overflow rejects every edit.
+        // Apply each rule to the JSON that the preceding response scriptlet would have serialized.
+        if (reparse) {
+          result = JSON_SHAPE_PARSE(output);
+          reparse = false;
+        }
         if (rule.steps > remaining) return null;
         remaining -= rule.steps;
         if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
+        const before = deleted;
         for (const path of rule.prunePaths) {
           const found = jsonPathTarget(result, path);
           if (!found || !found.descriptor.enumerable || !found.descriptor.configurable) continue;
           if (deleted >= MAX_JSON_DESCENDANT_TARGETS) return null;
           if (Reflect.deleteProperty(found.target, found.name)) ++deleted;
         }
+        if (deleted === before) continue;
+        const compact = JSON_RESPONSE_STRINGIFY(result);
+        if (typeof compact !== "string" || compact.length > MAX_JSON_RESPONSE_TEXT_LENGTH ||
+            compact.length > MAX_JSON_RESPONSE_SERIALIZED_UNITS - serializedUnits) return null;
+        serializedUnits += compact.length;
+        output = compact;
+        reparse = true;
       }
-      if (!deleted || !isCurrent()) return null;
-      const output = JSON_RESPONSE_STRINGIFY(result);
-      if (!isCurrent() || typeof output !== "string" || output.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
-      return output;
+      return isCurrent() ? output : null;
     } catch (_) {
       return null;
     }
