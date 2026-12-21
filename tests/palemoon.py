@@ -3422,6 +3422,28 @@ catch (error) { result.guardWrite = false; }
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-popup-class":
+            body = b"""<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+let coercions = 0;
+function opened(...args) {
+  const handle = window.open(...args);
+  if (handle) handle.close();
+  return Boolean(handle);
+}
+const result = {
+  matching: opened("about:blank#a7z"),
+  uppercase: opened("about:blank#A7z"),
+  empty: opened("about:blank#"),
+  whitespace: opened("about:blank#a7z "),
+  named: opened("about:blank#a7z", "second-argument"),
+  object: opened({toString() { ++coercions; return "about:blank#A7z"; }}),
+  coercions,
+};
+fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+</script>"""
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -10920,6 +10942,45 @@ def check_scriptlet_wide_scope(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_popup_class_scriptlet(args, stand, profile_root, report, extended=True):
+    row = report["popup_class_scriptlet"] = {"scenarios": [], "errors": []}
+    scope = "popup.dromyuq.test"
+    allowed = "!/^about:blank#[0-9a-z]+$/"
+    rules = (f"{scope}##+js(nowoif, {allowed})\n"
+             f"except.{scope}#@#+js(prevent-window-open, {allowed})\n")
+    for host, active in ((scope, True), (f"except.{scope}", False), ("other.dromyuq.test", False)):
+        if not extended and not active:
+            continue
+        profile = create_profile(profile_root, "popup-class-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('user_pref("dom.disable_open_during_load", false);\n'
+                        f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("popup-class-" + host)
+        url = f"http://{host}:{stand.server_port}/scriptlet-popup-class?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No popup scriptlet result")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"matching": True, "uppercase": not active, "empty": not active,
+                        "whitespace": not active, "named": not active, "object": True, "coercions": 1}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{host}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -16148,6 +16209,8 @@ def main():
                          help="run the IPv6 loopback hostname filtering checks only")
     focused.add_argument("--hostname-underscore-only", action="store_true",
                         help="run the loopback underscore hostname filtering check only")
+    focused.add_argument("--popup-class-only", action="store_true",
+                         help="check anchored popup predicates alongside existing scriptlet coverage")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
@@ -16341,6 +16404,9 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
         elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
+        elif args.popup_class_only:
+            check_popup_class_scriptlet(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -16728,6 +16794,7 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
+            check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
@@ -16964,6 +17031,8 @@ def main():
         checks.append(report["imported_csp"])
     if "import_bundle" in report:
         checks.append(report["import_bundle"])
+    if "popup_class_scriptlet" in report:
+        checks.append(report["popup_class_scriptlet"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
     if "scriptlet_wide_scope" in report:

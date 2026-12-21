@@ -543,6 +543,11 @@ the joined call arguments, or use a supported regular expression. A leading `!`
 inverts the match.
 Ordinary hostname and entity scopes and scriptlet exceptions apply.
 
+An anchored expression can end in a single repeated ASCII alphanumeric
+class, as in `!/^about:blank#[0-9a-z]+$/`. The class accepts ASCII
+letters, digits, and the complete `0-9`, `a-z`, and `A-Z` ranges.
+This form uses a literal prefix and takes no flags.
+
 Predicate matching accepts up to 16 arguments and 4,096 characters per string.
 For rules with a predicate, calls with object arguments use the browser's original
 conversion and behavior. Timed decoys and debug forms are reported as skipped.
