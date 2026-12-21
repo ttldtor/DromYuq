@@ -39,6 +39,35 @@ static int32_t matchSite(const DromYuqRules *rules, uint32_t resource,
     source ? (uint32_t)strlen(source) : 0, decision, line);
 }
 
+static int sourceEntityContract(void) {
+  const char source[] = "||127.0.0.1^$script,domain=shop.*|partner.example\n";
+  const char url[] = "http://127.0.0.1/asset.js";
+  uint8_t dispositions[1];
+  uint32_t lines = 0, line = 0;
+  int32_t decision = -1;
+  DromYuqRules *rules = NULL;
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 1, &rules, &lines) == DROMYUQ_OK);
+  CHECK(dispositions[0] == DROMYUQ_IMPORT_IMPORTED);
+  CHECK(dromyuqMatchWithSiteAndMethodAndSourceEntity(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT,
+                                                     url, sizeof(url) - 1, DROMYUQ_PARTY_THIRD, "sub.shop.co.uk", 14,
+                                                     "sub.shop", 8, NULL, 0, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, "sub.shop.co.uk", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH);
+  CHECK(matchSite(rules, DROMYUQ_SCRIPT, url, DROMYUQ_PARTY_THIRD, "partner.example", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK);
+  CHECK(dromyuqMatchWithSiteAndMethodAndSourceEntity(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT,
+                                                     url, sizeof(url) - 1, DROMYUQ_PARTY_THIRD, "sub.shop.co.uk", 14,
+                                                     NULL, 1, NULL, 0, &decision, &line) == DROMYUQ_INVALID);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(dromyuqMatchWithSiteAndMethodAndSourceEntity(rules, "http", 4, "127.0.0.1", 9, "/asset.js", 9, DROMYUQ_SCRIPT,
+                                                     url, sizeof(url) - 1, DROMYUQ_PARTY_THIRD, "sub.shop.co.uk", 14,
+                                                     "x", UINT32_MAX, NULL, 0, &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH);
+  dromyuqRelease(rules);
+  return EXIT_SUCCESS;
+}
+
 static int methodContract(void) {
   const char source[] = "/asset.js$script\n@@/asset.js$script,method=post\n";
   const char url[] = "http://127.0.0.1/asset.js";
@@ -1560,6 +1589,7 @@ int main(void) {
   CHECK(badfilterContract() == EXIT_SUCCESS);
   CHECK(regexUnavailableUrlContract() == EXIT_SUCCESS);
   CHECK(sourceContract() == EXIT_SUCCESS);
+  CHECK(sourceEntityContract() == EXIT_SUCCESS);
   CHECK(methodContract() == EXIT_SUCCESS);
   CHECK(networkContract() == EXIT_SUCCESS);
   CHECK(contextualContract() == EXIT_SUCCESS);

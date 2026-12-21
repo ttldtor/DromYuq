@@ -10,6 +10,7 @@ module;
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -134,6 +135,12 @@ inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 inline constexpr std::size_t MAX_EXTENDED_SOURCE_DOMAINS = 160;
 /// Additional distinct hostname memberships available to extended source scopes.
 inline constexpr std::size_t MAX_EXTRA_SCOPE_MEMBERSHIPS = 4096;
+/// Maximum independent source-entity groups admitted after ordinary scope indexes.
+inline constexpr std::size_t MAX_ENTITY_SCOPE_GROUPS = 16;
+/// Maximum physical rules and controls in the source-entity reserve.
+inline constexpr std::size_t MAX_ENTITY_SCOPE_LINES = 64;
+/// Maximum aggregate source-entity input bytes, including scope declarations.
+inline constexpr std::size_t MAX_ENTITY_SCOPE_BYTES = 64 * 1024;
 /// Separate final reserve for large source-scoped fixed-host exceptions.
 inline constexpr std::size_t MAX_LARGE_EXCEPTION_RULES = 4;
 /// Maximum source hostname memberships charged to the large exception reserve.
@@ -526,6 +533,18 @@ public:
   Match matchRequestWithSite(Request request, std::string_view url, Party party,
                              std::string_view sourceHost) const noexcept;
 
+  /** Match with an authoritative source entity derived by the caller's public suffix service.
+   * @param request Borrowed canonical request components.
+   * @param url Borrowed escaped full URL.
+   * @param party Initiator relationship.
+   * @param sourceHost Borrowed authoritative source hostname.
+   * @param sourceEntity Source hostname with its public suffix removed, without a trailing dot or wildcard.
+   * An empty or malformed value suppresses entity matches. It must precede a dot in sourceHost.
+   * @return Combined ordinary and source-entity decision. No buffers are retained or allocations performed.
+   */
+  Match matchRequestWithSiteAndEntity(Request request, std::string_view url, Party party, std::string_view sourceHost,
+                                      std::string_view sourceEntity) const noexcept;
+
   /** Match a non-HTTP popup with unknown destination and party.
    * @param url Borrowed raw ASCII popup URL.
    * @param sourceHost Borrowed authoritative source hostname.
@@ -803,6 +822,12 @@ private:
     bool operator==(const HostScope &) const = default;
   };
 
+  struct EntityScope {
+    HostScope hosts;
+    std::vector<std::string> entities;
+    std::vector<std::uint32_t> lines;
+  };
+
   struct FilterScopes {
     std::optional<HostScope> source;
     std::optional<HostScope> destination;
@@ -909,6 +934,8 @@ private:
              std::span<ImportLimitReason> limitReasons = {},
              GenericNetworkCapacity *capacity = nullptr,
              std::uint32_t patternLimit = MAX_NETWORK_PATTERNS);
+  void importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
+                          std::span<ImportLimitReason> limitReasons);
 
   Match matchImported(std::string_view host, Resource resource, Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
@@ -980,6 +1007,8 @@ private:
   std::vector<OpaqueGlobRule> opaqueGlobRules;
   std::vector<Rule> dddataPopupRules;
   std::vector<Rule> lateLiteralRules;
+  std::vector<EntityScope> entityScopes;
+  std::vector<Ruleset> entityMatchers;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
   std::optional<StrictScopeMasks> strictScopes;
@@ -3934,6 +3963,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
 
   output.sourceIndex.finish();
   output.destinationIndex.finish();
+  if (extended && originalText.contains(".*")) {
+    output.importEntityScopes(originalText, dispositions, limitReasons);
+  }
   lines = number;
 
   if (capacity) {
@@ -3943,6 +3975,160 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
 
   return output;
+}
+
+void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
+                                 std::span<ImportLimitReason> limitReasons) {
+  struct Group {
+    EntityScope scope;
+    std::string identity;
+    std::string input;
+  };
+
+  std::vector<Group> groups;
+  std::vector<std::uint32_t> candidates;
+  std::size_t bytes = 0;
+  bool overflow = false;
+  std::uint32_t number = 0;
+  ConditionalState conditional;
+  while (!text.empty()) {
+    const auto line = nextImportLine(text, number, conditional);
+    if (!line.candidate || dispositions[number - 1] != static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED)) {
+      continue;
+    }
+    const auto at = line.text.rfind('$');
+    if (at == line.text.npos)
+      continue;
+    const auto pattern = line.text.substr(0, at);
+    const auto positivePattern = pattern.starts_with("@@") ? pattern.substr(2) : pattern;
+    if (!positivePattern.starts_with("||") || positivePattern.contains('*') || line.text.ends_with(','))
+      continue;
+    auto options = line.text.substr(at + 1);
+    std::string stripped(pattern);
+    // The source option makes a bare domain anchor an exact hostname filter. Keep that boundary after stripping it.
+    const auto bareHost = positivePattern.substr(2);
+    if (validTargetHost(bareHost)) {
+      const auto dot = bareHost.rfind('.');
+      // The reference hostname fast path requires a final label with at least two characters.
+      if (dot == bareHost.npos || bareHost.size() - dot <= 2)
+        continue;
+      stripped.push_back('^');
+    }
+    std::string_view source;
+    bool valid = true;
+    bool hasOption = false;
+    bool hasSource = false;
+    while (!options.empty()) {
+      const auto comma = options.find(',');
+      const auto option = options.substr(0, comma);
+      if (option.starts_with("domain=") || option.starts_with("from=")) {
+        if (hasSource)
+          valid = false;
+        hasSource = true;
+        source = option.substr(option.find('=') + 1);
+        if (source.empty())
+          valid = false;
+      } else {
+        if (option.empty() || option.starts_with("to=") || option.starts_with("denyallow=") ||
+            option.starts_with("method="))
+          valid = false;
+        stripped += hasOption ? ',' : '$';
+        stripped += option;
+        hasOption = true;
+      }
+      if (comma == options.npos)
+        break;
+      options.remove_prefix(comma + 1);
+    }
+    if (!valid || !source.contains(".*"))
+      continue;
+    EntityScope scope;
+    std::vector<std::string> tokens;
+    while (!source.empty()) {
+      const auto pipe = source.find('|');
+      auto host = source.substr(0, pipe);
+      const bool negative = host.starts_with('~');
+      if (negative)
+        host.remove_prefix(1);
+      const bool entity = host.ends_with(".*");
+      if (entity)
+        host.remove_suffix(2);
+      if (!validHost(host) || (negative && entity) || host.find_first_not_of("0123456789.") == host.npos ||
+          tokens.size() >= MAX_SOURCE_DOMAINS) {
+        valid = false;
+        break;
+      }
+      std::string normalized(host);
+      std::ranges::transform(normalized, normalized.begin(), asciiLower);
+      tokens.push_back((negative ? "~" : "") + normalized + (entity ? ".*" : ""));
+      if (entity)
+        scope.entities.push_back(normalized);
+      else
+        (negative ? scope.hosts.negative : scope.hosts.positive).push_back(normalized);
+      if (pipe == source.npos)
+        break;
+      source.remove_prefix(pipe + 1);
+      if (source.empty())
+        valid = false;
+    }
+    if (!valid || scope.entities.empty())
+      continue;
+    // Validate the delegated grammar before claiming a scope or its cancellation controls.
+    FilterScopes delegated;
+    CancellationIdentity identity;
+    auto parsed = parseFilterRule(stripped, number, delegated, &identity);
+    if (!parsed || delegated.active() || (parsed->resources & ~ALL_HTTP_RESOURCE_MASK) != 0)
+      continue;
+    std::ranges::sort(tokens);
+    std::string key;
+    for (const auto &token : tokens) {
+      key += token;
+      key.push_back('|');
+    }
+    candidates.push_back(number);
+    if (candidates.size() > MAX_ENTITY_SCOPE_LINES || line.text.size() > MAX_ENTITY_SCOPE_BYTES - bytes) {
+      overflow = true;
+      continue;
+    }
+    bytes += line.text.size();
+    auto found = std::ranges::find(groups, key, &Group::identity);
+    if (found == groups.end()) {
+      if (groups.size() == MAX_ENTITY_SCOPE_GROUPS) {
+        overflow = true;
+        continue;
+      }
+      groups.push_back({std::move(scope), std::move(key), {}});
+      found = std::prev(groups.end());
+    }
+    found->scope.lines.push_back(number);
+    found->input += stripped;
+    found->input.push_back('\n');
+  }
+  if (overflow) {
+    // Withhold the complete bank so a discarded exception or control cannot leave an active blocker.
+    for (const auto line : candidates) {
+      dispositions[line - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+      if (!limitReasons.empty())
+        limitReasons[line - 1] = ImportLimitReason::SCOPE_SETS;
+    }
+    return;
+  }
+  for (auto &group : groups) {
+    std::vector<std::uint8_t> local(group.scope.lines.size());
+    std::vector<ImportLimitReason> reasons(local.size());
+    std::uint32_t lines = 0;
+    auto matcher = importList(group.input, local, lines, true, reasons);
+    if (!matcher || lines != local.size())
+      continue;
+    for (std::size_t index = 0; index < local.size(); ++index) {
+      const auto line = group.scope.lines[index] - 1;
+      dispositions[line] = local[index];
+      if (!limitReasons.empty())
+        limitReasons[line] = reasons[index];
+    }
+    entityScopes.push_back(std::move(group.scope));
+    entityMatchers.push_back(std::move(*matcher));
+  }
 }
 
 void Ruleset::ScopeIndex::add(const std::optional<HostScope> &scope,
@@ -4967,7 +5153,40 @@ Match Ruleset::matchRequestWithContext(Request request, std::string_view url,
 
 Match Ruleset::matchRequestWithSite(Request request, std::string_view url, Party party,
                                     std::string_view sourceHost) const noexcept {
-  return matchSiteImpl(request, url, party, sourceHost, false);
+  return matchRequestWithSiteAndEntity(request, url, party, sourceHost, {});
+}
+
+Match Ruleset::matchRequestWithSiteAndEntity(Request request, std::string_view url, Party party,
+                                             std::string_view sourceHost,
+                                             std::string_view sourceEntity) const noexcept {
+  auto result = matchSiteImpl(request, url, party, sourceHost, false);
+  const auto source = withoutRootDot(sourceHost);
+  if (!validRequest(request) || sourceHost.size() > MAX_HOST_BYTES || !validHost(source)) {
+    return result;
+  }
+  const bool entityKnown =
+    !sourceEntity.empty() && sourceEntity.size() < source.size() && validHost(sourceEntity) &&
+    sourceEntity.find_first_not_of("0123456789.") != sourceEntity.npos && source[sourceEntity.size()] == '.' &&
+    std::ranges::equal(source.substr(0, sourceEntity.size()), sourceEntity, {}, asciiLower, asciiLower);
+  for (std::size_t index = 0; index < entityScopes.size(); ++index) {
+    const auto &scope = entityScopes[index];
+    const bool veto = std::ranges::any_of(scope.hosts.negative, [&](const auto &host) {
+      return matchesHost(source, host, false);
+    });
+    const bool hostname = std::ranges::any_of(scope.hosts.positive, [&](const auto &host) {
+      return matchesHost(source, host, false);
+    });
+    const bool entity = entityKnown && std::ranges::any_of(scope.entities, [&](const auto &name) {
+                          return matchesHost(sourceEntity, name, false);
+                        });
+    if (veto || (!hostname && !entity))
+      continue;
+    auto match = entityMatchers[index].matchRequestWithSite(request, url, party, sourceHost);
+    if (match.line > 0 && match.line <= scope.lines.size())
+      match.line = scope.lines[match.line - 1];
+    result = combineMatch(result, match);
+  }
+  return result;
 }
 
 bool Ruleset::matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept {

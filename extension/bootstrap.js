@@ -609,6 +609,14 @@ function openNative(data) {
     const matchWithSiteAndMethod = library.declare("dromyuqMatchWithSiteAndMethod", abi, i32, pointer, chars, u32,
                                                    chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
                                                    chars, u32, i32.ptr, u32.ptr);
+    let matchWithSiteAndMethodAndSourceEntity = null;
+    try {
+      matchWithSiteAndMethodAndSourceEntity = library.declare("dromyuqMatchWithSiteAndMethodAndSourceEntity",
+        abi, i32, pointer, chars, u32, chars, u32, chars, u32, u32, chars, u32, u32, chars, u32,
+        chars, u32, chars, u32, i32.ptr, u32.ptr);
+    } catch (error) {
+      // Older ABI 1 libraries retain ordinary DNS scopes without an entity context.
+    }
     const httpMethodBuffers = new Map();
     for (const method of HTTP_METHODS) {
       const buffer = [ctypes.char.array()(method), method.length];
@@ -624,7 +632,7 @@ function openNative(data) {
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
     return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
-             matchWithSiteAndMethod, httpMethodBuffers, matchPopupURL,
+             matchWithSiteAndMethod, matchWithSiteAndMethodAndSourceEntity, httpMethodBuffers, matchPopupURL,
              getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], headerRules: [],
@@ -802,14 +810,15 @@ function cosmeticModes(document) {
     const urlBytes = ctypes.char.array()(spec);
     const decision = ctypes.int32_t();
     const line = ctypes.uint32_t();
+    const request = [schemeBytes, schemeBytes.length - 1, hostBytes, hostBytes.length - 1,
+                     pathBytes, pathBytes.length - 1];
+    const context = nativeSourceContext(state, host, host, PARTY_FIRST);
     for (const [mode, resource] of COSMETIC_CONTEXTS) {
       if (!(state.cosmeticExceptionTypes & mode)) {
         continue;
       }
-      const result = state.matchWithSite(
-        state.imported, schemeBytes, schemeBytes.length - 1, hostBytes, hostBytes.length - 1,
-        pathBytes, pathBytes.length - 1, resource, urlBytes, urlBytes.length - 1, PARTY_FIRST,
-        hostBytes, hostBytes.length - 1, decision.address(), line.address());
+      const result = matchImportedWithContext(state, state.imported, [...request, resource], urlBytes,
+        context, [decision.address(), line.address()]);
       if (result === 0 && decision.value === EXCEPTION) {
         modes &= ~mode;
       }
@@ -1000,10 +1009,29 @@ function saveImportReport(file) {
   publishStatus(status.rules, status.detail);
 }
 
-function siteForHost(host) {
+function entityFromBaseDomain(host, base) {
+  // The caller supplies a registrable base returned by the browser's effective TLD service.
+  const valid = value => typeof value === "string" && value.length <= 253 && value.split(".").every(label =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+  if (!valid(host) || !valid(base)) return "";
+  const suffix = base.indexOf(".");
+  return suffix > 0 && (host === base || host.endsWith("." + base))
+    ? host.slice(0, host.length - (base.length - suffix)) : "";
+}
+
+function siteForHost(host, context) {
   const normalized = host.toLowerCase().replace(/\.$/, "");
   try {
-    return effectiveTLD.getBaseDomainFromHost(normalized);
+    const base = effectiveTLD.getBaseDomainFromHost(normalized);
+    if (context) {
+      try {
+        context.entity = entityFromBaseDomain(normalized, base);
+      } catch (error) {
+        // Entity availability cannot invalidate an authoritative registrable site.
+        context.entity = "";
+      }
+    }
+    return base;
   } catch (error) {
     if (error.result === Cr.NS_ERROR_HOST_IS_IP_ADDRESS ||
         error.result === Cr.NS_ERROR_INSUFFICIENT_DOMAIN_LEVELS) {
@@ -1036,6 +1064,48 @@ function requestParty(host, sourceHost) {
   } catch (error) {
     return PARTY_UNKNOWN;
   }
+}
+
+function nativeSourceContext(state, host, sourceHost, knownParty) {
+  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? state.ctypes.char.array()(sourceHost) : null;
+  const context = { party: PARTY_UNKNOWN, source, entity: null };
+  let entity = "";
+  try {
+    if (sourceHost) {
+      if (!effectiveTLD) {
+        effectiveTLD = Cc["@mozilla.org/network/effective-tld-service;1"]
+          .getService(Ci.nsIEffectiveTLDService);
+      }
+      const site = {};
+      const sourceSite = siteForHost(sourceHost, source ? site : undefined);
+      entity = site.entity || "";
+      context.party = siteForHost(host) === sourceSite ? PARTY_FIRST : PARTY_THIRD;
+    }
+  } catch (error) {
+    // Missing, opaque, invalid and IP source entities remain explicitly unknown.
+  }
+  if (entity) {
+    try {
+      context.entity = state.ctypes.char.array()(entity);
+    } catch (error) {
+      // An unavailable entity buffer must not change the already classified request party.
+    }
+  }
+  if (knownParty !== undefined) context.party = knownParty;
+  return context;
+}
+
+function matchImportedWithContext(state, handle, request, url, context, outputs, method) {
+  const { party, source, entity } = context;
+  const sourceSize = source ? source.length - 1 : 0;
+  const urlSize = url ? url.length - 1 : 0;
+  if (state.matchWithSiteAndMethodAndSourceEntity) {
+    return state.matchWithSiteAndMethodAndSourceEntity(handle, ...request, url, urlSize, party,
+      source, sourceSize, entity, entity ? entity.length - 1 : 0, ...(method || NO_HTTP_METHOD), ...outputs);
+  }
+  return method
+    ? state.matchWithSiteAndMethod(handle, ...request, url, urlSize, party, source, sourceSize, ...method, ...outputs)
+    : state.matchWithSite(handle, ...request, url, urlSize, party, source, sourceSize, ...outputs);
 }
 
 function* topWindows(channel) {
@@ -1201,7 +1271,7 @@ function blockRequest(state, channel) {
   return false;
 }
 
-function replacementMatch(state, request, spec, sourceHost, party) {
+function replacementMatch(state, request, spec, context) {
   const resource = request[request.length - 1];
   const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" :
     resource === RESOURCE_IMAGE ? "image" : "";
@@ -1211,7 +1281,6 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   }
   const { ctypes } = state;
   const url = ctypes.char.array()(spec);
-  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
   let legacyLine = 0;
@@ -1221,8 +1290,8 @@ function replacementMatch(state, request, spec, sourceHost, party) {
   const exceptions = new Set();
   const candidates = new Map();
   for (const group of groups) {
-    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
-                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    const result = matchImportedWithContext(state, group.handle, request, url, context,
+      [decision.address(), line.address()]);
     if (result !== 0) { failed = true; continue; }
     if (decision.value !== BLOCK) continue;
     const sourceLine = group.lines[line.value - 1];
@@ -1274,7 +1343,7 @@ function requestPath(uri) {
 const MAX_QUERY_PARAMETERS = 128;
 const MAX_QUERY_REGEX_OPERATIONS = 1000000;
 
-function pruneQuery(state, channel, request, spec, sourceHost, party) {
+function pruneQuery(state, channel, request, spec, context) {
   // This first slice supports explicitly typed GET XHR/Fetch only. It never replays a request body.
   if (!state.queryRules.length || !spec || channel.requestMethod !== "GET" ||
       request[request.length - 1] !== RESOURCE_XMLHTTPREQUEST || channel.status !== Cr.NS_OK) {
@@ -1310,7 +1379,6 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
   const regexBudget = { regex: MAX_QUERY_REGEX_OPERATIONS };
   const { ctypes } = state;
   const url = ctypes.char.array()(spec);
-  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
   for (const group of state.queryRules) {
@@ -1319,8 +1387,8 @@ function pruneQuery(state, channel, request, spec, sourceHost, party) {
     if (!group.match && literal && (negated ? names.size === 1 && names.has(literal) : !names.has(literal))) {
       continue;
     }
-    const result = state.matchWithSite(group.handle, ...request, url, url.length - 1, party,
-                                      source, source ? source.length - 1 : 0, decision.address(), line.address());
+    const result = matchImportedWithContext(state, group.handle, request, url, context,
+      [decision.address(), line.address()]);
     if (result !== 0) {
       return;
     }
@@ -1429,21 +1497,19 @@ function filterResponseHeaders(state, channel, uri, info) {
                    requestPathBytes, requestPathBytes.length - 1, RESOURCE_XMLHTTPREQUEST];
   const url = ctypes.char.array()(spec);
   const sourceHost = loadingHost(info);
-  const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
-  const party = requestParty(host, sourceHost);
+  const context = nativeSourceContext(state, host, sourceHost);
   const decision = ctypes.int32_t();
   const line = ctypes.uint32_t();
-  const context = [url, url.length - 1, party, source, source ? source.length - 1 : 0];
   const outputs = [decision.address(), line.address()];
-  const ordinary = state.matchWithSiteAndMethod(state.imported, ...request, ...context,
-                                                ...requestMethodContext(state, channel), ...outputs);
+  const ordinary = matchImportedWithContext(state, state.imported, request, url, context, outputs,
+    requestMethodContext(state, channel));
   if (ordinary !== 0 || decision.value === EXCEPTION) {
     return;
   }
   const values = new Map();
   let blocked = false;
   for (const group of state.headerRules) {
-    const result = state.matchWithSite(group.handle, ...request, ...context, ...outputs);
+    const result = matchImportedWithContext(state, group.handle, request, url, context, outputs);
     if (result !== 0) {
       return;
     }
@@ -1581,31 +1647,29 @@ const responseObserver = {
       const destination = ctypes.char.array()(host);
       const requestPathBytes = ctypes.char.array()(path);
       const url = ctypes.char.array()(spec);
-      const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES ? ctypes.char.array()(sourceHost) : null;
+      const context = nativeSourceContext(state, host, sourceHost);
       const resource = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? RESOURCE_DOCUMENT : RESOURCE_SUBDOCUMENT;
       const decision = ctypes.int32_t();
       const line = ctypes.uint32_t();
-      const matchInline = (kind, initiator, sourceHost) =>
-        state.matchWithSite(state.imported, scheme, scheme.length - 1, destination, destination.length - 1,
-          requestPathBytes, requestPathBytes.length - 1, kind, url, url.length - 1,
-          requestParty(host, sourceHost), initiator, initiator ? initiator.length - 1 : 0,
-          decision.address(), line.address()) === 0 && decision.value === BLOCK;
+      const request = [scheme, scheme.length - 1, destination, destination.length - 1,
+                       requestPathBytes, requestPathBytes.length - 1];
+      const outputs = [decision.address(), line.address()];
+      const matchInline = (kind, sourceContext) =>
+        matchImportedWithContext(state, state.imported, [...request, kind], url, sourceContext, outputs) === 0 &&
+        decision.value === BLOCK;
 
       // Inline scripts use the protected document. Inline fonts keep the normal frame initiator.
       if ((inlinePolicies & INLINE_SCRIPT_POLICY) && !scriptingDisabled &&
-          matchInline(RESOURCE_INLINE_SCRIPT, destination, host)) {
+          matchInline(RESOURCE_INLINE_SCRIPT, nativeSourceContext(state, host, host))) {
         policies.push(NO_INLINE_SCRIPT_CSP);
       }
       if ((inlinePolicies & INLINE_FONT_POLICY) && !fontsDisabled &&
-          matchInline(RESOURCE_INLINE_FONT, source, sourceHost)) {
+          matchInline(RESOURCE_INLINE_FONT, context)) {
         policies.push(NO_INLINE_FONT_CSP);
       }
       const builtinPolicyCount = policies.length;
       for (const group of state.csp) {
-        const result = state.matchWithSite(group.handle, scheme, scheme.length - 1,
-          destination, destination.length - 1, requestPathBytes, requestPathBytes.length - 1,
-          resource, url, url.length - 1, requestParty(host, sourceHost), source, source ? source.length - 1 : 0,
-          decision.address(), line.address());
+        const result = matchImportedWithContext(state, group.handle, [...request, resource], url, context, outputs);
         if (diagnostics && path.startsWith("/csp-product/")) {
           writeTestLog("csp-match type=" + type + " status=" + result + " decision=" + decision.value +
                        " line=" + line.value);
@@ -1793,12 +1857,9 @@ const observer = {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const url = spec === null ? null : ctypes.char.array()(spec);
         const sourceHost = navigation ? host : (popup ? popup.sourceHost : loadingHost(info));
-        const source = sourceHost && sourceHost.length <= MAX_HOST_BYTES
-          ? ctypes.char.array()(sourceHost) : null;
-        const party = navigation ? PARTY_FIRST : requestParty(host, sourceHost);
-        result = state.matchWithSiteAndMethod(imported, ...request, url, url ? url.length - 1 : 0, party,
-                                              source, source ? source.length - 1 : 0,
-                                              ...requestMethodContext(state, channel), ...outputs);
+        const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
+        result = matchImportedWithContext(state, imported, request, url, context, outputs,
+          requestMethodContext(state, channel));
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
@@ -1810,7 +1871,7 @@ const observer = {
       if (result === 0 && (dynamicBlocked || (!manualAllowed && !dynamicAllowed))) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = loadingHost(info);
-        const replacement = replacementMatch(state, request, spec, sourceHost, requestParty(host, sourceHost));
+        const replacement = replacementMatch(state, request, spec, nativeSourceContext(state, host, sourceHost));
         if (replacement) {
           if (decision.value === EXCEPTION && replacement.importantLegacyLine) {
             decision.value = BLOCK;
@@ -1848,7 +1909,7 @@ const observer = {
       if (!redirected && !dynamicBlocked && result === 0 && decision.value !== BLOCK) {
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = loadingHost(info);
-        pruneQuery(state, channel, request, spec, sourceHost, requestParty(host, sourceHost));
+        pruneQuery(state, channel, request, spec, nativeSourceContext(state, host, sourceHost));
       }
 
       if (diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
@@ -1976,6 +2037,7 @@ function closeNative(state) {
     state.preparseFilters = null;
     state.matchWithSite = null;
     state.matchWithSiteAndMethod = null;
+    state.matchWithSiteAndMethodAndSourceEntity = null;
     state.httpMethodBuffers.clear();
     state.matchPopupURL = null;
     state.getCosmeticExceptions = null;

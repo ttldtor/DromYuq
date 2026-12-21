@@ -5157,6 +5157,100 @@ void disjointWildcardIndexRanges() {
                 "site.test", Resource::POPUP);
 }
 
+void sourceEntityScopes() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules =
+    importFilters("! physical line\n||assets.test^$script,domain=shop.*|partner.example|~blocked.shop.co.uk\n"
+                  "@@||assets.test^$script,from=sub.shop.*\n||assets.test^$script,domain=bad.*\n"
+                  "||assets.test^$script,from=bad.*,badfilter\n||assets.test^$script,domain=~shop.*\n",
+                  dispositions);
+  check(dispositions == std::vector<std::uint8_t>({0, 1, 1, 7, 8, 2}),
+        "Entity aliases share cancellation and preserve physical line dispositions");
+  const dromyuq::Request request{"https", "assets.test", "/track.js", Resource::SCRIPT};
+  const auto match = [&](std::string_view host, std::string_view entity) {
+    return rules.matchRequestWithSiteAndEntity(request, "https://assets.test/track.js", Party::THIRD, host, entity);
+  };
+  check(match("shop.org", "shop").decision == Decision::BLOCK && match("shop.org", "shop").line == 2,
+        "Public suffix context selects an entity and returns the original physical line");
+  check(match("sub.shop.co.uk", "sub.shop").decision == Decision::EXCEPTION,
+        "Entity suffixes preserve initiator subdomains and exceptions");
+  check(match("blocked.shop.co.uk", "blocked.shop").decision == Decision::NO_MATCH,
+        "An ordinary negative hostname vetoes an entity positive");
+  check(match("shop.fake.org", "shop.fake").decision == Decision::NO_MATCH &&
+          match("xshop.org", "xshop").decision == Decision::NO_MATCH,
+        "Entity matching uses label boundaries");
+  check(match("shop.org", "shop.org").decision == Decision::NO_MATCH &&
+          match("shop.org", "other").decision == Decision::NO_MATCH &&
+          match("shop.org", "").decision == Decision::NO_MATCH,
+        "Missing, whole-host and unrelated entity contexts cannot enable entity rules");
+  check(
+    rules.matchRequestWithSite(request, "https://assets.test/track.js", Party::THIRD, "sub.partner.example").decision ==
+      Decision::BLOCK,
+    "Legacy callers retain the ordinary hostname positive of a mixed scope");
+  std::string saturated;
+  for (std::size_t index = 0; index < 700; ++index) {
+    saturated += "||assets.test^$script,domain=scope" + std::to_string(index) + ".test\n";
+  }
+  std::vector<std::uint8_t> before;
+  const auto ordinary = importFilters(saturated, before);
+  saturated += "||assets.test^$script,domain=shop.*\n";
+  const auto extra = importFilters(saturated, dispositions);
+  check(std::equal(before.begin(), before.end(), dispositions.begin()) && dispositions.back() == 1,
+        "Entity reserve preserves all ordinary scope dispositions after saturation");
+  check(extra.matchRequestWithSiteAndEntity(request, "https://assets.test/track.js", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::BLOCK,
+        "Entity reserve remains available after ordinary scopes are exhausted");
+  std::string full;
+  for (std::size_t index = 0; index < dromyuq::MAX_ENTITY_SCOPE_LINES + 1; ++index) {
+    full += "||assets.test^$script,domain=shop.*\n";
+  }
+  const auto limited = importFilters(full, dispositions);
+  check(std::ranges::all_of(dispositions,
+                            [](auto item) {
+                              return item == 5;
+                            }),
+        "An overflow withholds the entire entity bank including possible exceptions");
+  check(limited.matchRequestWithSiteAndEntity(request, "https://assets.test/track.js", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::NO_MATCH,
+        "Entity capacity failure leaves no blocker active");
+  const auto malformed = importFilters("||assets.test^$script,domain=,from=shop.*\n"
+                                       "||assets.test^$script,domain=shop.*,\n"
+                                       "||assets.test^$script,,domain=shop.*\n",
+                                       dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 2}),
+        "Entity options reject empty sources, repeated aliases, empty options and a trailing comma");
+  const auto shortAnchor = importFilters("||assets.x$domain=shop.*\n||x$domain=shop.*\n"
+                                         "||127.0.0.1/dns-query$xmlhttprequest,domain=shop.*\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({2, 2, 1}),
+        "Bare short-label anchors remain unsupported while explicit IPv4 paths retain their semantics");
+  const auto bare = importFilters("||assets.test$domain=shop.*\n", dispositions);
+  const auto bareMatch = [&](std::string_view host, std::string_view url) {
+    return bare.matchRequestWithSiteAndEntity({"https", host, "/file.js", Resource::SCRIPT}, url, Party::THIRD,
+                                              "shop.org", "shop");
+  };
+  check(bareMatch("assets.test", "https://assets.test/file.js").decision == Decision::BLOCK &&
+          bareMatch("sub.assets.test", "https://sub.assets.test/file.js").decision == Decision::BLOCK &&
+          bareMatch("assets.test.invalid", "https://assets.test.invalid/file.js").decision == Decision::NO_MATCH,
+        "A source-only domain anchor preserves its exact destination hostname boundary");
+  const auto cancelled = importFilters("||assets.test$domain=shop.*\n"
+                                       "||assets.test^$from=shop.*,badfilter\n",
+                                       dispositions);
+  check(
+    dispositions == std::vector<std::uint8_t>({7, 8}) &&
+      cancelled.matchRequestWithSiteAndEntity(request, "https://assets.test/track.js", Party::THIRD, "shop.org", "shop")
+          .decision == Decision::NO_MATCH,
+    "Source-only anchors preserve domain/from cancellation across equivalent hostname spellings");
+  const auto websocket = importFilters("||assets.test^$websocket,domain=shop.*\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1}) &&
+          websocket
+              .matchRequestWithSiteAndEntity({"wss", "assets.test", "/socket", Resource::WEBSOCKET},
+                                             "wss://assets.test/socket", Party::THIRD, "shop.org", "shop")
+              .decision == Decision::BLOCK,
+        "An admitted entity-scoped websocket uses the same validated request path");
+}
+
 void dddataPopupRules() {
   std::vector<std::uint8_t> dispositions;
   const auto rules = importFilters("|dddata:text$popup\n@@|dddata:text$popup\n"
@@ -6757,6 +6851,7 @@ int main() {
   directIndexedWildcards();
   disjointWildcardIndexRanges();
   opaquePopupRules();
+  sourceEntityScopes();
   dddataPopupRules();
   popupIndexedOverflow();
   pingFilters();

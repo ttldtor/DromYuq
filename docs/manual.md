@@ -229,6 +229,15 @@ ending at `endpoint=track`. An unanchored hostname with at least three DNS
 labels and `$image` matches that hostname and its subdomains. A matching
 `$badfilter` may use the equivalent `||hostname^` form.
 
+Positive source entity scopes such as `domain=shop.*` or `from=shop.*` match
+the initiating hostname after removing its public suffix as determined by
+Pale Moon. For example, `shop.*` matches `shop.org` and `sub.shop.co.uk`.
+Ordinary positive source hostnames may appear in the same list. Either kind
+of positive match admits the source, and a matching negative hostname vetoes
+it. This subset applies to supported hostname-anchored network rules. Negative
+entities, destination entities, and wildcard destination patterns in entity
+rules are reported as skipped.
+
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
@@ -845,8 +854,12 @@ Use a direct dotted path and a JSON Boolean, finite number, string, or null.
 Each path component starts with an ASCII letter or underscore, and the path
 can contain at most eight components. The editor keeps native errors and
 parsing with a reviver. Exact exceptions and live trust revocation apply.
-Recursive paths, bracket selectors, clock templates, and response rewriting
-are outside this subset.
+Use `..showAds=false` to update every existing own `showAds` property within
+the bounded parsed structure, including at the root and inside arrays. Each
+rule collects its targets before changing any, so exceeding the limit skips
+the entire assignment. The traversal accepts at most 256 Ki UTF-16 code
+units of input and 256 matching targets. Chained recursive paths, bracket
+selectors, clock templates, and response rewriting are outside this subset.
 
 [uBlock Origin's JSONPath syntax](https://github.com/gorhill/uBlock/wiki/uBO-flavored-JSONPath)
 
