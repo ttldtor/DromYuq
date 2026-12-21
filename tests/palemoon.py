@@ -1308,6 +1308,30 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
         if case is None:
             self.send(404)
             return
+        if path == "/html-entity-script-text/document":
+            mode = case["html_entity_script_text"]
+            extra_markup = "<section>outside the supported grammar</section>" if mode == "unknown-body" else ""
+            body = ("<!doctype html><html><head></head><body>" + extra_markup + '''<script>
+window.equalityTarget = self == top;
+</script><script>
+window.equalityControl = self===top;
+</script><script>
+fetch('/result' + location.search, {method:'POST',body:JSON.stringify({
+  target:window.equalityTarget === true, control:window.equalityControl === true,
+  scriptCount:document.scripts.length, mode:document.compatMode,
+  doctype:document.doctype && document.doctype.name,
+  rootNodes:Array.from(document.childNodes, node => node.nodeType)
+})});
+</script></body></html>''').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache" if mode == "cacheable" else "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/html-head-attributes/document":
             mode = case["html_head_attributes"]
             opening = "<!doctype html><html><head>"
@@ -5489,6 +5513,52 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Browser did not exit normally")
+
+
+def check_html_entity_script_text(args, stand, profile_root, report):
+    row = report["html_entity_script_text"] = {"scenarios": [], "errors": []}
+    rules = ("dromyuq.*,alias-site.*##^script:has-text(self == top)\n"
+             "except.dromyuq.test#@#^script:has-text(self == top)\n"
+             "space.dromyuq.test#@#^script:has-text(self==top)\n")
+    cases = (
+        ("original", "site.notdromyuq.co.uk", False),
+        ("entity", "site.dromyuq.co.uk", True),
+        ("second-entity", "alias-site.test", True),
+        ("exact-exception", "except.dromyuq.test", False),
+        ("distinct-space", "space.dromyuq.test", True),
+        ("cacheable", "site.dromyuq.test", False),
+        ("unknown-body", "site.dromyuq.test", False),
+    )
+    for label, host, removes in cases:
+        profile = create_profile(profile_root, "html-entity-script-text-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("html-entity-script-text-" + label)
+        case = stand.runs[run]
+        with stand.lock:
+            case["html_entity_script_text"] = label
+        url = f"http://{host}:{stand.server_port}/html-entity-script-text/document?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No document result")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"target": not removes, "control": True, "scriptCount": 2 if removes else 3,
+                        "mode": "CSS1Compat", "doctype": "html", "rootNodes": [10, 1]}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected final document: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser failed to exit normally")
 
 
 def check_html_head_attributes(args, stand, profile_root, report, extended=True):
@@ -15796,6 +15866,8 @@ def main():
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--html-head-attributes-only", action="store_true",
                          help="verify supported HTML head selectors, header controls and actual preload requests")
+    focused.add_argument("--html-entity-script-text-only", action="store_true",
+                         help="verify scoped literal equality text and HTML pass-through controls")
     focused.add_argument("--dynamic-editor-only", action="store_true",
                         help="run the isolated dynamic rules command and network lifecycle check only")
     focused.add_argument("--xhr-abort-traffic-only", action="store_true",
@@ -16285,6 +16357,12 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+        elif args.html_entity_script_text_only:
+            check_html_entity_script_text(args, stand, profiles, report)
+            check_html_head_attributes(args, stand, profiles, report, extended=False)
+            check_html_rule(args, stand, profiles, report)
+            check_html_rule(args, stand, profiles, report, script_id=True)
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
         elif args.dynamic_editor_only:
             check_dynamic_editor(args, stand, profiles, report)
         elif args.dynamic_ui_only:
@@ -16572,6 +16650,8 @@ def main():
         checks.append(report["html_rule"])
     if "html_head_attributes" in report:
         checks.append(report["html_head_attributes"])
+    if "html_entity_script_text" in report:
+        checks.append(report["html_entity_script_text"])
     if "html_script_id" in report:
         checks.append(report["html_script_id"])
     if "html_script_alternation" in report:

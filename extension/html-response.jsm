@@ -70,7 +70,7 @@ function findHeadRemovals(bytes, rules) {
 }
 
 // This deliberately accepts only a small, unambiguous subset of HTML. It never parses or constructs a DOM.
-function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules) {
+function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules, equalityTexts) {
   try {
     Cu.importGlobalProperties(["TextDecoder"]);
     new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
@@ -82,6 +82,7 @@ function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules) {
   const end = bytes.length - SUFFIX.length;
   let position = head ? head.bodyStart : PREFIX.length;
   let count = head ? head.count : 0, removalStart = -1;
+  let preserveLength = Boolean(head);
   const stack = [], seen = new Set(), ranges = head ? head.ranges : [];
   while (position < end) {
     if (bytes[position] !== "<") {
@@ -104,9 +105,12 @@ function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules) {
       const text = bytes.slice(content, next);
       if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
       position = next + "</script>".length;
-      if ((id && (ids.has(id) || scriptIDs.has(id))) || scriptTexts.some(needle => text.includes(needle))) {
+      const equalityMatched = equalityTexts.some(needle => text.includes(needle));
+      if (equalityMatched || (id && (ids.has(id) || scriptIDs.has(id))) ||
+          scriptTexts.some(needle => text.includes(needle))) {
         ranges.push([start, position]);
       }
+      if (equalityMatched) preserveLength = true;
       continue;
     }
     const close = /^<\/(div|span)>/.exec(tail);
@@ -139,7 +143,7 @@ function rewrite(bytes, ids, scriptTexts, scriptIDs, headRules) {
   }
   result += bytes.slice(from);
   // HTML ignores leading ASCII spaces before the standards doctype, preserving wire length without DOM nodes.
-  return head ? " ".repeat(bytes.length - result.length) + result : result;
+  return preserveLength ? " ".repeat(bytes.length - result.length) + result : result;
 }
 
 function inputFor(bytes) {
@@ -156,6 +160,7 @@ function install(channel, ids, isCurrent, onReleased) {
   try {
     if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS) return null;
     const selected = new Set(), scriptIDs = new Set(), scriptTexts = new Set(), headRules = [];
+    const equalityTexts = new Set();
     for (const id of ids) {
       if (typeof id === "string" && ID.test(id)) selected.add(id);
       else if (!id || typeof id.value !== "string") return null;
@@ -166,13 +171,19 @@ function install(channel, ids, isCurrent, onReleased) {
         if (!alternatives) return null;
         for (const alternative of alternatives) scriptTexts.add(alternative);
       } else if (id.kind === "meta-content" || id.kind === "preload-href") headRules.push(id);
-      else return null;
+      else if (id.kind === "script-equality-text" && HTMLFilters.scriptEqualityText(id.value)) {
+        equalityTexts.add(id.value);
+      } else return null;
     }
     const needles = Array.from(scriptTexts);
-    const usableHeadRules = headRules.length && acceptHeadRewrite(channel) ? headRules : [];
-    if (!usableHeadRules.length && !selected.size && !scriptIDs.size && !needles.length) return null;
+    const allowFixedLength = (headRules.length || equalityTexts.size) && acceptFixedLengthHTMLRewrite(channel);
+    const usableHeadRules = allowFixedLength ? headRules : [];
+    const usableEqualityTexts = allowFixedLength ? Array.from(equalityTexts) : [];
+    if (!usableHeadRules.length && !usableEqualityTexts.length && !selected.size && !scriptIDs.size && !needles.length) {
+      return null;
+    }
     return installStream(channel, isCurrent, onReleased, "text/html",
-      bytes => rewrite(bytes, selected, needles, scriptIDs, usableHeadRules));
+      bytes => rewrite(bytes, selected, needles, scriptIDs, usableHeadRules, usableEqualityTexts));
   } catch (_) { return null; }
 }
 
@@ -200,7 +211,7 @@ function acceptJSON(channel) {
   return acceptRewritableResponse(channel, "application/json");
 }
 
-function acceptHeadRewrite(channel) {
+function acceptFixedLengthHTMLRewrite(channel) {
   if (!acceptRewritableResponse(channel, "text/html", ["Link", "Refresh"])) return false;
   try {
     const http = channel.QueryInterface(Ci.nsIHttpChannel), lengths = [];
