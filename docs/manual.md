@@ -913,8 +913,11 @@ whose own property equals a JSON scalar.
 example.test##+js(json-edit-xhr-response, .result.timeline.*[?.type=="ad"], propsToMatch, /api/timeline)
 ~~~
 
-Use a direct dotted path followed by a wildcard and one scalar equality
-predicate. Matching array entries are removed and the remaining entries
+Use a direct dotted path followed by a wildcard and one predicate. Use
+`==` for strict scalar equality, `*=` for a substring, `^=` for a prefix,
+or `$=` for a suffix. These text operators compare the field converted
+to a string with a quoted string literal, using case-sensitive matching.
+Matching array entries are removed and the remaining entries
 keep their order. Matching object keys are removed. If a selected child
 is an array, the predicate tests its immediate entries. The response,
 URL substring, and exception rules follow the same limits as JSON
@@ -929,10 +932,13 @@ eligible response. Use `trusted-json-edit-fetch-response` for Fetch or
 
 ~~~text
 example.test##+js(trusted-json-edit-fetch-response, .features.showAds=false, propsToMatch, /api/config)
+example.test##+js(trusted-json-edit-xhr-response, ..features.showAds=false, propsToMatch, /api/config)
 ~~~
 
-This subset uses direct dotted paths and accepts JSON Booleans, finite
-numbers, strings, and null. The response and optional URL substring use
+Start a dotted path with `.` to select from the root, or with `..` or
+`$..` to try the path at the root and each descendant. The matched field
+must already exist. Values can be JSON Booleans, finite numbers, strings,
+or null. The response and optional URL substring use
 the same limits as JSON pruning. Trust is checked when the response is
 transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change

@@ -42,6 +42,16 @@ RESOURCES = {
     "/control.js": "control",
     "/promo/pixel.png": "pixel",
 }
+JSON_RESPONSE_TEXT_ROWS = [
+    {"type": "story", "id": 1},
+    {"type": "x'+'y", "id": 2},
+    {"type": ["x'+'y"], "id": 3},
+    {"prefix": "ad-title", "id": 4},
+    {"suffix": "topic-ad", "id": 5},
+    {"prefix": "x-ad-title", "suffix": "topic-ad-copy", "id": 6},
+    {"prefix": 123, "id": 7},
+]
+JSON_RESPONSE_UNCOERCIBLE = [{"type": {"toString": None, "valueOf": None}, "id": 8}]
 PAGE = """<!doctype html>
 <meta charset="UTF-8"><title>DromYuq loopback test</title>
 <link rel="icon" href="data:,">
@@ -1787,9 +1797,16 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   async function phase(index) { return {fetch:await fetchCase(index), xhr:await xhrCase(index)}; }
   try {
     const before = await phase(1);
+    const checks = {};
+    if (new URLSearchParams(location.search).get('descendant') === '1') {
+      const budget = await phase('budget');
+      const original = JSON.stringify({rows:Array.from({length:257}, () => ({timeline:{first:{type:'story'}}})), extra:1});
+      checks.budgetFetch = budget.fetch.raw === original && budget.fetch.clone === original;
+      checks.budgetXHR = budget.xhr.raw === original;
+    }
     await fetch('/composed-json-response/hold?run=' + run);
     const after = await phase(2);
-    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before, after})});
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before, after, checks})});
   } catch (error) {
     await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
   }
@@ -1827,11 +1844,17 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
         elif path == "/composed-json-response/data":
             data = {"result": {"timeline": {"first": {"type": "story"}, "second": {"type": "ad"},
                                             "third": {"type": "story"}}}, "extra": 1}
+            if case.get("descendant"):
+                data["backup"] = [{"timeline": {"first": {"type": "story"}}},
+                                  {"timeline": {"first": {"other": 1}}}]
+                data["overlap"] = {"marker": {"marker": 1}}
+                if parse_qs(urlsplit(self.path).query).get("phase") == ["budget"]:
+                    data = {"rows": [{"timeline": {"first": {"type": "story"}}} for _ in range(257)], "extra": 1}
             body, mime = json.dumps(data, separators=(",", ":")).encode("ascii"), "application/json; charset=utf-8"
         elif path == "/filtered-json-response/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
-  const run = new URLSearchParams(location.search).get('run');
+  const options = new URLSearchParams(location.search), run = options.get('run');
   function url(name, api) { return '/filtered-json-response/' + name + '?run=' + run + '&api=' + api; }
   async function fetchCase(name) {
     const response = await fetch(url(name, 'fetch')), clone = response.clone();
@@ -1847,7 +1870,9 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
   }); }
   try {
     const result = {};
-    for (const name of ['eligible-array', 'eligible-object', 'nomatch'])
+    const names = ['eligible-array', 'eligible-object', 'nomatch'];
+    if (options.get('text') === '1') names.push('eligible-bad-coercion');
+    for (const name of names)
       result[name] = {fetch:await fetchCase(name), xhr:await xhrCase(name)};
     await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
   } catch (error) {
@@ -1859,6 +1884,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             name = path.rsplit("/", 1)[-1]
             values = [{"type": "story", "id": 1}, {"type": "ad", "id": 2},
                       {"type": ["ad"], "id": 3}, {"type": "ad", "id": 4}, {"type": "AD", "id": 5}]
+            if case.get("response_text"):
+                values = JSON_RESPONSE_UNCOERCIBLE if name == "eligible-bad-coercion" else JSON_RESPONSE_TEXT_ROWS
             timeline = {f"item{index}": value for index, value in enumerate(values)} if name == "eligible-object" else values
             data = {"result": {"timeline": timeline, "keep": "yes"}, "extra": "stay"}
             body, mime = json.dumps(data, separators=(",", ":")).encode("ascii"), "application/json; charset=utf-8"
@@ -4199,6 +4226,9 @@ setTimeout(function() {
         if case is not None and case["label"] == "json-response-prune" and path == "/json-response/report":
             # Preserve the oversize control's complete raw, clone, and parsed representations.
             report_limit = 128 * 1024
+        elif case is not None and case.get("response_text") and path == "/result":
+            # Keep exact Fetch, clone and XHR bytes for the text predicate controls.
+            report_limit = 16 * 1024
         elif path not in ("/result", "/cosmetic-observation", "/popup27-seen"):
             self.send(404)
             return
@@ -8148,18 +8178,25 @@ def check_json_response_reload(args, stand, profile_root, probe, report):
             row["errors"].append("JSON response reload browser did not quit gracefully")
 
 
-def check_composed_json_response(args, stand, profile_root, probe, report):
-    row = report["composed_json_response"] = {"scenarios": [], "errors": []}
+def check_composed_json_response(args, stand, profile_root, probe, report, descendant=False):
+    section = "descendant_json_response" if descendant else "composed_json_response"
+    row = report[section] = {"scenarios": [], "errors": []}
     for reverse in (False, True):
         label = "filter-first" if reverse else "trusted-first"
-        profile = create_profile(profile_root, "composed-json-response-" + label)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + label)
         rules = []
         for api in ("fetch", "xhr"):
-            trusted = f'trusted-json-edit-{api}-response, .result.timeline.first.type="ad"'
+            query = '$..timeline.first.type="ad"' if api == "fetch" else '..timeline.first.type="ad"'
+            if descendant:
+                trusted = f"trusted-json-edit-{api}-response, {query}, propsToMatch, /composed-json-response/data"
+            else:
+                trusted = f'trusted-json-edit-{api}-response, .result.timeline.first.type="ad"'
             filtered = f'json-edit-{api}-response, .result.timeline.*[?.type=="ad"]'
             prune = f'json-prune-{api}-response, extra'
             ordered = (filtered, trusted, prune) if reverse else (trusted, filtered, prune)
             rules.extend(f"site.dromyuq.test##+js({rule})\n" for rule in ordered)
+            if descendant:
+                rules.append(f"site.dromyuq.test##+js(trusted-json-edit-{api}-response, ..marker=0)\n")
         encoded = "".join(rules).encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -8172,6 +8209,7 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
         (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         warm, run = stand.new_run("composed-json-response-warm"), stand.new_run("composed-json-response")
         case = stand.runs[run]
+        case["descendant"] = descendant
         case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
         port = stand.server_port
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
@@ -8183,7 +8221,8 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
             if "error" in status:
                 raise RuntimeError(status["error"])
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://site.dromyuq.test:{port}/composed-json-response/page?run={run}"
+                stand.runs[warm]["next"] = (f"http://site.dromyuq.test:{port}/composed-json-response/page"
+                                           f"?run={run}&descendant={int(descendant)}")
             if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No composed JSON revocation checkpoint for {label}")
             (profile / "revoke-trust-only.go").touch()
@@ -8197,14 +8236,25 @@ def check_composed_json_response(args, stand, profile_root, probe, report):
                 item["page"], item["http"] = case["result"], list(case["requests"])
             if "error" in item["page"]:
                 raise RuntimeError(item["page"]["error"])
+            if descendant and item["page"].get("checks") != {"budgetFetch": True, "budgetXHR": True}:
+                raise RuntimeError(f"Unexpected descendant budget fallback for {label}: {item['page'].get('checks')!r}")
             source = {"result": {"timeline": {"first": {"type": "story"}, "second": {"type": "ad"},
                                                "third": {"type": "story"}}}, "extra": 1}
+            if descendant:
+                source["backup"] = [{"timeline": {"first": {"type": "story"}}},
+                                    {"timeline": {"first": {"other": 1}}}]
+                source["overlap"] = {"marker": {"marker": 1}}
             original = json.dumps(source, separators=(",", ":"))
             for phase in (1, 2):
                 timeline = {"third": {"type": "story"}}
                 if phase == 2 or reverse:
                     timeline = {"first": {"type": "ad" if phase == 1 else "story"}, **timeline}
-                compact = json.dumps({"result": {"timeline": timeline}}, separators=(",", ":"))
+                transformed = {"result": {"timeline": timeline}}
+                if descendant:
+                    transformed["backup"] = [{"timeline": {"first": {"type": "ad" if phase == 1 else "story"}}},
+                                             {"timeline": {"first": {"other": 1}}}]
+                    transformed["overlap"] = {"marker": 0} if phase == 1 else source["overlap"]
+                compact = json.dumps(transformed, separators=(",", ":"))
                 raw = compact + " " * (len(original) - len(compact))
                 for api in ("fetch", "xhr"):
                     url = f"http://site.dromyuq.test:{port}/composed-json-response/data?run={run}&api={api}&phase={phase}"
@@ -8288,15 +8338,27 @@ def check_composed_json_boundaries(args, stand, profile_root, probe, report):
         if not browser.graceful:
             row["errors"].append("Composed JSON boundary browser did not quit gracefully")
 
-def check_filtered_json_response(args, stand, profile_root, probe, report):
-    selector = '.result.timeline.*[?.type=="ad"]'
+def check_filtered_json_response(args, stand, profile_root, probe, report, response_text=False):
+    selectors = ('.result.timeline.*[?.type*="\'+\'"]', '.result.timeline.*[?.prefix^="ad-"]',
+                 '.result.timeline.*[?.suffix$="-ad"]', '.result.timeline.*[?.prefix^="1"]') if response_text else (
+                 '.result.timeline.*[?.type=="ad"]',)
     suffix = ", propsToMatch, /filtered-json-response/eligible"
     tokens = ("json-edit-fetch-response", "json-edit-xhr-response")
-    rules = "".join(f"site.dromyuq.test##+js({token}, {selector}{suffix})\n" for token in tokens)
-    rules += "".join(f"except.site.dromyuq.test#@#+js({token}.js, {selector}{suffix})\n" for token in tokens)
-    row = report["filtered_json_response"] = {"scenarios": [], "errors": []}
+    rules = "".join(f"site.dromyuq.test##+js({token}, {selector}{suffix})\n"
+                    for token in tokens for selector in selectors)
+    rules += "".join(f"except.site.dromyuq.test#@#+js({token}.js, {selector}{suffix})\n"
+                     for token in tokens for selector in selectors)
+    if response_text:
+        needle = "/filtered-json-response/eligible-bad-coercion"
+        pruning = "".join(f"site.dromyuq.test##+js(json-prune-{api}-response, extra, , propsToMatch, {needle})\n"
+                          f"except.site.dromyuq.test#@#+js(json-prune-{api}-response, extra, , propsToMatch, {needle})\n"
+                          for api in ("fetch", "xhr"))
+        rules = (pruning + rules + 'site.dromyuq.test##+js(json-edit-fetch-response, .result.timeline.*[?.type*=1])\n'
+                 'site.dromyuq.test##+js(json-edit, ..result.timeline.*[?.type*="ad"])\n')
+    section = "json_response_text" if response_text else "filtered_json_response"
+    row = report[section] = {"scenarios": [], "errors": []}
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
-        profile = create_profile(profile_root, "filtered-json-response-" + host)
+        profile = create_profile(profile_root, section.replace("_", "-") + "-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
@@ -8306,6 +8368,8 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
         (profile / "import-probe").touch()
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("filtered-json-response-warm"), stand.new_run("filtered-json-response")
+        case = stand.runs[run]
+        case["response_text"] = response_text
         port = stand.server_port
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
         item = {"host": host}
@@ -8313,12 +8377,13 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if ("error" in status or status.get("import", {}).get("imported") != "4 active rules" or
-                    status.get("import", {}).get("skipped") != "0"):
+            expected_imported = len(selectors) * 4 + (4 if response_text else 0)
+            if ("error" in status or status.get("import", {}).get("imported") != f"{expected_imported} active rules" or
+                    status.get("import", {}).get("skipped") != ("2" if response_text else "0")):
                 raise RuntimeError(f"Unexpected filtered JSON response import: {status!r}")
             with stand.lock:
-                stand.runs[warm]["next"] = f"http://{host}:{port}/filtered-json-response/page?run={run}"
-            case = stand.runs[run]
+                stand.runs[warm]["next"] = (f"http://{host}:{port}/filtered-json-response/page"
+                                           f"?run={run}&text={int(response_text)}")
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No filtered JSON response result for {host}")
             with stand.lock:
@@ -8327,15 +8392,24 @@ def check_filtered_json_response(args, stand, profile_root, probe, report):
                 raise RuntimeError(item["page"]["error"])
             values = [{"type": "story", "id": 1}, {"type": "ad", "id": 2},
                       {"type": ["ad"], "id": 3}, {"type": "ad", "id": 4}, {"type": "AD", "id": 5}]
-            for name in ("eligible-array", "eligible-object", "nomatch"):
-                timeline = ({f"item{index}": value for index, value in enumerate(values)}
-                            if name == "eligible-object" else values)
+            removed_ids = {2, 4}
+            if response_text:
+                values = JSON_RESPONSE_TEXT_ROWS
+                removed_ids = {2, 3, 4, 5, 7}
+            names = ["eligible-array", "eligible-object", "nomatch"]
+            if response_text:
+                names.append("eligible-bad-coercion")
+            for name in names:
+                rows = JSON_RESPONSE_UNCOERCIBLE if name == "eligible-bad-coercion" else values
+                timeline = ({f"item{index}": value for index, value in enumerate(rows)}
+                            if name == "eligible-object" else rows)
                 original = {"result": {"timeline": timeline, "keep": "yes"}, "extra": "stay"}
                 source = json.dumps(original, separators=(",", ":"))
                 raw = source
-                if active and name != "nomatch":
-                    remaining = ({key: value for key, value in timeline.items() if value["type"] != "ad"}
-                                 if isinstance(timeline, dict) else [value for value in timeline if value["type"] != "ad"])
+                if active and name in ("eligible-array", "eligible-object"):
+                    remaining = ({key: value for key, value in timeline.items() if value["id"] not in removed_ids}
+                                 if isinstance(timeline, dict) else [value for value in timeline
+                                                                   if value["id"] not in removed_ids])
                     changed = {"result": {"timeline": remaining, "keep": "yes"}, "extra": "stay"}
                     compact = json.dumps(changed, separators=(",", ":"))
                     raw = compact + " " * (len(source) - len(compact))
@@ -14317,8 +14391,12 @@ def main():
                          help="run scoped native innerHTML prevention and reload controls")
     focused.add_argument("--json-response-reload-only", action="store_true",
                          help="run in-flight JSON response rule reload checks")
+    focused.add_argument("--json-response-text-only", action="store_true",
+                         help="run private JSON response text comparisons for native Fetch and XHR")
     focused.add_argument("--filtered-json-response-only", action="store_true",
                          help="run filtered JSON response array and object checks")
+    focused.add_argument("--descendant-json-response-only", action="store_true",
+                         help="run trusted descendant response edits, composition and trust revocation")
     focused.add_argument("--composed-json-response-only", action="store_true",
                          help="run composed JSON response source order and trust revocation checks")
     focused.add_argument("--implicit-query-prune-only", action="store_true",
@@ -14463,6 +14541,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_response_reload(args, stand, profiles, probe, report)
+        elif args.descendant_json_response_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_composed_json_response(args, stand, profiles, probe, report, descendant=True)
         elif args.composed_json_response_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14471,6 +14556,13 @@ def main():
                     package.write(fixture / name, name)
             check_composed_json_response(args, stand, profiles, probe, report)
             check_composed_json_boundaries(args, stand, profiles, probe, report)
+        elif args.json_response_text_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
         elif args.filtered_json_response_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -14687,7 +14779,9 @@ def main():
             check_json_response_prune(args, stand, profiles, probe, report)
             check_json_response_reload(args, stand, profiles, probe, report)
             check_composed_json_response(args, stand, profiles, probe, report)
+            check_composed_json_response(args, stand, profiles, probe, report, descendant=True)
             check_composed_json_boundaries(args, stand, profiles, probe, report)
+            check_filtered_json_response(args, stand, profiles, probe, report, response_text=True)
             check_prevent_innerhtml(args, stand, profiles, probe, report)
             check_current_script_abort(args, stand, profiles, report)
             check_nowebrtc(args, stand, profiles, probe, report)
@@ -14756,8 +14850,12 @@ def main():
         checks.append(report["composed_json_boundaries"])
     if "composed_json_response" in report:
         checks.append(report["composed_json_response"])
+    if "descendant_json_response" in report:
+        checks.append(report["descendant_json_response"])
     if "filtered_json_response" in report:
         checks.append(report["filtered_json_response"])
+    if "json_response_text" in report:
+        checks.append(report["json_response_text"])
     if "json_response_prune" in report:
         checks.append(report["json_response_prune"])
     if "prevent_innerhtml" in report:

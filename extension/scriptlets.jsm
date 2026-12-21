@@ -808,26 +808,29 @@ function parseJSONResponse(args, transport) {
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
-function parseJSONChildFilter(query, prefix) {
+function parseJSONChildFilter(query, prefix, allowStringSearch = false) {
   const at = query.indexOf(".*[?.");
   if (!query.startsWith(prefix) || at <= prefix.length) return null;
   const paths = jsonPaths(query.slice(prefix.length, at));
   if (!paths || paths.length !== 1 || paths[0].some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) return null;
-  const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)==/.exec(tail);
+  const tail = query.slice(at + 5), field = /^([A-Za-z_][A-Za-z0-9_]*)(==|[\^$*]=)/.exec(tail);
   if (!field || field[1].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(field[1])) return null;
+  const operator = field[2];
+  if (operator !== "==" && !allowStringSearch) return null;
   const literal = tail.slice(field[0].length);
   const primitive = /^"(?:[^"\\]|\\.)*"/.exec(literal) ||
     /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/.exec(literal);
   if (!primitive || literal.slice(primitive[0].length) !== "]") return null;
   let value;
   try { value = JSON_SHAPE_PARSE(primitive[0]); } catch (_) { return null; }
-  if (typeof value === "number" && !Number.isFinite(value)) return null;
-  return {selectionPath: paths[0], condition: {name: field[1], value}};
+  if ((operator !== "==" && typeof value !== "string") ||
+      (typeof value === "number" && !Number.isFinite(value))) return null;
+  return {selectionPath: paths[0], condition: {name: field[1], operator, value}};
 }
 
 function parseJSONFilterResponse(args, transport) {
   if (args.length !== 2 && args.length !== 4) return null;
-  const filter = parseJSONChildFilter(args[1] || "", ".");
+  const filter = parseJSONChildFilter(args[1] || "", ".", true);
   if (!filter) return null;
   const urlNeedle = jsonResponseURL(args, 2);
   if (urlNeedle === null) return null;
@@ -838,17 +841,20 @@ function parseJSONFilterResponse(args, transport) {
 
 function parseJSONEditResponse(args, transport) {
   if (args.length !== 2 && args.length !== 4) return null;
-  if (!args[1] || !args[1].startsWith(".") || args[1].startsWith("..")) return null;
-  const edit = parseJsonEdit(args.slice(0, 2));
+  if (!args[1]) return null;
+  // The pinned grammar accepts an explicit root before descendant selection; retain raw argv in the exception key.
+  const query = args[1].startsWith("$..") ? args[1].slice(1) : args[1];
+  if (!query.startsWith(".")) return null;
+  const edit = parseJsonEdit([args[0], query], true);
   const urlNeedle = jsonResponseURL(args, 2);
-  if (!edit || edit.predicate || edit.descendant || urlNeedle === null ||
+  if (!edit || edit.predicate || urlNeedle === null ||
       (typeof edit.value === "string" && edit.value.includes("${"))) return null;
   return { family: transport === "fetch" ? "jsonFetchEditResponse" : "jsonXHREditResponse",
-    path: edit.path, value: edit.value, steps: edit.steps, urlNeedle, requiresTrust: true,
+    path: edit.path, value: edit.value, descendant: edit.descendant, steps: edit.steps, urlNeedle, requiresTrust: true,
     key: "json-edit-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
-function parseJsonEdit(args) {
+function parseJsonEdit(args, allowDescendantPath = false) {
   if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
   let query = args[1];
   let predicate = null;
@@ -873,7 +879,7 @@ function parseJsonEdit(args) {
   if (!paths || paths.length !== 1 || paths[0].some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment))) {
     return null;
   }
-  if (descendant && paths[0].length !== 1) return null;
+  if (descendant && !allowDescendantPath && paths[0].length !== 1) return null;
   let value;
   try {
     value = JSON.parse(query.slice(equal + 1));
@@ -1302,6 +1308,15 @@ function isJSONResponse(rule) {
     "jsonFetchEditResponse", "jsonXHREditResponse"].includes(rule.family);
 }
 
+function matchesJSONResponseProperty(value, condition) {
+  if (condition.operator === "==") return value === condition.value;
+  // The response is an intrinsic JSON tree. Its scalar and array text is independent of page scripts.
+  const text = String(value);
+  if (condition.operator === "^=") return text.startsWith(condition.value);
+  if (condition.operator === "$=") return text.endsWith(condition.value);
+  return text.includes(condition.value);
+}
+
 function pruneJSONResponseChildren(root, rule, work) {
   const found = jsonPathTarget(root, rule.selectionPath);
   const container = found && found.descriptor.value;
@@ -1329,7 +1344,7 @@ function pruneJSONResponseChildren(root, rule, work) {
     if (child === null || typeof child !== "object") return true;
     const condition = Object.getOwnPropertyDescriptor(child, rule.condition.name);
     if (!condition || !Object.prototype.hasOwnProperty.call(condition, "value") ||
-        condition.value !== rule.condition.value) return true;
+        !matchesJSONResponseProperty(condition.value, rule.condition)) return true;
     if (targets.length >= MAX_JSON_DESCENDANT_TARGETS - work.changed) return false;
     const array = Array.isArray(owner), target = array ? Number(key) : key;
     if (array && (!Number.isSafeInteger(target) || target < 0 || String(target) !== key || target >= owner.length)) {
@@ -1367,6 +1382,53 @@ function pruneJSONResponseChildren(root, rule, work) {
 
 function hasJSONResponses() {
   return jsonResponsesActive;
+}
+
+function jsonResponseDescendantEdits(root, rule, work) {
+  const targets = [], pending = [{value: root, depth: 0}];
+  while (pending.length) {
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    const {value, depth} = pending.pop();
+    if (++work.nodes > MAX_JSON_DESCENDANT_NODES || depth > MAX_JSON_DESCENDANT_DEPTH) return null;
+    // Every value comes from the captured parser's private tree, never a Page object or parser replacement.
+    let owner = value;
+    for (let index = 0; index < rule.path.length; index++) {
+      if (owner === null || typeof owner !== "object") break;
+      if (work.remaining < 1) return null;
+      --work.remaining;
+      const name = rule.path[index];
+      const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) break;
+      if (index !== rule.path.length - 1) {
+        owner = descriptor.value;
+        continue;
+      }
+      if (!descriptor.enumerable || !descriptor.writable || Object.is(descriptor.value, rule.value)) break;
+      if (targets.length >= MAX_JSON_DESCENDANT_TARGETS - work.changed || work.remaining < 1) return null;
+      --work.remaining;
+      targets.push({target: owner, name});
+    }
+    if (work.remaining < 1) return null;
+    --work.remaining;
+    const keys = Object.keys(value);
+    if (keys.length > MAX_JSON_DESCENDANT_NODES || keys.length > work.remaining) return null;
+    work.remaining -= keys.length;
+    // Reverse-push descendants so complete paths are selected at root, then in native-key pre-order.
+    for (let index = keys.length - 1; index >= 0; index--) {
+      const name = keys[index];
+      if (UNSAFE_JSON_NAMES.has(name)) continue;
+      if (work.remaining < 1) return null;
+      --work.remaining;
+      const descriptor = Object.getOwnPropertyDescriptor(value, name);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) continue;
+      const child = descriptor.value;
+      if (child === null || typeof child !== "object") continue;
+      if (pending.length >= MAX_JSON_DESCENDANT_NODES) return null;
+      pending.push({value: child, depth: depth + 1});
+    }
+  }
+  return targets;
 }
 
 function selectJSONResponse(host, transport, url) {
@@ -1407,7 +1469,7 @@ function selectJSONResponse(host, transport, url) {
     try {
       let result = JSON_SHAPE_PARSE(text);
       if (result === null || typeof result !== "object") return null;
-      const work = {remaining: MAX_JSON_DESCRIPTOR_STEPS, changed: 0};
+      const work = {remaining: MAX_JSON_DESCRIPTOR_STEPS, changed: 0, nodes: 0};
       let trustedWrites = false, output = null, serialized = 0;
       for (let index = 0; index < rules.length; ++index) {
         const rule = rules[index];
@@ -1417,15 +1479,29 @@ function selectJSONResponse(host, transport, url) {
         work.remaining -= rule.steps;
         const before = work.changed;
         if (rule.requiresTrust) {
-          const found = jsonPathTarget(result, rule.path);
-          if (!found || !found.descriptor.enumerable || !found.descriptor.writable ||
-              Object.is(rule.value, found.descriptor.value)) continue;
-          if (work.changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
-          if (!currentGeneration()) return null;
-          if (!mayEdit()) continue;
-          Object.defineProperty(found.target, found.name, {value: rule.value});
-          ++work.changed;
-          trustedWrites = true;
+          if (rule.descendant) {
+            const targets = jsonResponseDescendantEdits(result, rule, work);
+            if (!targets) return null;
+            if (!mayEdit()) continue;
+            // Selected parent slots must remain objects until their deeper selections have been updated.
+            for (let target = targets.length - 1; target >= 0; --target) {
+              if (!currentGeneration() || !mayEdit()) return null;
+              const found = targets[target];
+              Object.defineProperty(found.target, found.name, {value: rule.value});
+              ++work.changed;
+              trustedWrites = true;
+            }
+          } else {
+            const found = jsonPathTarget(result, rule.path);
+            if (!found || !found.descriptor.enumerable || !found.descriptor.writable ||
+                Object.is(rule.value, found.descriptor.value)) continue;
+            if (work.changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
+            if (!currentGeneration()) return null;
+            if (!mayEdit()) continue;
+            Object.defineProperty(found.target, found.name, {value: rule.value});
+            ++work.changed;
+            trustedWrites = true;
+          }
         } else if (rule.selectionPath) {
           if (!pruneJSONResponseChildren(result, rule, work)) return null;
         } else {
