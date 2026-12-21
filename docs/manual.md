@@ -903,8 +903,8 @@ This subset uses direct dotted paths and accepts JSON Booleans, finite
 numbers, strings, and null. The response and optional URL substring use
 the same limits as JSON pruning. Trust is checked when the response is
 transformed. Ordinary pruning rules continue to apply after trust is revoked.
-If the transformed JSON exceeds the original byte length, the response
-retains its original bytes.
+A response retains its original bytes if trust is lost after a trusted change
+is prepared, or if the transformed JSON exceeds the original byte length.
 
 ### Editing trusted JSON values
 

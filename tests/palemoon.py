@@ -1730,6 +1730,49 @@ const result = {array, object, props, terminal, absent, needle, needleAbsent,
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-json-response/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async function() {
+  const query = new URLSearchParams(location.search), run = query.get('run');
+  function url(name, api, phase) { return '/trusted-json-response/' + name + '?run=' + run + '&api=' + api + '&phase=' + phase; }
+  async function fetchCase(name, phase) {
+    const response = await fetch(url(name, 'fetch', phase)), clone = response.clone();
+    const raw = await response.text(), copied = await clone.text();
+    return {raw, copied, status:response.status, type:response.type, url:response.url,
+      length:response.headers.get('content-length'), mime:response.headers.get('content-type')};
+  }
+  function xhrCase(name, phase) { return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(); xhr.open('GET', url(name, 'xhr', phase));
+    xhr.onload = () => resolve({raw:xhr.responseText, status:xhr.status, url:xhr.responseURL,
+      length:xhr.getResponseHeader('content-length'), mime:xhr.getResponseHeader('content-type')});
+    xhr.onerror = () => reject(new Error('XHR failed')); xhr.send();
+  }); }
+  async function phase(index) {
+    const result = {};
+    for (const name of ['eligible', 'nomatch']) result[name] = {
+      fetch:await fetchCase(name, index), xhr:await xhrCase(name, index)};
+    return result;
+  }
+  try {
+    const before = await phase(1);
+    if (query.has('revoke')) {
+      await fetch('/trusted-json-response/hold?run=' + run);
+      const after = await phase(2);
+      await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before, after})});
+    } else await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({before})});
+  } catch (error) {
+    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
+  }
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-json-response/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
+        elif path in ("/trusted-json-response/eligible", "/trusted-json-response/nomatch"):
+            body, mime = b'{ "ad" : 1, "f" : 0, "x" : 0 }', "application/json; charset=utf-8"
         elif path == "/json-response/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
@@ -7773,6 +7816,109 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_json_response(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js("
+    fetch_edit = "trusted-json-edit-fetch-response, .f=1, propsToMatch, /trusted-json-response/eligible"
+    xhr_edit = "trusted-json-edit-xhr-response, .x=2, propsToMatch, /trusted-json-response/eligible"
+    missing = "trusted-json-edit-fetch-response, .missing=1, propsToMatch, /trusted-json-response/eligible"
+    fetch_prune = "json-prune-fetch-response, ad, , propsToMatch, /trusted-json-response/eligible"
+    xhr_prune = "json-prune-xhr-response, ad, , propsToMatch, /trusted-json-response/eligible"
+    rules = "".join(prefix + rule + ")\n" for rule in (fetch_edit, xhr_edit, missing, fetch_prune, xhr_prune))
+    for rule in (fetch_edit, xhr_edit):
+        token, args_text = rule.split(",", 1)
+        rules += "except.site.dromyuq.test#@#+js(" + token + ".js," + args_text + ")\n"
+    encoded = rules.encode("utf-8")
+    row = report["trusted_json_response"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", "correct"), ("trusted-import", "site.dromyuq.test", "correct"),
+             ("untrusted", "site.dromyuq.test", "absent"), ("wrong-pin", "site.dromyuq.test", "wrong"),
+             ("exception", "except.site.dromyuq.test", "correct"), ("foreign", "other.test", "correct"))
+    for label, host, trust in cases:
+        profile = create_profile(profile_root, "trusted-json-response-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trust != "absent":
+                pin = hashlib.sha256(encoded).hexdigest() if trust == "correct" else "0" * 64
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{pin}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        revoke = label == "trusted"
+        (profile / ("reload-probe" if revoke else "import-probe")).touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("trusted-json-response-warm"), stand.new_run("trusted-json-response")
+        case = stand.runs[run]
+        if revoke:
+            case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            item["status"] = status
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if not revoke:
+                expected_count, expected_skipped = (("7 active rules", "0") if trust == "correct" else
+                                                     ("4 active rules", "3"))
+                if (status.get("import", {}).get("imported") != expected_count or
+                        status.get("import", {}).get("skipped") != expected_skipped):
+                    raise RuntimeError(f"Unexpected trusted JSON response import: {status!r}")
+            with stand.lock:
+                suffix = "&revoke=1" if revoke else ""
+                stand.runs[warm]["next"] = f"http://{host}:{port}/trusted-json-response/page?run={run}{suffix}"
+            if revoke:
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No trusted JSON response revocation checkpoint")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trusted JSON response revocation failed: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No trusted JSON response result for {label}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            if "error" in item["page"]:
+                raise RuntimeError(item["page"]["error"])
+            original = '{ "ad" : 1, "f" : 0, "x" : 0 }'
+            for phase in ((1, 2) if revoke else (1,)):
+                values = item["page"]["before" if phase == 1 else "after"]
+                for name in ("eligible", "nomatch"):
+                    for api in ("fetch", "xhr"):
+                        prune = host != "other.test" and name == "eligible"
+                        edit = prune and trust == "correct" and label != "exception" and phase == 1
+                        raw = original
+                        if prune:
+                            data = {"f": 1 if edit and api == "fetch" else 0,
+                                    "x": 2 if edit and api == "xhr" else 0}
+                            compact = json.dumps(data, separators=(",", ":"))
+                            raw = compact + " " * (len(original) - len(compact))
+                        url = f"http://{host}:{port}/trusted-json-response/{name}?run={run}&api={api}&phase={phase}"
+                        expected = {"raw": raw, "status": 200, "url": url, "length": str(len(original)),
+                                    "mime": "application/json; charset=utf-8"}
+                        if api == "fetch":
+                            expected.update({"copied": raw, "type": "basic"})
+                        if values[name][api] != expected:
+                            raise RuntimeError(f"Unexpected {label} {phase} {name} {api}: {values[name][api]!r}")
+                        hits = [event for event in item["http"] if event["method"] == "GET" and
+                                event["path"] == "/trusted-json-response/" + name and
+                                parse_qs(event["query"]).get("api") == [api] and
+                                parse_qs(event["query"]).get("phase") == [str(phase)]]
+                        if len(hits) != 1:
+                            raise RuntimeError(f"Unexpected origin GET count for {label} {phase} {name} {api}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            if revoke:
+                case["hold_release"].set()
+            (profile / ("reload-stop" if revoke else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_json_response_prune(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js("
     fetch_rule = "json-prune-fetch-response, ads.banner, meta.enabled, propsToMatch, /json-response/eligible"
@@ -13389,6 +13535,8 @@ def main():
                          help="run trusted passive attribute and trust revocation checks")
     focused.add_argument("--json-response-prune-only", action="store_true",
                          help="run imported JSON response pruning and pass-through checks")
+    focused.add_argument("--trusted-json-response-only", action="store_true",
+                         help="run trusted JSON response edits and pref-only revocation checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -13507,6 +13655,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_json_prune_wildcard(args, stand, profiles, probe, report)
+        elif args.trusted_json_response_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_json_response(args, stand, profiles, probe, report)
         elif args.json_response_prune_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -13737,6 +13892,8 @@ def main():
         checks.append(report["native_script_noop"])
     if "json_prune_wildcard" in report:
         checks.append(report["json_prune_wildcard"])
+    if "trusted_json_response" in report:
+        checks.append(report["trusted_json_response"])
     if "json_response_prune" in report:
         checks.append(report["json_response_prune"])
     if "json_descendants" in report:
