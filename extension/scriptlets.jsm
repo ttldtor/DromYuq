@@ -56,7 +56,7 @@ const COOKIE_NAME = /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
-const STACK_TARGETS = new Set(["Promise", "ResizeObserver"]);
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all"]);
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -942,11 +942,19 @@ function compile(sources, trustedSource = false) {
   const conflictingStackNames = new Set(candidates.filter(({ rule }) => !rule.exception &&
     ["propertyAbort", "currentScriptAbort", "constant"].includes(rule.family))
     .map(({ rule }) => rule.root || rule.name));
+  const conflictingStackRoots = new Set(conflictingStackNames);
+  for (const { rule } of candidates) {
+    if (rule.exception) continue;
+    if (rule.family === "stackAbort" && !rule.name.includes(".")) conflictingStackRoots.add(rule.name);
+    if (rule.family === "nativeHandler") conflictingStackRoots.add(rule.constructorName);
+  }
   for (const { rule, line } of candidates) {
     const withheld = withheldExceptions.get(rule.family);
     // A discarded positive rule does not invalidate unrelated scriptlets.
     if (withheldExceptions.has("all") || withheld === null || (withheld && withheld.has(rule.key)) ||
-        (rule.family === "stackAbort" && !rule.exception && conflictingStackNames.has(rule.name))) {
+        (rule.family === "stackAbort" && !rule.exception &&
+          (conflictingStackNames.has(rule.name) ||
+            (rule.name.includes(".") && conflictingStackRoots.has(rule.name.split(".")[0]))))) {
       limitedLines.push(line);
     } else {
       rules.push(rule);
@@ -1729,10 +1737,17 @@ const stackCreationObserver = {
       }
       const reference = Cu.getWeakReference(key);
       const targets = new Map();
-      for (const name of STACK_TARGETS) {
-        const descriptor = stackDescriptor(page, name);
+      for (const path of STACK_TARGETS) {
+        const dot = path.indexOf(".");
+        const rootName = dot < 0 ? null : path.slice(0, dot);
+        const rootSlot = rootName ? stackDescriptor(page, rootName) : null;
+        if (rootName && (!rootSlot || !rootSlot.configurable || !rootSlot.writable || !rootSlot.value ||
+            (typeof rootSlot.value !== "object" && typeof rootSlot.value !== "function"))) continue;
+        const owner = rootSlot ? rootSlot.value : page;
+        const name = dot < 0 ? path : path.slice(dot + 1);
+        const descriptor = stackDescriptor(owner, name);
         if (descriptor && typeof descriptor.value === "function" && descriptor.configurable && descriptor.writable) {
-          targets.set(name, descriptor);
+          targets.set(path, { owner, name, descriptor, rootName, rootSlot });
         }
       }
       const snapshot = { error, referenceError, getter, targets, inner, document: reference };
@@ -1791,10 +1806,13 @@ function installStackAborts(page, document, window, rules, records) {
   for (const [name, group] of grouped) {
     try {
       const captured = snapshot.targets.get(name);
-      if (!captured || !sameStackDescriptor(page, name, captured)) {
-        continue;
-      }
-      const current = currentScriptProperty(page, name, false);
+      if (!captured) continue;
+      const owner = captured.owner;
+      const property = captured.name;
+      const sameRoot = () => !captured.rootName ||
+        sameStackDescriptor(page, captured.rootName, captured.rootSlot);
+      if (!sameRoot() || !sameStackDescriptor(owner, property, captured.descriptor)) continue;
+      const current = currentScriptProperty(owner, property, false);
       if (!current || !current.descriptor || current.inherited ||
           typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
         continue;
@@ -1804,11 +1822,11 @@ function installStackAborts(page, document, window, rules, records) {
       let live = true;
       let installed = null;
       let get, set;
-      const owns = () => installed !== null && sameStackDescriptor(page, name, installed);
+      const owns = () => installed !== null && sameStackDescriptor(owner, property, installed);
       function validate() {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() ||
+          if (!live || generation !== stackGeneration || work.checks === 0 || !owns() || !sameRoot() ||
               verifiedStackSnapshot(page, document, window) !== snapshot) {
             return;
           }
@@ -1843,18 +1861,50 @@ function installStackAborts(page, document, window, rules, records) {
         throw failure;
       }
       get = Cu.exportFunction(() => { validate(); return value; }, page);
-      set = Cu.exportFunction(next => { validate(); value = next; }, page);
-      Object.defineProperty(page, name, { configurable: true, enumerable: previous.enumerable, get, set });
+      set = Cu.exportFunction(function (next) {
+        if (!captured.rootName) {
+          validate();
+          value = next;
+          return;
+        }
+        let receiver, descriptor;
+        try {
+          if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
+          receiver = Cu.waiveXrays(this);
+          if (Cu.isProxy(receiver)) return;
+          if (receiver !== owner) {
+            if (!samePageChainObject(receiver, page)) return;
+            descriptor = Object.getOwnPropertyDescriptor(receiver, property);
+            if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
+                !Object.isExtensible(receiver)) return;
+          }
+        } catch (_) {
+          return;
+        }
+        validate();
+        if (receiver === owner) {
+          value = next;
+          return;
+        }
+        try {
+          // A writable own data field keeps its flags; a missing field receives ordinary assignment flags.
+          Reflect.defineProperty(receiver, property, descriptor ? { value: next } :
+            { configurable: true, enumerable: true, writable: true, value: next });
+        } catch (_) {
+          // Guarded receiver failure leaves the captured owner untouched.
+        }
+      }, page);
+      Object.defineProperty(owner, property, { configurable: true, enumerable: previous.enumerable, get, set });
       records.push({ name, stop() {
         live = false;
         if (owns()) {
-          Object.defineProperty(page, name, Object.assign({}, previous, { value }));
+          Object.defineProperty(owner, property, Object.assign({}, previous, { value }));
         }
       } });
       try {
-        // Native Window definition and read-back invoke no page callbacks. Authenticate subsequent access
+        // Defining and reading this captured native data slot invokes no page callbacks. Authenticate access
         // with these actual page accessors, not the differently wrapped exportFunction return values.
-        const descriptor = stackDescriptor(page, name);
+        const descriptor = stackDescriptor(owner, property);
         if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
             !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
             Object.prototype.hasOwnProperty.call(descriptor, "value")) {
