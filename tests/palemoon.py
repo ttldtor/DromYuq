@@ -1830,6 +1830,24 @@ setInterval(() => fetch("/cosmetic-command" + q).then(r => r.status === 200 ? r.
             mime = "text/html; charset=utf-8"
         elif path == "/abp-properties/style.css":
             body, mime = b".external { padding-left: 37px; }", "text/css"
+        elif path == "/dddata-filter/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+function popup(url) {
+  try {
+    const child = window.open(url, "_blank");
+    if (child) setTimeout(() => { try { child.close(); } catch (_) {} }, 300);
+    return { opened: Boolean(child), error: null };
+  } catch (error) { return { opened: false, error: error.name }; }
+}
+const data = popup("data:text/plain,dromyuq");
+const custom = popup("dddata:text/plain,dromyuq");
+const schemeless = new URL("167.206.10.148/ad.js", location.href).pathname;
+setTimeout(() => fetch("/result" + location.search, {
+  method: "POST", body: JSON.stringify({data, custom, schemeless})
+}), 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -7573,6 +7591,66 @@ def check_header_filter(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_dddata_popup_filter(args, stand, profile_root, report):
+    row = report["dddata_popup_filter"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "dddata-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    cases = (
+        ("blocked", "|dddata:text$popup\n", 1, 0, 1),
+        ("third-party", "|dddata:text$popup,third-party\n", 1, 0, 1),
+        ("first-party", "|dddata:text$popup,first-party\n", 1, 0, 0),
+        ("unsupported-scope", "|dddata:text$popup,domain=127.0.0.1\n", 0, 1, 0),
+        ("excepted", "|dddata:text$popup\n@@|dddata:text$popup,third-party\n", 2, 0, 0),
+        ("unsupported", "|dddata:text$popup,unsupported-option\n", 0, 1, 0),
+    )
+    for label, rules, accepted, skipped, blocked in cases:
+        profile = create_profile(profile_root, "dddata-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("browser.link.open_newwindow", 3);\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("dddata-filter-warm"), stand.new_run("dddata-filter")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            expected = f"{accepted} active rule" + ("" if accepted == 1 else "s") if accepted else "None"
+            if item["import"].get("imported") != expected or item["import"].get("skipped") != str(skipped):
+                raise RuntimeError(f"Unexpected dddata import for {label}: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/dddata-filter/page?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No dddata popup result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            if not item["page"]["data"]["opened"] or item["page"]["schemeless"] != "/dddata-filter/167.206.10.148/ad.js":
+                raise RuntimeError(f"Unexpected data or ordinary URL control for {label}: {item['page']!r}")
+            (profile / "counter-1.go").touch()
+            item["counter"] = read_status_probe(browser, args.timeout, "counter-1.json")
+            if item["counter"] != {"value": str(blocked)}:
+                raise RuntimeError(f"Unexpected dddata block count for {label}: {item['counter']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_opaque_popup_filter(args, stand, profile_root, report):
     row = report["opaque_popup_filter"] = {"scenarios": [], "errors": []}
     scope = "$popup,domain=127.0.0.1\n"
@@ -11776,6 +11854,8 @@ def main():
                          help="run scoped stylesheet-property and normal cosmetic controls")
     focused.add_argument("--ima-resource-only", action="store_true",
                          help="run the IMA redirect and SDK lifecycle browser checks")
+    focused.add_argument("--dddata-popup-only", action="store_true",
+                         help="run custom-scheme popup filtering controls")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11866,6 +11946,8 @@ def main():
             check_rmnt_scriptlet(args, stand, profiles, report)
         elif args.ima_resource_only:
             check_ima_resource(args, stand, profiles, report)
+        elif args.dddata_popup_only:
+            check_dddata_popup_filter(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -12102,6 +12184,8 @@ def main():
         checks.append(report["header_filter"])
     if "http_methods" in report:
         checks.append(report["http_methods"])
+    if "dddata_popup_filter" in report:
+        checks.append(report["dddata_popup_filter"])
     if "opaque_popup_filter" in report:
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:

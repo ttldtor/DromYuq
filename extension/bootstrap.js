@@ -1153,11 +1153,11 @@ function matchesImportedOpaquePopup(state, sourceHost, rawURL) {
   return result === 0 && decision.value === BLOCK;
 }
 
-function shouldRejectNonHttpPopup(top, principal, rawURL) {
+function shouldRejectNonHttpPopup(top, principal, rawURL, scheme) {
   const state = engine;
   const policy = state && state.dynamic;
   // uBO does not apply the site switch to the blank target itself.
-  const hasPopupSwitch = policy && rawURL !== "about:blank" && policy.popupSwitches.size;
+  const hasPopupSwitch = policy && rawURL !== "about:blank" && scheme !== "dddata" && policy.popupSwitches.size;
   if (!state || (!state.imported && !hasPopupSwitch)) {
     return false;
   }
