@@ -1698,6 +1698,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
 <div id="AbCdEf" data-role="original"></div><div id="AbCdEfGh" data-role="prototype"></div>
 <div class="legacy" data-role="class-original"></div>
 <div id="ads-original" data-role="query-original"></div>
+<div id="chain-origin" data-role="chain-original"></div><div id="chain-middle" data-role="intermediate"></div>
 <script>
 const role = value => value && value.dataset.role;
 const detached = document.implementation.createHTMLDocument();
@@ -1707,6 +1708,7 @@ try { document.querySelector("["); } catch (error) { syntaxError = error.name ==
 try { document.querySelector.call({}, "#ads-original"); } catch (error) { receiverError = error.name === "TypeError"; }
 const result = {
   query: role(document.querySelector("#ads-original")),
+  chain: role(document.querySelector("#chain-origin")),
   id: role(document.getElementById("AbCdEf")),
   prototype: role(Document.prototype.getElementById.call(document, "AbCdEfGh")),
   classes: role(document.getElementsByClassName("legacy")[0]),
@@ -6588,7 +6590,9 @@ def check_trusted_selector_arguments(args, stand, profile_root, report):
     rules = (prefix + query + "\n" +
              prefix + 'document.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{6}$/)\n' +
              prefix + 'Document.prototype.getElementById, 0, json:"replacement", condition, /^[a-zA-Z]{8}$/)\n' +
-             prefix + 'document.getElementsByClassName, 0, json:"rewritten", condition, legacy)\n')
+             prefix + 'document.getElementsByClassName, 0, json:"rewritten", condition, legacy)\n' +
+             prefix + 'document.querySelector, 0, json:"main", condition, chain-middle)\n' +
+             prefix + 'document.querySelector, 0, json:"#chain-middle", condition, chain-origin)\n')
     exception = "except.site.dromyuq.test#@#+js(trusted-replace-argument.js, " + query + "\n"
     row = report["trusted_selector_arguments"] = {"scenarios": [], "errors": []}
     cases = (("trusted", "site.dromyuq.test", True, False),
@@ -6622,13 +6626,14 @@ def check_trusted_selector_arguments(args, stand, profile_root, report):
             enabled = trusted and label != "out-of-scope"
             expected = {
                 "query": "new" if enabled and not excepted else "query-original",
+                "chain": "new" if enabled else "chain-original",
                 "id": "new" if enabled else "original",
                 "prototype": "new" if enabled else "prototype",
                 "classes": "new" if enabled else "class-original",
                 "otherReceiver": "detached", "nonString": "query-original",
                 "ordinary": "new", "syntaxError": True, "receiverError": True,
             }
-            expected["own"] = [enabled and not excepted, enabled, enabled]
+            expected["own"] = [enabled, enabled, enabled]
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected DOM selector arguments for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
