@@ -5240,6 +5240,24 @@ void sourceEntityDenyallow() {
                                            Party::THIRD, "shop.org", "shop")
             .decision == Decision::BLOCK,
         "The earlier entity bank still matches after the catch-all reserve overflows");
+  std::string exceptedOverflow = "||protected.test^$frame,domain=shop.*\n/ordinary$script\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_ENTITY_DENYALLOW_LINES; ++index) {
+    exceptedOverflow += "*$frame,denyallow=safe.test,domain=shop.*\n";
+  }
+  exceptedOverflow += "@@*$frame,denyallow=safe.test,domain=shop.*\n";
+  const auto protectedRules = importFilters(exceptedOverflow, dispositions);
+  check(dispositions[0] == 5 && dispositions[1] == 1 && dispositions.back() == 5,
+        "A withheld catch-all exception visibly withholds the earlier entity bank and preserves ordinary rules");
+  check(protectedRules
+            .matchRequestWithSiteAndEntity({"https", "protected.test", "/asset", Resource::SUBDOCUMENT},
+                                           "https://protected.test/asset", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::NO_MATCH,
+        "An omitted catch-all exception cannot leave a protected earlier entity blocker active");
+  check(protectedRules
+            .matchRequestWithSiteAndEntity({"https", "other.test", "/ordinary", Resource::SCRIPT},
+                                           "https://other.test/ordinary", Party::THIRD, "shop.org", "shop")
+            .decision == Decision::BLOCK,
+        "Entity exception capacity failure preserves unrelated ordinary filtering");
 }
 
 void sourceEntityScopes() {

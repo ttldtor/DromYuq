@@ -3997,6 +3997,7 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
 
   std::vector<Group> groups;
   std::vector<std::uint32_t> candidates;
+  std::vector<std::uint32_t> exceptionCandidates;
   const auto groupLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_GROUPS : MAX_ENTITY_SCOPE_GROUPS;
   const auto lineLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_LINES : MAX_ENTITY_SCOPE_LINES;
   const auto byteLimit = denyallowFamily ? MAX_ENTITY_DENYALLOW_BYTES : MAX_ENTITY_SCOPE_BYTES;
@@ -4112,6 +4113,8 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
       key.push_back('|');
     }
     candidates.push_back(number);
+    if (parsed->isException() && !identity.badfilter)
+      exceptionCandidates.push_back(number);
     if (candidates.size() > lineLimit || line.text.size() > byteLimit - bytes) {
       overflow = true;
       continue;
@@ -4130,6 +4133,18 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     found->input += stripped;
     found->input.push_back('\n');
   }
+  const auto withholdEntityBanks = [&] {
+    // A discarded catch-all exception can protect an anchored rule from the earlier entity bank.
+    for (const auto &scope : entityScopes) {
+      for (const auto line : scope.lines) {
+        dispositions[line - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty())
+          limitReasons[line - 1] = ImportLimitReason::SCOPE_SETS;
+      }
+    }
+    entityScopes.clear();
+    entityMatchers.clear();
+  };
   if (overflow) {
     // Withhold the complete bank so a discarded exception or control cannot leave an active blocker.
     for (const auto line : candidates) {
@@ -4137,6 +4152,8 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
       if (!limitReasons.empty())
         limitReasons[line - 1] = ImportLimitReason::SCOPE_SETS;
     }
+    if (denyallowFamily && !exceptionCandidates.empty())
+      withholdEntityBanks();
     return;
   }
   for (auto &group : groups) {
@@ -4154,6 +4171,12 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     }
     entityScopes.push_back(std::move(group.scope));
     entityMatchers.push_back(std::move(*matcher));
+  }
+  if (denyallowFamily && std::ranges::any_of(exceptionCandidates, [&](auto line) {
+        const auto disposition = static_cast<ImportDisposition>(dispositions[line - 1]);
+        return disposition != ImportDisposition::IMPORTED && disposition != ImportDisposition::CANCELLED;
+      })) {
+    withholdEntityBanks();
   }
 }
 

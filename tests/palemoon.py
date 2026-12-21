@@ -3212,7 +3212,7 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
             body, mime = DYNAMIC_FRAME_CHILD.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/entity-denyallow/page":
             targets = ["safe.test", "sub.safe.test", "ads.other.test", "shop.org"]
-            body = ('''<!doctype html><link rel="icon" href="data:,"><script>
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
 const run = new URLSearchParams(location.search).get("run");
 const targets = TARGETS, frames = {}, xhr = {}, scripts = {};
 window.addEventListener("message", event => {
