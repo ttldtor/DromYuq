@@ -1970,10 +1970,11 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const input = JSON.stringify({props: {children: [
   {key: "admiral-script", irrelevance: "first"},
-  {key: "keep", nested: {items: [{key: "again"}, {key: "survivor"}]}},
+  {key: "keep", nested: {items: [{key: "again"}, {key: "survivor", secret: true}]}},
   [{key: "admiral-script"}, {key: "nested-keep"}, [{key: "admiral-script"}]],
   {key: true}
-]}, other: {props: {children: {remove: {key: "admiral-script"}, keep: {key: "object-keep"}}}}});
+]}, other: {props: {children: {remove: {key: "admiral-script"}, keep: {key: "object-keep"}}}},
+mix: {props: {children: [{key: "hole"}, {key: "admiral-script"}, {key: "final"}]}}});
 const original = Object.getOwnPropertyDescriptor(Array, Symbol.species);
 let speciesHits = 0, normal, reviverCalls = 0;
 Object.defineProperty(Array, Symbol.species, { configurable: true, get() {
@@ -1983,12 +1984,22 @@ Object.defineProperty(Array, Symbol.species, { configurable: true, get() {
 try { normal = JSON.parse(input); }
 finally { Object.defineProperty(Array, Symbol.species, original); }
 const revived = JSON.parse(input, (name, value) => { ++reviverCalls; return value; });
+const retained = JSON.parse, originalJSON = JSON;
+JSON.parse = function() { return null; };
+const methodReplaced = retained(input).other.props.children.remove !== undefined;
+JSON.parse = retained;
+window.JSON = {parse: retained, stringify: originalJSON.stringify};
+const ownerReplaced = retained(input).other.props.children.remove !== undefined;
+window.JSON = originalJSON;
+const ownerRestored = retained(input).other.props.children.remove === undefined;
 const large = JSON.stringify({props: {children: Array.from({length: 270}, () => ({key: "admiral-script"}))}});
 const budget = JSON.parse(large).props.children.length;
-fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({
-  normal, revived, speciesHits, budget, reviverCalls,
-  restoredArray: Object.getPrototypeOf(normal.props.children) === Array.prototype
-})});
+fetch('/trusted-json-edit/hold' + location.search).then(() =>
+  fetch('/result' + location.search, {method: 'POST', body: JSON.stringify({
+    normal, revived, speciesHits, budget, reviverCalls, methodReplaced, ownerReplaced, ownerRestored,
+    restoredArray: Object.getPrototypeOf(normal.props.children) === Array.prototype,
+    retainedAfterReload: retained(input)
+  })}));
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/json-descendants/page":
@@ -8548,21 +8559,23 @@ def check_json_descendant_filter(args, stand, profile_root, probe, report):
     row = report["json_descendant_filter"] = {"scenarios": [], "errors": []}
     first = 'json-edit, ..props.children.*[?.key=="admiral-script"]'
     second = 'json-edit, ..nested.items.*[?.key=="again"]'
-    rules = (f"site.dromyuq.test##+js({first})\n"
-             f"site.dromyuq.test##+js({second})\n"
-             f"except.site.dromyuq.test#@#+js({first})\n"
-             f"except.site.dromyuq.test#@#+js({second})\n"
+    scripts = ("json-prune, mix.props.children.0", first, second,
+               "json-prune, props.children.*.nested.items.*.secret")
+    rules = ("".join(f"site.dromyuq.test##+js({script})\n" for script in scripts) +
+             "".join(f"except.site.dromyuq.test#@#+js({script})\n" for script in scripts) +
              'site.dromyuq.test##+js(json-edit, ..props.children.*[?.key=="admiral-script"].key=true)\n')
     removed = {"key": "admiral-script"}
     survivor = {"key": "survivor"}
     nested_keep = {"key": "nested-keep"}
-    keeper = {"key": "keep", "nested": {"items": [{"key": "again"}, survivor]}}
+    keeper = {"key": "keep", "nested": {"items": [{"key": "again"}, dict(survivor, secret=True)]}}
     original = {"props": {"children": [dict(removed, irrelevance="first"), keeper,
                 [removed, nested_keep, [removed]], {"key": True}]},
-                "other": {"props": {"children": {"remove": removed, "keep": {"key": "object-keep"}}}}}
+                "other": {"props": {"children": {"remove": removed, "keep": {"key": "object-keep"}}}},
+                "mix": {"props": {"children": [{"key": "hole"}, removed, {"key": "final"}]}}}
     filtered = {"props": {"children": [{"key": "keep", "nested": {"items": [survivor]}},
                 [nested_keep, [removed]], {"key": True}]},
-                "other": {"props": {"children": {"keep": {"key": "object-keep"}}}}}
+                "other": {"props": {"children": {"keep": {"key": "object-keep"}}}},
+                "mix": {"props": {"children": [None, {"key": "final"}]}}}
     for label, host in (("active", "site.dromyuq.test"), ("exception", "except.site.dromyuq.test"),
                         ("out-of-scope", "other.dromyuq.test")):
         item = {"scenario": label}
@@ -8574,31 +8587,45 @@ def check_json_descendant_filter(args, stand, profile_root, probe, report):
                          f'user_pref("network.dns.localDomains", "{host}");\n')
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
-        (profile / "import-probe").touch()
+        (profile / "reload-probe").touch()
+        (profile / "json-descendant-filter-reload").touch()
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         port = stand.server_port
         warm, run = stand.new_run("json-descendant-filter-warm"), stand.new_run("json-descendant-filter")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
         browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if status.get("imported") != "4 active rules" or status.get("skipped") != "1":
+            imported = status.get("import", {})
+            if imported.get("imported") != "8 active rules" or imported.get("skipped") != "1":
                 raise RuntimeError(f"Unexpected JSON descendant filter import: {status!r}")
             with stand.lock:
                 stand.runs[warm]["next"] = f"http://{host}:{port}/json-descendant-filter/page?run={run}"
-            case = stand.runs[run]
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON descendant filter reload checkpoint for {label}")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Unexpected JSON descendant filter reload: {item['reload']!r}")
+            case["hold_release"].set()
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No JSON descendant filter result for {label}")
             with stand.lock:
                 page = item["page"] = case["result"]
-            if (page.get("normal") != (filtered if label == "active" else original) or
+            active = label == "active"
+            if (page.get("normal") != (filtered if active else original) or
                     page.get("revived") != original or page.get("speciesHits") != 0 or page.get("budget") != 270 or
-                    not page.get("restoredArray") or page.get("reviverCalls", 0) < 10):
+                    not page.get("restoredArray") or page.get("reviverCalls", 0) < 10 or
+                    page.get("methodReplaced") is not True or page.get("ownerReplaced") is not True or
+                    page.get("ownerRestored") is not active or page.get("retainedAfterReload") != original):
                 raise RuntimeError(f"Unexpected JSON descendant filter result for {label}: {page!r}")
         except (OSError, RuntimeError, KeyError, ValueError) as error:
             row["errors"].append(str(error))
         finally:
-            (profile / "import-stop").touch()
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
