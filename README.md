@@ -71,10 +71,10 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/50877540853)
-imported 57,089 EasyPrivacy rules with 7 skipped lines and 1,322 rules from
-the uAssets 2026 list with 235 skipped lines. The same uAssets snapshot imported
-1,378 rules with 179 skipped lines when explicitly trusted by its SHA-256
+The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/50882855216)
+imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,324 rules from
+the uAssets 2026 list with 233 skipped lines. The same uAssets snapshot imported
+1,380 rules with 177 skipped lines when explicitly trusted by its SHA-256
 digest.
 
 | Rule family | Implemented in this checkout |
@@ -83,7 +83,7 @@ digest.
 | Popups and navigation | Scoped popup rules for verified openers and [document filters](docs/manual.md#explicit-document-filters) for top-level HTTP(S). |
 | Element hiding and CSS actions | [Generic, hostname, and entity selectors](docs/manual.md#css-element-hiding), [declarative styles](docs/manual.md#declarative-cosmetic-styles), and supported [element removal](docs/manual.md#removing-page-elements) actions. |
 | Procedural cosmetics | [Text and element relationships](docs/manual.md#procedural-text-hiding), [ancestor selection](docs/manual.md#selecting-an-ancestor-with-upward), [document path](docs/manual.md#scoping-cosmetic-rules-by-document-path), [attribute tests](docs/manual.md#matching-attributes-in-a-cosmetic-rule), [media queries](docs/manual.md#responsive-cosmetic-filters), [computed styles](docs/manual.md#computed-element-styles), and [legacy ABP stylesheet properties](docs/manual.md#legacy-abp-stylesheet-properties) within the documented subsets. |
-| HTML rules | [Scoped removal by element ID](docs/manual.md#html-filtering-before-parsing) in small UTF-8 documents with supported markup. |
+| HTML rules | [Scoped removal by element ID, script ID, or script text](docs/manual.md#html-filtering-before-parsing) in small UTF-8 documents with supported markup. |
 | Network modifiers | [Local redirects and exact redirect exceptions](docs/manual.md#local-replacements), CSP, [query parameter removal](docs/manual.md#query-parameter-removal), and [response header conditions](docs/manual.md#response-headers). |
 | Scriptlets | [Constants and property traps](docs/manual.md#constant-scriptlets), selected DOM actions, [JSON pruning](docs/manual.md#pruning-parsed-json-fields), [JSON response pruning](docs/manual.md#pruning-json-responses), and [trusted JSON edits](docs/manual.md#editing-trusted-json-values), storage, timer and animation-frame filters, bounded fetch and XHR predicates, and aliases and exceptions documented in the manual. |
 | Dynamic filtering | [Hostname, resource, and URL-prefix rules and site switches](docs/manual.md#dynamic-rules-and-site-switches). The status window can apply temporary rules, save them, and restore the saved copy. |
