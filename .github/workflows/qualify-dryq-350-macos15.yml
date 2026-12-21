@@ -1,0 +1,29 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-358 Exact macOS 15 qualification
+on:
+  push:
+    branches:
+      - task/DRYQ-358-CI-qualify-trusted-scriptlets-macos15
+permissions:
+  contents: read
+jobs:
+  mac_arm64:
+    uses: ./.github/workflows/exact-macos-qualification.yml
+    with:
+      target: macos-arm64
+      runner: macos-15
+      machine: ARM64
+      platform: Darwin_aarch64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg
+      browser_sha256: f658034aee97fe1a6e8fe7578a90f746b5dd97a060c567054028d17ca3db5922
+  mac_x64:
+    uses: ./.github/workflows/exact-macos-qualification.yml
+    with:
+      target: macos-x64
+      runner: macos-15-intel
+      machine: AMD64
+      platform: Darwin_x86_64-gcc3
+      browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.intel64.dmg
+      browser_sha256: e65d31dcf058a7c9608c254109ce5365d71d85db157635d26214e0155fc9109b
