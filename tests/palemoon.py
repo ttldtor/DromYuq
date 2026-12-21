@@ -15453,6 +15453,7 @@ def main():
             check_stack_abort(args, stand, profiles, report)
             check_admiral_stack_abort(args, stand, profiles, probe, report)
             check_decode_stack_abort(args, stand, profiles, probe, report)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_constant_handlers(args, stand, profiles, report)
