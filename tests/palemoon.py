@@ -1164,6 +1164,53 @@ class Handler(BaseHTTPRequestHandler):
         if case is None:
             self.send(404)
             return
+        if path.startswith("/network-intercept-capability/"):
+            bodies = {"/network-intercept-capability/fetch": b"D453 native Fetch origin bytes\n",
+                      "/network-intercept-capability/xhr": b"D453 native XHR origin bytes\n"}
+            if path == "/network-intercept-capability/ready":
+                body = b"ready" if case["next"] == "network-intercept-ready" else b"wait"
+                mime = "text/plain"
+            elif path in bodies:
+                body, mime = bodies[path], "text/plain; charset=utf-8"
+            elif path == "/network-intercept-capability/page":
+                body = b'''<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><script>
+(async () => {
+  const suffix = location.search, base = "/network-intercept-capability/";
+  const delay = () => new Promise(resolve => setTimeout(resolve, 50));
+  let result;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 400; ++attempt) {
+      const response = await fetch(base + "ready" + suffix);
+      if (await response.text() === "ready") { ready = true; break; }
+      await delay();
+    }
+    if (!ready) throw new Error("observer not ready");
+    const response = await fetch(base + "fetch" + suffix);
+    const clone = response.clone();
+    const fetched = {status: response.status, url: response.url, type: response.type,
+      body: await response.text(), cloneBody: await clone.text()};
+    const xhr = await new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("GET", base + "xhr" + suffix);
+      request.onload = () => resolve({status: request.status, url: request.responseURL,
+        body: request.responseText, readyState: request.readyState});
+      request.onerror = reject;
+      request.send();
+    });
+    result = {fetched, xhr};
+  } catch (_) { result = {failed: true}; }
+  await fetch("/result" + suffix, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>'''
+                mime = "text/html; charset=utf-8"
+            else:
+                self.send(404)
+                return
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, mime)
+            return
         if path == "/websocket-resource/asset" and self.headers.get("Upgrade", "").lower() == "websocket":
             key = self.headers.get("Sec-WebSocket-Key", "")
             if not key:
@@ -13283,6 +13330,102 @@ def check_document_filter(args, stand, profile_root, report):
             row["errors"].append("Browser did not exit normally")
 
 
+def check_network_intercept_capability(args, stand, profile_root, report):
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "network-intercept-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "network-intercept-capability")
+    # Stock browser plus an observer-only test helper; no product XPI or interception controller is installed.
+    stage(profile, probe, "network-intercept-status-probe")
+    (profile / "network-intercept-capability-probe").touch()
+    run = stand.new_run("network-intercept-capability")
+    origin = f"http://127.0.0.1:{stand.server_port}/network-intercept-capability/"
+    row = {"scenario": "network-intercept-capability", "stock_browser_with_probe_only": True, "errors": []}
+    report["network_intercept_capability"] = row
+    browser = Browser(args.browser, profile, origin + "page?run=" + run)
+    row["pid"] = browser.process.pid
+    try:
+        ready = read_status_probe(browser, args.timeout, "network-intercept-ready.json")
+        row["ready"] = ready
+        if ready.get("ready") is not True:
+            raise RuntimeError("Native capability observer did not start")
+        case = stand.runs[run]
+        with stand.lock:
+            case["next"] = "network-intercept-ready"
+        if not case["ready"].wait(args.timeout):
+            raise RuntimeError("Native Fetch/XHR page did not report origin bytes")
+        row["page"] = case["result"]
+        with stand.lock:
+            row["http"] = list(case["requests"])
+        page = row["page"]
+        for kind, text in (("fetched", "D453 native Fetch origin bytes\n"),
+                           ("xhr", "D453 native XHR origin bytes\n")):
+            actual = page.get(kind, {})
+            target = "fetch" if kind == "fetched" else "xhr"
+            expected_url = origin + target + "?run=" + run
+            if actual.get("status") != 200 or actual.get("body") != text or actual.get("url") != expected_url:
+                row["errors"].append(f"Native {target} response bytes, status or URL differed")
+            if kind == "fetched" and (actual.get("type") != "basic" or actual.get("cloneBody") != text):
+                row["errors"].append("Native Fetch type or clone bytes differed")
+            if kind == "xhr" and actual.get("readyState") != 4:
+                row["errors"].append("Native XHR did not reach DONE")
+            events = [event for event in row["http"] if event["path"] == "/network-intercept-capability/" + target]
+            if (len(events) != 1 or events[0]["method"] != "GET" or events[0]["status"] != 200 or
+                    events[0]["bytes"] != len(text.encode("utf-8"))):
+                row["errors"].append(f"Expected exactly one real origin GET for {target}")
+        (profile / "network-intercept-stop").touch()
+        observed = read_status_probe(browser, args.timeout, "network-intercept-result.json")
+        row["observations"] = observed
+        if observed.get("unexpected") != 0 or observed.get("timedOut") is not False:
+            row["errors"].append("Capability observation failed or exceeded its bound")
+        if observed.get("cleanupComplete") is not True:
+            row["errors"].append("Capability observers were not removed")
+        for name in ("controller", "interceptedChannel"):
+            capability = observed.get("interfaces", {}).get(name, {})
+            if capability.get("measured") is not True or not isinstance(capability.get("exposed"), bool):
+                row["errors"].append(f"Interface {name} measurement failed (absence is an allowed result)")
+        entries = observed.get("entries", [])
+        if Counter(entry.get("kind") for entry in entries) != Counter(("fetch", "xhr")):
+            row["errors"].append("Observer missed a native Fetch/XHR control")
+        for entry in entries:
+            label = entry.get("kind")
+            if entry.get("phases") != [0, 1, 2]:
+                row["errors"].append(f"Expected opening, modify, response exactly once for {label}")
+            if entry.get("sameChannel") is not True:
+                row["errors"].append(f"Native {label} channel identity changed")
+            for field in ("callbacksUnchanged", "groupCallbacksUnchanged"):
+                # Native callback replacement is an observed result; an unreadable callback is a measurement failure.
+                if not isinstance(entry.get(field), bool):
+                    row["errors"].append(f"Native {label} {field} measurement failed")
+            for field in ("requestGroup", "documentGroup"):
+                if entry.get(field, {}).get("measured") is not True or entry[field].get("present") is not True:
+                    row["errors"].append(f"Native {label} {field} measurement failed")
+            if entry.get("documentGroup", {}).get("sameAsRequest") is not True:
+                row["errors"].append(f"Native {label} document loader group differs from request group")
+            document = entry.get("document", {})
+            if not all(document.get(field) is True for field in ("measured", "present", "topLevel", "sourceMatches")):
+                row["errors"].append(f"Native {label} top-level source document was not attested")
+            for field in ("ownCallbacks", "groupCallbacks"):
+                callbacks = entry.get(field, {})
+                if callbacks.get("measured") is not True:
+                    row["errors"].append(f"Native {label} {field} requestor measurement failed")
+    except (OSError, RuntimeError, KeyError, TypeError) as error:
+        row["errors"].append(str(error))
+    finally:
+        if "observations" not in row and browser.process.poll() is None:
+            try:
+                (profile / "network-intercept-stop").touch()
+                row["observations"] = read_status_probe(browser, 2, "network-intercept-result.json")
+            except (OSError, RuntimeError) as error:
+                row["errors"].append(f"Capability cleanup failed: {error}")
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
 def check_popup_attribution(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-attribution")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -14299,6 +14442,8 @@ def main():
                         help="optional older platform XPI to upgrade in a new disposable profile")
     parser.add_argument("--skip-ui", action="store_true", help="omit both manual loopback toggle checkpoints")
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--network-intercept-capability-only", action="store_true",
+                         help="measure stock native interception interfaces and Fetch/XHR channel ordering only")
     focused.add_argument("--filter-list-only", action="store_true",
                          help="audit only the local list passed with --filter-list")
     focused.add_argument("--dynamic-ui-only", action="store_true",
@@ -14443,7 +14588,9 @@ def main():
     worker = threading.Thread(target=stand.serve_forever)
     worker.start()
     try:
-        if args.filter_list_only:
+        if args.network_intercept_capability_only:
+            check_network_intercept_capability(args, stand, profiles, report)
+        elif args.filter_list_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
@@ -14812,6 +14959,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "network_intercept_capability" in report:
+        checks.append(report["network_intercept_capability"])
     if "dynamic_ui" in report:
         checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:

@@ -9,6 +9,7 @@ const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {}
 const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
+let networkCapabilityStop = null;
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -277,7 +278,9 @@ async function probe(parent) {
 const ready = {
   observe(subject) {
     shutdown();
-    if (profileFile("json-wildcard-alias-probe").exists()) {
+    if (profileFile("network-intercept-capability-probe").exists()) {
+      observeNetworkCapability(subject);
+    } else if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
     } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
@@ -286,6 +289,112 @@ const ready = {
     }
   }
 };
+
+// Read-only capability proof; it never installs a controller or changes a channel/loadGroup callback.
+function observeNetworkCapability(parent) {
+  const attempt = read => { try { return {measured: true, value: read()}; } catch (_) { return {measured: false}; } };
+  const capability = name => {
+    const found = attempt(() => name in Ci);
+    if (!found.measured) return {measured: false, exposed: null};
+    if (!found.value) return {measured: true, exposed: false};
+    const iid = attempt(() => Ci[name]);
+    return {measured: iid.measured, exposed: iid.measured ? Boolean(iid.value) : null};
+  };
+  const callbacks = value => {
+    if (!value.measured) return {measured: false, present: null, requestor: null};
+    if (!value.value) return {measured: true, present: false, requestor: false};
+    try {
+      return {measured: true, present: true,
+        requestor: Boolean(value.value.QueryInterface(Ci.nsIInterfaceRequestor))};
+    } catch (error) {
+      const absent = error.result === Components.results.NS_ERROR_NO_INTERFACE;
+      return {measured: absent, present: true, requestor: absent ? false : null};
+    }
+  };
+  const interfaces = {controller: capability("nsINetworkInterceptController"),
+    interceptedChannel: capability("nsIInterceptedChannel")};
+  const topics = ["http-on-opening-request", "http-on-modify-request", "http-on-examine-response"];
+  const records = new Map(), registered = [];
+  let timer = null, finished = false, unexpected = 0;
+  const deadline = Date.now() + 60000;
+  const observer = {observe(subject, topic) {
+    try {
+      const channel = subject.QueryInterface(Ci.nsIHttpChannel), uri = channel.URI;
+      if (uri.scheme !== "http" || uri.host !== "127.0.0.1") return;
+      const match = /^http:\/\/127\.0\.0\.1:\d+\/network-intercept-capability\/(fetch|xhr)(\?run=[a-f0-9]{32})$/
+        .exec(uri.spec);
+      if (!match) return;
+      const kind = match[1];
+      if (channel.requestMethod !== "GET") { ++unexpected; return; }
+      let record = records.get(kind);
+      if (!record) {
+        if (records.size >= 2) { ++unexpected; return; }
+        const group = attempt(() => channel.loadGroup);
+        const ownCallbacks = attempt(() => channel.notificationCallbacks);
+        const groupCallbacks = attempt(() => group.value.notificationCallbacks);
+        const document = attempt(() => channel.loadInfo.loadingDocument);
+        const top = attempt(() => document.value.defaultView.top === document.value.defaultView);
+        const source = attempt(() => document.value.documentURI === uri.prePath +
+          "/network-intercept-capability/page" + match[2]);
+        // A document's own docshell is a document loader; compare its native group with the real request group.
+        const documentGroup = attempt(() => document.value.defaultView.QueryInterface(Ci.nsIInterfaceRequestor)
+          .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocumentLoader).loadGroup);
+        record = {channel, group, ownCallbacks, groupCallbacks,
+          result: {kind, phases: [], sameChannel: true, callbacksUnchanged: true, groupCallbacksUnchanged: true,
+            requestGroup: {measured: group.measured, present: group.measured ? Boolean(group.value) : null},
+            ownCallbacks: callbacks(ownCallbacks), groupCallbacks: callbacks(groupCallbacks),
+            document: {measured: document.measured, present: document.measured ? Boolean(document.value) : null,
+              topLevel: top.measured ? top.value : null, sourceMatches: source.measured ? source.value : null},
+            documentGroup: {measured: documentGroup.measured,
+              present: documentGroup.measured ? Boolean(documentGroup.value) : null,
+              sameAsRequest: documentGroup.measured && group.measured ? documentGroup.value === group.value : null}}};
+        records.set(kind, record);
+      }
+      if (record.result.phases.length >= 6) { ++unexpected; return; }
+      record.result.phases.push(topics.indexOf(topic));
+      record.result.sameChannel = record.result.sameChannel && record.channel === channel;
+      const own = attempt(() => channel.notificationCallbacks);
+      const group = attempt(() => channel.loadGroup.notificationCallbacks);
+      record.result.callbacksUnchanged = own.measured && record.ownCallbacks.measured &&
+        record.result.callbacksUnchanged !== null
+        ? record.result.callbacksUnchanged && own.value === record.ownCallbacks.value : null;
+      record.result.groupCallbacksUnchanged = group.measured && record.groupCallbacks.measured &&
+        record.result.groupCallbacksUnchanged !== null
+        ? record.result.groupCallbacksUnchanged && group.value === record.groupCallbacks.value : null;
+    } catch (_) { ++unexpected; }
+  }};
+  const stop = timedOut => {
+    if (finished) return;
+    finished = true;
+    if (timer !== null) { try { parent.clearTimeout(timer); } catch (_) { } }
+    let removed = 0;
+    for (const topic of registered) {
+      try { Services.obs.removeObserver(observer, topic); ++removed; } catch (_) { }
+    }
+    try {
+      writeResult({interfaces, phaseOrder: ["opening", "modify", "response"],
+        entries: Array.from(records.values(), record => record.result), unexpected,
+        timedOut: Boolean(timedOut), cleanupComplete: removed === registered.length}, "network-intercept-result.json");
+    } finally {
+      records.clear();
+      networkCapabilityStop = null;
+    }
+  };
+  networkCapabilityStop = () => stop(false);
+  try {
+    for (const topic of topics) { Services.obs.addObserver(observer, topic, false); registered.push(topic); }
+    writeResult({ready: true, interfaces}, "network-intercept-ready.json");
+    const poll = () => {
+      if (profileFile("network-intercept-stop").exists() || Date.now() >= deadline) {
+        stop(Date.now() >= deadline);
+      } else timer = parent.setTimeout(poll, 50);
+    };
+    timer = parent.setTimeout(poll, 50);
+  } catch (_) {
+    ++unexpected;
+    stop(false);
+  }
+}
 
 // Test-only sandbox: exercise the private implementation without exporting product APIs.
 function observeJSONWildcardAliases() {
@@ -399,6 +508,7 @@ function startup() {
 }
 
 function shutdown() {
+  if (networkCapabilityStop) { try { networkCapabilityStop(); } catch (_) { } }
   if (waiting) {
     waiting = false;
     Services.obs.removeObserver(ready, BROWSER_READY);
