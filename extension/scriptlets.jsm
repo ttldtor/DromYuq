@@ -11,6 +11,7 @@ const { NodeTextScriptlets } = Cu.import("chrome://dromyuq/content/node-text-scr
 const { AttributeScriptlets } = Cu.import("chrome://dromyuq/content/attribute-scriptlets.jsm", {});
 const { XHRScriptlets } = Cu.import("chrome://dromyuq/content/xhr-scriptlets.jsm", {});
 const JSON_SHAPE_PARSE = JSON.parse;
+const JSON_RESPONSE_STRINGIFY = JSON.stringify;
 const DOCUMENT_TOPIC = "document-element-inserted";
 const GLOBAL_TOPIC = "content-document-global-created";
 const NO_WEBRTC_APP_ID = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}";
@@ -65,6 +66,7 @@ const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
 const MAX_JSON_DESCRIPTOR_STEPS = 8192;
+const MAX_JSON_RESPONSE_TEXT_LENGTH = 16 * 1024;
 const MAX_JSON_DESCENDANT_TEXT_LENGTH = 256 * 1024;
 const MAX_JSON_DESCENDANT_NODES = 1024;
 const MAX_JSON_DESCENDANT_DEPTH = 64;
@@ -133,6 +135,7 @@ const CALLABLES = new Map([
 ]);
 
 let active = [];
+let jsonResponsesActive = false;
 let trustedDigest = null;
 let hasEntityScopes = false;
 let registered = false;
@@ -678,6 +681,22 @@ function parseJsonPrune(args) {
     key: "jsonPrune:" + JSON.stringify(args.slice(1)) };
 }
 
+function parseJSONResponse(args, transport) {
+  if (args.length !== 2 && args.length !== 3 && args.length !== 5) return null;
+  const prunePaths = jsonPaths(args[1] || "");
+  const requiredPaths = jsonPaths(args[2] || "");
+  if (!prunePaths || !prunePaths.length || !requiredPaths) return null;
+  let urlNeedle = "";
+  if (args.length === 5) {
+    urlNeedle = args[4];
+    if (args[3] !== "propsToMatch" || !urlNeedle || urlNeedle.startsWith("!") ||
+        /^\/(.+)\/([gimsu]*)$/.test(urlNeedle) || /[\s:\0]/.test(urlNeedle)) return null;
+  }
+  return { family: transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse", prunePaths, requiredPaths,
+    urlNeedle, steps: prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0),
+    key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
+}
+
 function parseJsonEdit(args) {
   if (args.length !== 2 || !args[1] || args[1].length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH) return null;
   let query = args[1];
@@ -841,6 +860,9 @@ function parseAction(body, exception, trustedSource) {
   }
   if (token === "json-prune") {
     return parseJsonPrune(args);
+  }
+  if (token === "json-prune-fetch-response" || token === "json-prune-xhr-response") {
+    return parseJSONResponse(args, token === "json-prune-fetch-response" ? "fetch" : "xhr");
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
@@ -1102,6 +1124,61 @@ function compile(sources, trustedSource = false) {
     }
   }
   return { rules, acceptedLines, limitedLines };
+}
+
+function hasJSONResponses() {
+  return jsonResponsesActive;
+}
+
+function selectJSONResponse(host, transport, url) {
+  if (!jsonResponsesActive || (transport !== "fetch" && transport !== "xhr") || typeof host !== "string" ||
+      !host || host.length > 253 || typeof url !== "string" || url.length > MAX_FETCH_URL_LENGTH) return null;
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  if (!normalized.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  const family = transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse";
+  const snapshot = active, generation = jsonPruneGeneration;
+  const keys = new Set(HostnameScopes.keys(normalized, hasEntityScopes));
+  const selected = [], exceptions = new Set();
+  for (const rule of snapshot) {
+    if (rule.family !== family && rule.family !== "all") continue;
+    const positive = rule.global || rule.positive.some(domain => keys.has(domain));
+    if (rule.exception) {
+      if (positive && rule.broad) return null;
+      if (positive) exceptions.add(rule.key);
+      continue;
+    }
+    if (rule.negative.some(domain => keys.has(domain))) exceptions.add(rule.key);
+    if (positive && (!rule.urlNeedle || url.includes(rule.urlNeedle))) selected.push(rule);
+  }
+  const rules = selected.filter(rule => !exceptions.has(rule.key));
+  if (!rules.length) return null;
+  const isCurrent = () => active === snapshot && generation === jsonPruneGeneration;
+  return Object.freeze({ isCurrent, transform(text) {
+    if (!isCurrent() || typeof text !== "string" || text.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+    try {
+      const result = JSON_SHAPE_PARSE(text);
+      if (result === null || typeof result !== "object") return null;
+      let remaining = MAX_JSON_DESCRIPTOR_STEPS, deleted = 0;
+      for (const rule of rules) {
+        // The entire response is private until serialization, so any later overflow rejects every edit.
+        if (rule.steps > remaining) return null;
+        remaining -= rule.steps;
+        if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
+        for (const path of rule.prunePaths) {
+          const found = jsonPathTarget(result, path);
+          if (!found || !found.descriptor.enumerable || !found.descriptor.configurable) continue;
+          if (deleted >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          if (Reflect.deleteProperty(found.target, found.name)) ++deleted;
+        }
+      }
+      if (!deleted || !isCurrent()) return null;
+      const output = JSON_RESPONSE_STRINGIFY(result);
+      if (!isCurrent() || typeof output !== "string" || output.length > MAX_JSON_RESPONSE_TEXT_LENGTH) return null;
+      return output;
+    } catch (_) {
+      return null;
+    }
+  } });
 }
 
 function constantForPage(rule, page) {
@@ -2749,6 +2826,7 @@ const observer = {
       const selected = [];
       const exceptions = new Set();
       for (const rule of active) {
+        if (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") continue;
         const positive = rule.global || rule.positive.some(domain => keys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
@@ -2997,6 +3075,8 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
+  jsonResponsesActive = active.some(rule => !rule.exception &&
+    (rule.family === "jsonFetchResponse" || rule.family === "jsonXHRResponse") && rule.positive.length);
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
@@ -3012,6 +3092,7 @@ function stop() {
   cookieReloads.clear();
   cookieReloadKeys = 0;
   active = [];
+  jsonResponsesActive = false;
   revokeTrust();
   hasEntityScopes = false;
   try {
@@ -3038,4 +3119,5 @@ function stop() {
   }
 }
 
-var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop });
+var ScriptletFilters = Object.freeze({ compile, configuredTrustDigest, replace, revokeTrust, start, stop,
+                                       hasJSONResponses, selectJSONResponse });
