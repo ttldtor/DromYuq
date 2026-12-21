@@ -53,10 +53,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: 0165360e2d780ad77c21c634f2ed8d9b822089a5
+          ref: ced8eba9a18567b506ef2396ee36fe5f27c62b21
       - name: Verify the exact product on macOS 15
         run: |
-          test "$(git rev-parse HEAD)" = 0165360e2d780ad77c21c634f2ed8d9b822089a5
+          test "$(git rev-parse HEAD)" = ced8eba9a18567b506ef2396ee36fe5f27c62b21
           version=$(sw_vers -productVersion)
           echo "macOS $version"
           [[ $version == 15.* ]]
