@@ -890,6 +890,7 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=static.chartbeat.com/chartbeat.js", "script"],
   ["redirect=fingerprint2.js", "script"],
   ["redirect=google-ima.js", "script"],
+  ["redirect=googlesyndication_adsbygoogle.js", "script"],
   ["redirect=noopmp4-1s", "media"],
   ["redirect=noop-1s.mp4", "media"],
   ["redirect=1x1.gif", "image"],
@@ -931,7 +932,8 @@ function parseRedirect(source) {
       token = resource === "image" ? match[1] :
         resource === "script" && (match[1] === "chartbeat.js" ||
           match[1] === "static.chartbeat.com/chartbeat.js") ? "chartbeat.js" :
-        resource === "script" && (match[1] === "fingerprint2.js" || match[1] === "google-ima.js") ? match[1] : "";
+        resource === "script" && ["fingerprint2.js", "google-ima.js", "googlesyndication_adsbygoogle.js"]
+          .includes(match[1]) ? match[1] : "";
     }
     if (!resource) return null;
   }
@@ -939,6 +941,8 @@ function parseRedirect(source) {
   if (important > 1 || (important && (exception || modifier.startsWith("rewrite=")))) return null;
   const conditions = options.filter(option => option !== modifier && option !== "important");
   const types = conditions.filter(option => ["script", "media", "image"].includes(option));
+  if (token === "googlesyndication_adsbygoogle.js" && !exception &&
+      (types.length !== 1 || types[0] !== "script")) return null;
   const staged = token === "nooptext" || token === "noop.txt";
   if (staged && (types.length !== 1 || types[0] !== "image")) return null;
   if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&

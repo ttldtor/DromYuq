@@ -574,8 +574,8 @@ void popupRegexFilters() {
 /abc/$document
 /abc/$popup,badfilter
 )", dispositions);
-  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 2, 2}),
-        "Only popup-only regexes accept explicit navigation resources");
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 2, 1, 2}),
+        "Regex navigation rules require a supported explicit resource");
   expectSite(rules, Decision::BLOCK, 1, "https://35.1.2.3/", Party::THIRD, "else.test", "35.1.2.3",
              Resource::POPUP);
   expectSite(rules, Decision::NO_MATCH, 0, "https://35.1.2.3/", Party::FIRST, "else.test", "35.1.2.3",
@@ -599,6 +599,124 @@ void popupRegexFilters() {
   importFilters(source, dispositions);
   check(dispositions.front() == 5 && dispositions.back() == 1,
         "Popup regexes cannot displace previously supported regex rules");
+}
+
+void documentRegexFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/\/?h=[a-f0-9]{32}&z=\d+$/$doc
+@@/\/safe\?h=/$document
+/\/cancelled\?h=/$document
+/\/cancelled\?h=/$doc,badfilter
+/marker/$doc,frame
+/marker/$~doc
+/marker/$doc,domain=site.test
+)",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8, 2, 2, 2}),
+        "Explicit document regexes retain exact cancellation and report unsupported combinations");
+
+  expectSite(rules, Decision::BLOCK, 1, "https://site.test/watch?h=0123456789abcdef0123456789abcdef&z=7", Party::FIRST,
+             "site.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/watch?h=0123456789abcdef0123456789abcdef&z=7",
+             Party::FIRST, "site.test", "site.test", Resource::SUBDOCUMENT);
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/safe?h=0123456789abcdef0123456789abcdef&z=7",
+             Party::FIRST, "site.test", "site.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/cancelled?h=7", Party::FIRST, "site.test", "site.test",
+             Resource::DOCUMENT);
+
+  std::string source = "/document[0-9]+/$doc\n";
+
+  for (std::size_t index = 0; index < dromyuq::MAX_REGEX_RULES; ++index) {
+    source += "/legacy[0-9]+/$script\n";
+  }
+
+  importFilters(source, dispositions);
+  check(dispositions.front() == 5 && dispositions.back() == 1,
+        "Document regexes use only the capacity remaining after existing regex rules");
+
+  const auto full = importFilters(source + "@@/document7/$document\n", dispositions);
+  check(dispositions.front() == 5 && dispositions.back() == 5,
+        "When a document exception cannot fit, its corresponding block is withheld");
+  expectSite(full, Decision::NO_MATCH, 0, "https://site.test/document7", Party::FIRST, "site.test", "site.test",
+             Resource::DOCUMENT);
+
+  source.resize(source.size() - std::string_view("/legacy[0-9]+/$script\n").size());
+  source += "@@/document7/$document\n";
+  const auto lastSlot = importFilters(source, dispositions);
+  check(dispositions.front() == 5 && dispositions.back() == 1,
+        "The last available regex slot belongs to the document exception");
+  expectSite(lastSlot, Decision::EXCEPTION, dromyuq::MAX_REGEX_RULES + 1, "https://site.test/document7", Party::FIRST,
+             "site.test", "site.test", Resource::DOCUMENT);
+
+  for (const auto exception : {"@@/document(?=7)/$doc\n", "@@/(^)?document7/$doc\n"}) {
+    const auto unknownException = importFilters(std::string("/document[0-9]+/$doc\n") + exception, dispositions);
+    expectSite(unknownException, Decision::NO_MATCH, 0, "https://site.test/document7", Party::FIRST, "site.test",
+               "site.test", Resource::DOCUMENT);
+  }
+
+  const auto cancelledException =
+    importFilters("/document[0-9]+/$doc\n@@/document(?=7)/$doc\n@@/document(?=7)/$document,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 7, 8}),
+        "An exact cancellation removes the exception before regex compilation");
+  expectSite(cancelledException, Decision::BLOCK, 1, "https://site.test/document7", Party::FIRST, "site.test",
+             "site.test", Resource::DOCUMENT);
+}
+
+void destinationDocumentRegexFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/^https:\/\/[a-z0-9-]{7,}\.[a-z]{3,6}\/challenge\/(?:movie|show|episode)\/[\/a-z0-9-]+$/$doc,match-case,to=~edu|~gov
+/^https:\/\/[a-z0-9-]{7,}\.[a-z]{3,6}\/(?:load|register)\/(?:movie|show|episode)\/)"
+    R"([0-9]+(?:\/[0-9]{1,2}){0,2}\/?\?[a-z]+=[a-zA-Z0-9%&]+(?:&[a-z]+=[0-9a-z]+)?$/$doc,match-case,to=~edu|~gov
+@@/\/challenge\/movie\/safe$/$document,match-case,to=fictional.test
+/\/drop$/$document,match-case,to=~edu|~gov
+/\/drop$/$doc,match-case,to=~GOV|~EDU,badfilter
+/\/Kept$/$doc,match-case,to=fictional.test
+/\/Kept$/$document,to=fictional.test,badfilter
+/\/Kept$/$doc,match-case,to=other.test,badfilter
+/\/CaseOnly$/$doc,match-case
+/\/hostonly$/$doc,to=fictional.test
+)",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8, 1, 8, 8, 1, 1}),
+        "Exact destination and case are part of document regex cancellation identity");
+  expectSite(rules, Decision::BLOCK, 1, "https://fictional.test/challenge/movie/a-7", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 2, "https://fictional.test/register/show/123/6/71/?name=Ab2&value=b1",
+             Party::FIRST, "fictional.test", "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::EXCEPTION, 3, "https://fictional.test/challenge/movie/safe", Party::FIRST,
+             "fictional.test", "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 1, "https://fictional.govx/challenge/movie/a-7", Party::FIRST, "fictional.govx",
+             "fictional.govx", Resource::DOCUMENT);
+  for (std::string_view host : {"fictional.edu", "fictional.gov"}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://" + std::string(host) + "/challenge/movie/a-7", Party::FIRST,
+               host, host, Resource::DOCUMENT);
+  }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://fictional.test/challenge/movie/A-7", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://fictional.test/challenge/movie/a-7", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::SUBDOCUMENT);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://fictional.test/drop", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 6, "https://fictional.test/Kept", Party::FIRST, "fictional.test", "fictional.test",
+             Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 9, "https://fictional.test/CaseOnly", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
+  expectSite(rules, Decision::BLOCK, 10, "https://fictional.test/HOSTONLY", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
+
+  std::string filled = "/\\/overlap$/$doc\n/\\/caseSensitive$/$doc,match-case\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    filled += "/asset.js$script,from=source" + std::to_string(index) + ".test\n";
+  }
+  const auto withheld = importFilters(filled + "@@/\\/overlap$/$doc,match-case,to=fictional.test\n", dispositions);
+  check(dispositions.front() == 1 && dispositions[1] == 5 && dispositions.back() == 5,
+        "Scope exhaustion retains legacy admission and withholds new document blocks");
+  expectSite(withheld, Decision::INDETERMINATE, 0, "https://fictional.test/overlap", Party::FIRST, "fictional.test",
+             "fictional.test", Resource::DOCUMENT);
 }
 
 void regexMatchCase() {
@@ -6920,6 +7038,8 @@ int main() {
   conditionalImports();
   regexImportFilters();
   popupRegexFilters();
+  documentRegexFilters();
+  destinationDocumentRegexFilters();
   regexMatchCase();
   contextualPriority();
   subdocumentFilters();
