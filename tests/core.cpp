@@ -5313,6 +5313,44 @@ void popupIndexedOverflow() {
                 "site.test", Resource::POPUP);
 }
 
+void lateLiteralForms() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("=aWQ9R1RNL*apiKey=$script,~third-party\n"
+                                   "=aWQ9R1RNL*page=$script,~third-party\n"
+                                   "^endpoint=track^$image\nimg.promio-connect.com$image\n"
+                                   "omni.soundestlink.com$image\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 1, 1}), "Five bounded literal forms import");
+  expectContext(rules, Decision::BLOCK, 1, "https://site.test/a?token=awq9r1rnl&apikey=demo", Party::FIRST);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a?token=awq9r1rnl&apikey=demo", Party::THIRD);
+  expectContext(rules, Decision::BLOCK, 3, "https://site.test/a?endpoint=track&x=1", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a?myendpoint=track&x=1", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/a?endpoint=tracker", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::BLOCK, 4, "https://sub.img.promio-connect.com/a", Party::THIRD,
+                "sub.img.promio-connect.com", Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://site.test/img.promio-connect.com", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  expectContext(rules, Decision::NO_MATCH, 0, "https://img.promio-connect.com.evil/a", Party::THIRD,
+                "img.promio-connect.com.evil", Resource::IMAGE);
+  const auto cancelled = importFilters("^endpoint=track^$image\n^endpoint=track^$image,badfilter\n", dispositions);
+  check(dispositions == std::vector<std::uint8_t>({7, 8}), "Late literal badfilter identity remains exact");
+  expectContext(cancelled, Decision::NO_MATCH, 0, "https://site.test/?endpoint=track", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  const auto priority = importFilters("^endpoint=track^$image\n@@^endpoint=track^$image\n"
+                                     "^endpoint=track^$image,important\n", dispositions);
+  expectContext(priority, Decision::BLOCK, 3, "https://site.test/?endpoint=track", Party::THIRD, "site.test",
+                Resource::IMAGE);
+  std::string source;
+  for (std::size_t index = 0; index <= dromyuq::MAX_LATE_LITERAL_RULES; ++index)
+    source += "^endpoint" + std::to_string(index) + "=track^$image\n";
+  importFilters(source, dispositions);
+  check(dispositions[dromyuq::MAX_LATE_LITERAL_RULES - 1] == 1 && dispositions.back() == 5,
+        "Late literal forms have their own bounded reserve");
+}
+
 void dotSeparatorFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -6701,6 +6739,7 @@ int main() {
   pingFilters();
   slashSuffixFilters();
   dotSeparatorFilters();
+  lateLiteralForms();
   pingWildcardFilters();
   otherFilters();
   allResourceFilters();
