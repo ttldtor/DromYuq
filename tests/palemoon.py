@@ -10638,9 +10638,11 @@ function read(f) {
 }
 function write(f, text) {
   const raw = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
-  raw.init(f, 0x02 | 0x08 | 0x20, 0o600, 0);
+  const temporary = file(f.leafName + ".tmp");
+  raw.init(temporary, 0x02 | 0x08 | 0x20, 0o600, 0);
   const output = Cc["@mozilla.org/intl/converter-output-stream;1"].createInstance(Ci.nsIConverterOutputStream);
   output.init(raw, "UTF-8", 0, 0); output.writeString(text); output.close();
+  temporary.moveTo(f.parent, f.leafName);
 }
 function startup() {
   timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
@@ -10682,7 +10684,10 @@ def check_dynamic_editor(args, stand, profile_root, report):
     def command(payload):
         nonlocal index
         index += 1
-        (profile / f"dynamic-command-{index}.json").write_text(json.dumps(payload), encoding="utf-8")
+        request = profile / f"dynamic-command-{index}.json"
+        temporary = request.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(request)
         response = read_status_probe(browser, args.timeout, f"dynamic-response-{index}.json")
         row["steps"].append({"request": payload, "response": response})
         return response
