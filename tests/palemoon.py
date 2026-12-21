@@ -1316,6 +1316,11 @@ window.addEventListener('load', function() {
             elif form == 'script-raw-less-than':
                 scripts = ('<script>if (1 < 2) window.NREUM316=true;</script>'
                            '<script>window.dryqBenign316=true;</script>')
+            elif form in ("script-alt-first", "script-alt-second", "script-alt-case"):
+                token = {"script-alt-first": "adBottomWrap", "script-alt-second": "doubleclick",
+                         "script-alt-case": "DoubleClick"}[form]
+                scripts = (f'<script>/* {token} */ window.NREUM316=true;</script>'
+                           '<script>window.dryqBenign316=true;</script>')
             elif form.startswith("script-id"):
                 identifier = "nearby-script" if form == "script-id-other-element" else "tracked-script"
                 attributes = ' type="text/javascript"' if form == "script-id-attribute" else ""
@@ -5151,7 +5156,7 @@ def check_cosmetic_entities(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
-def check_html_rule(args, stand, profile_root, report, script_id=False):
+def check_html_rule(args, stand, profile_root, report, script_id=False, script_alternation=False):
     rules = "site.dromyuq.test##^#ad\nexcept.site.dromyuq.test#@#^#ad\n"
     script_rules = ("site.dromyuq.test##^script:has-text(NREUM)\n"
                     "except.site.dromyuq.test#@#^script:has-text(NREUM)\n")
@@ -5180,6 +5185,22 @@ def check_html_rule(args, stand, profile_root, report, script_id=False):
                      ("duplicate-before", "site.dromyuq.test", "script-id-duplicate-before", True),
                      ("attribute", "site.dromyuq.test", "script-id-attribute", True),
                      ("generic-id", "site.dromyuq.test", "script-id", True))
+    if script_alternation:
+        section = "html_script_alternation"
+        pattern = "/adBottomWrap|doubleclick/"
+        script_rules = (f"site.dromyuq.test##^script:has-text({pattern})\n"
+                        f"except.site.dromyuq.test#@#^script:has-text({pattern})\n"
+                        "nearby.site.dromyuq.test#@#^script:has-text(doubleclick)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM.*/)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM|example/i)\n"
+                        "site.dromyuq.test##^script:has-text(/NREUM|a|b|c|d/)\n")
+        scenarios = (("first", "site.dromyuq.test", "script-alt-first", True),
+                     ("second", "site.dromyuq.test", "script-alt-second", True),
+                     ("exception", "except.site.dromyuq.test", "script-alt-first", True),
+                     ("typed-exception", "nearby.site.dromyuq.test", "script-alt-second", True),
+                     ("out-of-scope", "other.test", "script-alt-second", True),
+                     ("case-sensitive", "site.dromyuq.test", "script-alt-case", True),
+                     ("unsupported-patterns", "site.dromyuq.test", "script", True))
     row = report[section] = {"rules": rules, "scriptRules": script_rules, "scenarios": [], "errors": []}
     for label, host, form, ad_present in scenarios:
         profile = create_profile(profile_root, section.replace("_", "-") + "-" + label)
@@ -5214,6 +5235,8 @@ def check_html_rule(args, stand, profile_root, report, script_id=False):
             if form.startswith("script"):
                 target_kept = (label not in ("active", "generic-id") if script_id else
                                host != "site.dromyuq.test" or form not in ("script", "script-mixed"))
+                if script_alternation:
+                    target_kept = label not in ("first", "second", "typed-exception")
                 expected.update(targetExecuted=target_kept, benignExecuted=True, scriptCount=2 if target_kept else 1)
                 if script_id:
                     expected["trackedTag"] = {"wrong-tag": "DIV", "duplicate-before": "SPAN"}.get(
@@ -14894,6 +14917,8 @@ def main():
                          help="run the installed XUL dynamic rules editor check only")
     focused.add_argument("--html-script-id-only", action="store_true",
                          help="verify scoped HTML script IDs and whole-response fallbacks")
+    focused.add_argument("--html-script-alternation-only", action="store_true",
+                         help="verify bounded alternation in scoped HTML script filters")
     focused.add_argument("--html-rule-only", action="store_true",
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--dynamic-editor-only", action="store_true",
@@ -15333,6 +15358,8 @@ def main():
             check_xhr_abort_traffic(args, stand, profiles, report)
         elif args.html_script_id_only:
             check_html_rule(args, stand, profiles, report, script_id=True)
+        elif args.html_script_alternation_only:
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
         elif args.html_rule_only:
             check_html_rule(args, stand, profiles, report)
         elif args.dynamic_editor_only:
@@ -15367,6 +15394,7 @@ def main():
             check_cosmetic_filter(args, stand, profiles, probe, report)
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
+            check_html_rule(args, stand, profiles, report, script_alternation=True)
             check_procedural_text(args, stand, profiles, probe, report)
             check_anchored_alternatives(args, stand, profiles, report)
             check_procedural_regex(args, stand, profiles, probe, report)
@@ -15608,6 +15636,8 @@ def main():
         checks.append(report["html_rule"])
     if "html_script_id" in report:
         checks.append(report["html_script_id"])
+    if "html_script_alternation" in report:
+        checks.append(report["html_script_alternation"])
     if "cosmetic_site_switch" in report:
         checks.append(report["cosmetic_site_switch"])
     if "static_cosmetic_exceptions" in report:

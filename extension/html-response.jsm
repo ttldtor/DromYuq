@@ -4,6 +4,7 @@
 
 var EXPORTED_SYMBOLS = ["HTMLResponse"];
 const { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
+const { HTMLFilters } = Cu.import("chrome://dromyuq/content/html-filters.jsm", {});
 const MAX_BYTES = 16 * 1024;
 const MAX_CHUNKS = 64;
 const MAX_IDS = 64;
@@ -93,16 +94,22 @@ function inputFor(bytes) {
 // A null return means no listener was installed and onReleased is not called.
 function install(channel, ids, isCurrent, onReleased) {
   try {
-    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS ||
-        ids.some(id => typeof id === "string" ? !ID.test(id) : !id ||
-          !["script-text", "script-id"].includes(id.kind) || typeof id.value !== "string" ||
-          !(id.kind === "script-id" ? ID : SCRIPT_TEXT).test(id.value)) ||
-        typeof isCurrent !== "function" || typeof onReleased !== "function") return null;
-    const selected = new Set(ids.filter(id => typeof id === "string"));
-    const scriptTexts = ids.filter(id => typeof id !== "string" && id.kind === "script-text").map(id => id.value);
-    const scriptIDs = new Set(ids.filter(id => typeof id !== "string" && id.kind === "script-id").map(id => id.value));
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_IDS) return null;
+    const selected = new Set(), scriptIDs = new Set(), scriptTexts = new Set();
+    for (const id of ids) {
+      if (typeof id === "string" && ID.test(id)) selected.add(id);
+      else if (!id || typeof id.value !== "string") return null;
+      else if (id.kind === "script-id" && ID.test(id.value)) scriptIDs.add(id.value);
+      else if (id.kind === "script-text" && SCRIPT_TEXT.test(id.value)) scriptTexts.add(id.value);
+      else if (id.kind === "script-alternation") {
+        const alternatives = HTMLFilters.scriptTextAlternatives(id.value);
+        if (!alternatives) return null;
+        for (const alternative of alternatives) scriptTexts.add(alternative);
+      } else return null;
+    }
+    const needles = Array.from(scriptTexts);
     return installStream(channel, isCurrent, onReleased, "text/html",
-      bytes => rewrite(bytes, selected, scriptTexts, scriptIDs));
+      bytes => rewrite(bytes, selected, needles, scriptIDs));
   } catch (_) { return null; }
 }
 
