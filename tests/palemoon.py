@@ -1764,9 +1764,9 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
       });
       frame.src = '/json-response/page?run=' + run + '&child=1'; document.body.appendChild(frame);
     });
-    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify(result)});
+    await fetch('/json-response/report?run=' + run, {method:'POST', body:JSON.stringify(result)});
   } catch (error) {
-    await fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
+    await fetch('/json-response/report?run=' + run, {method:'POST', body:JSON.stringify({error:String(error)})});
   }
 })();</script>'''
             mime = "text/html; charset=utf-8"
@@ -3888,7 +3888,14 @@ setTimeout(function() {
                 self.record("POST", path, run, case, 200, len(body))
             self.send(200, body)
             return
-        if case is None or path not in ("/result", "/cosmetic-observation", "/popup27-seen") or not 0 < length <= 4096:
+        report_limit = 4096
+        if case is not None and case["label"] == "json-response-prune" and path == "/json-response/report":
+            # Preserve the oversize control's complete raw, clone, and parsed representations.
+            report_limit = 128 * 1024
+        elif path not in ("/result", "/cosmetic-observation", "/popup27-seen"):
+            self.send(404)
+            return
+        if case is None or not 0 < length <= report_limit:
             self.send(404)
             return
         result = json.loads(self.rfile.read(length))
