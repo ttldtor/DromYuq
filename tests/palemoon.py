@@ -7601,7 +7601,8 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
         (profile / "import-probe").touch()
-        rules = f"127.0.0.1##+js(aost, decodeURI, {pattern})\n"
+        rules = (f"127.0.0.1##+js(aost, decodeURI, {pattern})\n"
+                 "other.test##+js(acs, decodeURI, separate-inline-scope)\n")
         if excepted:
             rules += f"127.0.0.1#@#+js(abort-on-stack-trace.js, decodeURI, {pattern})\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
@@ -7613,7 +7614,7 @@ def check_decode_stack_abort(args, stand, profile_root, probe, report):
         try:
             item["status"] = read_status_probe(browser, args.timeout)
             imported = item["status"].get("import", {})
-            count = "2 active rules" if excepted else "1 active rule"
+            count = "3 active rules" if excepted else "2 active rules"
             if imported.get("imported") != count or imported.get("skipped") != "0":
                 raise RuntimeError(f"{label}: unexpected decodeURI rule import: {imported!r}")
             with stand.lock:
