@@ -10473,7 +10473,7 @@ def check_request_cookie_filter(args, stand, profile_root, probe, report):
             scenario["status"] = read_status_probe(browser, args.timeout)
             if rules:
                 imported = scenario["status"].get("import", {})
-                expected_import = ("4 active rules", "0") if label == "enabled" else ("1 active rules", "4")
+                expected_import = ("4 active rules", "0") if label == "enabled" else ("1 active rule", "4")
                 if (imported.get("imported"), imported.get("skipped")) != expected_import:
                     raise RuntimeError(f"Unexpected request Cookie import for {label}: {imported!r}")
             with stand.lock:
