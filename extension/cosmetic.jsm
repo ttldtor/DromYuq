@@ -720,10 +720,13 @@ function parseComputedStyle(selector, position, operator, fragment) {
 }
 
 function parseStylesheetProperties(selector, position, fragment) {
-  if (!selector.endsWith(")")) return null;
+  const argumentsText = selector.slice(position + STYLESHEET_PROPERTIES_OPERATOR.length);
+  if (!argumentsText.endsWith(")") || selectorTokenAt(argumentsText, ")", true) !== argumentsText.length - 1) {
+    return null;
+  }
   const subject = selector.slice(0, position) || "*";
   if (!isTextSubject(fragment, subject)) return null;
-  const source = selector.slice(position + STYLESHEET_PROPERTIES_OPERATOR.length, -1);
+  const source = argumentsText.slice(0, -1);
   if (!source || source.length > MAX_TEXT_ARGUMENT_LENGTH || /[^\x20-\x7E]/.test(source) ||
       source.startsWith("/") || source.includes(STYLESHEET_PROPERTIES_OPERATOR)) return null;
   const parts = source.toLowerCase().split("*").filter(part => part.length);
