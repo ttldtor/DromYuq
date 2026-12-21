@@ -1122,6 +1122,22 @@ rescans follow the pseudo-element rules below.
 
 [uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
 
+### Legacy ABP stylesheet properties
+
+Use a scoped rule like `example.test#?#.promo:-abp-properties(position: absolute)`
+to hide a matching element when a same-origin author stylesheet assigns the
+matching declarations to it. Omit `.promo` to match any element selected by
+the stylesheet rule. Each comparison uses the sorted declarations of one
+CSS rule, including `!important` where present. Patterns are case-insensitive
+ASCII text, with `*` allowed between literal fragments. Exact scoped
+exceptions apply.
+
+DromYuq reads top-level CSS rules from inline stylesheets and same-origin linked
+stylesheets for the default, `all`, and `screen` media. Imported sheets, rules
+inside groups, pseudo-elements, regular expressions, and chained actions are
+outside this subset. The scan shares the document's procedural work budget
+and stops applying new matches when the budget is exhausted.
+
 ### Computed pseudo-element content
 
 Use `example.test##.promo:matches-css-before(content: "Sponsored")` or
