@@ -546,7 +546,8 @@ const gpcGlobalObserver = {
           !nativeGetter || Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") ||
           typeof Reflect.apply(nativeGetter.get, navigator, []) !== "boolean") return;
       const reference = Cu.getWeakReference(document);
-      const snapshot = {document: reference, inner, constructor, typeError, windowGetter, navigator, descriptor, nativeGetter};
+      const snapshot = {document: reference, inner, constructor, typeError, windowGetter, navigator,
+        descriptor, nativeGetter};
       gpcSnapshots.set(document, snapshot);
       gpcPrototypeOwners.set(constructor.target, snapshot);
       gpcDocuments.add(reference);

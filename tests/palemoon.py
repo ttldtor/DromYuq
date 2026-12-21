@@ -1218,8 +1218,11 @@ try {
   const effectiveSlot = Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl") || slot;
   if (effectiveSlot && typeof effectiveSlot.get === "function") {
     retained = effectiveSlot.get;
-    try { Reflect.apply(effectiveSlot.get, {}, []); first.foreignReceiver = "accepted"; }
-    catch (error) { first.foreignReceiver = error.name; }
+    try { Reflect.apply(effectiveSlot.get, {}, []); first.foreignReceiver = {name: "accepted"}; }
+    catch (error) {
+      first.foreignReceiver = {name: error.name, pageOwned: error instanceof TypeError,
+        scrubbed: error.fileName === "" && error.lineNumber === 0 && !error.stack.includes("chrome://")};
+    }
     const frame = document.createElement("iframe");
     frame.hidden = true;
     document.documentElement.appendChild(frame);
@@ -7928,7 +7931,9 @@ def check_navigator_gpc(args, stand, profile_root, probe, report):
             active = bool(targets and host == rule_host and not excepted)
             if effective["value"] != (enabled and not active):
                 raise RuntimeError(f"{label}: unexpected page GPC value: {effective!r}")
-            if first.get("foreignReceiver") != "TypeError" or first.get("foreignNavigator") is not enabled:
+            foreign = first.get("foreignReceiver", {})
+            if (foreign.get("name") != "TypeError" or not foreign.get("pageOwned") or
+                    (active and not foreign.get("scrubbed")) or first.get("foreignNavigator") is not enabled):
                 raise RuntimeError(f"{label}: unexpected behavior for a foreign receiver: {first!r}")
             getter = first.get("prototypeGetter", {})
             if (getter.get("error") or getter.get("type") != "boolean" or
