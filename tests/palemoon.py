@@ -2149,6 +2149,56 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-admiral/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run"), output = {};
+function load(name) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Fixture script did not load"));
+    script.src = "/stack-admiral/" + name + "?run=" + run;
+    document.head.appendChild(script);
+  });
+}
+(async function() {
+  try {
+    const initiallyUndefined = window.admiral === undefined;
+    await load("control");
+    await load("admiral.js");
+    const current = Object.getOwnPropertyDescriptor(window, "admiral");
+    const retained = current.get;
+    output.before = {initiallyUndefined, value: window.admiral, read: window.matchingAdmiralRead,
+      write: window.matchingAdmiralWrite, errors: window.admiralErrors, getter: typeof retained};
+    await fetch("/stack-admiral/hold?run=" + run);
+    const after = Object.getOwnPropertyDescriptor(window, "admiral");
+    output.after = {value: after.value, writable: after.writable, enumerable: after.enumerable,
+      configurable: after.configurable, retained: retained ? Reflect.apply(retained, window, []) : null};
+  } catch (error) { output.error = String(error); }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(output)});
+})();</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/stack-admiral/control":
+            body = b'window.admiral = "ordinary";'
+            mime = "application/javascript"
+        elif path == "/stack-admiral/admiral.js":
+            body = b'''window.admiralErrors = [];
+function observe(operation) {
+  try { return operation(); }
+  catch (error) {
+    window.admiralErrors.push({name:error.name, scrubbed:error.fileName === "" &&
+      error.lineNumber === 0 && !error.stack.includes("chrome://")});
+    return null;
+  }
+}
+window.matchingAdmiralRead = observe(() => window.admiral);
+window.matchingAdmiralWrite = observe(() => { window.admiral = "matching"; return true; });'''
+            mime = "application/javascript"
+        elif path == "/stack-admiral/hold":
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path == "/native-static-stack/conflict":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 function dryqRootConflictNeedle() {
@@ -7449,6 +7499,63 @@ def check_native_static_stack(args, stand, profile_root, probe, report):
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected native static stack for {host}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_admiral_stack_abort(args, stand, profile_root, probe, report):
+    row = report["admiral_stack_abort"] = {"scenarios": [], "errors": []}
+    rules = ("site.dromyuq.test##+js(aost, admiral, .js?)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-stack-trace.js, admiral, .js?)\n")
+    for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
+        profile = create_profile(profile_root, "admiral-stack-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("admiral-stack-warm"), stand.new_run("admiral-stack")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/stack-admiral/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{host}: no stack abort reload checkpoint")
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"{host}: unexpected reload status {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{host}: no stack abort report")
+            with stand.lock:
+                result = item["page"] = case["result"]
+            value = "ordinary" if active else "matching"
+            errors = [{"name": "ReferenceError", "scrubbed": True}] * 2 if active else []
+            before = {"initiallyUndefined": True, "value": value, "read": None if active else "ordinary",
+                      "write": None if active else True, "errors": errors, "getter": "function" if active else "undefined"}
+            after = {"value": value, "writable": True, "enumerable": True, "configurable": True,
+                     "retained": value if active else None}
+            if result != {"before": before, "after": after}:
+                raise RuntimeError(f"{host}: unexpected stack abort result {result!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
             row["errors"].append(str(error))
         finally:
             case["hold_release"].set()
@@ -14535,6 +14642,8 @@ def main():
                          help="run trusted JSON edits and trust revocation browser checks")
     focused.add_argument("--easyprivacy-five-only", action="store_true",
                          help="run five EasyPrivacy pattern and request controls")
+    focused.add_argument("--admiral-stack-only", action="store_true",
+                         help="run the scoped admiral page-global stack abort and reload check")
     focused.add_argument("--native-static-stack-only", action="store_true",
                          help="run native static stack guards and reload checks")
     focused.add_argument("--fetch-mode-and-finite-url-only", action="store_true",
@@ -14821,6 +14930,13 @@ def main():
                     package.write(fixture / name, name)
             check_static_stack_disjoint(args, stand, profiles, probe, report)
             check_native_static_conflict(args, stand, profiles, probe, report)
+        elif args.admiral_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_admiral_stack_abort(args, stand, profiles, probe, report)
         elif args.native_static_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -15081,6 +15197,8 @@ def main():
         checks.append(report["native_static_conflict"])
     if "native_static_stack" in report:
         checks.append(report["native_static_stack"])
+    if "admiral_stack_abort" in report:
+        checks.append(report["admiral_stack_abort"])
     if "stack_abort" in report:
         checks.append(report["stack_abort"])
     if "xhr_scriptlet" in report:

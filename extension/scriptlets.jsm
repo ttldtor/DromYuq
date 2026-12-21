@@ -60,7 +60,8 @@ const COOKIE_NAME = /^[!#$%&'*+\-.0-9A-Z^_`a-z|~]+$/;
 const MAX_STACK_TEXT_LENGTH = 16 * 1024;
 const MAX_STACK_CHECKS = 8192;
 const MAX_STACK_PATTERN_WORK = 16 * 1024 * 1024;
-const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all"]);
+const STACK_EMPTY_PAGE_GLOBAL = "admiral";
+const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promise.all", STACK_EMPTY_PAGE_GLOBAL]);
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
@@ -2831,6 +2832,11 @@ const stackCreationObserver = {
       const reference = Cu.getWeakReference(key);
       const targets = new Map();
       for (const path of STACK_TARGETS) {
+        if (path === STACK_EMPTY_PAGE_GLOBAL) {
+          const slot = currentScriptProperty(page, path, false);
+          if (slot && slot.descriptor === null) targets.set(path, {owner: page, name: path, descriptor: null});
+          continue;
+        }
         const dot = path.indexOf(".");
         const rootName = dot < 0 ? null : path.slice(0, dot);
         const rootSlot = rootName ? stackDescriptor(page, rootName) : null;
@@ -2904,14 +2910,18 @@ function installStackAborts(page, document, window, rules, records) {
       const property = captured.name;
       const sameRoot = () => !captured.rootName ||
         sameStackDescriptor(page, captured.rootName, captured.rootSlot);
-      if (!sameRoot() || !sameStackDescriptor(owner, property, captured.descriptor)) continue;
       const current = currentScriptProperty(owner, property, false);
-      if (!current || !current.descriptor || current.inherited ||
-          typeof current.descriptor.value !== "function" || Cu.isProxy(current.descriptor.value)) {
+      if (!sameRoot() || !current || current.inherited) continue;
+      if (captured.descriptor) {
+        if (!current.descriptor || typeof current.descriptor.value !== "function" ||
+            Cu.isProxy(current.descriptor.value) || !sameStackDescriptor(owner, property, captured.descriptor)) continue;
+      } else if (current.descriptor !== null) {
         continue;
       }
       const previous = current.descriptor;
-      let value = previous.value;
+      const enumerable = previous ? previous.enumerable : true;
+      let value = previous ? previous.value : undefined;
+      let assigned = false;
       let live = true;
       let installed = null;
       let get, set;
@@ -2955,7 +2965,7 @@ function installStackAborts(page, document, window, rules, records) {
       }
       get = Cu.exportFunction(() => { validate(); return value; }, page);
       set = Cu.exportFunction(function (next) {
-        if (!captured.rootName) {
+        if (!captured.rootName && previous) {
           validate();
           value = next;
           return;
@@ -2977,6 +2987,7 @@ function installStackAborts(page, document, window, rules, records) {
         validate();
         if (receiver === owner) {
           value = next;
+          assigned = true;
           return;
         }
         try {
@@ -2987,11 +2998,16 @@ function installStackAborts(page, document, window, rules, records) {
           // Guarded receiver failure leaves the captured owner untouched.
         }
       }, page);
-      Object.defineProperty(owner, property, { configurable: true, enumerable: previous.enumerable, get, set });
+      Object.defineProperty(owner, property, { configurable: true, enumerable, get, set });
       records.push({ name, stop() {
         live = false;
-        if (owns()) {
+        if (!owns()) return;
+        if (previous) {
           Object.defineProperty(owner, property, Object.assign({}, previous, { value }));
+        } else if (assigned) {
+          Object.defineProperty(owner, property, { configurable: true, enumerable, writable: true, value });
+        } else {
+          Reflect.deleteProperty(owner, property);
         }
       } });
       try {
@@ -2999,7 +3015,7 @@ function installStackAborts(page, document, window, rules, records) {
         // with these actual page accessors, not the differently wrapped exportFunction return values.
         const descriptor = stackDescriptor(owner, property);
         if (!descriptor || typeof descriptor.get !== "function" || typeof descriptor.set !== "function" ||
-            !descriptor.configurable || descriptor.enumerable !== previous.enumerable ||
+            !descriptor.configurable || descriptor.enumerable !== enumerable ||
             Object.prototype.hasOwnProperty.call(descriptor, "value")) {
           live = false;
           continue;

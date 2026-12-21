@@ -826,6 +826,9 @@ code units per inline script and shares a bounded inspection budget per document
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
 writes of the <code>Promise</code> and <code>ResizeObserver</code> page globals
 and the native static methods <code>Math.floor</code> and <code>Promise.all</code>.
+The <code>admiral</code> page global is also eligible when it is absent at
+document start. A value assigned from an unrelated stack remains available
+after the rules are reloaded.
 The second argument is a nonempty literal of up to 128 characters. For example,
 <code>example.test##+js(aost, Promise, checkBait)</code> stops access from a
 content stack that includes <code>checkBait</code>.
