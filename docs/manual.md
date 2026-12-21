@@ -230,6 +230,11 @@ and `|blob:$popup,domain=example.test` rules on verified new tabs or windows.
 These targets have an opener hostname and an unknown destination party.
 Verified JavaScript and data popup attempts accept anchored rules such as
 `|javascript:*setTimeout$popup` and `|data:text$popup,domain=~example.test`.
+The legacy EasyList filter `|dddata:text$popup` also matches a verified initial
+popup. The prefix is case-insensitive, and a hostless `dddata:` target is
+third-party to its opener. Static exceptions, priority, and badfilter apply.
+Only this `dddata:` prefix is supported. Hostname and method modifiers on it
+are reported as skipped.
 Matching exceptions use the same opener and URL conditions. On the tested
 Pale Moon configuration, attempted data windows otherwise stayed blank.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
@@ -814,6 +819,24 @@ conditions and additional options are outside this subset. Calls that
 supply a reviver keep their ordinary browser path. Scope and scriptlet
 exceptions apply.
 
+### Editing trusted JSON values
+
+In a SHA-256–trusted list, `trusted-json-edit` can assign a scalar to an existing
+own property in the result of `JSON.parse`. For example:
+
+~~~text
+example.test##+js(trusted-json-edit, .features.showAds=false)
+~~~
+
+Use a direct dotted path and a JSON Boolean, finite number, string, or null.
+Each path component starts with an ASCII letter or underscore, and the path
+can contain at most eight components. The editor keeps native errors and
+parsing with a reviver. Exact exceptions and live trust revocation apply.
+Recursive paths, bracket selectors, clock templates, and response rewriting
+are outside this subset.
+
+[uBlock Origin's JSONPath syntax](https://github.com/gorhill/uBlock/wiki/uBO-flavored-JSONPath)
+
 ### Local replacements
 
 Use an imported rule such as <code>/banner.png$image,redirect=2x2.png</code>
@@ -850,6 +873,12 @@ facade for callers of Fingerprint2. The component-list methods return empty
 lists. The hash methods and the instance callback use one transient
 hexadecimal identifier for that script load, generated locally without
 reading device attributes or contacting a server.
+
+The script resource `google-ima.js` supplies a local compatibility implementation
+for the Google IMA HTML5 SDK. It exposes the loader, manager, settings, and common
+ad lifecycle events so a player can resume playback. It sends no ad, media, or
+tracking requests. A redirect can use explicit `$script` or infer the script type
+from this resource token.
 
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short

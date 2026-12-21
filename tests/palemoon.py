@@ -1692,6 +1692,34 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body, mime = f"window.{marker} = {json.dumps(run)};".encode("ascii"), "application/javascript"
         elif path == "/webtracking/frame":
             body, mime = b"<!doctype html><title>Loopback frame</title>", "text/html; charset=utf-8"
+        elif path == "/trusted-json-edit/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const original = '{"config":{"flag":false,"number":2,"text":"old","foo-bar":false,"0":false,"$flag":false},' +
+  '"ads":{"banner":"ad","keep":"ok"}}';
+const retained = JSON.parse;
+function sample(parse) {
+  const value = parse(original);
+  const missing = parse('{"config":{}}');
+  let visits = 0;
+  const revived = parse(original, function(key, value) { if (key === "flag") visits++; return value; });
+  let invalid = false;
+  try { parse("{"); } catch (error) { invalid = error.name === "SyntaxError"; }
+  return {value, missing, revived, visits, invalid};
+}
+const result = {before:sample(JSON.parse)};
+fetch("/trusted-json-edit/hold" + location.search).then(() => {
+  result.after = sample(JSON.parse);
+  result.retained = sample(retained);
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-json-edit/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain"); return
         elif path == "/trusted-selectors/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <main id="replacement" class="rewritten" data-role="new"></main>
@@ -1830,6 +1858,24 @@ setInterval(() => fetch("/cosmetic-command" + q).then(r => r.status === 200 ? r.
             mime = "text/html; charset=utf-8"
         elif path == "/abp-properties/style.css":
             body, mime = b".external { padding-left: 37px; }", "text/css"
+        elif path == "/dddata-filter/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+function popup(url) {
+  try {
+    const child = window.open(url, "_blank");
+    if (child) setTimeout(() => { try { child.close(); } catch (_) {} }, 300);
+    return { opened: Boolean(child), error: null };
+  } catch (error) { return { opened: false, error: error.name }; }
+}
+const data = popup("data:text/plain,dromyuq");
+const custom = popup("dddata:text/plain,dromyuq");
+const schemeless = new URL("167.206.10.148/ad.js", location.href).pathname;
+setTimeout(() => fetch("/result" + location.search, {
+  method: "POST", body: JSON.stringify({data, custom, schemeless})
+}), 1000);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 setInterval(function() { fetch('/next' + location.search).then(function(r) {
@@ -2690,6 +2736,82 @@ setTimeout(() => fetch('/result' + location.search, {method:'POST', body:JSON.st
             self.end_headers(); self.wfile.write(body); return
         elif path == "/trusted-node-text/external.js":
             body, mime = b"window.order343.push('external');window.external343='D343_ORIGINAL';", "application/javascript"
+        elif path == "/ima-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><div id="ad"></div><script>
+(async function() {
+  const run = new URLSearchParams(location.search).get("run"), results = {};
+  for (const label of ["canonical", "excepted", "control", "important"]) {
+    delete window.google;
+    window.imaOriginal = false;
+    const loaded = await new Promise(resolve => {
+      const tag = document.createElement("script");
+      tag.onload = () => resolve(true);
+      tag.onerror = () => resolve(false);
+      tag.src = "/ima-resource/" + label + ".js?run=" + run;
+      document.head.appendChild(tag);
+    });
+    const ima = window.google && window.google.ima;
+    const item = results[label] = {loaded, original:window.imaOriginal, hasAPI:!!ima};
+    if (!ima) continue;
+    try {
+      const events = [], errors = [];
+      const container = new ima.AdDisplayContainer(document.getElementById("ad"));
+      container.initialize();
+      const loader = new ima.AdsLoader(container);
+      const request = new ima.AdsRequest();
+      request.adTagUrl = location.origin + "/ima-resource/ad-tag?run=" + run;
+      item.versions = [ima.VERSION, loader.getVersion()];
+      loader.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, event => {
+        const error = event.getError();
+        errors.push({code:error.getErrorCode(), vast:error.getVastErrorCode(), type:error.getType()});
+      });
+      loader.addEventListener(ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, event => {
+        events.push("loaded");
+        const settings = new ima.AdsRenderingSettings();
+        settings.enablePreloading = true;
+        const manager = event.getAdsManager(document.createElement("video"), settings);
+        const names = ["LOADED", "STARTED", "CONTENT_PAUSE_REQUESTED", "AD_BUFFERING", "FIRST_QUARTILE",
+          "MIDPOINT", "THIRD_QUARTILE", "COMPLETE", "ALL_ADS_COMPLETED", "CONTENT_RESUME_REQUESTED"];
+        const ad = manager.getCurrentAd();
+        item.currentAd = !!ad && manager.getCurrentAd() === ad;
+        for (const name of names) manager.addEventListener(ima.AdEvent.Type[name], event => {
+          events.push(name);
+          item.currentAd = item.currentAd && event.getAd() === ad;
+        });
+        const scope = {called:0, same:false};
+        function scoped() { this.called++; this.same = this === scope; }
+        function removed() { scope.called += 100; }
+        manager.addEventListener(ima.AdEvent.Type.LOADED, scoped, false, scope);
+        manager.addEventListener(ima.AdEvent.Type.LOADED, removed, false, scope);
+        manager.removeEventListener(ima.AdEvent.Type.LOADED, removed, false, scope);
+        manager.init(640, 360, ima.ViewMode.NORMAL);
+        item.immediate = events.slice();
+        manager.start();
+        item.scope = scope;
+      });
+      const cancelled = new ima.AdsLoader(container);
+      let cancelledCalls = 0;
+      cancelled.addEventListener(ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, () => cancelledCalls++);
+      cancelled.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, () => cancelledCalls++);
+      cancelled.requestAds(new ima.AdsRequest());
+      cancelled.destroy();
+      loader.requestAds(request);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      item.events = events;
+      item.errors = errors;
+      item.cancelledCalls = cancelledCalls;
+      if (typeof loader.destroy === "function") loader.destroy();
+      if (typeof container.destroy === "function") container.destroy();
+    } catch (error) {
+      item.error = String(error);
+    }
+  }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(results)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path.startswith("/ima-resource/") and path.endswith(".js"):
+            body, mime = b"window.imaOriginal = true;", "application/javascript"
         elif path == "/chartbeat-proof/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <style id="unrelated">body { margin: 0; }</style>
@@ -6800,6 +6922,79 @@ def check_trusted_storage_timestamps(args, stand, profile_root, report):
 
 
 
+def check_trusted_json_edit(args, stand, profile_root, probe, report):
+    prefix = "site.dromyuq.test##+js(trusted-json-edit, "
+    edit = '.config.flag=true)'
+    rules = ("||json-edit-reload-control.invalid^\n" + prefix + edit + "\n" +
+             prefix + '.config.number=17)\n' + prefix + '.config.text="new")\n' +
+             "site.dromyuq.test##+js(json-prune, ads.banner)\n" +
+             prefix + '.__proto__.polluted=true)\n' + prefix + '.config[0]=true)\n' +
+             prefix + '.config.flag={})\n' + prefix + '.config.text="${now}")\n' +
+             prefix + '.config.foo-bar=true)\n' + prefix + '.config.0=true)\n' + prefix + '.config.$flag=true)\n')
+    exception = "except.site.dromyuq.test#@#+js(trusted-json-edit, " + edit + "\n"
+    row = report["trusted_json_edit"] = {"scenarios": [], "errors": []}
+    cases = (("trusted", "site.dromyuq.test", True, False),
+             ("untrusted", "site.dromyuq.test", False, False),
+             ("exception", "except.site.dromyuq.test", True, True),
+             ("out-of-scope", "other.test", True, False))
+    for label, host, trusted, excepted in cases:
+        profile = create_profile(profile_root, "trusted-json-edit-" + label)
+        encoded = (rules + (exception if excepted else "")).encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+            if trusted:
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("json-edit-warm"), stand.new_run("json-edit")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{stand.server_port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{stand.server_port}/trusted-json-edit/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON edit checkpoint for {label}")
+            (profile / "revoke-trust-1.go").touch()
+            (profile / "reload-1.go").touch()
+            item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+            if item["reload"].get("detail") != "Rules reloaded.":
+                raise RuntimeError(f"Trust revocation failed: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No JSON edit result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            applies = trusted and label != "out-of-scope"
+            original_config = {"flag": False, "number": 2, "text": "old", "foo-bar": False, "0": False, "$flag": False}
+            before_config = dict(original_config, flag=applies and not excepted, number=17 if applies else 2,
+                                 text="new" if applies else "old")
+            initial_ads = {"keep": "ok"} if label != "out-of-scope" else {"banner": "ad", "keep": "ok"}
+            before = {"value": {"config": before_config, "ads": initial_ads}, "missing": {"config": {}},
+                      "revived": {"config": original_config,
+                                  "ads": {"banner": "ad", "keep": "ok"}}, "visits": 1, "invalid": True}
+            after = {"value": {"config": original_config, "ads": {"banner": "ad", "keep": "ok"}},
+                     "missing": {"config": {}}, "revived": before["revived"], "visits": 1, "invalid": True}
+            if item["page"] != {"before": before, "after": after, "retained": after}:
+                raise RuntimeError(f"Unexpected JSON edit result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_selector_arguments(args, stand, profile_root, probe, report):
     prefix = "site.dromyuq.test##+js(trusted-replace-argument, "
     query = 'document.querySelector, 0, json:"main", condition, ads-original)'
@@ -7497,6 +7692,66 @@ def check_header_filter(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_dddata_popup_filter(args, stand, profile_root, report):
+    row = report["dddata_popup_filter"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "dddata-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    cases = (
+        ("blocked", "|dddata:text$popup\n", 1, 0, 1),
+        ("third-party", "|dddata:text$popup,third-party\n", 1, 0, 1),
+        ("first-party", "|dddata:text$popup,first-party\n", 1, 0, 0),
+        ("unsupported-scope", "|dddata:text$popup,domain=127.0.0.1\n", 0, 1, 0),
+        ("excepted", "|dddata:text$popup\n@@|dddata:text$popup,third-party\n", 2, 0, 0),
+        ("unsupported", "|dddata:text$popup,unsupported-option\n", 0, 1, 0),
+    )
+    for label, rules, accepted, skipped, blocked in cases:
+        profile = create_profile(profile_root, "dddata-filter-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("browser.link.open_newwindow", 3);\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "import-probe").touch()
+        (profile / "import-1.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("dddata-filter-warm"), stand.new_run("dddata-filter")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        case = stand.runs[run]
+        item = {"scenario": label, "rules": rules}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            (profile / "import-1.go").touch()
+            item["import"] = read_status_probe(browser, args.timeout, "import-1.json")
+            expected = f"{accepted} active rule" + ("" if accepted == 1 else "s") if accepted else "None"
+            if item["import"].get("imported") != expected or item["import"].get("skipped") != str(skipped):
+                raise RuntimeError(f"Unexpected dddata import for {label}: {item['import']!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/dddata-filter/page?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No dddata popup result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            if not item["page"]["data"]["opened"] or item["page"]["schemeless"] != "/dddata-filter/167.206.10.148/ad.js":
+                raise RuntimeError(f"Unexpected data or ordinary URL control for {label}: {item['page']!r}")
+            (profile / "counter-1.go").touch()
+            item["counter"] = read_status_probe(browser, args.timeout, "counter-1.json")
+            if item["counter"] != {"value": str(blocked)}:
+                raise RuntimeError(f"Unexpected dddata block count for {label}: {item['counter']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 def check_opaque_popup_filter(args, stand, profile_root, report):
     row = report["opaque_popup_filter"] = {"scenarios": [], "errors": []}
     scope = "$popup,domain=127.0.0.1\n"
@@ -7997,6 +8252,58 @@ def check_trusted_node_text_hash_csp(args, stand, profile_root, report):
         row["native_log"] = diagnostic_lines(profile)
         if not browser.graceful:
             row["errors"].append("Hash CSP browser did not quit gracefully")
+
+
+def check_ima_resource(args, stand, profile_root, report):
+    row = report["ima_resource"] = {"errors": []}
+    profile = create_profile(profile_root, "ima-resource")
+    stage(profile, args.xpi)
+    template = "/ima-resource/{}.js$script,redirect=google-ima.js{}\n"
+    rules = ("/ima-resource/canonical.js$redirect=google-ima.js,domain=127.0.0.1\n" +
+             template.format("excepted", "") +
+             template.format("important", ",important") +
+             "@@/ima-resource/excepted.js$script\n@@/ima-resource/important.js$script\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    row["rules"] = rules
+    warm, run = stand.new_run("ima-warm"), stand.new_run("ima-resource")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        with stand.lock:
+            stand.runs[warm]["next"] = f"/ima-proof/page?run={run}"
+        case = stand.runs[run]
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No IMA replacement browser result")
+        with stand.lock:
+            row["page"] = case["result"]
+            row["http"] = list(case["requests"])
+        gets = Counter(e["path"] for e in row["http"] if e["method"] == "GET" and
+                       e["path"].startswith("/ima-resource/"))
+        if gets["/ima-resource/ad-tag"]:
+            raise RuntimeError("IMA replacement requested the ad tag")
+        for label in ("canonical", "excepted", "control", "important"):
+            original = label in ("excepted", "control")
+            item = row["page"].get(label)
+            if not item or not item["loaded"] or item["original"] is not original or item["hasAPI"] is original:
+                raise RuntimeError(f"Unexpected IMA resource {label}: {item!r}")
+            if gets[f"/ima-resource/{label}.js"] != int(original):
+                raise RuntimeError(f"Unexpected IMA origin request for {label}: {gets!r}")
+            expected_events = ["loaded", "LOADED", "LOADED", "STARTED", "CONTENT_PAUSE_REQUESTED",
+                               "AD_BUFFERING", "FIRST_QUARTILE", "MIDPOINT", "THIRD_QUARTILE",
+                               "COMPLETE", "ALL_ADS_COMPLETED", "CONTENT_RESUME_REQUESTED"]
+            if not original and (item.get("events") != expected_events or item.get("immediate") != ["loaded", "LOADED"] or
+                                 item.get("errors") != [{"code": 1205, "vast": 1205, "type": "adPlayError"}] or
+                                 item.get("scope") != {"called": 2, "same": True} or item.get("cancelledCalls") != 0 or
+                                 item.get("versions") != ["3.764.0", "3.764.0"] or not item.get("currentAd")):
+                raise RuntimeError(f"Unexpected IMA lifecycle for {label}: {item!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("IMA resource browser did not quit gracefully")
 
 
 def check_chartbeat_resource(args, stand, profile_root, report):
@@ -11646,6 +11953,12 @@ def main():
                          help="run removal of ordinary text and noscript nodes and the existing rmnt checks")
     focused.add_argument("--abp-properties-only", action="store_true",
                          help="run scoped stylesheet-property and normal cosmetic controls")
+    focused.add_argument("--ima-resource-only", action="store_true",
+                         help="run the IMA redirect and SDK lifecycle browser checks")
+    focused.add_argument("--dddata-popup-only", action="store_true",
+                         help="run custom-scheme popup filtering controls")
+    focused.add_argument("--trusted-json-edit-only", action="store_true",
+                         help="run trusted JSON edits and trust revocation browser checks")
     args = parser.parse_args()
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
@@ -11707,6 +12020,13 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+        elif args.trusted_json_edit_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_json_edit(args, stand, profiles, probe, report)
         elif args.trusted_selector_arguments_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -11734,6 +12054,10 @@ def main():
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
+        elif args.ima_resource_only:
+            check_ima_resource(args, stand, profiles, report)
+        elif args.dddata_popup_only:
+            check_dddata_popup_filter(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
@@ -11854,6 +12178,8 @@ def main():
         checks.append(report["current_script_abort"])
     if "nowebrtc" in report:
         checks.append(report["nowebrtc"])
+    if "ima_resource" in report:
+        checks.append(report["ima_resource"])
     if "chartbeat_resource" in report:
         checks.append(report["chartbeat_resource"])
     if "fingerprint2_redirect" in report:
@@ -11864,6 +12190,8 @@ def main():
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
         checks.append(report["trusted_node_text_revocation"])
+    if "trusted_json_edit" in report:
+        checks.append(report["trusted_json_edit"])
     if "trusted_selector_arguments" in report:
         checks.append(report["trusted_selector_arguments"])
     if "text_removal_targets" in report:
@@ -11968,6 +12296,8 @@ def main():
         checks.append(report["header_filter"])
     if "http_methods" in report:
         checks.append(report["http_methods"])
+    if "dddata_popup_filter" in report:
+        checks.append(report["dddata_popup_filter"])
     if "opaque_popup_filter" in report:
         checks.append(report["opaque_popup_filter"])
     if "csp_report_switch" in report:

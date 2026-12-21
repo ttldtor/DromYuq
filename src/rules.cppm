@@ -124,6 +124,8 @@ inline constexpr std::size_t MAX_OPAQUE_POPUP_MEMBERSHIPS = 512;
 inline constexpr std::size_t MAX_OPAQUE_GLOB_RULES = 16;
 /// Maximum source hostname memberships for JavaScript and data popup expressions.
 inline constexpr std::size_t MAX_OPAQUE_GLOB_MEMBERSHIPS = 512;
+/// Separate exact dddata popup prefix reserve.
+inline constexpr std::size_t MAX_DDDATA_POPUP_RULES = 8;
 /// Maximum total number of positive and negative scope entries in one rule.
 inline constexpr std::size_t MAX_SOURCE_DOMAINS = 64;
 /// Maximum normalized hostname entries accepted in one extended source scope.
@@ -807,6 +809,7 @@ private:
     std::uint8_t methodExclude = 0;
     bool methodPresent = false;
     bool negativeDocumentSyntax = false;
+    bool dddataPopupSyntax = false;
     bool limited = false;
     bool extended = false;
 
@@ -972,6 +975,7 @@ private:
   /// Fallback rules retained after the shared scope group budget is full.
   std::vector<OpaquePopupRule> opaquePopupRules;
   std::vector<OpaqueGlobRule> opaqueGlobRules;
+  std::vector<Rule> dddataPopupRules;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
   std::optional<StrictScopeMasks> strictScopes;
@@ -1753,10 +1757,12 @@ std::optional<NetworkSyntax> networkSyntax(std::string_view pattern, bool scoped
                       (body.starts_with('^') && requiredNetworkLiteral(body).size() >= MIN_LATE_GENERIC_LITERAL_BYTES));
     const bool opaquePopup = scopedPopup && syntax.start && (rest.starts_with("about:") || rest.starts_with("blob:"));
     syntax.opaqueGlob = popupOnly && syntax.start && (body.starts_with("javascript:") || body.starts_with("data:"));
-    const bool safePrefix = opaquePopup || syntax.opaqueGlob || syntax.schemeWildcard || syntax.shortSchemeWildcard ||
-                            syntax.scopedPopupPunctuation || rest.starts_with('/') || rest.starts_with('?') ||
-                            rest.starts_with('&') || dashPattern || (pathInitial && rest.contains('/')) ||
-                            (rest.starts_with('.') && rest.contains('?')) ||
+    const bool dddata = popupOnly && syntax.start && !syntax.end &&
+                        std::ranges::equal(body, std::string_view("dddata:text"), {}, asciiLower, asciiLower);
+    const bool safePrefix = dddata || opaquePopup || syntax.opaqueGlob || syntax.schemeWildcard ||
+                            syntax.shortSchemeWildcard || syntax.scopedPopupPunctuation || rest.starts_with('/') ||
+                            rest.starts_with('?') || rest.starts_with('&') || dashPattern ||
+                            (pathInitial && rest.contains('/')) || (rest.starts_with('.') && rest.contains('?')) ||
                             (!syntax.start && !syntax.end && dotSeparatorLiteral(body));
 
     if (!safePrefix) {
@@ -2314,6 +2320,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   if (!literal && !syntax) {
     return std::unexpected(line);
   }
+  if (syntax && popupOnly && syntax->start && !syntax->end &&
+      std::ranges::equal(syntax->body, std::string_view("dddata:text"), {}, asciiLower, asciiLower)) {
+    if (scopes.active())
+      return std::unexpected(line);
+    scopes.dddataPopupSyntax = true;
+  }
   if (syntax && !syntax->start && !syntax->end && dotSeparatorLiteral(syntax->body) && scopes.active())
     return std::unexpected(line);
   if (syntax && syntax->end && !syntax->start && syntax->body.starts_with('/') && syntax->body.ends_with('/') &&
@@ -2592,6 +2604,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   auto slashCancellationLimit = ImportLimitReason::NONE;
   auto dotCancellationLimit = ImportLimitReason::NONE;
   auto negativeDocumentCancellationLimit = ImportLimitReason::NONE;
+  auto dddataCancellationLimit = ImportLimitReason::NONE;
   auto pingControlLimit = ImportLimitReason::NONE;
   constexpr auto PRIOR_TO_PING_WILDCARD = static_cast<std::size_t>(ImportPriority::ALL_TYPES);
   using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING_WILDCARD)>;
@@ -2603,10 +2616,12 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     std::vector<ImportLine> deferredSlashCancellations;
     std::vector<ImportLine> deferredDotCancellations;
     std::vector<ImportLine> deferredNegativeDocumentCancellations;
+    std::vector<ImportLine> deferredDddataCancellations;
     bool methodCancellationPhase = false;
     bool slashCancellationPhase = false;
     bool dotCancellationPhase = false;
     bool negativeDocumentCancellationPhase = false;
+    bool dddataCancellationPhase = false;
     const auto cancel = [&](ImportLine line, bool deferNewTypes, bool deferLarge) {
       if (!line.candidate || !line.text.contains("badfilter")) {
         return;
@@ -2617,6 +2632,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority);
       if (!identity.badfilter) {
+        return;
+      }
+      if (rule && scope.dddataPopupSyntax && !dddataCancellationPhase) {
+        deferredDddataCancellations.push_back(line);
         return;
       }
       if (rule && scope.negativeDocumentSyntax && !negativeDocumentCancellationPhase) {
@@ -2694,6 +2713,9 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       if (scope.negativeDocumentSyntax &&
           (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES))
         negativeDocumentCancellationLimit = limitReason;
+      if (scope.dddataPopupSyntax &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES))
+        dddataCancellationLimit = limitReason;
       if (priority == ImportPriority::PING_WILDCARD && disposition == ImportDisposition::LIMIT) {
         pingControlLimit = limitReason;
       }
@@ -2743,6 +2765,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
     }
     negativeDocumentCancellationPhase = true;
     for (const auto &line : deferredNegativeDocumentCancellations) {
+      cancel(line, false, false);
+    }
+    dddataCancellationPhase = true;
+    for (const auto &line : deferredDddataCancellations) {
       cancel(line, false, false);
     }
   }
@@ -2825,6 +2851,8 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   bool dotSuffixPhase = false;
   std::vector<ImportLine> deferredNegativeDocumentRules;
   bool negativeDocumentPhase = false;
+  std::vector<ImportLine> deferredDddataRules;
+  bool dddataPhase = false;
   std::size_t negativePathBytes = 0;
   std::size_t negativePathMembers = 0;
   const auto admitLateNegativePath = [&](Rule &rule, const FilterScopes &scope) {
@@ -2899,6 +2927,18 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       auto priority = ImportPriority::BASE;
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority)
                            : parseRule(line, number);
+      if (rule && scope.dddataPopupSyntax && !identity.badfilter) {
+        if (dddataCancellationLimit != ImportLimitReason::NONE) {
+          dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+          if (!limitReasons.empty())
+            limitReasons[number - 1] = dddataCancellationLimit;
+          return;
+        }
+        if (!dddataPhase) {
+          deferredDddataRules.push_back(classified);
+          return;
+        }
+      }
       if (rule && scope.negativeDocumentSyntax && !identity.badfilter) {
         if (negativeDocumentCancellationLimit != ImportLimitReason::NONE) {
           dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
@@ -3004,6 +3044,7 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
       const bool pingWildcard = rule && priority == ImportPriority::PING_WILDCARD && !identity.badfilter;
       const bool genericLimited =
         rule && rule->isNetwork() && !fixed && !keyed && !labeled && !schemeWildcard && !opaqueGlob && !pingWildcard &&
+        !scope.dddataPopupSyntax &&
         (networkCount >= patternLimit || rule->pattern.size() + 1 > MAX_NETWORK_STATES - networkStates);
       // Overflow must not claim source groups needed by rules already admitted through the generic path.
       const bool indexedOverflow = genericLimited && !networkTooLong && !scope.active() &&
@@ -3268,6 +3309,14 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
           limitReason = rule->pattern.size() > MAX_FRAGMENT_BYTES
                           ? ImportLimitReason::LITERAL_BYTES
                           : ImportLimitReason::LITERAL_INDEX_BYTES;
+        }
+      } else if (scope.dddataPopupSyntax) {
+        if (output.dddataPopupRules.size() >= MAX_DDDATA_POPUP_RULES) {
+          disposition = ImportDisposition::LIMIT;
+          limitReason = ImportLimitReason::NETWORK_COUNT;
+        } else {
+          output.dddataPopupRules.push_back(std::move(*rule));
+          disposition = ImportDisposition::IMPORTED;
         }
       } else if (pingWildcard) {
         if (pingControlLimit != ImportLimitReason::NONE) {
@@ -3761,6 +3810,10 @@ Ruleset::importList(std::string_view text, std::span<std::uint8_t> dispositions,
   }
   negativeDocumentPhase = true;
   for (const auto &line : deferredNegativeDocumentRules) {
+    admit(line, false, false, false);
+  }
+  dddataPhase = true;
+  for (const auto &line : deferredDddataRules) {
     admit(line, false, false, false);
   }
 
@@ -4863,11 +4916,12 @@ Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHos
     return {};
   }
   const auto scheme = url.substr(0, delimiter);
-  const bool scriptOrData = scheme == "javascript" || scheme == "data";
-  if (!scriptOrData && url != "about:blank" && scheme != "blob") {
+  const bool dddata = std::ranges::equal(scheme, std::string_view("dddata"), {}, asciiLower, asciiLower);
+  const bool permitsSpace = scheme == "javascript" || scheme == "data" || dddata;
+  if (!permitsSpace && url != "about:blank" && scheme != "blob") {
     return {};
   }
-  const auto minimumByte = scriptOrData ? 0x20u : 0x21u;
+  const auto minimumByte = permitsSpace ? 0x20u : 0x21u;
   if (std::ranges::any_of(url,
                           [minimumByte](char c) {
                             const auto byte = static_cast<unsigned char>(c);
@@ -4875,6 +4929,17 @@ Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHos
                           }) ||
       sourceHost.size() > MAX_HOST_BYTES || !validHost(withoutRootDot(sourceHost))) {
     return {};
+  }
+  if (dddata) {
+    // The target has no hostname, while an eligible popup has a validated opener host.
+    Match result;
+    for (const auto &rule : dddataPopupRules) {
+      const auto prefix = url.substr(0, rule.pattern.size());
+      if (rule.appliesToParty(Party::THIRD) && std::ranges::equal(prefix, rule.pattern, {}, asciiLower)) {
+        result = combineMatch(result, rule.asMatch());
+      }
+    }
+    return result;
   }
   return matchSiteImpl({scheme, {}, {}, Resource::POPUP}, url, Party::UNKNOWN, sourceHost, true);
 }

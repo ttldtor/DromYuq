@@ -38,12 +38,13 @@ const policy = {
       seen.add(context);
 
       const scheme = location.scheme;
-      if (raw !== "about:blank" && scheme !== "blob" && scheme !== "javascript" && scheme !== "data") {
+      const stripFragment = scheme === "javascript" || scheme === "data" || scheme === "dddata";
+      if (raw !== "about:blank" && scheme !== "blob" && !stripFragment) {
         return Ci.nsIContentPolicy.ACCEPT;
       }
       const top = context.contentWindow;
-      const target = scheme === "javascript" || scheme === "data" ? raw.split("#", 1)[0] : raw;
-      if (top && top === top.top && decide(top, principal, target)) {
+      const target = stripFragment ? raw.split("#", 1)[0] : raw;
+      if (top && top === top.top && decide(top, principal, target, scheme)) {
         return Ci.nsIContentPolicy.REJECT_REQUEST;
       }
     } catch (error) {
