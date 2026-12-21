@@ -863,8 +863,13 @@ Use `..showAds=false` to update every existing own `showAds` property within
 the bounded parsed structure, including at the root and inside arrays. Each
 rule collects its targets before changing any, so exceeding the limit skips
 the entire assignment. The traversal accepts at most 256 Ki UTF-16 code
-units of input and 256 matching targets. Chained recursive paths, bracket
-selectors, clock templates, and response rewriting are outside this subset.
+units of input and 256 matching targets.
+
+A leading equality predicate such as `[?.kind=="ad"].visibility.status="hidden"`
+tests each element of a root array or the root object itself. Comparisons use
+strict JSON scalar equality and assignments require an existing property.
+Nested predicates, other bracket selectors, chained recursive paths, clock
+templates, and response rewriting are outside these subsets.
 
 [uBlock Origin's JSONPath syntax](https://github.com/gorhill/uBlock/wiki/uBO-flavored-JSONPath)
 
