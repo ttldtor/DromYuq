@@ -3691,8 +3691,9 @@ function installStackAborts(page, document, window, rules, currentRules, current
       }
       function currentInherited() {
         try {
-          if (live && generation === stackGeneration && owns() && sameRoot() &&
-              verifiedStackSnapshot(page, document, window) === snapshot) return true;
+          const verified = captured.documentCreate ? verifiedDocumentSnapshot(document, window) :
+            verifiedStackSnapshot(page, document, window);
+          if (live && generation === stackGeneration && owns() && sameRoot() && verified === snapshot) return true;
           retireInherited();
         } catch (_) {
           live = false;
