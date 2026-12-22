@@ -120,7 +120,27 @@ function start(document, rules, isTrusted) {
     catch (_) { return false; }
   }
 
+  function replaceDelay(text, span) {
+    const {prefix, marker, before, after, digits, replacement} = span;
+    replacementWork -= text.length * (prefix.length + marker.length + before.length + after.length + digits);
+    if (replacementWork < 0) return null;
+    const start = text.indexOf(prefix);
+    const middle = start < 0 ? -1 : text.indexOf(marker, start + prefix.length);
+    if (middle < 0) return {text, matched: false};
+    for (let at = text.indexOf(before, middle + marker.length); at >= 0; at = text.indexOf(before, at + 1)) {
+      const first = at + before.length;
+      let number = first;
+      while (number < text.length && /\s/.test(text[number])) ++number;
+      const end = number + digits;
+      if (end > text.length || !/^[0-9]+$/.test(text.slice(number, end)) || !text.startsWith(after, end)) continue;
+      if (text.length - (end - first) + replacement.length > MAX_NODE_TEXT) return null;
+      return {text: text.slice(0, first) + replacement + text.slice(end), matched: true};
+    }
+    return {text, matched: false};
+  }
+
   function transform(text, rule) {
+    if (rule.pattern.delaySpan) return replaceDelay(text, rule.pattern.delaySpan);
     if (rule.pattern.commaSpan) {
       const prefix = rule.pattern.commaSpan;
       replacementWork -= text.length * prefix.length;

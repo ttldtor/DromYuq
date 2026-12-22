@@ -50,6 +50,7 @@ const MAX_NODE_TEXT_CHANGES = 128;
 const MAX_SCRIPT_REMOVAL_PATTERN_LENGTH = 512;
 const MAX_SCRIPT_REMOVAL_ALTERNATIVES = 32;
 const MAX_NODE_TEXT_FIXED_LETTERS = 32;
+const MAX_NODE_TEXT_DELAY_DIGITS = 8;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
 const MAX_INERT_HTML_WAIT_MS = 20000;
@@ -122,6 +123,7 @@ const DEFAULT_TIMER_MULTIPLIER = 0.05;
 const MIN_TIMER_MULTIPLIER = 0.001;
 const MAX_TIMER_MULTIPLIER = 50;
 const MAX_DOCUMENTS = 128;
+const MAX_SCRIPTLET_ANCESTORS = 12;
 const MAX_INTEGER_MAGNITUDE = 0x7FFF;
 const MAX_CHAIN_ASSIGNMENTS = 64;
 const MAX_STORAGE_KEY_LENGTH = 256;
@@ -157,6 +159,7 @@ let active = [];
 let jsonResponsesActive = false;
 let trustedDigest = null;
 let hasEntityScopes = false;
+let hasAncestorScopes = false;
 let registered = false;
 let documents = new Set();
 let owned = new WeakMap();
@@ -798,14 +801,32 @@ function parseNodeTextFixedLetters(value) {
   return {regex: new RegExp(`${match[1]}'[a-zA-Z]{${match[2]}}'${match[3]}`)};
 }
 
+function parseNodeTextDelay(expression, replacement) {
+  const value = /^\$1 ([0-9]{1,4})\$2$/.exec(replacement);
+  if (!value || expression.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const parts = expression.split("[\\s\\S]*?");
+  if (parts.length !== 3 || !parts[0].startsWith("/(")) return null;
+  const ending = /^(.+)\)\\s\*\\d\{([1-9][0-9]?)\}\((.+)\)\/$/.exec(parts[2]);
+  if (!ending || Number(ending[2]) > MAX_NODE_TEXT_DELAY_DIGITS) return null;
+  const literal = /^(?:[A-Za-z0-9_'", =:;-]|\\[\\^$.*+?()[\]{}|/,'"-])+$/;
+  const raw = [parts[0].slice(2), parts[1], ending[1], ending[3]];
+  if (raw.some(part => !literal.test(part))) return null;
+  const [prefix, marker, before, after] = raw.map(part => part.replace(/\\(.)/g, "$1"));
+  // The delimiter at the left of the whitespace run cannot occur within that run.
+  if (/\s$/.test(before)) return null;
+  return {prefix, marker, before, after, digits: Number(ending[2]), replacement: " " + value[1]};
+}
+
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
   const replacement = args.length >= 4 ? args[3] : "";
   const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
   const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
-  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
-  if (!pattern || (!prefix && !hasPattern(pattern)) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
-      replacement.includes("$")) return null;
+  const delaySpan = parseNodeTextDelay(args[2], replacement);
+  const pattern = prefix ? {commaSpan: prefix} : delaySpan ? {delaySpan} :
+    parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
+  if (!pattern || (!prefix && !delaySpan && !hasPattern(pattern)) ||
+      replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH || (!delaySpan && replacement.includes("$"))) return null;
   const optionCount = Math.max(0, args.length - 4);
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
   const options = new Map();
@@ -1562,7 +1583,11 @@ function parse(source, trustedSource) {
   }
 
   const scopeText = match[1];
-  const scopes = scopeText.split(",", MAX_EXPANDED_DOMAINS + 1);
+  const ancestor = scopeText.endsWith(">>") && !scopeText.includes(",");
+  if (ancestor && !action.broad &&
+      !(action.family === "popup" && !hasPattern(action)) &&
+      !(action.family === "textReplace" && action.pattern.literal)) return null;
+  const scopes = ancestor ? [scopeText.slice(0, -2)] : scopeText.split(",", MAX_EXPANDED_DOMAINS + 1);
   if (scopes.length > MAX_EXPANDED_DOMAINS) {
     return limitedScope(action, exception, scopeText);
   }
@@ -1574,6 +1599,7 @@ function parse(source, trustedSource) {
     const host = (excluded ? text.slice(1) : text).toLowerCase();
     const suffix = HostnameScopes.entitySuffix;
     const name = host.endsWith(suffix) ? host.slice(0, -suffix.length) : host;
+    if (ancestor && (excluded || name !== host)) return null;
     if (name.length > 253 || !name.split(".").every(label =>
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
       return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
@@ -1583,7 +1609,7 @@ function parse(source, trustedSource) {
   if (exception && !positive.length) {
     return scopes.length > MAX_DOMAINS ? limitedScope(action, exception, scopeText) : null;
   }
-  return Object.assign(action, { positive, negative, exception, hasNegative: negative.length !== 0 });
+  return Object.assign(action, { positive, negative, exception, ancestor, hasNegative: negative.length !== 0 });
 }
 
 function stackScopeOverlap() {
@@ -2467,9 +2493,10 @@ function installLinkClickOverride(page, window, document, rules, mayUseTrusted) 
   }
 }
 
-function preventWindowOpen(page, rules) {
+function preventWindowOpen(page, rules, stillScoped = null) {
   const blockAll = rules.some(rule => !hasPattern(rule));
   return wrapPageMethod(page, "open", (original, receiver, args) => {
+    if (stillScoped && !stillScoped()) return Reflect.apply(original, receiver, args);
     if (blockAll) {
       return null;
     }
@@ -4324,6 +4351,36 @@ function startInertHTML(document, window, rules, stillTrusted) {
   return stop;
 }
 
+function frameScriptletHost(document) {
+  const principal = document.nodePrincipal.URI;
+  const location = document.documentURIObject || Services.io.newURI(document.documentURI, null, null);
+  if (!principal || !location || (principal.scheme !== "http" && principal.scheme !== "https") ||
+      principal.scheme !== location.scheme || principal.asciiHost !== location.asciiHost ||
+      principal.port !== location.port) return null;
+  return principal.asciiHost.toLowerCase().replace(/\.$/, "");
+}
+
+function frameScriptletAncestors(window, document) {
+  try {
+    if (window.document !== document || !frameScriptletHost(document)) return null;
+    const ancestors = [];
+    let child = window;
+    while (child !== child.top) {
+      if (ancestors.length === MAX_SCRIPTLET_ANCESTORS) return null;
+      const parent = child.parent;
+      if (!parent || parent === child) return null;
+      const owner = parent.document;
+      const host = frameScriptletHost(owner);
+      if (!host) return null;
+      ancestors.push({owner, host});
+      child = parent;
+    }
+    return ancestors.length ? ancestors : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 const observer = {
   observe(subject) {
     if (!active.length) {
@@ -4333,11 +4390,23 @@ const observer = {
       const document = subject.QueryInterface(Ci.nsIDOMDocument);
       const window = document.defaultView;
       const uri = document.nodePrincipal.URI;
-      // The initial supported scope is a new top-level HTTP(S) document.
-      if (!window || window.top !== window || !uri || (uri.scheme !== "http" && uri.scheme !== "https") ||
-          seen.has(document)) {
-        return;
+      if (!window || !uri || (uri.scheme !== "http" && uri.scheme !== "https") || seen.has(document)) return;
+      const top = window.top === window;
+      const ancestors = !top && hasAncestorScopes ? frameScriptletAncestors(window, document) : null;
+      if (!top && !ancestors) return;
+      const ancestorKeys = new Set();
+      if (ancestors) {
+        for (const {host} of ancestors) {
+          for (const key of HostnameScopes.keys(host, false)) ancestorKeys.add(key);
+        }
       }
+      const generation = currentScriptGeneration;
+      const stillScoped = ancestors && (() => {
+        if (generation !== currentScriptGeneration) return false;
+        const current = frameScriptletAncestors(window, document);
+        return current && current.length === ancestors.length &&
+          current.every((item, index) => item.owner === ancestors[index].owner && item.host === ancestors[index].host);
+      });
       seen.add(document);
       for (const reference of documents) {
         if (!reference.get()) {
@@ -4353,7 +4422,8 @@ const observer = {
       const exceptions = new Set();
       for (const rule of active) {
         if (isJSONResponse(rule)) continue;
-        const positive = rule.global || rule.positive.some(domain => keys.has(domain));
+        const ruleKeys = rule.ancestor ? ancestorKeys : keys;
+        const positive = rule.global || rule.positive.some(domain => ruleKeys.has(domain));
         if (rule.exception) {
           if (positive && rule.broad) {
             return;
@@ -4367,7 +4437,7 @@ const observer = {
         if (rule.negative.some(domain => keys.has(domain))) {
           exceptions.add(rule.key);
         }
-        if (positive) {
+        if (positive && (top || rule.ancestor)) {
           selected.push(rule);
         }
       }
@@ -4434,7 +4504,7 @@ const observer = {
       }
       const popupRules = applicable.filter(rule => rule.family === "popup");
       if (popupRules.length) {
-        const popup = preventWindowOpen(page, popupRules);
+        const popup = preventWindowOpen(page, popupRules, stillScoped);
         if (popup) {
           records.push(popup);
         }
@@ -4451,7 +4521,7 @@ const observer = {
       if (textRules.length) {
         const generation = currentScriptGeneration;
         const stillTrusted = () => generation === currentScriptGeneration && trustedDigest !== null &&
-          trustedDigest === configuredTrustDigest();
+          trustedDigest === configuredTrustDigest() && (!stillScoped || stillScoped());
         const stop = NodeTextScriptlets.start(document, textRules, stillTrusted);
         if (stop) {
           records.push({ stop });
@@ -4651,6 +4721,7 @@ function replace(rules, sourceDigest = null) {
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
+  hasAncestorScopes = active.some(rule => rule.ancestor && !rule.exception);
   // Existing documents are intentionally not revisited after a rule replacement.
 }
 
@@ -4667,6 +4738,7 @@ function stop() {
   nativeJSONCaptureActive = false;
   revokeTrust();
   hasEntityScopes = false;
+  hasAncestorScopes = false;
   try {
     if (registered) {
       try {
