@@ -30,6 +30,11 @@ DromYuq ships with an empty ruleset. It reads local files and makes no
 requests of its own. To update EasyList, download the new file and import
 it again.
 
+Official stable releases built with the update channel can update through
+Pale Moon's Add-ons Manager. Install an update-enabled stable XPI once to
+join that channel. Release candidates are available separately on GitHub.
+[How the stable update channel works](docs/manual.md#publishing)
+
 ## Compatibility
 
 See the [v0.2.0 release notes](docs/releases/0.2.0.md) for changes and upgrade

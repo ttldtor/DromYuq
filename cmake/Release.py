@@ -53,11 +53,11 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     app_id = application.findtext("em:id", namespaces=NAMESPACES)
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
-    update_url = addon.findtext("em:updateURL", namespaces=NAMESPACES)
+    update_urls = [node.text for node in addon.findall("em:updateURL", NAMESPACES)]
     expected_url = f"{RELEASE_URL}/latest/download/update-{platform}.rdf" if stable_updates else None
     if (re.fullmatch(XPI_VERSION, version or "") is None or target != expected_platform or
             settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "false"} or app_id != PALE_MOON or
-            update_url != expected_url or package.name != f"DromYuq-{version}-{platform}.xpi"):
+            update_urls != ([expected_url] if stable_updates else []) or package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
     evidence = artifacts / f"palemoon-{platform}-evidence" / "matrix.json"
@@ -151,7 +151,9 @@ def assemble(artifacts, output, tag, stable_updates=False):
 def main():
     parser = argparse.ArgumentParser(
         description="Verify all five platform XPI manifests and browser CI evidence, then assemble release assets.",
-        epilog="Reads local CI artifacts. Creates the destination only after verification, then copies the five XPIs and writes SHA256SUMS. Exits 0 on success, 1 for invalid evidence or file errors, and 2 for invalid arguments.",
+        epilog=("Reads local CI artifacts. Creates the destination after verification, then copies five XPIs "
+                "and writes any requested update manifests and SHA256SUMS. Exits 0 on success, 1 for invalid "
+                "evidence or file errors, and 2 for invalid arguments."),
     )
     parser.add_argument("--artifacts", required=True, type=Path, help="directory with downloaded CI artifacts")
     parser.add_argument("--output", required=True, type=Path, help="new directory for verified assets")
