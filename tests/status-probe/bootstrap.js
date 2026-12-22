@@ -345,6 +345,8 @@ const ready = {
     stopReadyObserver();
     if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
+    } else if (profileFile("native-file-install.xpi").exists()) {
+      observeFileInstall();
     } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
     } else {
@@ -352,6 +354,24 @@ const ready = {
     }
   }
 };
+
+async function observeFileInstall() {
+  try {
+    const file = profileFile("native-file-install.xpi");
+    const candidate = await new Promise(resolve => AddonManager.getInstallForFile(file, resolve));
+    const result = await new Promise(resolve => {
+      candidate.addListener({
+        onInstallFailed(install) { resolve({kind: "install-failed", errorCode: install.error}); },
+        onInstallEnded() { resolve({kind: "installed"}); },
+      });
+      candidate.install();
+    });
+    const addon = await new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
+    writeResult({...result, version: addon && addon.version, active: addon && addon.isActive}, "native-file-install.json");
+  } catch (error) {
+    writeResult({error: String(error)}, "native-file-install.json");
+  }
+}
 
 // Test-only sandbox: exercise the private implementation without exporting product APIs.
 function observeJSONWildcardAliases() {

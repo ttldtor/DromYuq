@@ -6846,7 +6846,7 @@ user_pref("browser.pagethumbnails.capturing_disabled", true);
 
 
 def stage(profile, package, slot="dromyuq-test"):
-    # UXP's XPI staging migrator reads this archive and honors em:unpack.
+    # UXP's XPI staging migrator adds the selected archive to the isolated profile.
     incoming = profile / "extensions" / "staged-xpis" / slot
     incoming.mkdir(parents=True)
     shutil.copyfile(package, incoming / package.name)
@@ -6862,7 +6862,11 @@ def package_parts(path):
 
 def installed_parts(profile, expected):
     installed = profile / "extensions" / ADDON
-    actual = {name: sha(installed / name) for name in expected}
+    if installed.is_dir():
+        actual = {name: sha(installed / name) for name in expected}
+    else:
+        installed = installed.with_suffix(".xpi")
+        actual = package_parts(installed)
     if actual != expected:
         raise RuntimeError("Installed extension contents differ from the selected package")
     return {"path": str(installed), "files": actual}
@@ -7001,6 +7005,37 @@ def read_status_probe(browser, timeout, filename="status-probe.json"):
         except (FileNotFoundError, json.JSONDecodeError):
             time.sleep(0.1)
     raise RuntimeError(f"No {filename} from the status dialog in {browser.profile}")
+
+
+def check_native_file_install(args, profile_root, probe, report):
+    row = report["native_file_install"] = {"errors": []}
+    profile = create_profile(profile_root, "native-file-install")
+    stage(profile, probe, "dromyuq-status-probe")
+    shutil.copyfile(args.xpi, profile / "native-file-install.xpi")
+    (profile / "dromyuq-rules.txt").write_text(BOTH_RULES, encoding="utf-8")
+    browser = Browser(args.browser, profile, "about:blank")
+    native = None
+    try:
+        result = row["status"] = read_status_probe(browser, args.timeout, "native-file-install.json")
+        if result.get("kind") != "installed" or not result.get("active") or not result.get("version"):
+            raise RuntimeError(f"Add-ons Manager could not install the package: {result!r}")
+        expected = package_parts(args.xpi)
+        row["installed"] = installed_parts(profile, expected)
+        index = wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        line = diagnostic_lines(profile)[index]
+        native = Path(line.split(" dll=", 1)[1])
+        row["native_sha256"] = sha(native)
+        if (native.name != NATIVE_ENTRY or not native.parent.name.startswith("dromyuq-native") or
+                row["native_sha256"] != expected[NATIVE_ENTRY]):
+            raise RuntimeError("The loaded native file does not match the installed package.")
+    except (OSError, RuntimeError, KeyError, IndexError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_deleted"] = native is not None and not native.parent.exists()
+        if not browser.graceful or not row["native_deleted"]:
+            row["errors"].append("Browser shutdown did not remove the private native directory.")
 
 
 def check_status_dialogs(args, profile_root, report):
@@ -20725,11 +20760,7 @@ def exercise(args, stand, profile_root, report):
     rules.write_text(BLOCK_RULE, encoding="utf-8-sig")
     browser, _, row = launch("block-only", active, ({"ad", "ok"}, False), "startup abi=1")
     closed(browser, row)
-    installed = active / "extensions" / ADDON
-    with zipfile.ZipFile(xpi) as package:
-        library = installed / NATIVE_ENTRY
-        if not library.is_file() or library.read_bytes() != package.read(NATIVE_ENTRY):
-            raise RuntimeError("The native library was not unpacked from the tested package.")
+    installed_parts(active, package_parts(xpi))
 
     rules.write_text(BOTH_RULES, encoding="utf-8")
     browser, _, row = launch("with-exception", active, both, "startup abi=1")
@@ -20905,6 +20936,8 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--packed-install-only", action="store_true",
+                         help="install the packed XPI using Add-ons Manager and verify its runtime library and cleanup")
     focused.add_argument("--current-window-onload-only", action="store_true",
                          help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--prototype-undefined-only", action="store_true",
@@ -21526,6 +21559,13 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.quoted_storage_scriptlets_only:
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
+        elif args.packed_install_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_file_install(args, profiles, probe, report)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.filtering_activity_only:
@@ -21669,6 +21709,8 @@ def main():
         else:
             exercise(args, stand, profiles, report)
             probe = check_status_dialogs(args, profiles, report)
+            check_native_file_install(args, profiles, probe, report)
+            check_filtering_activity(args, stand, profiles, report)
             check_reload(args, stand, profiles, probe, report)
             check_popup_attribution(args, stand, profiles, probe, report)
             if not WINDOWS and not MACOS:
@@ -21838,6 +21880,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "native_file_install" in report:
+        checks.append(report["native_file_install"])
     if "dynamic_ui" in report:
         checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:

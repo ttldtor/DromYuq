@@ -53,7 +53,7 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
     if (re.fullmatch(XPI_VERSION, version or "") is None or target != expected_platform or
-            settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "true"} or app_id != PALE_MOON or
+            settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "false"} or app_id != PALE_MOON or
             package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
@@ -85,6 +85,11 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
                 candidate["status"]["snapshots"][0]["filtering"] != "Active" or
                 candidate["status"]["snapshots"][0]["rules"] != "Loaded"):
             raise ValueError(f"Upgrade evidence does not qualify {package.name}")
+    fresh = tested["native_file_install"]
+    if (fresh["errors"] or not fresh["graceful_exit"] or not fresh["native_deleted"] or
+            not fresh["status"]["active"] or fresh["status"]["version"] != version or
+            fresh["installed"]["files"] != installed or fresh["native_sha256"] != installed[native]):
+        raise ValueError(f"Add-ons Manager file installation does not qualify {package.name}")
     return version, minimum, maximum, package, digest
 
 

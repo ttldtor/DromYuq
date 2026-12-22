@@ -7,7 +7,7 @@
     <em:version>@DROMYUQ_XPI_VERSION@</em:version>
     <em:type>2</em:type>
     <em:bootstrap>true</em:bootstrap>
-    <em:unpack>true</em:unpack>
+    <em:unpack>false</em:unpack>
     <em:optionsURL>chrome://dromyuq/content/status.xul</em:optionsURL>
     <em:optionsType>1</em:optionsType>
     <em:targetPlatform>@DROMYUQ_TARGET_PLATFORM@</em:targetPlatform>

@@ -24,14 +24,18 @@ local hostnames with no registrable domain are compared as exact hosts. A
 missing or non-HTTP(S) loading context leaves the party unknown. A rule for
 only one party requires a known context.
 
-The native library is loaded by absolute path from the browser's installed,
-unpacked add-on directory. The XPI contains `dromyuq.dll` on Windows,
-`libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root. CI
-verifies the flat archive layout and installed files in Pale Moon 35.1.0.
+The Add-ons Manager installs a packed XPI. The XPI contains `dromyuq.dll` on
+Windows, `libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root.
+At startup DromYuq reads only the library for the current platform from the
+installed XPI and copies it into a private, unique profile directory for that
+load. Older unpacked installations load the library from their installed add-on
+directory. CI verifies installation through the Add-ons Manager and matches the
+loaded library to the verified XPI in Pale Moon 35.1.0.
 Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
-the library. Native code uses no callbacks, timers, workers or browser APIs.
+the library. After closing the library, DromYuq removes its private copy.
+Native code uses no callbacks, timers, workers or browser APIs.
 
 The C header include/dromyuq/abi.h documents ownership, errors and byte lengths.
 The extension owns its ruleset handles and calls the same library to destroy them before
@@ -2279,7 +2283,7 @@ click-to-load controls are outside this subset.
 - **Pale Moon loopback test** runs with Python 3.10+. It uses Windows
   PowerShell on Windows, wmctrl and an EWMH-compatible window manager on
   Linux, and the system `osascript` on macOS.
-  It creates separate browser profiles, stages the XPI for the browser to unpack,
+  It creates separate browser profiles, stages the XPI for filtering scenarios,
   verifies HTTP requests, page execution and the status dialog, and closes
   its own browser processes. A test-only add-on opens the installed status
   dialog and records its displayed labels in the browser matrix. It presses

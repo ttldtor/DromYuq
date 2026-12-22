@@ -756,23 +756,91 @@ function readRuleSource(ctypes) {
   }
 }
 
+const NATIVE_LIBRARY_MAX_BYTES = 32 * 1024 * 1024;
+const NATIVE_LIBRARY_COPY_BYTES = 64 * 1024;
+
+function removeNativeFiles(dll, directory) {
+  try {
+    if (dll && dll.exists()) dll.remove(false);
+    if (directory && directory.exists()) directory.remove(false);
+  } catch (error) {
+    Cu.reportError(error);
+  }
+}
+
+function installedNativeLibrary(installPath, name) {
+  if (installPath.isDirectory()) {
+    const dll = installPath.clone();
+    dll.append(name);
+    if (!dll.isFile()) throw new StartupError("Installed native library is missing.");
+    return {dll, directory: null};
+  }
+
+  const reader = Cc["@mozilla.org/libjar/zip-reader;1"].createInstance(Ci.nsIZipReader);
+  const directory = Services.dirsvc.get("ProfLD", Ci.nsIFile);
+  directory.append("dromyuq-native");
+  let created = false, dll = null, input = null, output = null, opened = false;
+  try {
+    reader.open(installPath);
+    opened = true;
+    if (!reader.hasEntry(name)) throw new StartupError("Installed native library is missing.");
+    const entry = reader.getEntry(name);
+    if (!entry || entry.isDirectory || entry.realSize < 1 || entry.realSize > NATIVE_LIBRARY_MAX_BYTES) {
+      throw new StartupError("Installed native library is invalid.");
+    }
+    directory.createUnique(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
+    created = true;
+    dll = directory.clone();
+    dll.append(name);
+    dll.create(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+    input = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+    input.setInputStream(reader.getInputStream(name));
+    output = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+    output.init(dll, 0x02, 0, 0);
+    const writer = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
+    writer.setOutputStream(output);
+    let remaining = entry.realSize;
+    while (remaining) {
+      const bytes = input.readByteArray(Math.min(NATIVE_LIBRARY_COPY_BYTES, remaining));
+      if (!bytes.length) throw new StartupError("Installed native library is truncated.");
+      writer.writeByteArray(bytes, bytes.length);
+      remaining -= bytes.length;
+    }
+    if (input.available() !== 0) throw new StartupError("Installed native library has an unexpected size.");
+    output.close();
+    output = null;
+    input.close();
+    input = null;
+    reader.close();
+    opened = false;
+    return {dll, directory};
+  } catch (error) {
+    if (output) {
+      try { output.close(); } catch (_) { }
+    }
+    if (input) {
+      try { input.close(); } catch (_) { }
+    }
+    if (opened) {
+      try { reader.close(); } catch (_) { }
+    }
+    if (created) removeNativeFiles(dll, directory);
+    throw error;
+  }
+}
+
 function openNative(data) {
   const { ctypes } = Cu.import("resource://gre/modules/ctypes.jsm", {});
-  const dll = data.installPath.clone();
   const nativeNames = { WINNT: "dromyuq.dll", Linux: "libdromyuq.so",
                         Darwin: "libdromyuq.dylib" };
   const nativeName = nativeNames[Services.appinfo.OS];
   if (!nativeName) {
     throw new StartupError("Unsupported operating system.");
   }
-  dll.append(nativeName);
-  if (!dll.exists() || !dll.isFile()) {
-    throw new StartupError("Installed native library is missing.");
-  }
-
-  const library = ctypes.open(dll.path);
-
+  const {dll, directory} = installedNativeLibrary(data.installPath, nativeName);
+  let library = null;
   try {
+    library = ctypes.open(dll.path);
     const abi = ctypes.default_abi;
     const u32 = ctypes.uint32_t;
     const i32 = ctypes.int32_t;
@@ -820,7 +888,8 @@ function openNative(data) {
                                         ctypes.uint8_t.ptr, u32, u32, u32.ptr);
     const matchTextRegex = library.declare("dromyuqMatchTextRegex", abi, i32, pointer, u32,
                                           ctypes.uint8_t.ptr, u32, u32.ptr, i32.ptr);
-    return { ctypes, library, pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
+    return { ctypes, library, nativeFile: dll, nativeDirectory: directory,
+             pointer, create, match, release, version, importFilters, preparseFilters, matchWithSite,
              matchWithSiteAndMethod, matchWithSiteAndMethodAndSourceEntity, httpMethodBuffers, matchPopupURL,
              getCosmeticExceptions, getInlinePolicyTypes, addTextRegex, matchTextRegex,
              cosmeticExceptionTypes: 0, inlinePolicyTypes: 0,
@@ -833,7 +902,8 @@ function openNative(data) {
              dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
-    library.close();
+    if (library) library.close();
+    if (directory) removeNativeFiles(dll, directory);
     throw error;
   }
 }
@@ -2696,6 +2766,7 @@ function closeNative(state) {
     state.match = null;
     state.release = null;
     state.library.close();
+    if (state.nativeDirectory) removeNativeFiles(state.nativeFile, state.nativeDirectory);
   }
 }
 
