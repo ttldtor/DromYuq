@@ -4601,8 +4601,10 @@ const observer = {
 };
 
 function startTrustedClicks(document, window, rules, mayUseTrusted) {
-  const click = window.HTMLElement.prototype.click;
+  const dispatchEvent = window.EventTarget.prototype.dispatchEvent;
+  const MouseEvent = window.MouseEvent;
   const contains = window.Node.prototype.contains;
+  const matches = window.Element.prototype.matches || window.Element.prototype.mozMatchesSelector;
   const pending = new Map(rules.map(rule => [rule.selector, rule]));
   let stopped = false;
   let remainingQueries = MAX_TRUSTED_CLICK_QUERIES;
@@ -4633,7 +4635,7 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
   function canClick(element, button) {
     if (!element || element.ownerDocument !== document || element.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
         !Reflect.apply(contains, document, [element])) return false;
-    if (button) return !element.disabled && (!element.form || element.type === "button");
+    if (button) return !Reflect.apply(matches, element, [":disabled"]) && (!element.form || element.type === "button");
     const target = anchorTarget(element);
     return !element.hasAttribute("download") && (!target || target.toLowerCase() === "_self") &&
       element.href.split("#")[0] === document.documentURI.split("#")[0];
@@ -4646,8 +4648,11 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
         remainingQueries--;
         const element = document.querySelector(selector);
         if (!canClick(element, rule.button)) continue;
+        // A legacy chrome-initiated HTMLElement.click is trusted in Pale Moon.
+        const event = new MouseEvent("click", {bubbles: true, cancelable: true, view: window});
+        if (event.isTrusted) { stop(); return; }
         pending.delete(selector);
-        Reflect.apply(click, element, []);
+        Reflect.apply(dispatchEvent, element, [event]);
       }
       if (!pending.size) stop();
     } catch (_) {
