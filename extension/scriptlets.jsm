@@ -103,6 +103,9 @@ const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if",
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
 const NUMERIC_ARGUMENT_METHODS = new Set(["parseInt", "parseFloat", "Number"]);
 const MAX_NUMERIC_ARGUMENT_UNITS = 64;
+const STRING_ARGUMENT_METHODS = new Map([["String.prototype.startsWith", "startsWith"],
+  ["String.prototype.indexOf", "indexOf"]]);
+const MAX_STRING_ARGUMENT_UNITS = 4096;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
@@ -1254,8 +1257,28 @@ function parseNumericArgument(args) {
     /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
   if (!text || !bounded || bounded[1].length + Number(bounded[2]) > MAX_NUMERIC_ARGUMENT_UNITS) return null;
   const condition = new RegExp(pattern.slice(1, -1));
-  return {family: "numericArgument", method, replacement: text[1], condition, requiresTrust: true,
+  return {family: "numericArgument", target: method, replacement: text[1], condition: {regex: condition}, requiresTrust: true,
     key: "numeric-argument:" + JSON.stringify(args.slice(1))};
+}
+
+function parseStringArgument(args) {
+  const [, target, position, raw, option, pattern] = args;
+  if (args.length !== 6 || position !== "0" || option !== "condition" ||
+      raw.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const condition = parseFinitePattern(pattern);
+  if (!condition || !hasPattern(condition)) return null;
+  let replacement = "";
+  if (raw !== "") {
+    if (!raw.startsWith("json:")) return null;
+    try {
+      replacement = JSON.parse(raw.slice(5));
+    } catch (_) {
+      return null;
+    }
+  }
+  if (typeof replacement !== "string" || /[^ -~]/.test(replacement)) return null;
+  return {family: "stringArgument", target, replacement, condition, requiresTrust: true,
+    key: "string-argument:" + JSON.stringify(args.slice(1))};
 }
 
 function parseSelectorArgument(args) {
@@ -1354,6 +1377,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "trusted-replace-argument") {
     if (!trustedSource && !exception) return null;
     if (NUMERIC_ARGUMENT_METHODS.has(args[1])) return parseNumericArgument(args);
+    if (STRING_ARGUMENT_METHODS.has(args[1])) return parseStringArgument(args);
     return args[1] === "JSON.parse" ? parseJSONArgumentRename(args) : parseSelectorArgument(args);
   }
   if (token === "trusted-create-html") {
@@ -2555,32 +2579,36 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
-function installNumericArguments(page, window, document, rules, records, mayUseTrusted) {
+function installNativeArguments(page, window, document, rules, records, mayUseTrusted) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const generation = currentScriptGeneration;
-  if (!snapshot || !snapshot.numericProxy || !sameStackDescriptor(page, "Proxy", snapshot.numericProxy)) return;
-  for (const [method, previous] of snapshot.numericTargets) {
-    const applicable = rules.filter(rule => rule.method === method);
-    if (!applicable.length || !sameStackDescriptor(page, method, previous)) continue;
+  if (!snapshot || !snapshot.argumentProxy || !sameStackDescriptor(page, "Proxy", snapshot.argumentProxy)) return;
+  for (const [target, binding] of snapshot.argumentTargets) {
+    const applicable = rules.filter(rule => rule.target === target);
+    const {owner, method, previous, stringRoot} = binding;
+    const sameRoot = () => !stringRoot || (sameStackDescriptor(page, "String", stringRoot.slot) &&
+      sameStackDescriptor(stringRoot.value, "prototype", stringRoot.prototype));
+    if (!applicable.length || !sameRoot() || !sameStackDescriptor(owner, method, previous)) continue;
+    const maximumLength = stringRoot ? MAX_STRING_ARGUMENT_UNITS : MAX_NUMERIC_ARGUMENT_UNITS;
     let installed = null;
     const owns = () => {
-      const current = Object.getOwnPropertyDescriptor(page, method);
+      const current = Object.getOwnPropertyDescriptor(owner, method);
       return current && installed && current.value === installed.value && current.writable === installed.writable &&
         current.configurable === installed.configurable && current.enumerable === installed.enumerable;
     };
     function replaceArgument(args) {
       if (args.length === 0) return;
       const value = args[0];
-      if (typeof value === "string" || typeof value === "number" || value === null) {
+      if (typeof value === "string" || (!stringRoot && (typeof value === "number" || value === null))) {
         const text = String(value);
         try {
-          if (text.length <= MAX_NUMERIC_ARGUMENT_UNITS &&
-              applicable.some(rule => rule.condition.test(text)) &&
+          if (text.length <= maximumLength &&
+              applicable.some(rule => patternMatches(rule.condition, text)) &&
               generation === currentScriptGeneration && !window.closed && window.document === document &&
-              owns() && mayUseTrusted()) {
+              sameRoot() && owns() && mayUseTrusted()) {
             for (let index = applicable.length - 1; index >= 0; index--) {
               const rule = applicable[index];
-              if (rule.condition.test(String(args[0]))) args[0] = rule.replacement;
+              if (patternMatches(rule.condition, String(args[0]))) args[0] = rule.replacement;
             }
           }
         } catch (_) {
@@ -2600,11 +2628,11 @@ function installNumericArguments(page, window, document, rules, records, mayUseT
         return Reflect.construct(previous.value, args, newTarget);
       }, page);
     }
-    const wrapped = new snapshot.numericProxy.value(previous.value, handler);
-    Object.defineProperty(page, method, {...previous, value: wrapped});
-    installed = Object.getOwnPropertyDescriptor(page, method);
+    const wrapped = new snapshot.argumentProxy.value(previous.value, handler);
+    Object.defineProperty(owner, method, {...previous, value: wrapped});
+    installed = Object.getOwnPropertyDescriptor(owner, method);
     records.push({stop() {
-      if (owns()) Object.defineProperty(page, method, previous);
+      if (owns()) Object.defineProperty(owner, method, previous);
     }});
   }
 }
@@ -3771,15 +3799,24 @@ const stackCreationObserver = {
         currentStaticTargets.set(CURRENT_EVENT_TARGET, {eventTarget, method: addListener});
       }
       const proxy = stackDescriptor(page, "Proxy");
-      const numericProxy = proxy && pageNativeFunction(page, proxy.value, "Proxy") ? proxy : null;
-      const numericTargets = new Map();
+      const argumentProxy = proxy && pageNativeFunction(page, proxy.value, "Proxy") ? proxy : null;
+      const argumentTargets = new Map();
       for (const method of NUMERIC_ARGUMENT_METHODS) {
-        const descriptor = stackDescriptor(page, method);
-        if (descriptor && descriptor.configurable && descriptor.writable && pageNativeFunction(page, descriptor.value, method)) {
-          numericTargets.set(method, descriptor);
+        const previous = stackDescriptor(page, method);
+        if (previous && previous.configurable && previous.writable && pageNativeFunction(page, previous.value, method)) {
+          argumentTargets.set(method, {owner: page, method, previous});
         }
       }
-      const snapshot = {error, referenceError, getter, targets, currentStaticTargets, numericProxy, numericTargets,
+      const stringRoot = stackConstructor(page, "String");
+      if (stringRoot && pageNativeFunction(page, stringRoot.value, "String")) {
+        for (const [target, method] of STRING_ARGUMENT_METHODS) {
+          const previous = stackDescriptor(stringRoot.owner, method);
+          if (previous && previous.configurable && previous.writable && pageNativeFunction(page, previous.value, method)) {
+            argumentTargets.set(target, {owner: stringRoot.owner, method, previous, stringRoot});
+          }
+        }
+      }
+      const snapshot = {error, referenceError, getter, targets, currentStaticTargets, argumentProxy, argumentTargets,
         inner, document: reference};
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
@@ -4951,12 +4988,12 @@ const observer = {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
-      const numericRules = applicable.filter(rule => rule.family === "numericArgument");
-      if (numericRules.length) {
+      const argumentRules = applicable.filter(rule => rule.family === "numericArgument" || rule.family === "stringArgument");
+      if (argumentRules.length) {
         try {
-          installNumericArguments(page, window, document, numericRules, records, mayUseTrustedScriptlet);
+          installNativeArguments(page, window, document, argumentRules, records, mayUseTrustedScriptlet);
         } catch (_) {
-          // Missing native bindings leave the numeric functions unchanged.
+          // Missing native bindings leave those functions unchanged.
         }
       }
       const computedStyleRules = applicable.filter(rule => rule.family === "computedStyle");
