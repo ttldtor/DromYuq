@@ -292,30 +292,18 @@ try { result.inline = typeof target.addEventListener; } catch(error) { result.in
 /* window.open */
 </script><script>
 function crossDocument() {
-  return new Promise((resolve, reject) => {
-    const child = window.open("/protected-listener/child?run=" + run + "&stage=before", "_blank");
+  return new Promise((_, reject) => {
+    const child = window.open("/protected-listener/child?run=" + run, "_blank");
     if (!child) { reject(new Error("protected child not opened")); return; }
-    let retained, getter, prototype;
     const deadline = setTimeout(function () { child.close(); reject(new Error("protected child navigation timeout")); }, 8000);
     function receive(event) {
       if (event.origin !== location.origin || event.source !== child || !event.data || event.data.run !== run) return;
       try {
-        if (event.data.stage === "before") {
-          prototype = child.EventTarget.prototype;
-          const descriptor = Object.getOwnPropertyDescriptor(prototype, "addEventListener");
-          if (!descriptor || typeof descriptor.get !== "function") {
-            throw new Error("child listener is not protected");
-          }
-          getter = descriptor.get;
-          retained = prototype.addEventListener;
-          child.location.href = "/protected-listener/child?run=" + run + "&stage=after";
-        } else if (event.data.stage === "after") {
-          const outcome = [count("click", getter.call(prototype)), count("click", retained)];
-          removeEventListener("message", receive);
-          clearTimeout(deadline);
-          child.close();
-          resolve(outcome);
-        }
+        if (typeof initial.get !== "function" || result.before !== 0) throw new Error("opener listener is not protected");
+        child.verifyAfterNavigation(document, owner, initial.get, originalFunction, JSON.stringify(result));
+        removeEventListener("message", receive);
+        clearTimeout(deadline);
+        location.href = "/protected-listener/after?run=" + run;
       } catch (error) {
         removeEventListener("message", receive);
         clearTimeout(deadline);
@@ -3293,9 +3281,40 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             body, mime = PROTECTED_EVENT_LISTENER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/protected-listener/child":
             body = b'''<!doctype html><meta charset=utf-8><script>
-const query = new URLSearchParams(location.search);
-if (opener) opener.postMessage({run:query.get("run"), stage:query.get("stage")}, location.origin);
+const run = new URLSearchParams(location.search).get("run");
+function count(method) {
+  const target = document.createElement("button");
+  let fired = 0;
+  function atobHandler() { fired++; }
+  method.call(target, "click", atobHandler);
+  target.dispatchEvent(new Event("click"));
+  return fired;
+}
+function verifyAfterNavigation(previous, prototype, getter, retained, json) {
+  const expiry = Date.now() + 5000;
+  async function verify() {
+    let result;
+    try {
+      if (opener.document === previous || opener.location.pathname !== "/protected-listener/after") {
+        if (Date.now() >= expiry) throw new Error("opener did not replace its document");
+        setTimeout(verify, 25);
+        return;
+      }
+      result = JSON.parse(json);
+      result.retired = [count(getter.call(prototype)), count(retained)];
+    } catch (error) {
+      result = {error:String(error)};
+    }
+    await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+    close();
+  }
+  setTimeout(verify, 25);
+}
+if (opener) opener.postMessage({run}, location.origin);
 </script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/protected-listener/after":
+            body = b"<!doctype html><meta charset=utf-8><title>Replacement document</title>"
             mime = "text/html; charset=utf-8"
         elif path == "/event-target-current/page":
             body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
