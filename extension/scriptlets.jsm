@@ -4605,6 +4605,11 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
   const MouseEvent = window.MouseEvent;
   const contains = window.Node.prototype.contains;
   const matches = window.Element.prototype.matches || window.Element.prototype.mozMatchesSelector;
+  // Pale Moon subjects the dispatch to the calling realm. This fixed helper runs as the page principal.
+  let dispatchClick = Cu.evalInSandbox(`(function (MouseEvent, dispatch, element, view) {
+    const event = new MouseEvent("click", {bubbles: true, cancelable: true, view});
+    if (!event.isTrusted) Reflect.apply(dispatch, element, [event]);
+  })`, Cu.Sandbox(document.nodePrincipal, {wantComponents: false, wantXrays: true}));
   const pending = new Map(rules.map(rule => [rule.selector, rule]));
   let stopped = false;
   let remainingQueries = MAX_TRUSTED_CLICK_QUERIES;
@@ -4619,6 +4624,7 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
     window.removeEventListener("pagehide", stop, true);
     if (timer !== null) timer.cancel();
     if (deadline !== null) deadline.cancel();
+    dispatchClick = null;
     pending.clear();
   }
   function stillActive() {
@@ -4648,11 +4654,8 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
         remainingQueries--;
         const element = document.querySelector(selector);
         if (!canClick(element, rule.button)) continue;
-        // A legacy chrome-initiated HTMLElement.click is trusted in Pale Moon.
-        const event = new MouseEvent("click", {bubbles: true, cancelable: true, view: window});
-        if (event.isTrusted) { stop(); return; }
         pending.delete(selector);
-        Reflect.apply(dispatchEvent, element, [event]);
+        dispatchClick(MouseEvent, dispatchEvent, element, window);
       }
       if (!pending.size) stop();
     } catch (_) {
