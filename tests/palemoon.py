@@ -3388,12 +3388,43 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path == "/fetch-mode-finite/hold":
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-link-click/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async () => {
+  const makeLink = (doc, href, attach = true) => {
+    const a = doc.createElement("a");
+    a.href = href;
+    if (attach) doc.body.appendChild(a);
+    let clicked = 0;
+    a.addEventListener("click", e => { e.preventDefault(); clicked++; });
+    return {element: a, count: () => clicked};
+  };
+  const href = "https://ad-target.invalid/creative";
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  const selected = makeLink(document, href);
+  const control = makeLink(document, "https://other.invalid/creative");
+  const detached = makeLink(document, href, false);
+  const foreign = makeLink(frame.contentDocument, href);
+  const retained = HTMLElement.prototype.click;
+  for (const entry of [selected, control, detached, foreign]) retained.call(entry.element);
+  let invalid = false;
+  try { retained.call({}); } catch (error) { invalid = error instanceof TypeError; }
+  const result = {selected: selected.count(), control: control.count(), detached: detached.count(),
+    foreign: foreign.count(), invalid};
+  await fetch("/trusted-link-click/hold" + location.search);
+  retained.call(selected.element);
+  result.after = selected.count();
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path.startswith("/fetch-mode-finite/"):
             body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch-length/page":
@@ -12350,6 +12381,62 @@ def check_computed_style_scriptlets(args, stand, profile_root, probe, report, ex
                 row["errors"].append(browser.close_message)
 
 
+def check_trusted_link_click(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_link_click"] = {"scenarios": [], "errors": []}
+    rule = 'trusted-override-element-method, HTMLElement.prototype.click, [href^="https://ad-target.invalid"]'
+    for label in (("trusted", "untrusted", "exception", "revoked") if extended else ("trusted", "revoked")):
+        profile = create_profile(profile_root, "trusted-link-click-" + label)
+        text = f"127.0.0.1##+js({rule})\n"
+        if label == "exception":
+            text += f"127.0.0.1#@#+js({rule})\n"
+        data = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(data).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm, run = stand.new_run("trusted-link-click-warm"), stand.new_run("trusted-link-click-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-link-click/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout):
+                raise RuntimeError(f"No programmatic click checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No programmatic click result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            selected = int(label in ("untrusted", "exception"))
+            after = selected + int(label != "trusted")
+            if item["page"] != {"selected": selected, "control": 1, "detached": 1, "foreign": 1,
+                                "invalid": True, "after": after}:
+                raise RuntimeError(f"Unexpected programmatic click behavior for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
     selector = "#slot > div[data-hook] > div"
@@ -18484,6 +18571,7 @@ def main():
             check_trusted_object_constant(args, stand, profiles, probe, report)
             check_trusted_inert_html(args, stand, profiles, probe, report)
             check_computed_style_scriptlets(args, stand, profiles, probe, report)
+            check_trusted_link_click(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -19019,6 +19107,7 @@ def main():
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
             check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
             check_computed_style_scriptlets(args, stand, profiles, probe, report, extended=False)
+            check_trusted_link_click(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -19256,6 +19345,8 @@ def main():
         checks.append(report["trusted_object_constant"])
     if "trusted_inert_html" in report:
         checks.append(report["trusted_inert_html"])
+    if "trusted_link_click" in report:
+        checks.append(report["trusted_link_click"])
     if "computed_style_scriptlets" in report:
         checks.append(report["computed_style_scriptlets"])
     if "constant_handlers" in report:

@@ -1221,6 +1221,18 @@ function parseComputedStyle(args) {
   return {family: "computedStyle", selector, values, key: "computed-style:" + JSON.stringify(args.slice(1))};
 }
 
+function parseLinkClickOverride(args) {
+  if (args.length !== 3 || args[1] !== "HTMLElement.prototype.click" ||
+      !args[2] || args[2].length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const match = /^\[href\^="(https:\/\/[a-z0-9.-]+(?:\/[a-z0-9._/~-]*)?)"\]$/.exec(args[2]);
+  if (!match) return null;
+  const host = match[1].slice("https://".length).split("/", 1)[0];
+  if (!host.includes(".") || !host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return null;
+  }
+  return {family: "linkClickOverride", prefix: match[1], requiresTrust: true, key: "link-click:" + match[1]};
+}
+
 function parseAction(body, exception, trustedSource, mustQuote) {
   if (exception && !mustQuote && !body.trim()) {
     return { family: "all", broad: true };
@@ -1235,6 +1247,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return trustedSource || exception ? parseInertHTML(args) : null;
   }
   if (token === "spoof-css") return parseComputedStyle(args);
+  if (token === "trusted-override-element-method") {
+    return trustedSource || exception ? parseLinkClickOverride(args) : null;
+  }
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
   }
@@ -2369,6 +2384,36 @@ function installSelectorArguments(page, window, document, rules, records) {
     } catch (_) {
       // A locked method leaves that binding unchanged.
     }
+  }
+}
+
+function installLinkClickOverride(page, window, document, rules, mayUseTrusted) {
+  try {
+    const target = Cu.waiveXrays(window.HTMLElement.prototype);
+    const descriptor = Object.getOwnPropertyDescriptor(target, "click");
+    if (!descriptor || typeof descriptor.value !== "function" || Cu.isProxy(descriptor.value) ||
+        !/^function click\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(descriptor.value))) {
+      return null;
+    }
+    const generation = currentScriptGeneration;
+    return wrapPageMethod(page, "click", (original, receiver, args) => {
+      if (generation === currentScriptGeneration && mayUseTrusted() && receiver && typeof receiver === "object") {
+        try {
+          const element = !Cu.isProxy(receiver) && Cu.unwaiveXrays(receiver);
+          if (element && Cu.getClassName(element, true) === "HTMLAnchorElement" &&
+              window.document === document && element.ownerDocument === document &&
+              document.documentElement && document.documentElement.contains(element)) {
+            const href = element.getAttribute("href");
+            if (href && rules.some(rule => href.startsWith(rule.prefix))) return undefined;
+          }
+        } catch (_) {
+          // A receiver outside the owned document keeps the browser's original call path.
+        }
+      }
+      return Reflect.apply(original, receiver, args);
+    }, target);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -4205,6 +4250,11 @@ const observer = {
         const generation = currentScriptGeneration;
         const stillTrusted = () => generation === currentScriptGeneration && mayUseTrustedScriptlet();
         records.push({stop: startInertHTML(document, window, inertHTMLRules, stillTrusted)});
+      }
+      const linkClickRules = applicable.filter(rule => rule.family === "linkClickOverride");
+      if (linkClickRules.length) {
+        const click = installLinkClickOverride(page, window, document, linkClickRules, mayUseTrustedScriptlet);
+        if (click) records.push(click);
       }
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
