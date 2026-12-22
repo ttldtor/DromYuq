@@ -583,6 +583,9 @@ const DYNAMIC_RESOURCE_TYPES = {
   [RESOURCE_XMLHTTPREQUEST]: "xmlhttprequest",
   [RESOURCE_MEDIA]: "media",
   [RESOURCE_FONT]: "font",
+  [RESOURCE_OBJECT]: "object",
+  [RESOURCE_PING]: "ping",
+  [RESOURCE_OTHER]: "other",
   [RESOURCE_WEBSOCKET]: "websocket"
 };
 const PARTY_UNKNOWN = 0;
@@ -2326,13 +2329,13 @@ const observer = {
         resource = RESOURCE_MEDIA;
       } else if (type === Ci.nsIContentPolicy.TYPE_FONT && contextual) {
         resource = RESOURCE_FONT;
-      } else if (imported && (type === Ci.nsIContentPolicy.TYPE_OBJECT ||
-                             type === Ci.nsIContentPolicy.TYPE_OBJECT_SUBREQUEST)) {
+      } else if (contextual && (type === Ci.nsIContentPolicy.TYPE_OBJECT ||
+                                type === Ci.nsIContentPolicy.TYPE_OBJECT_SUBREQUEST)) {
         resource = RESOURCE_OBJECT;
-      } else if (imported && (type === Ci.nsIContentPolicy.TYPE_PING ||
-                             type === Ci.nsIContentPolicy.TYPE_BEACON)) {
+      } else if (contextual && (type === Ci.nsIContentPolicy.TYPE_PING ||
+                                type === Ci.nsIContentPolicy.TYPE_BEACON)) {
         resource = RESOURCE_PING;
-      } else if (imported && type === Ci.nsIContentPolicy.TYPE_OTHER && loadingHost(info)) {
+      } else if (contextual && type === Ci.nsIContentPolicy.TYPE_OTHER && loadingHost(info)) {
         resource = RESOURCE_OTHER;
       } else if (contextual && type === Ci.nsIContentPolicy.TYPE_WEBSOCKET) {
         // The channel exposes the HTTP upgrade URL. Filter the logical WebSocket URL.

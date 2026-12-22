@@ -15,7 +15,7 @@ const WRITE_TRUNCATE_CREATE = 0x02 | 0x08 | 0x20;
 const TYPES = new Set(["*", "image", "inline-script", "1p-script", "3p", "3p-script", "3p-frame"]);
 const URL_TYPES = new Set([
   "*", "script", "inline-script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font",
-  "csp", "websocket", "popup"
+  "csp", "websocket", "popup", "object", "ping", "other"
 ]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";

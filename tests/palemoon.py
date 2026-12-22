@@ -5865,7 +5865,7 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
                     f'navigator.sendBeacon("{asset}beacon", "x");'
                     'document.getElementById("link").click();'
                     f'fetch("{asset}fetch", {{method: "POST", body: "x"}}).catch(() => {{}}).then(() => '
-                    f'fetch("/result?run={run}", {{method: "POST", body: "{{}}"}}));'
+                    f'fetch("/result?run={run}", {{method: "POST", body: JSON.stringify({{link:location.hash === "#target"}})}}));'
                     '});</script>').encode("ascii")
             mime = "text/html; charset=utf-8"
         elif path == "/object-resource-test":
@@ -16461,6 +16461,58 @@ def check_scoped_request_types(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
+def check_dynamic_auxiliary_resources(args, stand, profile_root, report):
+    row = report["dynamic_auxiliary_resources"] = {"scenarios": [], "errors": []}
+    cases = (
+        ("object", "object", "GET", {"object", "embed", "image", "frame"}, {"image", "frame"}),
+        ("ping", "ping", "POST", {"ping", "beacon", "fetch"}, {"fetch"}),
+        ("other", "other", "GET", {"prefetch", "fetch"}, {"fetch"}),
+    )
+    for kind, rule_type, method, complete, filtered in cases:
+        for action in ("block", "allow", "noop", "outside"):
+            profile = create_profile(profile_root, f"dynamic-{kind}-{action}")
+            stage(profile, args.xpi)
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                if kind == "ping":
+                    output.write('\nuser_pref("browser.send_pings", true);\n')
+                if kind == "other":
+                    output.write('\nuser_pref("network.prefetch-next", true);\n')
+            origin = f"http://127.0.0.1:{stand.server_port}"
+            path = f"/{kind}-resource/asset"
+            run = stand.new_run(f"dynamic-{kind}-{action}")
+            target = f"{origin}{path}?run={run}&kind="
+            source = "elsewhere.test" if action == "outside" else "127.0.0.1"
+            disposition = "block" if action == "outside" else action
+            dynamic = f"{source} {target} {rule_type} {disposition}\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+            if action in ("allow", "noop"):
+                (profile / "dromyuq-imported-filters.txt").write_text(f"{path}?*${rule_type}\n", encoding="utf-8")
+            browser = Browser(args.browser, profile, f"{origin}/{kind}-resource-test?run={run}")
+            item = {"resource": kind, "action": action, "rule": dynamic}
+            row["scenarios"].append(item)
+            try:
+                case = stand.runs[run]
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("no dynamic resource fixture result")
+                if kind == "ping":
+                    time.sleep(0.5)
+                with stand.lock:
+                    requested = {parse_qs(event["query"])["kind"][0] for event in case["requests"]
+                                 if event["method"] == method and event["path"] == path}
+                    page = case["result"]
+                item["requested"], item["page"] = sorted(requested), page
+                expected = filtered if action in ("block", "noop") else complete
+                if requested != expected or (kind == "ping" and page.get("link") is not True):
+                    raise RuntimeError(f"expected {sorted(expected)}, observed {item!r}")
+            except (OSError, RuntimeError, KeyError) as error:
+                row["errors"].append(f"{kind}/{action}: {error}")
+            finally:
+                browser.close()
+                item["graceful_exit"] = browser.graceful
+                if not browser.graceful:
+                    row["errors"].append(f"{kind}/{action}: browser did not quit gracefully")
+
+
 def check_other_resource(args, stand, profile_root, report):
     row = report["other_resource"] = {"scenarios": [], "errors": []}
     pattern = "/other-resource/asset?"
@@ -20761,6 +20813,8 @@ def main():
                          help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--prototype-undefined-only", action="store_true",
                          help="check scoped prototype constants, native assignments and teardown")
+    focused.add_argument("--dynamic-auxiliary-resources-only", action="store_true",
+                         help="check dynamic URL precedence for objects, pings and other requests")
     focused.add_argument("--trusted-node-text-only", action="store_true",
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
@@ -21384,6 +21438,11 @@ def main():
                     package.write(fixture / name, name)
             check_prototype_undefined(args, stand, profiles, probe, report)
             check_protected_event_listener(args, stand, profiles, probe, report)
+        elif args.dynamic_auxiliary_resources_only:
+            check_dynamic_auxiliary_resources(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
         elif args.current_window_onload_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21829,6 +21888,8 @@ def main():
         checks.append(report["attribute_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
+    if "dynamic_auxiliary_resources" in report:
+        checks.append(report["dynamic_auxiliary_resources"])
     if "xpath_inequality" in report:
         checks.append(report["xpath_inequality"])
     if "websocket_resource" in report:
