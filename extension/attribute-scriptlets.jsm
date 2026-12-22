@@ -14,6 +14,7 @@ const MAX_TRUSTED_VALUE_LENGTH = 1024;
 const MAX_VISITED_ELEMENTS = 8192;
 const MAX_MUTATION_RECORDS = 256;
 const MAX_ADDED_NODE_CHECKS = 1024;
+const MAX_QUIT_AFTER_SECONDS = 1000;
 const SAFE_ATTRIBUTES = new Set([
   "class", "id", "title", "hidden", "disabled", "checked", "selected", "readonly", "required", "multiple",
   "open", "tabindex", "role",
@@ -21,6 +22,7 @@ const SAFE_ATTRIBUTES = new Set([
 
 let validationFragment = null;
 let generation = 0;
+const timedSessions = new Set();
 
 function parse(args) {
   if (args.length < 2 || args.length > 3) {
@@ -77,8 +79,15 @@ function validSelector(selector) {
 }
 
 function parseRemoval(args) {
-  if (!args.length || args.length > 3 || !args[0] || args[0].length > MAX_SELECTOR_LENGTH) {
+  const timed = args.length === 5;
+  if (!args.length || (args.length > 3 && !timed) || !args[0] || args[0].length > MAX_SELECTOR_LENGTH) {
     return null;
+  }
+  let quitAfter = null;
+  if (timed) {
+    if (args[2] !== "asap" || args[3] !== "quitAfter" || !/^\d{1,4}$/.test(args[4])) return null;
+    quitAfter = Number(args[4]);
+    if (quitAfter < 1 || quitAfter > MAX_QUIT_AFTER_SECONDS) return null;
   }
   const attributes = args[0].split(/\s*\|\s*/).map(attr => attr.toLowerCase());
   if (attributes.length > MAX_REMOVED_ATTRIBUTES ||
@@ -95,7 +104,7 @@ function parseRemoval(args) {
     const suffix = "[" + attr.replace(/\./g, "\\.") + "]";
     return base.includes(suffix) ? base : base + suffix;
   }).join(",");
-  return validSelector(selector) ? { selector, attributes, immediate, stay: behavior === "stay" } : null;
+  return validSelector(selector) ? { selector, attributes, immediate, stay: behavior === "stay", quitAfter } : null;
 }
 
 function parseClassRemoval(args) {
@@ -151,12 +160,64 @@ function start(document, rules, stillTrusted = () => false) {
   let stopped = false;
   let started = false;
   let visits = MAX_VISITED_ELEMENTS;
+  const timedRules = new Map();
+  const timedStarted = new Set();
+  // Timed rules share one work allowance without consuming the legacy families' visit budget.
+  let timedWork = MAX_VISITED_ELEMENTS;
+  let timedStopped = false;
+  let clock = null;
+  if (rules.some(rule => rule.quitAfter)) {
+    try {
+      const performance = window.performance, now = performance.now;
+      if (typeof now === "function") clock = () => Reflect.apply(now, performance, []);
+    } catch (_) {}
+  }
+
+  function unlinkTimed() {
+    if (timedRules.size) return;
+    timedSessions.delete(stopTimed);
+    try { window.removeEventListener("pagehide", stopTimed, true); } catch (_) {}
+  }
+
+  function expire(rule, state) {
+    if (timedRules.get(rule) !== state) return;
+    timedRules.delete(rule);
+    try { if (state.observer) state.observer.disconnect(); } catch (_) {}
+    try { if (state.timer) state.timer.cancel(); } catch (_) {}
+    state.observer = state.timer = null;
+    unlinkTimed();
+  }
+
+  function stopTimed() {
+    timedStopped = true;
+    for (const [rule, state] of timedRules) expire(rule, state);
+    unlinkTimed();
+  }
+
+  function ruleActive(rule) {
+    if (!rule.quitAfter) return true;
+    const state = timedRules.get(rule);
+    if (timedStopped || !state) return false;
+    try {
+      if (live() && (state.deadline === null || clock() < state.deadline)) return true;
+    } catch (_) {}
+    expire(rule, state);
+    return false;
+  }
+
+  function timedStep() {
+    if (timedStopped) return false;
+    if (timedWork === 0) { stopTimed(); return false; }
+    --timedWork;
+    return true;
+  }
 
   function stop() {
     if (stopped) {
       return;
     }
     stopped = true;
+    stopTimed();
     document.removeEventListener("readystatechange", ready, true);
     if (observer) {
       observer.disconnect();
@@ -181,7 +242,7 @@ function start(document, rules, stillTrusted = () => false) {
     return !stopped && installedGeneration === generation;
   }
 
-  function scan(activeRules) {
+  function scan(activeRules, roots = null, rootOnly = false) {
     if (!live()) {
       return;
     }
@@ -190,28 +251,54 @@ function start(document, rules, stillTrusted = () => false) {
         if (!live()) {
           return;
         }
+        if (!ruleActive(rule)) continue;
         if (rule.requiresTrust && !stillTrusted()) continue;
         // Snapshot each rule before writing: an attribute write can change later selector matches.
         // A fresh bounded walk preserves rule order; at most MAX_VISITED_ELEMENTS references survive a pass.
         const targets = [];
-        const walker = document.createTreeWalker(document, window.NodeFilter.SHOW_ELEMENT);
-        for (let element = walker.nextNode(); element; element = walker.nextNode()) {
-          if (visits === 0) {
-            stop();
-            return;
+        if (roots) {
+          const seen = new Set();
+          for (const root of roots) {
+            if (!ruleActive(rule)) break;
+            if (root.ownerDocument !== document || !Reflect.apply(contains, document, [root])) continue;
+            const walker = document.createTreeWalker(root, window.NodeFilter.SHOW_ELEMENT);
+            for (let element = rootOnly ? root : walker.nextNode(); element;
+                 element = rootOnly ? null : walker.nextNode()) {
+              if (!ruleActive(rule)) break;
+              if (!timedStep()) break;
+              if (element.namespaceURI === HTML_NAMESPACE && !seen.has(element) &&
+                  Reflect.apply(matches, element, [rule.selector])) {
+                seen.add(element);
+                targets.push(element);
+              }
+            }
           }
-          visits--;
-          if (element.namespaceURI !== HTML_NAMESPACE) {
-            continue;
-          }
-          if (Reflect.apply(matches, element, [rule.selector])) {
-            targets.push(element);
+        } else {
+          const walker = document.createTreeWalker(document, window.NodeFilter.SHOW_ELEMENT);
+          for (let element = walker.nextNode(); element; element = walker.nextNode()) {
+            if (rule.quitAfter && !ruleActive(rule)) break;
+            if (rule.quitAfter) {
+              if (!timedStep()) break;
+            } else {
+              if (visits === 0) {
+                stop();
+                return;
+              }
+              visits--;
+            }
+            if (element.namespaceURI !== HTML_NAMESPACE) {
+              continue;
+            }
+            if (Reflect.apply(matches, element, [rule.selector])) {
+              targets.push(element);
+            }
           }
         }
         for (const element of targets) {
           if (!live()) {
             return;
           }
+          if (!ruleActive(rule)) break;
           if (rule.requiresTrust && !stillTrusted()) break;
           if (rule.classes) {
             const list = Reflect.apply(classList, element, []);
@@ -221,6 +308,8 @@ function start(document, rules, stillTrusted = () => false) {
             }
           } else if (rule.attributes) {
             for (const attr of rule.attributes) {
+              if (rule.quitAfter && (!ruleActive(rule) || !timedStep() || window.document !== document ||
+                  element.ownerDocument !== document || !Reflect.apply(contains, document, [element]))) break;
               if (Reflect.apply(getAttribute, element, [attr]) !== null) {
                 Reflect.apply(removeAttribute, element, [attr]);
                 if (!live()) {
@@ -237,8 +326,50 @@ function start(document, rules, stillTrusted = () => false) {
         }
       }
     } catch (_) {
-      stop();
+      if (activeRules.every(rule => rule.quitAfter)) stopTimed();
+      else stop();
     }
+  }
+
+  function startTimed(rule) {
+    if (!live() || timedStopped || !clock || timedStarted.has(rule)) return;
+    timedStarted.add(rule);
+    const state = {observer: null, timer: null, deadline: null};
+    timedRules.set(rule, state);
+    try {
+      timedSessions.add(stopTimed);
+      window.addEventListener("pagehide", stopTimed, true);
+      scan([rule]);
+      if (!ruleActive(rule)) return;
+      state.observer = new window.MutationObserver(records => {
+        if (!ruleActive(rule)) return;
+        if (records.length > MAX_MUTATION_RECORDS) { expire(rule, state); return; }
+        let checks = MAX_ADDED_NODE_CHECKS;
+        const roots = [];
+        for (const record of records) {
+          if (!timedStep()) return;
+          // Pinned ASAP ignores attribute-only records; detached removals are outside this subset.
+          for (const node of record.addedNodes) {
+            if (!timedStep()) return;
+            if (checks-- === 0) { expire(rule, state); return; }
+            if (node.nodeType === window.Node.ELEMENT_NODE) roots.push(node);
+          }
+        }
+        for (const root of roots) {
+          if (!ruleActive(rule)) break;
+          // Match the added root first, then take the descendant snapshot after any root mutation.
+          scan([rule], [root], true);
+          if (ruleActive(rule) && root.ownerDocument === document &&
+              Reflect.apply(contains, document, [root]) && root.childElementCount) scan([rule], [root]);
+        }
+      });
+      state.observer.observe(document, {childList: true, subtree: true});
+      // The pinned ASAP countdown starts at observation, independent of the document's load milestone.
+      state.deadline = clock() + rule.quitAfter * 1000;
+      state.timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+      state.timer.initWithCallback({notify() { expire(rule, state); }}, rule.quitAfter * 1000,
+        Ci.nsITimer.TYPE_ONE_SHOT);
+    } catch (_) { expire(rule, state); }
   }
 
   function mutated(records) {
@@ -357,6 +488,7 @@ function start(document, rules, stillTrusted = () => false) {
   function startRules(activeRules) {
     for (const rule of activeRules) {
       if (!live()) return;
+      if (rule.quitAfter) { startTimed(rule); continue; }
       scan([rule]);
       if (!live()) return;
       if (rule.classes) {
@@ -404,6 +536,7 @@ function start(document, rules, stillTrusted = () => false) {
 
 function clear() {
   generation++;
+  for (const stop of timedSessions) stop();
 }
 
 var AttributeScriptlets = { parse, parseTrusted, parseRemoval, parseClassRemoval, start, clear };
