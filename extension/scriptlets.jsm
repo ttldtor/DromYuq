@@ -47,6 +47,7 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_NODE_TEXT_FIXED_LETTERS = 32;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
 const MAX_INERT_HTML_WAIT_MS = 20000;
@@ -771,12 +772,20 @@ function parseNodeText(args) {
     key: "text:" + JSON.stringify(args.slice(1)) });
 }
 
+function parseNodeTextFixedLetters(value) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const match = /^\/([a-zA-Z0-9_ =;]+)\\?'\[a-zA-Z\]\{([1-9][0-9]?)\}\\?'([a-zA-Z0-9_ =;]*)\/$/.exec(value);
+  if (!match || Number(match[2]) > MAX_NODE_TEXT_FIXED_LETTERS) return null;
+  // Literal context and one fixed-width class introduce no captures or variable-length search.
+  return {regex: new RegExp(`${match[1]}'[a-zA-Z]{${match[2]}}'${match[3]}`)};
+}
+
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
   const replacement = args.length >= 4 ? args[3] : "";
   const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
   const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
-  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]);
+  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
   if (!pattern || (!prefix && !hasPattern(pattern)) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
       replacement.includes("$")) return null;
   const optionCount = Math.max(0, args.length - 4);
