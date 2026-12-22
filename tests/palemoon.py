@@ -217,6 +217,52 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+DOCUMENT_CREATE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+function outcome(operation) {
+  try { return operation(); } catch (error) {
+    return error.name === "ReferenceError" && error.fileName === "" &&
+      error.stack.indexOf("ReferenceError: ") === 0 && error.stack.indexOf("\\n") < 0
+        ? "ReferenceError" : String(error);
+  }
+}
+function startOrchestrator() {
+  return outcome(() => document.createElement("span").localName);
+}
+function openNewTab() {
+  return outcome(() => typeof document.createElement);
+}
+const initial = Object.getOwnPropertyDescriptor(document, "createElement");
+const native = Object.getOwnPropertyDescriptor(Document.prototype, "createElement").value;
+const ordinary = () => document.createElement("div").localName;
+let inlineValue;
+</script><script>
+inlineValue = outcome(() => document.createElement("b").localName); /* combined-create-inline-marker */
+</script><script>
+(async function () {
+  const result = { trap: !!initial, ordinary: outcome(ordinary), matching: startOrchestrator(),
+    reading: openNewTab(), inline: inlineValue };
+  if (mode === "replaced") {
+    Document.prototype.createElement = function(name) {
+      return native.call(this, name === "span" ? "section" : name);
+    };
+    result.after = startOrchestrator();
+    result.ownAfter = Object.prototype.hasOwnProperty.call(document, "createElement");
+  }
+  if (mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.after = startOrchestrator();
+    result.ownAfter = Object.prototype.hasOwnProperty.call(document, "createElement");
+    result.retained = outcome(() => initial.get.call(document).call(document, "p").localName);
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
 POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run");
@@ -2960,6 +3006,8 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-create/page":
+            body, mime = DOCUMENT_CREATE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-insert/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const results = {}, run = new URLSearchParams(location.search).get("run");
@@ -3014,7 +3062,7 @@ if ("KEY" === "ordinary") window.insertionFrame = Q;
 Q("KEY");
 })();'''.replace("KEY", key)).encode("ascii")
             mime = "application/javascript"
-        elif path == "/stack-insert/hold":
+        elif path in ("/stack-insert/hold", "/stack-create/hold"):
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain")
@@ -9784,6 +9832,69 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_document_create_stack(args, stand, profile_root, probe, report):
+    row = report["document_create_stack"] = {"scenarios": [], "errors": []}
+    for label in ("active", "exception", "overlap", "replaced", "reload"):
+        profile = create_profile(profile_root, "document-create-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        rules = ("127.0.0.1##+js(aost, document.createElement, startOrchestrator)\n"
+                 "127.0.0.1##+js(aost, document.createElement, openNewTab)\n")
+        if label == "exception":
+            rules += ("127.0.0.1#@#+js(abort-on-stack-trace.js, document.createElement, startOrchestrator)\n"
+                      "127.0.0.1#@#+js(aost, document.createElement, openNewTab)\n")
+        if label == "overlap":
+            rules += "127.0.0.1##+js(acs, document.createElement, combined-create-inline-marker)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("document-create-warm"), stand.new_run("document-create-stack")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-create/page?run={run}&mode={label}"
+            if label == "reload":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Native document stack reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError("Native document stack reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native document stack result")
+            item["page"] = case["result"]
+            expected = {"trap": label != "exception", "ordinary": "div",
+                        "matching": "span" if label == "exception" else "ReferenceError",
+                        "reading": "function" if label == "exception" else "ReferenceError",
+                        "inline": "ReferenceError" if label == "overlap" else "b"}
+            if label == "replaced":
+                expected.update({"after": "section", "ownAfter": False})
+            elif label == "reload":
+                expected.update({"after": "span", "ownAfter": False, "retained": "p"})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 
 
 def check_decode_stack_abort(args, stand, profile_root, probe, report):
@@ -19197,6 +19308,8 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--html-insert-stack-only", action="store_true",
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--document-create-stack-only", action="store_true",
+                         help="check native document createElement stack and current-script guards")
     focused.add_argument("--decode-stack-only", action="store_true",
                          help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
@@ -19634,6 +19747,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.document_create_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_document_create_stack(args, stand, profiles, probe, report)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
         elif args.decode_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20076,6 +20198,8 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "document_create_stack" in report:
+        checks.append(report["document_create_stack"])
     if "html_insert_stack_abort" in report:
         checks.append(report["html_insert_stack_abort"])
     if "stack_abort" in report:

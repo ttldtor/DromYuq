@@ -73,6 +73,7 @@ const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promi
   STACK_EMPTY_PAGE_GLOBAL]);
 const STACK_WITHOUT_SCRIPT_FILE = "/(?=^(?!.*\\.js))/";
 const STACK_HTML_INSERT_TARGET = "HTMLElement.prototype.insertBefore";
+const STACK_DOCUMENT_CREATE_TARGET = "document.createElement";
 const STACK_HTML_INSERT_NEEDLE = "/[A-Z] .+chunks\\/\\d{4}\\./";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_FETCH_THROTTLE_MS = 1000;
@@ -1479,7 +1480,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     if (args.length === 3 && name === "decodeURI" && needle === STACK_WITHOUT_SCRIPT_FILE) {
       return {family: "stackAbort", name, withoutScriptFile: true, key: "stack-abort:" + JSON.stringify(args.slice(1))};
     }
-    if (args.length !== 3 || !STACK_TARGETS.has(name) || !needle ||
+    if (args.length !== 3 || (!STACK_TARGETS.has(name) && name !== STACK_DOCUMENT_CREATE_TARGET) || !needle ||
         needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
       return null;
     }
@@ -3405,6 +3406,38 @@ function stackHTMLInsertReceiver(receiver, page, document, captured) {
     Reflect.apply(captured.namespace.get, receiver, []) === "http://www.w3.org/1999/xhtml";
 }
 
+function captureStackDocumentCreate(page, document) {
+  const constructor = stackConstructor(page, "Document");
+  if (!constructor || Cu.isProxy(constructor.owner)) return null;
+  const chain = [];
+  for (let owner = document; owner && chain.length < MAX_CHAIN_PROTOTYPES; owner = Object.getPrototypeOf(owner)) {
+    if (Cu.isProxy(owner)) return null;
+    chain.push(owner);
+    if (owner === constructor.owner) {
+      if (chain.length < 2 || !Object.isExtensible(document)) return null;
+      const method = stackDescriptor(owner, "createElement");
+      if (!method || typeof method.value !== "function" || !method.configurable || !method.writable) return null;
+      return { constructor, chain, method };
+    }
+    if (Object.getOwnPropertyDescriptor(owner, "createElement")) return null;
+  }
+  return null;
+}
+
+function stackDocumentCreateChain(captured) {
+  return captured.chain.every((owner, index) => index + 1 === captured.chain.length ||
+    Object.getPrototypeOf(owner) === captured.chain[index + 1]);
+}
+
+function sameStackDocumentCreate(page, captured) {
+  const { constructor, chain, method } = captured;
+  return sameStackDescriptor(page, "Document", constructor.slot) &&
+    sameStackDescriptor(constructor.value, "prototype", constructor.prototype) &&
+    stackDocumentCreateChain(captured) &&
+    chain.slice(1, -1).every(owner => !Object.getOwnPropertyDescriptor(owner, "createElement")) &&
+    sameStackDescriptor(constructor.owner, "createElement", method);
+}
+
 const stackCreationObserver = {
   observe(subject) {
     try {
@@ -3463,6 +3496,11 @@ const stackCreationObserver = {
       const htmlInsert = captureStackHTMLInsert(page);
       if (htmlInsert) targets.set(STACK_HTML_INSERT_TARGET, {owner: htmlInsert.html.owner, name: "insertBefore",
         descriptor: null, htmlInsert, inheritedValue: htmlInsert.method.value});
+      const documentCreate = captureStackDocumentCreate(page, key);
+      if (documentCreate) {
+        targets.set(STACK_DOCUMENT_CREATE_TARGET, {owner: key, name: "createElement",
+          descriptor: null, documentCreate, inheritedValue: documentCreate.method.value});
+      }
       const currentStaticTargets = new Map();
       for (const [path, root] of CURRENT_STATIC_TARGETS) {
         const captured = captureCurrentStaticTarget(page, root, path.slice(root.length + 1));
@@ -3579,6 +3617,9 @@ function installStackAborts(page, document, window, rules, currentRules, current
   const currentDecodeRules = currentRules.filter(rule => rule.target === "decodeURI");
   const matchesDecodeScript = currentDecodeRules.length ? currentScriptMatcher(document, currentDecodeRules, currentWork) :
     null;
+  const currentCreateRules = currentRules.filter(rule => rule.target === STACK_DOCUMENT_CREATE_TARGET);
+  const matchesCreateScript = currentCreateRules.length ? currentScriptMatcher(document, currentCreateRules, currentWork) :
+    null;
   const generator = Cc["@mozilla.org/uuid-generator;1"].getService(Ci.nsIUUIDGenerator);
   const token = generator.generateUUID().toString();
   const grouped = new Map();
@@ -3595,9 +3636,11 @@ function installStackAborts(page, document, window, rules, currentRules, current
       if (!captured) continue;
       const owner = captured.owner;
       const property = captured.name;
+      const inherited = captured.htmlInsert || captured.documentCreate;
       const sameRoot = () => captured.htmlInsert ? sameStackHTMLInsert(page, captured.htmlInsert) :
+        captured.documentCreate ? sameStackDocumentCreate(page, captured.documentCreate) :
         !captured.rootName || sameStackDescriptor(page, captured.rootName, captured.rootSlot);
-      const current = captured.htmlInsert ?
+      const current = inherited ?
         (Object.getOwnPropertyDescriptor(owner, property) ? null : {descriptor: null}) :
         currentScriptProperty(owner, property, false);
       if (!sameRoot() || !current || current.inherited) continue;
@@ -3608,28 +3651,30 @@ function installStackAborts(page, document, window, rules, currentRules, current
         continue;
       }
       const previous = current.descriptor;
-      const enumerable = previous ? previous.enumerable : true;
+      const enumerable = previous ? previous.enumerable : !captured.documentCreate;
       let value = previous ? previous.value : captured.inheritedValue;
       let assigned = false;
       let live = true;
       let installed = null;
       let get, set;
       const owns = () => installed !== null && sameStackDescriptor(owner, property, installed);
-      function retireHTMLInsert() {
+      function retireInherited() {
         live = false;
         if (!owns()) return;
         if (assigned) {
-          Object.defineProperty(owner, property, {configurable: true, enumerable, writable: true, value});
+          Object.defineProperty(owner, property, {configurable: true, enumerable: true, writable: true, value});
         } else {
           Reflect.deleteProperty(owner, property);
         }
       }
-      function htmlInsertValue() {
+      function inheritedValue() {
         try {
           // Never call a page accessor while retiring a stale shadow. The next read uses normal lookup.
           const candidates = [owner];
-          if (stackHTMLInsertChain(captured.htmlInsert)) {
+          if (captured.htmlInsert && stackHTMLInsertChain(captured.htmlInsert)) {
             candidates.push(captured.htmlInsert.element.owner, captured.htmlInsert.node.owner);
+          } else if (captured.documentCreate && stackDocumentCreateChain(captured.documentCreate)) {
+            candidates.push(...captured.documentCreate.chain.slice(1));
           }
           for (const candidate of candidates) {
             const descriptor = stackDescriptor(candidate, property);
@@ -3644,11 +3689,11 @@ function installStackAborts(page, document, window, rules, currentRules, current
         }
         return captured.inheritedValue;
       }
-      function currentHTMLInsert() {
+      function currentInherited() {
         try {
           if (live && generation === stackGeneration && owns() && sameRoot() &&
               verifiedStackSnapshot(page, document, window) === snapshot) return true;
-          retireHTMLInsert();
+          retireInherited();
         } catch (_) {
           live = false;
         }
@@ -3674,7 +3719,8 @@ function installStackAborts(page, document, window, rules, currentRules, current
           if (!live || generation !== stackGeneration || !owns() || !sameRoot()) {
             return;
           }
-          const inline = name === "decodeURI" && matchesDecodeScript && matchesDecodeScript();
+          const inline = (name === "decodeURI" && matchesDecodeScript && matchesDecodeScript()) ||
+            (name === STACK_DOCUMENT_CREATE_TARGET && matchesCreateScript && matchesCreateScript());
           if (!inline && (verifiedStackSnapshot(page, document, window) !== snapshot || !matchesStack())) return;
           // A separate page-native error never carries the probe object or a rendered privileged trace.
           failure = new snapshot.referenceError.value(token, "", 0);
@@ -3691,7 +3737,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
         throw failure;
       }
       get = Cu.exportFunction(() => {
-        if (captured.htmlInsert && !currentHTMLInsert()) return htmlInsertValue();
+        if (inherited && !currentInherited()) return inheritedValue();
         validate();
         return value;
       }, page);
@@ -3702,7 +3748,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
           return;
         }
         let receiver, descriptor;
-        const activeHTML = captured.htmlInsert ? currentHTMLInsert() : false;
+        const activeInherited = inherited ? currentInherited() : false;
         try {
           if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
           receiver = Cu.waiveXrays(this);
@@ -3713,7 +3759,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
             descriptor = Object.getOwnPropertyDescriptor(receiver, property);
             if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
                 !Object.isExtensible(receiver)) return;
-          } else if (captured.htmlInsert && !activeHTML) {
+          } else if (inherited && !activeInherited) {
             descriptor = Object.getOwnPropertyDescriptor(receiver, property);
             if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
                 !Object.isExtensible(receiver)) return;
@@ -3722,7 +3768,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
           return;
         }
         validate();
-        if (receiver === owner && (!captured.htmlInsert || activeHTML)) {
+        if (receiver === owner && (!inherited || activeInherited)) {
           value = next;
           assigned = true;
           return;
@@ -3736,7 +3782,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
         }
       }, page);
       Object.defineProperty(owner, property, { configurable: true, enumerable, get, set });
-      records.push({ name, stop() {
+      records.push({ target: owner, name: property, stop() {
         live = false;
         if (!owns()) return;
         if (previous) {
