@@ -2661,13 +2661,14 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
-function protectEventListenerRecord(page, record, generation) {
+function protectEventListenerRecord(page, record, protection) {
   const {target, name, previous, installed} = record;
-  const get = Cu.exportFunction(() => generation === currentScriptGeneration ? installed.value : previous.value, page);
+  const get = Cu.exportFunction(() => protection.current() ? installed.value : previous.value, page);
   const set = Cu.exportFunction(() => {}, page);
   Object.defineProperty(target, name, {configurable: installed.configurable, enumerable: installed.enumerable, get, set});
   const accessor = stackDescriptor(target, name);
-  return {target, name, previous, installed: accessor, protectedListener: true, listenerValue: installed.value,
+  protection.owns = () => Boolean(accessor && sameStackDescriptor(target, name, accessor));
+  return {target, name, previous, installed: accessor, protection, listenerValue: installed.value,
     stop() {
       if (accessor && sameStackDescriptor(target, name, accessor)) Object.defineProperty(target, name, previous);
     }};
@@ -2677,16 +2678,27 @@ function preventEventListeners(page, document, window, rules) {
   const generation = currentScriptGeneration;
   const name = "addEventListener";
   const eventTarget = page.EventTarget && page.EventTarget.prototype;
-  let protect = false;
+  let protection = null;
   if (rules.some(rule => rule.protect && (hasPattern(rule.eventType) || hasPattern(rule.handler)))) {
     const snapshot = verifiedDocumentSnapshot(document, window);
     const capture = snapshot && snapshot.currentStaticTargets.get(CURRENT_EVENT_TARGET);
-    protect = Boolean(capture && capture.eventTarget.owner === eventTarget &&
-      sameStackDescriptor(page, "EventTarget", capture.eventTarget.slot) &&
-      sameStackDescriptor(capture.eventTarget.value, "prototype", capture.eventTarget.prototype) &&
-      sameStackDescriptor(eventTarget, name, capture.method));
+    if (capture && capture.eventTarget.owner === eventTarget &&
+        sameStackDescriptor(page, "EventTarget", capture.eventTarget.slot) &&
+        sameStackDescriptor(capture.eventTarget.value, "prototype", capture.eventTarget.prototype) &&
+        sameStackDescriptor(eventTarget, name, capture.method)) {
+      protection = {owns: () => false, current() {
+        try {
+          return generation === currentScriptGeneration && !window.closed && window.document === document &&
+            verifiedDocumentSnapshot(document, window) === snapshot && this.owns() &&
+            sameStackDescriptor(page, "EventTarget", capture.eventTarget.slot) &&
+            sameStackDescriptor(capture.eventTarget.value, "prototype", capture.eventTarget.prototype);
+        } catch (_) {
+          return false;
+        }
+      }};
+    }
   }
-  const active = rules.filter(rule => (!rule.protect || protect) && (hasPattern(rule.eventType) || hasPattern(rule.handler)));
+  const active = rules.filter(rule => (!rule.protect || protection) && (hasPattern(rule.eventType) || hasPattern(rule.handler)));
   const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
   if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
     return [];
@@ -2695,8 +2707,10 @@ function preventEventListeners(page, document, window, rules) {
     if (generation !== currentScriptGeneration) return Reflect.apply(original, receiver, args);
     const [type, handler] = args;
     if (typeof type === "string" && typeof handler === "function") {
-      const matching = active.filter(({ eventType }) => !hasPattern(eventType) ||
-        ((!eventType.regex || type.length <= MAX_CALLBACK_SOURCE_LENGTH) && patternMatches(eventType, type, true)));
+      const protectedActive = protection && protection.current();
+      const matching = active.filter(({ eventType, protect }) => (!protect || protectedActive) &&
+        (!hasPattern(eventType) ||
+          ((!eventType.regex || type.length <= MAX_CALLBACK_SOURCE_LENGTH) && patternMatches(eventType, type, true))));
       let suppress = matching.some(rule => !hasPattern(rule.handler));
       try {
         if (!suppress && matching.length) {
@@ -2719,7 +2733,7 @@ function preventEventListeners(page, document, window, rules) {
   return owners.filter(owner => owner && Object.prototype.hasOwnProperty.call(owner, name))
     .map(owner => {
       const record = wrapPageMethod(page, name, block, owner);
-      return record && protect && owner === eventTarget ? protectEventListenerRecord(page, record, generation) : record;
+      return record && protection && owner === eventTarget ? protectEventListenerRecord(page, record, protection) : record;
     }).filter(Boolean);
 }
 
@@ -4232,12 +4246,12 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   const sameData = (left, right) => left && right && dataFields.every(field =>
     left[field] === (field === "value" ? Cu.waiveXrays(right.value) : right[field]));
   // Accept an existing listener filter only when both its installed slot and its saved native method match.
-  const protectedListener = wrapper && wrapper.protectedListener;
-  const wrapperOwned = wrapper && sameData(method, wrapper.previous) && (protectedListener ?
+  const protection = wrapper && wrapper.protection;
+  const wrapperOwned = wrapper && sameData(method, wrapper.previous) && (protection ?
     sameStackDescriptor(owner, name, wrapper.installed) : sameData(current, wrapper.installed));
   if (wrapper ? !wrapperOwned : !sameStackDescriptor(owner, name, method)) return;
 
-  let value = protectedListener ? wrapper.listenerValue : current.value;
+  let value = protection ? wrapper.listenerValue : current.value;
   let assigned = false;
   let installed = null;
   const generation = currentScriptGeneration;
@@ -4248,12 +4262,13 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   }
   const get = Cu.exportFunction(() => {
     validate();
-    return wrapperIndex !== -1 && !assigned && generation !== currentScriptGeneration ? method.value : value;
+    const retired = protection ? !protection.current() : generation !== currentScriptGeneration;
+    return wrapperIndex !== -1 && !assigned && retired ? method.value : value;
   }, page);
   const set = Cu.exportFunction(function (next) {
     if (!owns()) return;
     validate();
-    if (protectedListener) return;
+    if (protection) return;
     try {
       if (!this || typeof this !== "object" || Cu.isProxy(this)) return;
       const receiver = Cu.waiveXrays(this);
@@ -4274,6 +4289,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   }, page);
   Object.defineProperty(owner, name, {configurable: method.configurable, enumerable: method.enumerable, get, set});
   installed = stackDescriptor(owner, name);
+  if (protection) protection.owns = owns;
   if (wrapperIndex !== -1) records.splice(wrapperIndex, 1);
   records.push({target: owner, name, stop() {
     if (!assigned && wrapperIndex !== -1) value = method.value;

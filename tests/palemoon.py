@@ -276,8 +276,9 @@ function count(type, method) {
   target.removeEventListener(type, atobHandler);
   return fired;
 }
-const result = {accessor: !!initial.get, before: count("click", target.addEventListener),
-  unrelated: count("ordinary", target.addEventListener)};
+const originalFunction = target.addEventListener;
+const result = {accessor: !!initial.get, before: count("click", originalFunction),
+  unrelated: count("ordinary", originalFunction)};
 function replacement() { return "page replacement"; }
 if (initial.get) {
   owner.addEventListener = replacement;
@@ -290,7 +291,37 @@ if (initial.get) {
 try { result.inline = typeof target.addEventListener; } catch(error) { result.inline = error.name; }
 /* window.open */
 </script><script>
+function crossDocument() {
+  return new Promise((resolve, reject) => {
+    const child = window.open("/protected-listener/child?run=" + run + "&stage=before", "_blank");
+    if (!child) { reject(new Error("protected child not opened")); return; }
+    let retained, getter, prototype;
+    const deadline = setTimeout(function () { child.close(); reject(new Error("protected child navigation timeout")); }, 8000);
+    function receive(event) {
+      if (event.origin !== location.origin || event.source !== child || !event.data || event.data.run !== run) return;
+      if (event.data.stage === "before") {
+        prototype = child.EventTarget.prototype;
+        getter = Object.getOwnPropertyDescriptor(prototype, "addEventListener").get;
+        retained = prototype.addEventListener;
+        child.location.href = "/protected-listener/child?run=" + run + "&stage=after";
+      } else if (event.data.stage === "after") {
+        removeEventListener("message", receive);
+        clearTimeout(deadline);
+        const outcome = [count("click", getter.call(prototype)), count("click", retained)];
+        child.close();
+        resolve(outcome);
+      }
+    }
+    addEventListener("message", receive);
+  });
+}
 (async function () {
+  if (mode === "descriptor") {
+    Object.defineProperty(owner, "addEventListener", {value: replacement, configurable: true, writable: true});
+    result.retired = [count("click", initial.get.call(owner)), count("click", originalFunction)];
+    result.pageSlot = owner.addEventListener === replacement;
+  }
+  if (mode === "document") result.retired = await crossDocument();
   if (mode === "reload" || mode === "composed") {
     await fetch("/stack-create/hold?run=" + run);
     result.restored = typeof Object.getOwnPropertyDescriptor(owner, "addEventListener").value === "function";
@@ -3243,6 +3274,12 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
 
         elif path == "/protected-listener/page":
             body, mime = PROTECTED_EVENT_LISTENER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/protected-listener/child":
+            body = b'''<!doctype html><meta charset=utf-8><script>
+const query = new URLSearchParams(location.search);
+if (opener) opener.postMessage({run:query.get("run"), stage:query.get("stage")}, location.origin);
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/event-target-current/page":
             body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-remove/page":
@@ -10077,8 +10114,11 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_protected_event_listener(args, stand, profile_root, probe, report):
     row = report["protected_event_listener"] = {"scenarios": [], "errors": []}
-    for label in ("protected", "excepted", "unprotected", "reload", "composed"):
+    for label in ("protected", "excepted", "unprotected", "reload", "composed", "descriptor", "document"):
         profile = create_profile(profile_root, "protected-event-listener-" + label)
+        if label == "document":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                preferences.write('\nuser_pref("dom.disable_open_during_load", false);\n')
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
         (profile / "reload-probe").touch()
@@ -10123,6 +10163,10 @@ def check_protected_event_listener(args, stand, profile_root, probe, report):
                 expected.update({"unchanged": True, "own": False, "afterWrite": 0})
             if label in ("reload", "composed"):
                 expected.update({"restored": True, "retainedGetter": 1, "afterReload": 1})
+            if label in ("descriptor", "document"):
+                expected["retired"] = [1, 1]
+            if label == "descriptor":
+                expected["pageSlot"] = True
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
