@@ -3295,6 +3295,49 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
                 return
             body = response
 
+        elif path == "/trusted-decoder/page":
+            body = br'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const original = '"type":"ads","visibility":{"status":"allowed"';
+const encoder = new TextEncoder(), decoder = new TextDecoder(), retained = TextDecoder.prototype.decode;
+const bytes = text => encoder.encode(text), slot = Object.getOwnPropertyDescriptor(TextDecoder.prototype, "decode");
+function errorName(invoke) {
+  try { invoke(); return "no error"; } catch (error) { return error.name; }
+}
+let reads = 0;
+const options = {get stream() { reads++; return false; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = new frame.contentWindow.TextDecoder();
+const stream = new TextDecoder(), unicode = bytes("\u03c0");
+const cut = 13, encoded = bytes(original);
+const result = {
+  matching: decoder.decode(encoded), unmatched: decoder.decode(bytes('{"status":"allowed"}')),
+  foreign: foreign.decode(encoded), duplicate: decoder.decode(bytes(original + " " + original)),
+  long: decoder.decode(bytes(original + "x".repeat(4096))).slice(0, original.length),
+  options: decoder.decode(encoded, options), reads,
+  chunks: stream.decode(encoded.subarray(0, cut), {stream:true}) + stream.decode(encoded.subarray(cut)),
+  unicode: [stream.decode(unicode.subarray(0, 1), {stream:true}), stream.decode(unicode.subarray(1)), stream.decode()],
+  fatal: errorName(() => new TextDecoder("utf-8", {fatal:true}).decode(new Uint8Array([255]))),
+  receiver: errorName(() => retained.call({}, encoded)), missing: decoder.decode(),
+  shape: [retained.name, retained.length, slot.configurable, slot.enumerable, slot.writable],
+};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = decoder.decode(encoded);
+    result.retained = retained.call(decoder, encoded);
+    result.sameSlot = decoder.decode === retained;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    TextDecoder.prototype.decode = assigned;
+    result.assignment = decoder.decode === assigned;
+    result.retained = retained.call(decoder, encoded);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-atob/page":
             body = br'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
 const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
@@ -11915,6 +11958,79 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_decoder_text(args, stand, profile_root, probe, report):
+    row = report["trusted_decoder_text"] = {"scenarios": [], "errors": []}
+    original = '"type":"ads","visibility":{"status":"allowed"'
+    replacement = '"type":"ads","visibility":{"status":"hidden"'
+    tail = f"TextDecoder.prototype.decode, '{original}', '{replacement}')"
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "trusted-decoder-" + label)
+        rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + tail + "\n"
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + tail + "\n"
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("trusted-decoder-warm"), stand.new_run("trusted-decoder")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-decoder/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("decoder checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("decoder reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no decoder text result")
+            page = item["page"] = case["result"]
+            match = original if label in ("untrusted", "exception") else replacement
+            expected = {"matching": match, "unmatched": '{"status":"allowed"}', "foreign": original,
+                        "duplicate": f"{match} {original}", "long": original, "options": match, "reads": 1,
+                        "chunks": original, "unicode": ["", "\u03c0", ""], "fatal": "TypeError",
+                        "receiver": "TypeError", "missing": "", "shape": ["decode", 0, True, True, True]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": original})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_atob_text(args, stand, profile_root, probe, report):
     row = report["trusted_atob_text"] = {"scenarios": [], "errors": []}
     original, replacement = "https://asset.dromyuq.test/ads", "window.location.href"
@@ -20384,6 +20500,8 @@ def main():
                          help="check trusted native string arguments, receivers, scope, exceptions and revocation")
     focused.add_argument("--trusted-atob-text-only", action="store_true",
                          help="check the trusted native atob text edit and unchanged decoder behavior")
+    focused.add_argument("--trusted-decoder-text-only", action="store_true",
+                         help="check trusted native TextDecoder literal edits and unchanged streaming behavior")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20838,13 +20956,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
-        elif args.trusted_atob_text_only:
+        elif args.trusted_atob_text_only or args.trusted_decoder_text_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_atob_text(args, stand, profiles, probe, report)
+            if args.trusted_decoder_text_only:
+                check_trusted_decoder_text(args, stand, profiles, probe, report)
             check_trusted_string_argument(args, stand, profiles, probe, report)
             check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_string_argument_only:
@@ -21361,6 +21481,8 @@ def main():
         checks.append(report["trusted_string_argument"])
     if "trusted_atob_text" in report:
         checks.append(report["trusted_atob_text"])
+    if "trusted_decoder_text" in report:
+        checks.append(report["trusted_decoder_text"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:
