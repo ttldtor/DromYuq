@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-611 Combined inline script and inert frame list coverage
+name: DRYQ-613 Inline script whitespace list coverage
 on:
   push:
     branches:
-      - task/DRYQ-611-CI-audit-inline-and-frame-coverage
+      - task/DRYQ-613-CI-audit-inline-whitespace
 
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ce0406f167f22ef9a1fb5809884ca227dff90d5a
+          ref: c9303933571343fb41b4dc93c87a96bfdd775d3d
 
       - name: Install build tools and browser test dependencies
         run: |
@@ -53,7 +53,7 @@ jobs:
 
       - name: Build native import diagnostics
         run: |
-          test "$(git rev-parse HEAD)" = ce0406f167f22ef9a1fb5809884ca227dff90d5a
+          test "$(git rev-parse HEAD)" = c9303933571343fb41b4dc93c87a96bfdd775d3d
           cmake -S . -B build -G 'Ninja Multi-Config' \
             -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
           cmake --build build --config Release --target import_diagnostics package_xpi core_test
