@@ -20,6 +20,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release_tag: ${{ github.ref_name }}
+      stable_updates: ${{ github.repository == 'ttldtor/DromYuq' && !contains(github.ref_name, '-') }}
   publish:
     name: Publish verified release
     runs-on: ubuntu-24.04
@@ -55,10 +56,16 @@ jobs:
           [[ $status == identical || $status == ahead ]]
           (cd dist && sha256sum --check SHA256SUMS)
           packages=()
+          feeds=()
           for target in windows-x64 linux-x64 linux-arm64 macos-x64 macos-arm64; do
             package="dist/DromYuq-${version}${candidate:+pre$candidate}-$target.xpi"
             [[ -f "$package" ]]
             packages+=("$package")
+            if [[ -z "$prerelease" && "$GITHUB_REPOSITORY" == ttldtor/DromYuq ]]; then
+              feed="dist/update-$target.rdf"
+              [[ -f "$feed" ]]
+              feeds+=("$feed")
+            fi
           done
           if [[ -n "$candidate" ]]; then
             notes="docs/releases/$version-rc.$candidate.md"
@@ -72,5 +79,5 @@ jobs:
             [[ -s "$notes" ]]
             options=(--notes-file "$notes")
           fi
-          gh release create "$GITHUB_REF_NAME" "${packages[@]}" dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" "${packages[@]}" "${feeds[@]}" dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "DromYuq $GITHUB_REF_NAME" "${options[@]}"

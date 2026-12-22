@@ -12,6 +12,9 @@ on:
       release_tag:
         type: string
         default: ''
+      stable_updates:
+        type: boolean
+        default: false
     outputs:
       release_artifact:
         description: ID of the verified XPI and checksum archive
@@ -62,6 +65,8 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $directory
           (Get-ChildItem -LiteralPath $directory -Filter doxygen.exe -Recurse).DirectoryName >> $env:GITHUB_PATH
       - name: Build, test and package
+        env:
+          DROMYUQ_STABLE_UPDATES: ${{ inputs.stable_updates }}
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -70,7 +75,7 @@ jobs:
           $dev = Join-Path $installation 'Common7\Tools\VsDevCmd.bat'
           $commands = @(
             "call `"$dev`" -no_logo -arch=amd64 -host_arch=amd64",
-            ('cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER="{0}" -DCMAKE_CXX_COMPILER="{0}" -DBUILD_TESTING=ON' -f $env:DROMYUQ_CLANG),
+            ('cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER="{0}" -DCMAKE_CXX_COMPILER="{0}" -DBUILD_TESTING=ON -DDROMYUQ_STABLE_UPDATES={1}' -f $env:DROMYUQ_CLANG, $env:DROMYUQ_STABLE_UPDATES),
             'cmake --build build --config Debug',
             'ctest --test-dir build -C Debug --output-on-failure --no-tests=error',
             'cmake --build build --config Release',
@@ -160,9 +165,12 @@ jobs:
             clang-20 clang-tools-20 g++-14 libgtk-3-0t64 libdbus-glib-1-2 libavcodec60 \
             openbox wmctrl xauth xdotool xvfb libnss3-tools openssl
       - name: Build, test and package
+        env:
+          DROMYUQ_STABLE_UPDATES: ${{ inputs.stable_updates }}
         run: |
           cmake -S . -B build -G 'Ninja Multi-Config' \
-            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON \
+            "-DDROMYUQ_STABLE_UPDATES=$DROMYUQ_STABLE_UPDATES"
           cmake --build build --config Debug
           ctest --test-dir build -C Debug --output-on-failure --no-tests=error
           cmake --build build --config Release
@@ -309,6 +317,7 @@ jobs:
     uses: ./.github/workflows/platform-qualification.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      stable_updates: ${{ inputs.stable_updates || false }}
       target: macos-arm64
       runner: macos-15
       machine: ARM64
@@ -320,6 +329,7 @@ jobs:
     uses: ./.github/workflows/platform-qualification.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      stable_updates: ${{ inputs.stable_updates || false }}
       target: macos-x64
       runner: ${{ inputs.release_tag && 'macos-15-intel' || 'macos-26-intel' }}
       machine: AMD64
@@ -331,6 +341,7 @@ jobs:
     uses: ./.github/workflows/platform-qualification.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      stable_updates: ${{ inputs.stable_updates || false }}
       target: linux-arm64
       runner: ubuntu-24.04-arm
       machine: ARM64
@@ -387,6 +398,7 @@ jobs:
       - name: Match XPI packages against the browser evidence
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          STABLE_UPDATES: ${{ inputs.stable_updates }}
         run: |
           python3 cmake/Release.py --help | grep -q '^usage: Release.py'
           tag=$RELEASE_TAG
@@ -395,7 +407,9 @@ jobs:
             candidate=$(sed -nE 's/^set\(DROMYUQ_RC_NUMBER ([1-9][0-9]*)\)$/\1/p' CMakeLists.txt)
             tag="v$version${candidate:+-rc.$candidate}"
           fi
-          python3 cmake/Release.py --artifacts checked-inputs --output checked-release --tag "$tag"
+          update_args=()
+          if [[ "$STABLE_UPDATES" == true ]]; then update_args+=(--stable-update-feeds); fi
+          python3 cmake/Release.py --artifacts checked-inputs --output checked-release --tag "$tag" "${update_args[@]}"
           (cd checked-release && sha256sum --check SHA256SUMS)
           if python3 cmake/Release.py --artifacts checked-inputs --output invalid-release --tag invalid; then
             exit 1
@@ -408,7 +422,7 @@ jobs:
             [[ ! -e wrong-channel ]]
           fi
           mv checked-inputs/palemoon-macos-arm64-evidence missing-platform-evidence
-          if python3 cmake/Release.py --artifacts checked-inputs --output incomplete-release --tag "$tag"; then
+          if python3 cmake/Release.py --artifacts checked-inputs --output incomplete-release --tag "$tag" "${update_args[@]}"; then
             exit 1
           fi
           [[ ! -e incomplete-release ]]
@@ -416,7 +430,7 @@ jobs:
           matrix=checked-inputs/palemoon-linux-arm64-evidence/matrix.json
           mv "$matrix" linux-arm64-matrix-original.json
           python3 -c 'import json, sys; data = json.load(sys.stdin); data["xpi_sha256"] = "0" * 64; json.dump(data, sys.stdout)'             < linux-arm64-matrix-original.json > "$matrix"
-          if python3 cmake/Release.py --artifacts checked-inputs --output mismatched-release --tag "$tag"; then
+          if python3 cmake/Release.py --artifacts checked-inputs --output mismatched-release --tag "$tag" "${update_args[@]}"; then
             exit 1
           fi
           [[ ! -e mismatched-release ]]

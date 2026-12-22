@@ -2387,6 +2387,15 @@ The tag workflow repeats the CI matrix before publishing the qualified
 Windows x64, Linux x64, Linux ARM64, macOS Intel and macOS ARM64 XPIs with
 `SHA256SUMS`.
 
+Official stable builds use the Add-ons Manager's `em:updateURL` for their
+platform. The release workflow publishes the RDF files with the corresponding
+XPIs and checksums. Each file names the verified, version-specific XPI and
+its SHA-256 digest, along with the Pale Moon compatibility range from that XPI.
+The stable update URLs resolve through GitHub's latest stable release. Local
+builds omit the official feed unless configured with `DROMYUQ_STABLE_UPDATES=ON`.
+[Pale Moon's Add-ons Manager documentation](https://developer.palemoon.org/addons/site/)
+· [GitHub's latest release asset links](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
+
 The HTTP log records requested fixture paths and status codes. The matrix gives
 per-resource page events, native decisions and timing observations. All test
 requests stay on a loopback server and carry a unique run identifier. Each

@@ -9,6 +9,9 @@ on:
         required: false
         type: string
         default: ''
+      stable_updates:
+        type: boolean
+        default: false
       target:
         required: true
         type: string
@@ -75,8 +78,10 @@ jobs:
       - name: Build, test and package
         env:
           TARGET: ${{ inputs.target }}
+          DROMYUQ_STABLE_UPDATES: ${{ inputs.stable_updates }}
         run: |
-          cmake_args=(-S . -B build -G 'Ninja Multi-Config' -DBUILD_TESTING=ON)
+          cmake_args=(-S . -B build -G 'Ninja Multi-Config' -DBUILD_TESTING=ON
+            "-DDROMYUQ_STABLE_UPDATES=$DROMYUQ_STABLE_UPDATES")
           if [[ $RUNNER_OS == macOS ]]; then
             cmake_args+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOS_DEPLOYMENT_TARGET")
           fi
