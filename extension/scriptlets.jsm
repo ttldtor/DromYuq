@@ -50,6 +50,7 @@ const MAX_NODE_TEXT_CHANGES = 128;
 const MAX_SCRIPT_REMOVAL_PATTERN_LENGTH = 512;
 const MAX_SCRIPT_REMOVAL_ALTERNATIVES = 32;
 const MAX_NODE_TEXT_FIXED_LETTERS = 32;
+const MAX_NODE_TEXT_DELAY_DIGITS = 8;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
 const MAX_INERT_HTML_WAIT_MS = 20000;
@@ -800,14 +801,32 @@ function parseNodeTextFixedLetters(value) {
   return {regex: new RegExp(`${match[1]}'[a-zA-Z]{${match[2]}}'${match[3]}`)};
 }
 
+function parseNodeTextDelay(expression, replacement) {
+  const value = /^\$1 ([0-9]{1,4})\$2$/.exec(replacement);
+  if (!value || expression.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const parts = expression.split("[\\s\\S]*?");
+  if (parts.length !== 3 || !parts[0].startsWith("/(")) return null;
+  const ending = /^(.+)\)\\s\*\\d\{([1-9][0-9]?)\}\((.+)\)\/$/.exec(parts[2]);
+  if (!ending || Number(ending[2]) > MAX_NODE_TEXT_DELAY_DIGITS) return null;
+  const literal = /^(?:[A-Za-z0-9_'", =:;-]|\\[\\^$.*+?()[\]{}|/,'"-])+$/;
+  const raw = [parts[0].slice(2), parts[1], ending[1], ending[3]];
+  if (raw.some(part => !literal.test(part))) return null;
+  const [prefix, marker, before, after] = raw.map(part => part.replace(/\\(.)/g, "$1"));
+  // The delimiter at the left of the whitespace run cannot occur within that run.
+  if (/\s$/.test(before)) return null;
+  return {prefix, marker, before, after, digits: Number(ending[2]), replacement: " " + value[1]};
+}
+
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
   const replacement = args.length >= 4 ? args[3] : "";
   const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
   const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
-  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
-  if (!pattern || (!prefix && !hasPattern(pattern)) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
-      replacement.includes("$")) return null;
+  const delaySpan = parseNodeTextDelay(args[2], replacement);
+  const pattern = prefix ? {commaSpan: prefix} : delaySpan ? {delaySpan} :
+    parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
+  if (!pattern || (!prefix && !delaySpan && !hasPattern(pattern)) ||
+      replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH || (!delaySpan && replacement.includes("$"))) return null;
   const optionCount = Math.max(0, args.length - 4);
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
   const options = new Map();
