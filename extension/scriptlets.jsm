@@ -1243,6 +1243,14 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return args.length === 2 && needle && needle.length <= MAX_COOKIE_NAME_LENGTH && COOKIE_NAME.test(needle) ?
       { family: "cookie", needle, key: "cookie:" + JSON.stringify(args.slice(1)) } : null;
   }
+  if (token === "trusted-set-cookie-reload") {
+    const [ , name, value ] = args;
+    if ((!trustedSource && !exception) || args.length !== 3 || !name ||
+        name.length > MAX_COOKIE_NAME_LENGTH || !COOKIE_NAME.test(name) || !value ||
+        value.length > MAX_METHOD_PREDICATE_LENGTH || !/^[A-Za-z0-9._,-]+$/.test(value)) return null;
+    return {family: "cookieSet", name, value, reload: true, requiresTrust: true,
+      key: "trusted-cookie-reload:" + JSON.stringify([name, value])};
+  }
   if (token === "set-cookie" || token === "set-cookie-reload") {
     const name = args[1], value = args[2], path = args[3] || "";
     const alias = token === "set-cookie-reload";
@@ -3868,7 +3876,7 @@ function reserveCookieReload(document, window, name) {
   return true;
 }
 
-function setCookies(document, window, rules, records) {
+function setCookies(document, window, rules, records, mayUseTrusted) {
   const binding = nativeCookieBinding(document);
   if (!binding) return;
   const generation = cookieGeneration;
@@ -3876,18 +3884,21 @@ function setCookies(document, window, rules, records) {
   if (!inner) return;
   const current = () => generation === cookieGeneration && owned.get(document) === records &&
     handlerInner(window) === inner && Cu.waiveXrays(window.document) === Cu.waiveXrays(document);
+  const permitted = rule => !rule.requiresTrust || (mayUseTrusted() && document.nodePrincipal.URI.scheme === "https");
   let writes = 0;
   for (const rule of rules) {
     try {
       if (!current() || writes >= MAX_COOKIE_SET_WRITES) return;
+      if (!permitted(rule)) continue;
       const before = cookieValue(document, binding, rule.name);
-      if (!before || !current()) continue;
+      if (!before || !current() || !permitted(rule)) continue;
       if (rule.reload && before.value === rule.value) continue;
       writes++;
-      Reflect.apply(binding.set, Cu.unwaiveXrays(document), [rule.name + "=" + rule.value + "; Path=/"]);
+      const attributes = rule.requiresTrust ? "; Path=/; Secure" : "; Path=/";
+      Reflect.apply(binding.set, Cu.unwaiveXrays(document), [rule.name + "=" + rule.value + attributes]);
       if (!current()) return;
       const after = cookieValue(document, binding, rule.name);
-      if (rule.reload && after && after.value === rule.value && before.value !== rule.value && current() &&
+      if (rule.reload && after && after.value === rule.value && before.value !== rule.value && current() && permitted(rule) &&
           reserveCookieReload(document, window, rule.name)) {
         // Reserve before calling native reload; neither a failed reload nor a server reset refunds this key.
         try { Cu.unwaiveXrays(Cu.unwaiveXrays(window).location).reload(); } catch (_) { }
@@ -4376,7 +4387,7 @@ const observer = {
         if (animation) records.push(animation);
       }
       const setters = applicable.filter(rule => rule.family === "cookieSet");
-      if (setters.length) setCookies(document, window, setters, records);
+      if (setters.length) setCookies(document, window, setters, records, mayUseTrustedScriptlet);
     } catch (error) {
       // A detached page or a rejected property definition does not escape into browser callbacks.
     }
