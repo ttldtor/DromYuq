@@ -566,6 +566,12 @@ cancellation. Callback or delay objects requiring custom conversion use the
 original browser path. Additional arguments are reported as skipped.
 Timer rules have a separate 128-line capacity.
 
+An unflagged callback expression can use fixed literals and `[a-z]` classes.
+A single class can repeat with `+` after a fixed delimiter outside that
+class. For example, `/\{[a-z]+\(\)\}/` matches a block containing a
+single lowercase function call. This restricted form also accepts literal
+braces in a fixed callback pattern.
+
 ### Adjusting scripted timer delays
 
 `adjust-setTimeout` (`nano-stb`) and `adjust-setInterval` (`nano-sib`)

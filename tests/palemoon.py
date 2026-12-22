@@ -3610,6 +3610,31 @@ const result = {
 fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/timer-source-class/page":
+            body = b"""<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const mode = new URLSearchParams(location.search).get("mode");
+const hits = {};
+const mark = label => { hits[label] = (hits[label] || 0) + 1; };
+function lower() { mark("repeated"); }
+function UPPER() { mark("uppercase"); }
+function spaced() { mark("space"); }
+function plain() { mark("plain"); }
+function x() { mark("fixed"); }
+function y() { mark("longCatch"); }
+function zz() { mark("longName"); }
+const scripts = mode === "repeat"
+  ? ["(()=>{lower()})()", "(()=>{UPPER()})()", "(()=>{ spaced() })()", "plain()"]
+  : ["try{x()}catch(e){}", "try{y()}catch(ee){}", "try{zz()}catch(e){}", "plain()"];
+const ids = scripts.map(source => setTimeout(source, 15));
+const cancelled = setTimeout("mark('cancelled')", 120);
+clearTimeout(cancelled);
+setTimeout(() => {
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({hits, ids:ids.every(Number.isInteger)})});
+}, 500);
+</script>"""
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
                     f'<script src="/scriptlet-constant/app.js?run={run}"></script>').encode("ascii")
@@ -11408,6 +11433,51 @@ def check_popup_class_scriptlet(args, stand, profile_root, report, extended=True
                 row["errors"].append(f"{host}: {browser.close_message}")
 
 
+def check_timer_source_classes(args, stand, profile_root, report):
+    row = report["timer_source_classes"] = {"scenarios": [], "errors": []}
+    repeat, fixed = "repeat.timer.test", "fixed.timer.test"
+    repeated_pattern = r"/\{[a-z]+\(\)\}/"
+    fixed_pattern = r"/try{[a-z]\(\)}catch\([a-z]\){}/"
+    rules = (f"{repeat}##+js(nostif, {repeated_pattern})\n"
+             f"{fixed}##+js(nostif, {fixed_pattern})\n"
+             f"except.{repeat}#@#+js(prevent-setTimeout, {repeated_pattern})\n")
+    cases = (
+        (repeat, "repeat", {"uppercase": 1, "space": 1, "plain": 1}),
+        (f"except.{repeat}", "repeat", {"repeated": 1, "uppercase": 1, "space": 1, "plain": 1}),
+        (fixed, "fixed", {"longCatch": 1, "longName": 1, "plain": 1}),
+        ("outside.timer.test", "fixed", {"fixed": 1, "longCatch": 1, "longName": 1, "plain": 1}),
+    )
+    for host, mode, expected in cases:
+        profile = create_profile(profile_root, "timer-source-class-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("timer-source-class-warm"), stand.new_run("timer-source-class")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"source": host, "mode": mode}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/timer-source-class/page?run={run}&mode={mode}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No timer regex result")
+            with stand.lock:
+                item["page"] = case["result"]
+            if item["page"] != {"hits": expected, "ids": True}:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{host}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -16721,6 +16791,8 @@ def main():
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--popup-class-only", action="store_true",
                          help="check anchored popup predicates alongside existing scriptlet coverage")
+    focused.add_argument("--timer-source-classes-only", action="store_true",
+                         help="check bounded callback source classes and existing scriptlet timer behavior")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
@@ -16918,6 +16990,9 @@ def main():
             check_hostname_underscore(args, stand, profiles, report)
         elif args.popup_class_only:
             check_popup_class_scriptlet(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+        elif args.timer_source_classes_only:
+            check_timer_source_classes(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
@@ -17587,6 +17662,8 @@ def main():
         checks.append(report["import_bundle"])
     if "popup_class_scriptlet" in report:
         checks.append(report["popup_class_scriptlet"])
+    if "timer_source_classes" in report:
+        checks.append(report["timer_source_classes"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
     if "scriptlet_wide_scope" in report:
