@@ -926,6 +926,10 @@ function parseCurrentScriptPattern(pattern) {
   if (!expression || expression[1].length > MAX_METHOD_PREDICATE_LENGTH) return null;
   const body = expression[1], branches = body.match(/(?:\\.|[^\\|])+/g) || [];
   if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body) return null;
+  if (body.includes("\\s+") && branches.every(branch => /^[A-Za-z0-9_]+(?:\\s\+[A-Za-z0-9_]+)?$/.test(branch))) {
+    // The delimiter before each quantified whitespace run is literal and cannot occur within the run.
+    return {regex: new RegExp(body)};
+  }
   const literals = [], ordered = [];
   for (const branch of branches) {
     const parts = branch.split(".+?");

@@ -2116,6 +2116,11 @@ function sample() {
   try { return window.decodeURI("%41"); }
   catch (error) { return error.name; }
 }
+const schedule = window.setTimeout;
+function timerSample() {
+  try { return typeof window.setTimeout; }
+  catch (error) { return error.name; }
+}
 </script>
 <script>/* Array.isArrayX.unshift */ result.gap = sample();</script>
 <script>/* Array.isArray.unshift */ result.noGap = sample();</script>
@@ -2125,8 +2130,18 @@ X.unshift */ result.lineBreak = sample();</script>
 <script>/* |pubads */ result.pubads = sample();</script>
 <script>/* pubads */ result.pubadsNear = sample();</script>
 <script>/* blocker */ result.other = sample();</script>
+<script>/* eeea5e31 */ result.timerLiteral = timerSample();</script>
+<script>/* new   Function */ result.timerWhitespace = timerSample();</script>
+<script>/* new
+Function */ result.timerLineBreak = timerSample();</script>
+<script>/* newFunction */ result.timerNoGap = timerSample();</script>
+<script>/* newXFunction */ result.timerOtherGap = timerSample();</script>
 <script>
-fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+/* new Function */
+schedule(() => {
+  result.timerAsync = timerSample();
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+}, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
@@ -10145,9 +10160,12 @@ def check_current_script_ordered(args, stand, profile_root, report):
         label = "exception" if excepted else "active"
         profile = create_profile(profile_root, "current-script-ordered-" + label)
         stage(profile, args.xpi)
-        rules = f"127.0.0.1##+js(acs, decodeURI, {pattern})\n"
+        timer_pattern = r"/eeea5e31|new\s+Function/"
+        rules = (f"127.0.0.1##+js(acs, decodeURI, {pattern})\n"
+                 f"127.0.0.1##+js(acs, setTimeout, {timer_pattern})\n")
         if excepted:
-            rules += f"127.0.0.1#@#+js(abort-current-script.js, decodeURI, {pattern})\n"
+            rules += (f"127.0.0.1#@#+js(abort-current-script.js, decodeURI, {pattern})\n"
+                      f"127.0.0.1#@#+js(acs, setTimeout, {timer_pattern})\n")
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("current-script-ordered-" + label)
         browser = Browser(args.browser, profile,
@@ -10161,8 +10179,11 @@ def check_current_script_ordered(args, stand, profile_root, report):
             with stand.lock:
                 item["page"] = case["result"]
             matched = "A" if excepted else "ReferenceError"
+            timer = "function" if excepted else "ReferenceError"
             expected = {"gap": matched, "noGap": "A", "lineBreak": "A", "reverse": "A",
-                        "pubads": matched, "pubadsNear": "A", "other": matched}
+                        "pubads": matched, "pubadsNear": "A", "other": matched,
+                        "timerLiteral": timer, "timerWhitespace": timer, "timerLineBreak": timer,
+                        "timerNoGap": "function", "timerOtherGap": "function", "timerAsync": "function"}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
