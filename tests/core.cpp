@@ -4347,6 +4347,141 @@ void lateNegativePathFilters() {
              Resource::DOCUMENT);
 }
 
+void scopedImageSuffixFilters() {
+  using dromyuq::Party;
+
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(".gif^$image,from=owner.test|~skip.owner.test\n"
+                                   "@@.gif^$image,domain=allowed.owner.test\n"
+                                   ".png^$image,from=owner.test\n"
+                                   ".png^$image,domain=OWNER.test,badfilter\n"
+                                   ".gif^$image,important,domain=important.allowed.owner.test\n"
+                                   ".gif^$image,to=owner.test\n"
+                                   ".gif^$script,from=owner.test\n"
+                                   ".gif^$image,from=[2001:db8::1]\n"
+                                   ".gif^$image,from=192.0.2.1\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 7, 8, 1, 2, 2, 2, 2}),
+        "Short terminal suffixes require positive source scope and the image type");
+  for (const auto suffix : {"https://site.test/a.GIF", "https://site.test/a.gif?x", "https://site.test/a.gif/path",
+                            "https://site.test/a?q=.gif&v=1", "https://site.test/a.gifx?other=.gif&v=1"}) {
+    expectSite(rules, Decision::BLOCK, 1, suffix, Party::THIRD, "sub.owner.test", "site.test", Resource::IMAGE);
+  }
+  for (const auto suffix : {"https://site.test/a.gifx", "https://site.test/a.gif_", "https://site.test/a.gif-",
+                            "https://site.test/a.gif%3F", "https://site.test/a.png"}) {
+    expectSite(rules, Decision::NO_MATCH, 0, suffix, Party::THIRD, "owner.test", "site.test", Resource::IMAGE);
+  }
+  for (const auto source : {"foreign.test", "skip.owner.test", ""}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/a.gif", Party::THIRD, source, "site.test",
+               Resource::IMAGE);
+  }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://site.test/a.gif", Party::THIRD, "owner.test");
+  expectSite(rules, Decision::EXCEPTION, 2, "https://site.test/a.gif", Party::THIRD, "allowed.owner.test", "site.test",
+             Resource::IMAGE);
+  expectSite(rules, Decision::BLOCK, 5, "https://site.test/a.gif", Party::THIRD, "important.allowed.owner.test",
+             "site.test", Resource::IMAGE);
+
+  std::string saturated = ".webp^$image,from=owner.test\n@@.gif^$image,from=owner.test\n"
+                          "/existing$image\n/priority$image,important\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_SOURCE_SCOPES; ++index) {
+    saturated += "/scope-fill$domain=source" + std::to_string(index) + ".test\n";
+  }
+
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_NEGATIVE_PATH_RULES; ++index) {
+    saturated += "/held-" + std::to_string(index) + "/*$~document,domain=~excluded.test\n";
+  }
+
+  const auto full = importFilters(saturated, dispositions);
+  check(dispositions[0] == 5 && dispositions[1] == 5 &&
+          std::ranges::all_of(std::span(dispositions).subspan(2),
+                              [](auto value) {
+                                return value == 1;
+                              }),
+        "Earlier scoped admissions retain every slot before short image suffixes");
+  expectSite(full, Decision::INDETERMINATE, 0, "https://site.test/existing.gif", Party::THIRD, "owner.test",
+             "site.test", Resource::IMAGE);
+  expectSite(full, Decision::BLOCK, 3, "https://site.test/existing.gif", Party::THIRD, "foreign.test", "site.test",
+             Resource::IMAGE);
+  expectSite(full, Decision::BLOCK, 4, "https://site.test/priority.gif", Party::THIRD, "owner.test", "site.test",
+             Resource::IMAGE);
+
+  std::string controls;
+  for (std::size_t index = 0; index < dromyuq::MAX_BADFILTER_IDENTITIES; ++index) {
+    controls += "||control" + std::to_string(index) + ".test^$badfilter\n";
+  }
+
+  controls += ".gif^$image,from=owner.test,badfilter\n.gif^$image,domain=owner.test\n";
+  const auto noControls = importFilters(controls, dispositions);
+  check(dispositions[dromyuq::MAX_BADFILTER_IDENTITIES - 1] == 8 &&
+          dispositions[dromyuq::MAX_BADFILTER_IDENTITIES] == 5 && dispositions.back() == 5,
+        "Short image controls cannot claim old cancellation keys or leave new blockers active");
+  expectSite(noControls, Decision::NO_MATCH, 0, "https://site.test/a.gif", Party::THIRD, "owner.test", "site.test",
+             Resource::IMAGE);
+
+  std::string exclusions;
+  for (std::size_t index = 0; index < dromyuq::MAX_EXTENDED_SOURCE_DOMAINS; ++index) {
+    if (!exclusions.empty())
+      exclusions += '|';
+    exclusions += "~excluded" + std::to_string(index) + ".test";
+  }
+
+  for (const auto &scope : {"owner.test|" + exclusions, exclusions + "|owner.test"}) {
+    const auto limited = importFilters(".gif^$image,from=owner.test\n@@.gif^$image,from=" + scope + "\n", dispositions);
+    check(dispositions == std::vector<std::uint8_t>({1, 5}),
+          "An oversized suffix exception protects images even if the positive source follows the retained entries");
+    expectSite(limited, Decision::INDETERMINATE, 0, "https://site.test/a.gif", Party::THIRD, "owner.test", "site.test",
+               Resource::IMAGE);
+  }
+}
+
+void scopedMediaKeywordFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("*pre-roll$media,from=owner.test|~skip.owner.test\n"
+                                   "@@pre-roll$media,domain=allowed.owner.test\n"
+                                   "*pre-roll$media,important,domain=important.allowed.owner.test\n"
+                                   "*mid-roll$media,from=owner.test\n"
+                                   "*mid-roll$media,domain=OWNER.test,badfilter\n"
+                                   "pre-roll$script,from=owner.test\n"
+                                   "pre-roll$media,to=owner.test\n"
+                                   "pre-roll$media,from=192.0.2.1\n"
+                                   "pre-roll$media,from=~skip.owner.test\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8, 2, 2, 2, 2}),
+        "Bare media keywords require a positive DNS source and preserve exact cancellation");
+  for (const auto source : {"owner.test", "nested.owner.test"}) {
+    expectSite(rules, Decision::BLOCK, 1, "https://other.test/control?q=myPRE-ROLL.ts", Party::THIRD, source,
+               "other.test", Resource::MEDIA);
+  }
+  for (const auto source : {"outside.test", "skip.owner.test", ""}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://other.test/pre-roll.mp4", Party::THIRD, source, "other.test",
+               Resource::MEDIA);
+  }
+  expectSite(rules, Decision::NO_MATCH, 0, "https://other.test/mid-roll.mp4", Party::THIRD, "owner.test", "other.test",
+             Resource::MEDIA);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://other.test/pre-roll.mp4", Party::THIRD, "owner.test");
+  expectSite(rules, Decision::EXCEPTION, 2, "https://other.test/pre-roll.mp4", Party::THIRD, "allowed.owner.test",
+             "other.test", Resource::MEDIA);
+  expectSite(rules, Decision::BLOCK, 3, "https://other.test/pre-roll.mp4", Party::THIRD, "important.allowed.owner.test",
+             "other.test", Resource::MEDIA);
+
+  const auto saturated = importFilters("@@*pre-roll$media,from=owner.test\n"
+                                       ".gif^$image,from=owner.test\n"
+                                       ".jpg^$image,from=owner.test\n"
+                                       ".png^$image,from=owner.test\n"
+                                       ".webp^$image,from=owner.test\n"
+                                       "/pre-roll\n/critical$media,important\n",
+                                       dispositions);
+  check(dispositions == std::vector<std::uint8_t>({5, 1, 1, 1, 1, 1, 1}),
+        "Media admission preserves previously admitted image rules even if media appears first");
+  expectSite(saturated, Decision::INDETERMINATE, 0, "https://other.test/pre-roll.mp4", Party::THIRD, "owner.test",
+             "other.test", Resource::MEDIA);
+  expectSite(saturated, Decision::BLOCK, 6, "https://other.test/pre-roll.mp4", Party::THIRD, "owner.test", "other.test",
+             Resource::IMAGE);
+  expectSite(saturated, Decision::BLOCK, 7, "https://other.test/critical/pre-roll.mp4", Party::THIRD, "owner.test",
+             "other.test", Resource::MEDIA);
+}
+
 void negativeDocumentPathFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -7224,6 +7359,8 @@ int main() {
   documentFilters();
   negativeDocumentPathFilters();
   lateNegativePathFilters();
+  scopedImageSuffixFilters();
+  scopedMediaKeywordFilters();
   documentNavigationSummaries();
   documentDefaultsAndGrammar();
   fontFilters();

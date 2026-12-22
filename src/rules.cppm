@@ -169,9 +169,9 @@ inline constexpr std::size_t MAX_LATE_SCOPED_LABEL_HOST_BYTES = 16 * 1024;
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_RULES = 4;
 /// Maximum excluded source hostnames carried by one late path rule.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_DOMAINS_PER_RULE = 4;
-/// Maximum total pattern bytes carried by the late negative path reserve.
+/// Maximum total pattern bytes carried by the late scoped path reserve.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_BYTES = 1024;
-/// Maximum source hostname memberships carried by the late negative path reserve.
+/// Maximum source hostname memberships carried by the late scoped path reserve.
 inline constexpr std::size_t MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS = 16;
 /// Maximum imported regex rules across all scopes.
 inline constexpr std::size_t MAX_REGEX_RULES = 64;
@@ -870,6 +870,11 @@ private:
     bool negativeDocumentSyntax = false;
     bool dddataPopupSyntax = false;
     std::uint8_t lateLiteralSyntax = 0;
+    enum class ScopedLiteral {
+      NONE,
+      IMAGE_SUFFIX,
+      MEDIA_KEYWORD
+    } scopedLiteral = ScopedLiteral::NONE;
     bool limited = false;
     bool extended = false;
 
@@ -989,7 +994,7 @@ private:
   void sortNetworkRules();
   Match matchFixedHostRules(std::string_view url, Request request, Party party) const noexcept;
   static NetworkPattern compileNetworkPattern(Rule rule);
-  static bool matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept;
+  static bool matchesDnsScope(const HostScope &scope, std::string_view source) noexcept;
   void addNetworkPattern(Rule rule, bool useLiteralIndex, Ruleset &indexOwner, bool popupIndex, bool lateIndex,
                          bool finalIndex);
   WildcardCandidates selectIndexedWildcards(std::string_view url, Resource resource) const noexcept;
@@ -1041,6 +1046,8 @@ private:
   ScopeIndex largeScopedExceptionIndex;
   std::vector<Rule> lateNegativePathRules;
   ScopeIndex lateNegativePathIndex;
+  std::vector<std::pair<Rule, HostScope>> incompleteScopedLiteralExceptions;
+  ResourceMask incompleteScopedLiteralExceptionOverflow = 0;
   /// Fallback rules retained after the shared scope group budget is full.
   std::vector<OpaquePopupRule> opaquePopupRules;
   std::vector<OpaqueGlobRule> opaqueGlobRules;
@@ -1701,6 +1708,39 @@ bool dotSeparatorLiteral(std::string_view pattern) noexcept {
     return false;
   return validFragment(pattern.substr(0, pattern.size() - 1));
 }
+
+bool shortImageSuffix(std::string_view pattern) noexcept {
+  if (pattern.size() < 4 || pattern.size() > WILDCARD_KEY_BYTES || !pattern.starts_with('.') ||
+      !pattern.ends_with('^')) {
+    return false;
+  }
+
+  return std::ranges::all_of(pattern.substr(1, pattern.size() - 2), [](char character) {
+    const auto lower = asciiLower(character);
+    return digit(lower) || (lower >= 'a' && lower <= 'z');
+  });
+}
+
+std::string_view scopedMediaKeyword(std::string_view pattern) noexcept {
+  if (pattern.starts_with('*'))
+    pattern.remove_prefix(1);
+
+  const auto letter = [](char character) {
+    const auto lower = asciiLower(character);
+    return lower >= 'a' && lower <= 'z';
+  };
+  if (pattern.size() < WILDCARD_KEY_BYTES || pattern.size() > MAX_NETWORK_PATTERN_BYTES || !letter(pattern.front()) ||
+      !pattern.contains('-') || !std::ranges::all_of(pattern, [&](char character) {
+        return letter(character) || digit(character) || character == '-';
+      })) {
+    return {};
+  }
+  return pattern;
+}
+
+bool dnsScopeName(std::string_view host) noexcept {
+  return validHost(host) && host.find_first_not_of("0123456789.") != host.npos;
+}
 constexpr std::size_t MIN_LATE_GENERIC_LITERAL_BYTES = 4;
 constexpr std::size_t MIN_EXTRA_INDEXED_LITERAL_BYTES = 10;
 constexpr std::size_t MAX_EXTRA_INDEXED_RULES_PER_KEY = 4;
@@ -1871,6 +1911,23 @@ bool networkSeparator(char character) noexcept {
 
   return !digit(lower) && (lower < 'a' || lower > 'z') && character != '_' &&
          character != '.' && character != '-' && character != '%';
+}
+
+bool matchesTerminalSeparator(std::string_view url, std::string_view literal) noexcept {
+  for (auto position = url.find(literal); position != url.npos; position = url.find(literal, position + 1)) {
+    const auto end = position + literal.size();
+
+    if (end == url.size() || networkSeparator(url[end])) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+bool matchesScopedLiteral(std::string_view url, std::string_view pattern) noexcept {
+  const auto literal = pattern.substr(0, pattern.size() - 1);
+  return pattern.ends_with('^') ? matchesTerminalSeparator(url, literal) : url.contains(literal);
 }
 
 std::optional<Resource> resourceOption(std::string_view option) noexcept {
@@ -2324,6 +2381,18 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
                        : strictSides == THIRD_PARTY_SIDE ? StrictParty::DIFFERENT_HOST
                                                         : StrictParty::ANY;
 
+  const bool directScope = !regexPattern && !allTypes && excluded == 0 && party == PartyRestriction::ANY &&
+                           scopes.strictParty == StrictParty::ANY && scopes.source &&
+                           (scopes.limited || !scopes.source->positive.empty()) && !scopes.destination &&
+                           !scopes.methodPresent && !denyallow &&
+                           std::ranges::all_of(scopes.source->positive, dnsScopeName) &&
+                           std::ranges::all_of(scopes.source->negative, dnsScopeName);
+  if (directScope && included == resourceBit(Resource::IMAGE) && shortImageSuffix(pattern)) {
+    scopes.scopedLiteral = FilterScopes::ScopedLiteral::IMAGE_SUFFIX;
+  } else if (directScope && included == resourceBit(Resource::MEDIA) && !scopedMediaKeyword(pattern).empty()) {
+    scopes.scopedLiteral = FilterScopes::ScopedLiteral::MEDIA_KEYWORD;
+  }
+
   if (!scopes.active() && !regexPattern && !allTypes && excluded == 0 && pattern.size() <= 128) {
     const auto safe = [](std::string_view value) {
       return !value.empty() && std::ranges::all_of(value, [](char c) {
@@ -2411,8 +2480,12 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  if (scopes.lateLiteralSyntax) {
+  if (scopes.lateLiteralSyntax || scopes.scopedLiteral != FilterScopes::ScopedLiteral::NONE) {
     Rule rule{.pattern = std::string(pattern), .line = line, .resources = resources, .action = action, .party = party};
+    if (scopes.scopedLiteral == FilterScopes::ScopedLiteral::MEDIA_KEYWORD) {
+      rule.pattern = scopedMediaKeyword(pattern);
+      rule.pattern.push_back('*');
+    }
     std::ranges::transform(rule.pattern, rule.pattern.begin(), asciiLower);
     rule.host = scopes.lateLiteralSyntax == 3;
     return rule;
@@ -2741,6 +2814,24 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   std::vector<Rule> fragments;
   std::map<std::string, ResourceMask> cancellations;
   std::size_t cancellationBytes = 0;
+  std::vector<ImportLine> scopedImageSuffixes;
+  std::vector<ImportLine> scopedMediaKeywords;
+  const auto registerCancellation = [&](std::string key, ResourceMask atoms) {
+    const auto found = cancellations.find(key);
+
+    if (found != cancellations.end()) {
+      found->second |= atoms;
+    } else if (cancellations.size() == MAX_BADFILTER_IDENTITIES) {
+      return ImportLimitReason::BADFILTER_KEYS;
+    } else if (key.size() > MAX_BADFILTER_KEY_BYTES - cancellationBytes) {
+      return ImportLimitReason::BADFILTER_KEY_BYTES;
+    } else {
+      cancellationBytes += key.size();
+      cancellations.emplace(std::move(key), atoms);
+    }
+
+    return ImportLimitReason::NONE;
+  };
   auto methodCancellationLimit = ImportLimitReason::NONE;
   auto slashCancellationLimit = ImportLimitReason::NONE;
   auto dotCancellationLimit = ImportLimitReason::NONE;
@@ -2781,7 +2872,7 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority,
                                         MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped);
-      if (!identity.badfilter) {
+      if (!identity.badfilter || scope.scopedLiteral != FilterScopes::ScopedLiteral::NONE) {
         return;
       }
       if (rule && scope.lateLiteralSyntax && !lateLiteralCancellationPhase) {
@@ -2825,31 +2916,17 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       auto disposition = ImportDisposition::UNSUPPORTED;
       auto limitReason = ImportLimitReason::NONE;
       if (rule && identity.key) {
-        const bool tooLong =
-          rule->isNetwork()
-            ? rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES
-            : !rule->host && rule->pattern.size() > MAX_FRAGMENT_BYTES;
-        const auto found = cancellations.find(*identity.key);
+        const bool tooLong = rule->isNetwork() ? rule->pattern.size() > MAX_NETWORK_PATTERN_BYTES
+                                               : !rule->host && rule->pattern.size() > MAX_FRAGMENT_BYTES;
         if (scope.limited || tooLong) {
           disposition = ImportDisposition::LIMIT;
-          limitReason = scope.limited
-                          ? ImportLimitReason::SCOPE_ENTRIES
+          limitReason = scope.limited       ? ImportLimitReason::SCOPE_ENTRIES
                         : rule->isNetwork() ? ImportLimitReason::PATTERN_BYTES
-                                        : ImportLimitReason::LITERAL_BYTES;
-        } else if (found != cancellations.end()) {
-          found->second |= identity.atoms;
-          disposition = ImportDisposition::BADFILTER;
-        } else if (cancellations.size() == MAX_BADFILTER_IDENTITIES ||
-                   identity.key->size() >
-                     MAX_BADFILTER_KEY_BYTES - cancellationBytes) {
-          disposition = ImportDisposition::LIMIT;
-          limitReason = cancellations.size() == MAX_BADFILTER_IDENTITIES
-                          ? ImportLimitReason::BADFILTER_KEYS
-                          : ImportLimitReason::BADFILTER_KEY_BYTES;
+                                            : ImportLimitReason::LITERAL_BYTES;
         } else {
-          cancellationBytes += identity.key->size();
-          cancellations.emplace(std::move(*identity.key), identity.atoms);
-          disposition = ImportDisposition::BADFILTER;
+          limitReason = registerCancellation(std::move(*identity.key), identity.atoms);
+          disposition =
+            limitReason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER : ImportDisposition::LIMIT;
         }
       }
 
@@ -3106,6 +3183,16 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority,
                                              MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped)
                            : parseRule(line, number);
+
+      if (rule && scope.scopedLiteral != FilterScopes::ScopedLiteral::NONE) {
+        auto &deferred =
+          scope.scopedLiteral == FilterScopes::ScopedLiteral::IMAGE_SUFFIX ? scopedImageSuffixes : scopedMediaKeywords;
+        deferred.push_back(classified);
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED);
+
+        return;
+      }
+
       const bool documentRegex = rule && priority == ImportPriority::DOCUMENT_REGEX;
       const bool qualifiedDocumentRegex = rule && priority == ImportPriority::QUALIFIED_DOCUMENT_REGEX;
       const bool documentException = (documentRegex || qualifiedDocumentRegex) && rule->action == RuleAction::EXCEPTION;
@@ -4124,8 +4211,6 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
     }
   }
 
-  output.lateNegativePathIndex.finish();
-
   std::ranges::sort(output.hostRules, {}, &Rule::pattern);
   std::ranges::sort(output.wildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
   std::ranges::sort(output.popupWildcardLiteralKeys, {}, &WildcardLiteralKey::prefix);
@@ -4182,6 +4267,99 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
     output.importEntityLateRules(originalText, dispositions, limitReasons, entityCapacity, regexCount, regexStates,
                                  regexBytes, cancellations, cancellationBytes, EntityImportKind::UNANCHORED);
   }
+
+  // Scoped literals borrow remaining capacity only after the older controls and rules.
+  const auto recordScopedLiteral = [&](const ImportLine &line, ImportDisposition disposition,
+                                       ImportLimitReason reason = ImportLimitReason::NONE) {
+    dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
+    if (!limitReasons.empty())
+      limitReasons[line.number - 1] = reason;
+  };
+  const auto admitScopedLiterals = [&](std::span<const ImportLine> candidates, Resource resource) {
+    auto cancellationLimit = ImportLimitReason::NONE;
+    for (const auto &line : candidates) {
+      if (!line.text.contains("badfilter"))
+        continue;
+
+      CancellationIdentity identity;
+      FilterScopes scope;
+      const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr,
+                                        MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped);
+      if (!rule || !identity.badfilter || !identity.key)
+        continue;
+
+      const auto reason = scope.limited ? ImportLimitReason::SCOPE_ENTRIES
+                                        : registerCancellation(std::move(*identity.key), identity.atoms);
+      recordScopedLiteral(
+        line, reason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER : ImportDisposition::LIMIT, reason);
+
+      if (reason != ImportLimitReason::NONE)
+        cancellationLimit = reason;
+    }
+
+    std::size_t omittedMembers = 0, omittedRules = 0;
+    for (const bool exceptions : {true, false}) {
+      for (const auto &line : candidates) {
+        if (line.text.starts_with("@@") != exceptions)
+          continue;
+
+        CancellationIdentity identity;
+        FilterScopes scope;
+        auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, nullptr,
+                                    MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped);
+        if (!rule || !scope.source || identity.badfilter || !identity.key)
+          continue;
+
+        const auto found = cancellations.find(*identity.key);
+        if (!scope.limited && found != cancellations.end() && (found->second & identity.atoms) != 0) {
+          recordScopedLiteral(line, ImportDisposition::CANCELLED);
+
+          continue;
+        }
+
+        const auto members = scope.source->positive.size() + scope.source->negative.size();
+        auto reason = cancellationLimit;
+        if (scope.limited) {
+          reason = ImportLimitReason::SCOPE_ENTRIES;
+        } else if (reason == ImportLimitReason::NONE &&
+                   output.lateNegativePathRules.size() >= MAX_LATE_NEGATIVE_PATH_RULES) {
+          reason = ImportLimitReason::NETWORK_COUNT;
+        } else if (reason == ImportLimitReason::NONE &&
+                   rule->pattern.size() > MAX_LATE_NEGATIVE_PATH_BYTES - negativePathBytes) {
+          reason = ImportLimitReason::LITERAL_INDEX_BYTES;
+        } else if (reason == ImportLimitReason::NONE &&
+                   members > MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS - negativePathMembers) {
+          reason = ImportLimitReason::SCOPE_MEMBERSHIPS;
+        }
+
+        if (reason != ImportLimitReason::NONE) {
+          recordScopedLiteral(line, ImportDisposition::LIMIT, reason);
+
+          if (exceptions) {
+            if (!scope.limited && omittedRules < MAX_LATE_NEGATIVE_PATH_RULES &&
+                members <= MAX_LATE_NEGATIVE_PATH_MEMBERSHIPS - omittedMembers) {
+              ++omittedRules;
+              omittedMembers += members;
+              output.incompleteScopedLiteralExceptions.emplace_back(std::move(*rule), std::move(*scope.source));
+            } else {
+              output.incompleteScopedLiteralExceptionOverflow |= resourceBit(resource);
+            }
+          }
+
+          continue;
+        }
+
+        negativePathBytes += rule->pattern.size();
+        negativePathMembers += members;
+        output.lateNegativePathIndex.add(scope.source, output.lateNegativePathRules.size());
+        output.lateNegativePathRules.push_back(std::move(*rule));
+        recordScopedLiteral(line, ImportDisposition::IMPORTED);
+      }
+    }
+  };
+  admitScopedLiterals(scopedImageSuffixes, Resource::IMAGE);
+  admitScopedLiterals(scopedMediaKeywords, Resource::MEDIA);
+  output.lateNegativePathIndex.finish();
   lines = number;
 
   if (capacity) {
@@ -5947,7 +6125,7 @@ Match Ruleset::matchRequestWithSiteAndEntity(Request request, std::string_view u
   return result;
 }
 
-bool Ruleset::matchesOpaqueSource(const HostScope &scope, std::string_view source) noexcept {
+bool Ruleset::matchesDnsScope(const HostScope &scope, std::string_view source) noexcept {
   const auto matches = [&](const std::string &domain) {
     const bool exact = domain.find_first_not_of("0123456789.") == domain.npos;
     return matchesHost(source, domain, exact);
@@ -6029,11 +6207,30 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
   std::uint64_t localBudget = MAX_REGEX_OPERATIONS;
   auto &budget = sharedRegexBudget ? *sharedRegexBudget : localBudget;
   bool exhausted = false;
+  const auto incompleteScopedLiteral = [&]() noexcept {
+    if (normalized.empty() ||
+        (!incompleteScopedLiteralExceptionOverflow && incompleteScopedLiteralExceptions.empty())) {
+      return false;
+    }
+
+    const auto source = withoutRootDot(sourceHost);
+    if (sourceHost.size() > MAX_HOST_BYTES || !validHost(source)) {
+      return false;
+    }
+
+    return (incompleteScopedLiteralExceptionOverflow & resourceBit(request.resource)) != 0 ||
+           std::ranges::any_of(incompleteScopedLiteralExceptions, [&](const auto &entry) {
+             const auto &[rule, scope] = entry;
+             return rule.appliesTo(request.resource) && matchesDnsScope(scope, source) &&
+                    matchesScopedLiteral(normalized, rule.pattern);
+           });
+  };
   const auto incompleteDecision = [&]() noexcept {
     const bool uncertainDocumentBlock =
       uncertainDocumentRegexException && request.resource == Resource::DOCUMENT && result.decision == Decision::BLOCK;
 
-    return (exhausted || uncertainDocumentBlock) && result.decision != Decision::EXCEPTION && !result.important;
+    return !result.important && result.decision != Decision::EXCEPTION &&
+           (exhausted || uncertainDocumentBlock || (result.decision == Decision::BLOCK && incompleteScopedLiteral()));
   };
   const auto matchRegex = [&](const Ruleset &ruleset) {
     for (const auto &item : ruleset.regexRules) {
@@ -6061,7 +6258,7 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
     const auto source = withoutRootDot(sourceHost);
     for (const auto &entry : opaquePopupRules) {
       if (entry.rule.appliesToParty(party) && normalized.starts_with(entry.rule.pattern) &&
-          matchesOpaqueSource(entry.source, source)) {
+          matchesDnsScope(entry.source, source)) {
         result = combineMatch(result, entry.rule.asMatch());
       }
     }
@@ -6070,7 +6267,7 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
         const auto &rule = entry.pattern.rule;
         const auto literal =
           std::string_view(rule.pattern).substr(entry.pattern.literalBegin, entry.pattern.literalLength);
-        if (rule.appliesToParty(party) && normalized.contains(literal) && matchesOpaqueSource(entry.source, source) &&
+        if (rule.appliesToParty(party) && normalized.contains(literal) && matchesDnsScope(entry.source, source) &&
             matchesNetwork(entry.pattern, normalized, {})) {
           result = combineMatch(result, rule.asMatch());
         }
@@ -6106,8 +6303,8 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
     while (pending != 0) {
       const auto index = std::countr_zero(pending);
       const auto &rule = lateNegativePathRules[index];
-      const auto literal = std::string_view(rule.pattern).substr(0, rule.pattern.size() - 1);
-      if (rule.appliesTo(request.resource) && rule.appliesToParty(party) && normalized.contains(literal))
+      if (rule.appliesTo(request.resource) && rule.appliesToParty(party) &&
+          matchesScopedLiteral(normalized, rule.pattern))
         result = combineMatch(result, rule.asMatch());
       pending &= pending - 1;
     }

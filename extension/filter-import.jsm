@@ -729,14 +729,19 @@ function parseURITransform(source) {
     if (needle === null || replacement === null) return null;
   } else if (!exception) return null;
   const conditions = options.filter(option => option !== modifier);
-  const types = conditions.filter(option => option === "doc" || option === "document");
-  if (types.length > 1 || (!exception && types.length !== 1) || conditions.some(option =>
-      !["doc", "document", "third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"]
+  const documents = conditions.filter(option => option === "doc" || option === "document");
+  const frames = conditions.filter(option => option === "frame" || option === "subdocument");
+  const scoped = conditions.filter(option => !documents.includes(option) && !frames.includes(option));
+  if (documents.length > 1 || frames.length > 1 || (!exception && !documents.length && !frames.length) ||
+      scoped.some(option => !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"]
         .includes(option) && !option.startsWith("domain=") && !option.startsWith("from=") &&
-      !option.startsWith("to="))) return null;
+        !option.startsWith("to="))) return null;
   const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
-  return {raw, needle, replacement, exception, rule: (exception ? "@@" : "") + pattern + "$" +
-    conditions.filter(option => !types.includes(option)).concat("document").join(",")};
+  const prefix = (exception ? "@@" : "") + pattern + "$";
+  const untyped = !documents.length && !frames.length;
+  return {raw, needle, replacement, exception,
+    documentRule: documents.length || untyped ? prefix + scoped.concat("document").join(",") : null,
+    frameRule: frames.length || untyped ? prefix + scoped.concat("subdocument").join(",") : null};
 }
 
 function compileURITransforms(engine, bytes, dispositions, lines, trustedSource) {
@@ -760,31 +765,44 @@ function compileURITransforms(engine, bytes, dispositions, lines, trustedSource)
   }
   if (!candidates.length) return [];
   if (!transforms.size) transforms.set("", {needle: null, replacement: null});
-  const groups = [], accepted = new Set();
+  const groups = [], accepted = new Map();
   try {
-    for (const [raw, transform] of transforms) {
-      const selected = candidates.filter(row => row.raw === raw || (row.exception && !row.raw));
-      const text = selected.map(row => row.rule).join("\n") + "\n";
-      const buffer = asciiBuffer(engine, text), outcomes = engine.ctypes.uint8_t.array(selected.length)();
-      const handle = engine.pointer(), actual = engine.ctypes.uint32_t();
-      const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
-        handle.address(), actual.address());
-      if (!handle.isNull()) groups.push({raw, ...transform, handle});
-      if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
-        throw new ImportError("Could not compile URI transform filters.");
+    for (const ruleType of ["documentRule", "frameRule"]) {
+      const frame = ruleType === "frameRule";
+      for (const [raw, transform] of transforms) {
+        const selected = candidates.filter(row => row[ruleType] && (row.raw === raw || (row.exception && !row.raw)));
+        if (!selected.length) continue;
+        const text = selected.map(row => row[ruleType]).join("\n") + "\n";
+        const buffer = asciiBuffer(engine, text), outcomes = engine.ctypes.uint8_t.array(selected.length)();
+        const handle = engine.pointer(), actual = engine.ctypes.uint32_t();
+        const result = engine.importFilters(buffer, text.length, outcomes, selected.length,
+          handle.address(), actual.address());
+        if (!handle.isNull()) groups.push({raw, ...transform, handle, frame});
+        if (result !== 0 || handle.isNull() || actual.value !== selected.length) {
+          throw new ImportError("Could not compile URI transform filters.");
+        }
+        if (selected.some((row, index) => row.exception && outcomes[index] !== IMPORTED)) {
+          releaseCsp(engine, groups);
+          return [];
+        }
+        let any = false;
+        selected.forEach((row, index) => {
+          if (outcomes[index] === IMPORTED) {
+            accepted.set(row.line, (accepted.get(row.line) || 0) | (frame ? 2 : 1));
+            any = true;
+          } else if (outcomes[index] === NETWORK_LIMIT) {
+            dispositions[row.line - 1] = NETWORK_LIMIT;
+          }
+        });
+        if (!any) { groups.pop(); engine.release(handle); }
       }
-      if (selected.some((row, index) => row.exception && outcomes[index] !== IMPORTED)) {
-        releaseCsp(engine, groups);
-        return [];
-      }
-      let any = false;
-      selected.forEach((row, index) => {
-        if (outcomes[index] === IMPORTED) { accepted.add(row.line); any = true; }
-        else if (outcomes[index] === NETWORK_LIMIT) dispositions[row.line - 1] = NETWORK_LIMIT;
-      });
-      if (!any) { groups.pop(); engine.release(handle); }
     }
-    for (const line of accepted) dispositions[line - 1] = IMPORTED;
+    // A combined positive must compile in both resource contexts before either can use it.
+    if (candidates.some(row => !row.exception && row.documentRule && row.frameRule && accepted.get(row.line) !== 3)) {
+      releaseCsp(engine, groups);
+      return [];
+    }
+    for (const line of accepted.keys()) dispositions[line - 1] = IMPORTED;
     return groups;
   } catch (error) {
     releaseCsp(engine, groups);

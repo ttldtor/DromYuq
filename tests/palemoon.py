@@ -1486,7 +1486,7 @@ const {source, mode} = __CONFIG__;
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/silent-mp3/source.mp4":
+        if path in ("/silent-mp3/source.mp4", "/silent-mp3/PRE-ROLL/source.mp4"):
             body = audio_wave()
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -3376,13 +3376,18 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   const base = location.origin + "/scriptlet-fetch-length/";
   const url = label => base + label + "?run=" + run;
   async function measure(input, options, label) {
+    const started = performance.now();
     const pending = options === undefined ? fetch(input) : fetch(input, options);
+    const first = await Promise.race([pending.then(() => "response"),
+      new Promise(done => setTimeout(() => done("timer"), 0))]);
     const response = await pending;
+    const elapsed = performance.now() - started;
     const copy = response.clone();
     const text = await response.text();
     return {status:response.status, length:response.headers.get("content-length"), size:text.length,
       ascii:/^[a-zA-Z0-9 ]*$/.test(text), original:text === "real response", same:text === await copy.text(),
-      rightUrl:response.url === url(label), promise:pending instanceof Promise, response:response instanceof Response};
+      rightUrl:response.url === url(label), promise:pending instanceof Promise, response:response instanceof Response,
+      first, elapsed};
   }
   let result;
   try {
@@ -3391,7 +3396,8 @@ try { ACTION } catch (error) { report({error: String(error)}); }
       nativeHead: await measure(new Request(url("head"), {method:"HEAD"}), undefined, "head"),
       nativeGet: await measure(url("head"), {method:"GET"}, "head"),
     };
-    for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials"]) {
+    for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials", "throttled",
+      "throttle-exempt", "throttle-fast", "throttle-conflict", "throttle-unsupported"]) {
       result[label] = await measure(url(label), label === "credentials" ? {credentials:"include"} : undefined, label);
     }
   } catch (error) {
@@ -4768,10 +4774,20 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
                 mime = "font/ttf"
         elif path == "/uri-transform/seed":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
-setInterval(async () => {
-  const next = await fetch('/next' + location.search);
-  if (next.ok) location.replace(await next.text());
-}, 100);
+async function poll() {
+  try {
+    const next = await fetch('/next' + location.search, {cache:'no-store'});
+    if (next.status === 200) {
+      const target = await next.text();
+      if (target) {
+        location.replace(target);
+        return;
+      }
+    }
+  } catch (_) {}
+  setTimeout(poll, 100);
+}
+poll();
 </script>'''
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -4791,6 +4807,30 @@ setInterval(async () => {
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        elif path == "/uri-transform/frame-server-hop":
+            with self.server.lock:
+                self.record("GET", path, run, case, 302, 0)
+            self.send_response(302)
+            self.send_header("Location", "/uri-transform/frame-redirected/watch.php?" + urlsplit(self.path).query)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif path == "/uri-transform/frame-owner":
+            with self.server.lock:
+                destination = json.dumps(case["uri_transform_frame_target"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get("run");
+const destination = new URL(TARGET);
+const frame = document.createElement("iframe");
+window.addEventListener("message", event => {
+  if (event.source !== frame.contentWindow || event.origin !== destination.origin ||
+      !event.data || event.data.kind !== "dryq479") return;
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:event.data.href})});
+});
+frame.src = destination.href;
+document.body.appendChild(frame);
+</script></body>'''.replace("TARGET", destination)).encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/uri-transform/frame":
             body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
 const run = new URLSearchParams(location.search).get("run");
@@ -4810,7 +4850,7 @@ document.body.appendChild(frame);
                     case["uri_transform_cookie"] = {"old": "dryq479=before" in cookie, "new": "dryq479=after" in cookie}
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
-if (parent !== window) parent.postMessage({kind:"dryq479", href:location.href}, location.origin);
+if (parent !== window) parent.postMessage({kind:"dryq479", href:location.href}, "*");
 else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:location.href})});
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -7816,6 +7856,69 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
                             "Prefix Sponsored item" if label == "anchor-control" else "Ordinary item"),
             "budgetExhausted": label == "budget-exhausted",
         }
+
+
+def check_scoped_image_suffix(args, stand, profile_root, report):
+    source, asset = "scope-image.test", "assets.other.test"
+    rules = (f".gif^$image,from={source}\n"
+             f"@@.gif^$image,domain=allowed.{source}\n"
+             f".png^$image,from={source}\n"
+             f".png^$image,domain={source},badfilter\n")
+    definitions = (
+        ("eof", "eof.GIF", True),
+        ("query", "question.gif?keep=1", True),
+        ("separator", "folder.gif/child", True),
+        ("query-value", "value?next=.gif&keep=1", True),
+        ("later-occurrence", "first.gifx?next=.gif&keep=1", True),
+        ("longer", "longer.gifx", True),
+        ("underscore", "joined.gif_suffix", True),
+        ("encoded", "encoded.gif%3F", True),
+        ("cancelled", "cancelled.png", True),
+        ("script-control", "control.gif", False),
+    )
+    blocked = {"eof", "query", "separator", "query-value", "later-occurrence"}
+    row = report["scoped_image_suffix"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in (source, f"allowed.{source}", "outside-scope.test"):
+        profile = create_profile(profile_root, "scoped-image-suffix-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("image-suffix-warm"), stand.new_run("image-suffix")
+        port = stand.server_port
+        origin = f"http://{host}:{port}"
+        requests = [{"name": name, "url": f"http://{asset}:{port}/pattern/{run}/{path}", "image": image}
+                    for name, path, image in definitions]
+        item = {"source": host, "origin": origin, "requests": requests}
+        row["scenarios"].append(item)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            case = stand.runs[run]
+            with stand.lock:
+                case["pattern_cases"] = requests
+                stand.runs[warm]["next"] = f"{origin}/pattern-test?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No scoped image suffix result")
+            with stand.lock:
+                item["page"], events = case["result"], list(case["requests"])
+            for request in requests:
+                name = request["name"]
+                url = urlsplit(request["url"])
+                passed = host != source or name not in blocked
+                hits = sum(event["method"] == "GET" and event["host"] == url.netloc and
+                           event["path"] == url.path and event["query"] == url.query for event in events)
+                if hits != int(passed) or item["page"].get(name) != {"loaded": passed, "executed": passed}:
+                    raise RuntimeError(f"{host} {name}: expected pass={passed}, got {item['page'].get(name)!r}, GETs={hits}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_entity_unanchored_fragments(args, stand, profile_root, report, extended=True):
@@ -11576,8 +11679,13 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
         ("head", " method:HEAD, length:10001"), ("ranged", ", length:1000-1010"), ("exempt", ", length:10"),
         ("empty", ""), ("overlap", ""), ("overlap", ", length:10"), ("conflict", ", length:10"),
         ("conflict", ", length:11"), ("credentials", ", length:10"),
+        ("throttled", ", , , throttle, 40"), ("throttle-exempt", ", , , throttle, 40"),
+        ("throttle-fast", ", , , throttle, 40"), ("throttle-fast", ""),
+        ("throttle-conflict", ", , , throttle, 40"), ("throttle-conflict", ", , , throttle, 80"),
+        ("throttle-unsupported", ", , , throttle, 1001"),
     ))
     rules += make_rule.format("#@#", "prevent-fetch", "exempt", ", length:10")
+    rules += make_rule.format("#@#", "prevent-fetch", "throttle-exempt", ", , , throttle, 40")
     row["rules"] = rules
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     warm, run = stand.new_run("fetch-response-length-warm"), stand.new_run("fetch-response-length")
@@ -11595,7 +11703,8 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             hits = row["traffic"] = [item for item in case["requests"] if item["path"].startswith(paths)]
         if page.get("error"):
             raise RuntimeError(page["error"])
-        expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials")}
+        expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials",
+                         "throttle-exempt", "throttle-conflict", "throttle-unsupported")}
         expected_wire.add(("HEAD", "head"))
         if Counter((item["method"], item["path"].removeprefix(paths)) for item in hits) != Counter(expected_wire):
             raise RuntimeError(f"Unexpected original Fetch traffic: {hits!r}")
@@ -11603,13 +11712,19 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             if sample["status"] != 200 or not all(sample[field] for field in ("same", "rightUrl", "promise", "response")):
                 raise RuntimeError(f"Native Fetch shape differs for {label}: {sample!r}")
         for label, span in (("head", range(10001, 10002)), ("ranged", range(1000, 1010)),
-                            ("empty", range(1)), ("overlap", range(1))):
+                            ("empty", range(1)), ("overlap", range(1)), ("throttled", range(1)),
+                            ("throttle-fast", range(1))):
             sample = page[label]
             if sample["size"] not in span or not sample["ascii"] or sample["length"] != str(sample["size"]):
                 raise RuntimeError(f"Unexpected generated Fetch body for {label}: {sample!r}")
         if page["nativeHead"]["size"] or page["nativeHead"]["length"] != "13":
             raise RuntimeError(f"Unexpected native HEAD semantics: {page['nativeHead']!r}")
-        for label in ("nativeGet", "exempt", "conflict", "credentials"):
+        if page["throttled"]["first"] != "timer" or page["throttled"]["elapsed"] < 30:
+            raise RuntimeError(f"The 40 ms empty response resolved early: {page['throttled']!r}")
+        if page["throttle-fast"]["first"] != "response":
+            raise RuntimeError(f"The existing immediate response was delayed: {page['throttle-fast']!r}")
+        for label in ("nativeGet", "exempt", "conflict", "credentials", "throttle-exempt", "throttle-conflict",
+                      "throttle-unsupported"):
             if not page[label]["original"]:
                 raise RuntimeError(f"Expected a native Fetch body for {label}: {page[label]!r}")
     except (OSError, RuntimeError, KeyError) as error:
@@ -13384,14 +13499,16 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
     row = report["silent_mp3_replacement"] = {"scenarios": [], "errors": []}
     site, asset = "site.dromyuq.test", "asset.other.test"
     port = stand.server_port
-    path = "/silent-mp3/source.mp4"
-    source = f"http://{asset}:{port}{path}"
-    pattern = f"|{source}?"
+    ordinary_path = "/silent-mp3/source.mp4"
+    keyword_path = "/silent-mp3/PRE-ROLL/source.mp4"
+    asset_origin = f"http://{asset}:{port}"
+    pattern = f"|{asset_origin}{ordinary_path}?"
     alias, canonical = "redirect=noopmp3-0.1s", "redirect=noop-0.1s.mp3"
     active = f"{pattern}$media,{alias},domain={site}\n"
     only_mp4 = f"{pattern}$media,redirect=noopmp4-1s,domain={site}\n"
     priority_mp3 = f"{pattern}$media,{alias}:2,domain={site}\n"
     priority_mp4 = f"{pattern}$media,redirect=noopmp4-1s:3,domain={site}\n"
+    keyword = f"*pre-roll$media,redirect=noopmp4-1s,domain={site},important\n"
     cases = (
         ("audio-alias", site, "audio", active, "mp3"),
         ("video-canonical", site, "video", active.replace(alias, canonical), "mp3"),
@@ -13405,10 +13522,16 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
         ("untyped", site, "audio", active.replace("$media,", "$"), "original"),
         ("mp3-priority", site, "video", only_mp4 + priority_mp3, "mp3"),
         ("mp4-priority", site, "video", priority_mp3 + priority_mp4, "mp4"),
+        ("keyword", site, "video", keyword, "mp4"),
+        ("keyword-outside", "other.dromyuq.test", "video", keyword, "original"),
+        ("keyword-fetch", site, "fetch", keyword, "original"),
+        ("keyword-csp", site, "video", keyword, "error"),
     )
     for label, host, mode, rules, expected in cases:
-        if not extended and label not in ("audio-alias", "video-canonical", "audio-csp"):
+        if not extended and label not in ("audio-alias", "video-canonical", "audio-csp", "keyword"):
             continue
+        path = keyword_path if label.startswith("keyword") else ordinary_path
+        source = f"{asset_origin}{path}"
         profile = create_profile(profile_root, "silent-mp3-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
@@ -13417,7 +13540,7 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
         run = stand.new_run("silent-mp3-" + label)
         case = stand.runs[run]
         with stand.lock:
-            case["silent_mp3"] = {"mode": mode, "csp": label == "audio-csp", "source": f"{source}?run={run}"}
+            case["silent_mp3"] = {"mode": mode, "csp": label.endswith("-csp"), "source": f"{source}?run={run}"}
         url = f"http://{host}:{port}/silent-mp3/page?run={run}"
         browser = Browser(args.browser, profile, url)
         item = {"scenario": label}
@@ -13439,7 +13562,7 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
                 if mode == "video" and page.get("width") != 0:
                     raise RuntimeError(f"The silent audio decoded as a video track: {page!r}")
             elif expected == "mp4":
-                if state != "loaded" or duration is None or duration < 0.7 or not page.get("width"):
+                if state != "loaded" or duration is None or not 0.95 <= duration <= 1.05 or page.get("width") != 64:
                     raise RuntimeError(f"Unexpected native MP4 priority result: {page!r}")
             elif expected == "original" and mode != "fetch":
                 if state != "loaded" or duration is None or not 0.48 <= duration <= 0.52:
@@ -13595,9 +13718,9 @@ def check_local_replacements(args, stand, profile_root, probe, report):
                      "priority-upper-except.png", "priority-exact.png", "priority-broad.png"):
             expected_images[name] = {"loadError": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
-                    "video": {"width": 32, "height": 32, "duration": 1},
-                    "videoControl": {"width": 32, "height": 32, "duration": 1},
-                    "videoDirect": {"width": 32, "height": 32, "duration": 1},
+                    "video": {"width": 64, "height": 64, "duration": 1},
+                    "videoControl": {"width": 64, "height": 64, "duration": 1},
+                    "videoDirect": {"width": 64, "height": 64, "duration": 1},
                     "marks": {name: True for name in allowed}, "images": expected_images,
                     "imagePayloads": expected_payloads}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
@@ -16048,8 +16171,7 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
               f"|{base}{routes['allowed']}?$removeparam=track\n"
               f"|{base}{routes['conflict']}?$doc,uritransform=/watch\\.php/other.php/\n"
               f"|{base}{routes['blocked']}?$doc\n"
-              f"|{base}target-blocked/video.php?$doc\n"
-              f"|{base}unsupported/watch.php?$doc,frame,uritransform={watch}\n")
+              f"|{base}target-blocked/video.php?$doc\n")
     encoded = rules.encode("utf-8")
     for label in (routes if extended else ("allowed", "blocked")):
         route = routes[label]
@@ -16135,6 +16257,98 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
         finally:
             stop = "document-stop" if blocked else "reload-stop" if label == "revoked" else "import-stop"
             (profile / stop).touch()
+            browser.close()
+            item["native_log"] = diagnostic_lines(profile)
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_frame_uri_transform(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_frame_uri_transform"] = {"scenarios": [], "errors": []}
+    port = stand.server_port
+    origin = f"http://127.0.0.1:{port}"
+    base = f"{origin}/uri-transform/"
+    watch = r"/watch\.php/video.php/"
+    cases = ("combined", "cross-origin", "doc-only", "frame-only-top", "exact-exception", "broad-exception",
+             "dynamic-allow", "untrusted", "revoked", "redirected", "blocked", "target-blocked")
+    for label in (cases if extended else ("combined", "redirected")):
+        with_frame = label != "frame-only-top"
+        route = f"frame-{label}/watch.php"
+        types = ("doc" if label == "doc-only" else "doc,frame" if label in ("combined", "cross-origin") else
+                 "subdocument")
+        if label == "cross-origin":
+            types += ",from=frame-owner.test,third-party"
+        rule = f"|{base}{route}?${types},uritransform={watch}\n"
+        if label == "exact-exception":
+            rule += f"@@|{base}{route}?$subdocument,uritransform={watch}\n"
+        elif label == "broad-exception":
+            rule += f"@@|{base}{route}?$uritransform\n"
+        elif label in ("dynamic-allow", "blocked", "target-blocked"):
+            block = route.replace("watch.php", "video.php") if label == "target-blocked" else route
+            rule += f"|{base}{block}?$frame\n"
+        encoded = rule.encode("utf-8")
+        profile = create_profile(profile_root, "uri-transform-frame-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            if label != "untrusted":
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+            if label == "cross-origin":
+                prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                            'user_pref("network.dns.disableIPv6", true);\n'
+                            'user_pref("network.dns.localDomains", "frame-owner.test");\n')
+        if label == "dynamic-allow":
+            dynamic = f"127.0.0.1 {base}{route} sub_frame allow\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "revoked" else "import-probe")).touch()
+        warm, run = stand.new_run("uri-frame-warm"), stand.new_run("uri-frame-" + label)
+        query = f"run={run}&track=old&p=%2f"
+        direct = f"{base}{route}?{query}#fragment"
+        transformed = label in ("combined", "cross-origin", "dynamic-allow")
+        expected_route = route.replace("watch.php", "video.php") if transformed else route
+        expected_url = f"{base}{expected_route}?{query}#fragment"
+        parent = f"http://frame-owner.test:{port}/uri-transform/" if label == "cross-origin" else base
+        browser = Browser(args.browser, profile, f"{base}seed?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(f"URI frame transform startup failed: {item['status']!r}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Frame transform trust was not revoked: {item['revoke']!r}")
+            case = stand.runs[run]
+            with stand.lock:
+                case["uri_transform_frame_target"] = (f"{base}frame-server-hop?{query}#fragment"
+                                                      if label == "redirected" else direct)
+                stand.runs[warm]["next"] = f"{parent}frame-owner?run={run}" if with_frame else direct
+            blocked = label in ("blocked", "target-blocked")
+            if blocked:
+                wait_diagnostic(browser, 0, "match type=7 status=0 decision=1", args.timeout)
+            else:
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No frame transform result for {label}")
+                item["page"] = case["result"]
+                if item["page"] != {"href": expected_url}:
+                    raise RuntimeError(f"Unexpected frame transform for {label}: {item['page']!r}")
+            with stand.lock:
+                item["http"] = list(case["requests"])
+            wire = [(event["path"], event["query"]) for event in item["http"] if event["method"] == "GET" and
+                    event["path"].startswith("/uri-transform/") and event["path"] != "/uri-transform/frame-owner"]
+            expected_wire = [] if blocked else [("/uri-transform/" + expected_route, query)]
+            if label == "redirected":
+                expected_wire.insert(0, ("/uri-transform/frame-server-hop", query))
+            if wire != expected_wire:
+                raise RuntimeError(f"Unexpected frame transform wire requests for {label}: {wire!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / ("reload-stop" if label == "revoked" else "import-stop")).touch()
             browser.close()
             item["native_log"] = diagnostic_lines(profile)
             item["graceful_exit"] = browser.graceful
@@ -17234,6 +17448,9 @@ def check_reload(args, stand, profile_root, probe, report):
         rules = profile / "dromyuq-rules.txt"
         rules.write_text(initial, encoding="utf-8")
         (profile / "reload-probe").touch()
+        delayed_ack = args.rules_reload_only and name == "recover-rules"
+        if delayed_ack:
+            (profile / "reload-delay-done").touch()
 
         current = stand.new_run(name)
         browser = Browser(args.browser, profile, stand.url(current))
@@ -17273,10 +17490,14 @@ def check_reload(args, stand, profile_root, probe, report):
             row["errors"].append(str(error))
         finally:
             try:
+                shutdown_started = time.monotonic()
                 (profile / "reload-stop").touch()
-                result = read_status_probe(browser, 2, "reload-done.json")
+                result = read_status_probe(browser, args.timeout, "reload-done.json")
+                row["probe_shutdown_seconds"] = time.monotonic() - shutdown_started
                 if "error" in result:
                     row["errors"].append(result["error"])
+                if delayed_ack and row["probe_shutdown_seconds"] <= 2:
+                    row["errors"].append("The delayed reload shutdown acknowledgement was not exercised")
             except (OSError, RuntimeError) as error:
                 row["errors"].append(str(error))
             finally:
@@ -17608,6 +17829,8 @@ def main():
                          help="run webtracking checks after filling source scope capacity")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--rules-reload-only", action="store_true",
+                         help="check rule reload and delayed status probe teardown")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
                          help="run isolated set-cookie and bounded reload checks only")
     focused.add_argument("--timed-remove-attr-only", action="store_true",
@@ -17668,6 +17891,8 @@ def main():
                          help="run source entity and exclusion network controls")
     focused.add_argument("--json-descendants-only", action="store_true",
                          help="run bounded trusted JSON descendant editing checks")
+    focused.add_argument("--scoped-image-suffix-only", action="store_true",
+                         help="check scoped image terminal separators, native resource types, and exact controls")
     focused.add_argument("--entity-unanchored-only", action="store_true",
                          help="check unanchored first-party entity fragments and prior entity matching")
     focused.add_argument("--entity-script-regex-only", action="store_true",
@@ -17797,6 +18022,13 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
         elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
+        elif args.rules_reload_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_reload(args, stand, profiles, probe, report)
         elif args.popup_switch_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -17848,6 +18080,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_easyprivacy_five(args, stand, profiles, probe, report)
+        elif args.scoped_image_suffix_only:
+            check_scoped_image_suffix(args, stand, profiles, report)
         elif args.entity_unanchored_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -17988,6 +18222,7 @@ def main():
                     package.write(fixture / name, name)
             if args.trusted_uri_transform_only:
                 check_trusted_uri_transform(args, stand, profiles, probe, report)
+                check_trusted_frame_uri_transform(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -18263,6 +18498,7 @@ def main():
             check_terminal_has(args, stand, profiles, report)
             check_literal_patterns(args, stand, profiles, report)
             check_entity_unanchored_fragments(args, stand, profiles, report, extended=False)
+            check_scoped_image_suffix(args, stand, profiles, report)
             check_text_removal(args, stand, profiles, report)
             check_escaped_text_subject(args, stand, profiles, report)
             check_large_cosmetic_scope(args, stand, profiles, probe, report)
@@ -18288,6 +18524,7 @@ def main():
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
+            check_trusted_frame_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_timer_source_classes(args, stand, profiles, report, extended=False)
@@ -18604,6 +18841,8 @@ def main():
         checks.append(report["remote_font_switch"])
     if "entity_unanchored_fragments" in report:
         checks.append(report["entity_unanchored_fragments"])
+    if "scoped_image_suffix" in report:
+        checks.append(report["scoped_image_suffix"])
     if "entity_script_regex" in report:
         checks.append(report["entity_script_regex"])
     if "entity_path" in report:
@@ -18644,6 +18883,8 @@ def main():
         checks.append(report["document_query_prune"])
     if "trusted_uri_transform" in report:
         checks.append(report["trusted_uri_transform"])
+    if "trusted_frame_uri_transform" in report:
+        checks.append(report["trusted_frame_uri_transform"])
     if "urlskip" in report:
         checks.append(report["urlskip"])
     if "document_filter" in report:

@@ -460,33 +460,30 @@ const SCRIPT_REPLACEMENTS = new Map([
   ["", SCRIPT_REPLACEMENT], ["chartbeat.js", CHARTBEAT_REPLACEMENT], ["fingerprint2.js", FINGERPRINT2_REPLACEMENT],
   ["google-ima.js", GOOGLE_IMA_REPLACEMENT], ["googlesyndication_adsbygoogle.js", ADSBYGOOGLE_REPLACEMENT]
 ]);
-// Fixed generated MP4 payload. An empty value falls back to request blocking.
+// One second of black H.264 video at 64x64. Keep the frame dimensions within the Windows decoder limits.
 const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
-  "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAA" +
+  "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAANMbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAA" +
   "AAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAA" +
-  "Att0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAA" +
-  "AAAAAAAAAAAAAABAAAAAACAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAIAAABAAAAAAJTbWRpYQAAACBtZGhk" +
-  "AAAAAAAAAAAAAAAAAAAoAAAAKABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB/m1p" +
-  "bmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAb5zdGJsAAAAvnN0c2QA" +
-  "AAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAACAAIABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGli" +
-  "eDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2UlsBEAAAAMAQAAABQPEiWWAAQAGaOvjyyLA/fj4AAAAABBw" +
-  "YXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAABowAAAaMAAAABhzdHRzAAAAAAAAAAEAAAAKAAAEAAAAABRzdHNzAAAAAAAAAAEAAAAB" +
-  "AAAAYGN0dHMAAAAAAAAACgAAAAEAAAgAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAA" +
-  "AQAAAAAAAAABAAAEAAAAAAEAAAgAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAKAAAAAQAAADxzdHN6AAAAAAAAAAAAAAAKAAACygAA" +
-  "AA0AAAAMAAAADAAAAAwAAAATAAAADgAAAAwAAAAMAAAAEgAAABRzdGNvAAAAAAAAAAEAAAPhAAAAYnVkdGEAAABabWV0YQAAAAAA" +
-  "AAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2MC4xNi4x" +
-  "MDAAAAAIZnJlZQAAA05tZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0g" +
-  "SC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQu" +
-  "aHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9" +
-  "NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhk" +
-  "Y3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2Fo" +
-  "ZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0w" +
-  "IGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWln" +
-  "aHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTEwIHNjZW5lY3V0PTQwIGludHJhX3JlZnJl" +
-  "c2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBx" +
-  "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
-  "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
-  "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
+  "AnZ0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAA" +
+  "AAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAHubWRpYQAAACBtZGhk" +
+  "AAAAAAAAAAAAAAAAAAAoAAAAKABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABmW1p" +
+  "bmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAVlzdGJsAAAAuXN0c2QA" +
+  "AAAAAAAAAQAAAKlhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAQABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGli" +
+  "eDI2NAAAAAAAAAAAAAAAGP//AAAAL2F2Y0MBQsAK/+EAF2dCwArZBCbARAAAAwAEAAADAFA8SJkgAQAFaMuDyyAAAAAQcGFzcAAA" +
+  "AAEAAAABAAAAFGJ0cnQAAAAAAAAXSAAAF0gAAAAYc3R0cwAAAAAAAAABAAAACgAABAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxz" +
+  "dHNjAAAAAAAAAAEAAAABAAAACgAAAAEAAAA8c3RzegAAAAAAAAAAAAAACgAAAo8AAAAKAAAACgAAAAoAAAAKAAAACgAAAAoAAAAK" +
+  "AAAACgAAAAoAAAAUc3RjbwAAAAAAAAABAAADfAAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAA" +
+  "AAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAALxbWRhdAAAAnEGBf//" +
+  "bdxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBD" +
+  "b3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJl" +
+  "Zj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDE6MHgxMTEgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBt" +
+  "aXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEg" +
+  "ZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0yIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVh" +
+  "ZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFt" +
+  "ZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTEwIHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29r" +
+  "YWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9y" +
+  "YXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFmWIhA/yYoAAw+ycnJ1111111111114AAAAGQZo4H+EYAAAABkGaVAf4RgAAAAZBmmA/" +
+  "wjAAAAAGQZqAP8IwAAAABkGaoD/CMAAAAAZBmsA/wjAAAAAGQZrgP8IwAAAABkGbADvCMAAAAAZBmyA3wjA=";
 // Original silent MP3: 4410 zero PCM samples at 44100 Hz, a nominal 100 ms, encoded deterministically.
 const MP3_REPLACEMENT = "data:audio/mpeg;base64," +
   "//tAwAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAFAAACwABoaGhoaGhoaGhoaGhoaGhoaGhojo6Ojo6Ojo6Ojo6Ojo6O" +
@@ -1541,17 +1538,48 @@ function canPruneQuery(channel, resource, navigation) {
   return QUERY_PRUNE_RESOURCES.has(resource);
 }
 
+function uriTransformFrameOwner(channel, uri) {
+  const info = channel.loadInfo;
+  if (channel.requestMethod !== "GET" || channel.status !== Cr.NS_OK || channel.originalURI.spec !== uri.spec ||
+      !info || info.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_SUBDOCUMENT) return null;
+  const document = info.loadingDocument;
+  const principal = document && document.nodePrincipal;
+  if (!principal || !pageHost(principal.URI) || !info.loadingPrincipal || !info.loadingPrincipal.equals(principal) ||
+      !info.triggeringPrincipal || !info.triggeringPrincipal.equals(principal)) return null;
+  let owner = null;
+  for (const callbacks of [channel.notificationCallbacks, channel.loadGroup && channel.loadGroup.notificationCallbacks]) {
+    if (!callbacks) continue;
+    let context;
+    try { context = callbacks.getInterface(Ci.nsILoadContext); } catch (_) { continue; }
+    const window = context.associatedWindow, top = context.topWindow;
+    if (!window || !top || window === top || window.top !== top || window.closed || top.closed) return null;
+    const parent = window.parent, frame = window.frameElement;
+    if (!parent || parent === window || parent.closed || parent.document !== document || document.defaultView !== parent ||
+        !frame || frame.ownerDocument !== document || frame.contentWindow !== window ||
+        frame.namespaceURI !== "http://www.w3.org/1999/xhtml" || frame.localName !== "iframe" ||
+        !document.documentElement || !document.documentElement.contains(frame) || !frame.getAttribute("src") ||
+        frame.hasAttribute("srcdoc") || frame.src !== uri.spec || (owner && owner !== frame)) return null;
+    owner = frame;
+  }
+  return owner;
+}
+
 function transformNavigationURI(state, channel, request, spec, context, navigation) {
-  if (!state.uriTransforms.length || !spec || request[request.length - 1] !== RESOURCE_DOCUMENT ||
-      !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation)) return false;
+  const resource = request[request.length - 1];
+  const frame = resource === RESOURCE_SUBDOCUMENT;
+  if (!state.uriTransforms.length || !spec || (frame ? !state.uriTransforms.some(group => group.frame) :
+      resource !== RESOURCE_DOCUMENT || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation))) return false;
   const snapshot = state.uriTransforms, digest = state.trustedImportDigest;
-  let ownerDocument = null;
+  let ownerDocument = null, ownerFrame = null;
   const current = () => engine === state && state.uriTransforms === snapshot && digest !== null &&
     digest === state.trustedImportDigest && digest === scriptletTools.configuredTrustDigest() &&
-    ownerDocument !== null && ownerDocument === navigation.browser.contentDocument &&
-    navigation.previousURI === navigation.browser.currentURI.spec;
+    (frame ? ownerFrame !== null && ownerFrame === uriTransformFrameOwner(channel, channel.URI) :
+             ownerDocument !== null && ownerDocument === navigation.browser.contentDocument &&
+             navigation.previousURI === navigation.browser.currentURI.spec &&
+             canPruneQuery(channel, RESOURCE_DOCUMENT, navigation));
   try {
-    ownerDocument = navigation.previousDocument.deref();
+    if (frame) ownerFrame = uriTransformFrameOwner(channel, channel.URI);
+    else ownerDocument = navigation.previousDocument.deref();
     if (!current() || channel.QueryInterface(Ci.nsIUploadChannel).uploadStream) return false;
     const attempts = channel.QueryInterface(Ci.nsIWritablePropertyBag2);
     if (attempts.hasKey(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
@@ -1564,6 +1592,7 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
     const decision = ctypes.int32_t(), line = ctypes.uint32_t();
     let selected = null;
     for (const group of snapshot) {
+      if (group.frame !== frame) continue;
       const result = matchImportedWithContext(state, group.handle, request, url, context,
         [decision.address(), line.address()]);
       if (result !== 0) return true;
@@ -1584,7 +1613,7 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
         target.scheme !== uri.scheme || target.asciiHost !== uri.asciiHost || target.port !== uri.port ||
         target.userPass !== uri.userPass || target.prePath !== uri.prePath ||
         target.query !== source.query || target.ref !== uri.ref) return true;
-    if (!current() || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation) || channel.URI.asciiSpec !== original) {
+    if (!current() || channel.URI.asciiSpec !== original) {
       return true;
     }
     // Use only native redirect; never replay a body, rewrite headers or fall back to loadURI.
@@ -2218,7 +2247,8 @@ const observer = {
           dynamicBlocked = true;
         }
         if (action === "allow") {
-          if (!state.queryRules.length || !canPruneQuery(channel, resource)) {
+          const frameTransform = resource === RESOURCE_SUBDOCUMENT && state.uriTransforms.some(group => group.frame);
+          if (!frameTransform && (!state.queryRules.length || !canPruneQuery(channel, resource))) {
             return;
           }
           dynamicAllowed = true;
