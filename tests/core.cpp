@@ -5342,7 +5342,8 @@ void sourceEntityScriptRegex() {
           match(cancelledException, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,
         "An exact cancellation disarms an exception before spending regex capacity");
 
-  for (const auto scope : {R"(from=/^sample\.co\.uk$/)", R"(from=sample.*,to=/^sample\.co\.uk$/)"}) {
+  for (const auto scope : {R"(from=/^sample\.co\.uk$/)", R"(from=sample.*,to=/^sample\.co\.uk$/)",
+                           R"(from=/^(?:sample,unused|sample)\.co\.uk$/)"}) {
     const auto uncertain = importFilters(std::string("/overlap/$script\n/marked/$script,1p,from=sample.*\n"
                                                       "@@/overlap/$script,1p,") +
                                            scope + '\n',
@@ -5360,6 +5361,16 @@ void sourceEntityScriptRegex() {
   check(dispositions.front() == 1 && dispositions.back() == 5 &&
           match(limitedException, "/old7", "sample.co.uk", "sample").decision == Decision::INDETERMINATE,
         "An oversized source scope retains protective exception uncertainty within the bounded import");
+
+  for (const auto control : {R"(badfilter,from=/^sample\.co\.uk$/)", R"(from=/^sample\.co\.uk$/,badfilter)",
+                             R"(from=/^(?:sample,unused|sample)\.co\.uk$/,badfilter)"}) {
+    const auto controlOnly = importFilters(std::string("/old7/$script\n/marked/$script,1p,from=sample.*\n"
+                                                        "@@/old7/$script,1p,") +
+                                             control + '\n',
+                                           dispositions);
+    check(match(controlOnly, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,
+          "An unsupported cancellation is never mistaken for a live exception regardless of option order");
+  }
 }
 
 void sourceEntityPaths() {

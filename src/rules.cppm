@@ -4407,6 +4407,46 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     Ruleset matcher;
   };
 
+  struct OptionToken {
+    std::string_view text;
+    bool invalid = false;
+  };
+  // Scope regexes are opaque: only commas after their closing slash divide options.
+  const auto nextOption = [](std::string_view &remaining) -> OptionToken {
+    const auto text = remaining;
+    const bool scope = text.starts_with("domain=") || text.starts_with("from=") || text.starts_with("to=");
+    const auto value = scope ? text.find('=') + 1 : text.npos;
+    bool scopeRegex = false;
+    bool escaped = false;
+    bool characterClass = false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+      const auto character = text[index];
+      if (scopeRegex) {
+        if (escaped)
+          escaped = false;
+        else if (character == '\\')
+          escaped = true;
+        else if (character == '[')
+          characterClass = true;
+        else if (character == ']')
+          characterClass = false;
+        else if (character == '/' && !characterClass)
+          scopeRegex = false;
+        continue;
+      }
+      if (character == ',') {
+        remaining.remove_prefix(index + 1);
+        return {text.substr(0, index), remaining.empty()};
+      }
+      const bool scopeEntry = scope && (index == value || (index > value && text[index - 1] == '|') ||
+        (index > value && text[index - 1] == '~' && (index == value + 1 || text[index - 2] == '|')));
+      if (character == '/' && scopeEntry)
+        scopeRegex = true;
+    }
+    remaining = {};
+    return {text, scopeRegex};
+  };
+
   const auto parse = [&](ImportLine line) -> std::optional<Candidate> {
     const auto offset = line.text.starts_with("@@") ? std::size_t{2} : std::size_t{0};
     if (line.text.size() <= offset || line.text[offset] != '/')
@@ -4429,9 +4469,9 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         characterClass = true;
       else if (character == ']')
         characterClass = false;
-      else if (character == '/' && !characterClass) {
-        if (index + 1 < line.text.size() && line.text[index + 1] == '$')
-          at = index + 1;
+      else if (character == '/' && !characterClass &&
+               index + 1 < line.text.size() && line.text[index + 1] == '$') {
+        at = index + 1;
         break;
       }
     }
@@ -4444,30 +4484,25 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
       // Oversized rows are inspected as views only; no body, scope or cancellation identity is retained.
       bool entityScope = false;
       bool badfilter = false;
-      bool opaqueScope = false;
       ResourceMask included = 0;
       ResourceMask excluded = 0;
       std::uint8_t sides = 0;
       auto options = optionText;
       while (!options.empty()) {
-        const auto comma = options.find(',');
-        const auto option = options.substr(0, comma);
+        const auto token = nextOption(options);
+        if (token.invalid)
+          return std::nullopt;
+        const auto option = token.text;
         const bool negative = option.starts_with('~');
-        if (!opaqueScope) {
-          if (const auto resource = resourceOption(negative ? option.substr(1) : option))
-            (negative ? excluded : included) |= resourceBit(*resource);
-          if (const auto party = partyOption(option))
-            sides |= party->side;
-        }
+        if (const auto resource = resourceOption(negative ? option.substr(1) : option))
+          (negative ? excluded : included) |= resourceBit(*resource);
+        if (const auto party = partyOption(option))
+          sides |= party->side;
         if (option.starts_with("domain=") || option.starts_with("from=") || option.starts_with("to=")) {
           const auto value = option.substr(option.find('=') + 1);
           entityScope = entityScope || value.contains(".*") || value.contains('/');
-          opaqueScope = opaqueScope || value.contains('/');
         }
         badfilter = badfilter || option == "badfilter";
-        if (comma == options.npos)
-          break;
-        options.remove_prefix(comma + 1);
       }
       const auto resources = (included ? included : ALL_HTTP_RESOURCE_MASK) & ~excluded;
       if (!entityScope || (resources & resourceBit(Resource::SCRIPT)) == 0 ||
@@ -4492,17 +4527,17 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     bool hasOption = false;
     bool conservativeOption = false;
     bool unparsedDestination = false;
-    bool opaqueScope = false;
     auto options = optionText;
     while (!options.empty()) {
-      const auto comma = options.find(',');
-      const auto option = options.substr(0, comma);
+      const auto token = nextOption(options);
+      if (token.invalid)
+        return std::nullopt;
+      const auto option = token.text;
       if (option.starts_with("domain=") || option.starts_with("from=")) {
         if (hasSource)
           return std::nullopt;
         hasSource = true;
         source = option.substr(option.find('=') + 1);
-        opaqueScope = source.contains('/');
       } else if (option == "badfilter") {
         if (candidate.badfilter)
           return std::nullopt;
@@ -4511,7 +4546,6 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         if (option.starts_with("to=")) {
           const auto value = option.substr(3);
           unparsedDestination = unparsedDestination || value.contains('/') || value.contains(".*");
-          opaqueScope = value.contains('/');
         }
         candidate.supported = candidate.supported &&
           (option == "script" || option == "1p" || option == "first-party" || option == "match-case");
@@ -4525,14 +4559,6 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
           conservativeOption = true;
         }
       }
-      // Commas inside unsupported scope regexes must not become resource or party modifiers.
-      if (opaqueScope)
-        break;
-      if (comma == options.npos)
-        break;
-      options.remove_prefix(comma + 1);
-      if (options.empty())
-        return std::nullopt;
     }
     if (!source.contains(".*") && !source.contains('/') && !unparsedDestination)
       return std::nullopt;
