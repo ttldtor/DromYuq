@@ -1279,7 +1279,7 @@ function lifecycle(state) {
   };
   state.pageshow = event => {
     // The initial document already received its rules when it was tracked.
-    if (state.hidden && event.target === state.document.deref()) {
+    if ((state.hidden || !state.sheets.length) && event.target === state.document.deref()) {
       state.hidden = false;
       apply(state);
     }
