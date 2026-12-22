@@ -541,6 +541,16 @@ on the selected derived prototype and leave inline event handlers and
 precedence over `noopFunc` for the same slot. Cleanup removes the shadow that
 DromYuq installed. General prototype paths are outside this subset.
 
+### Masking named advertising properties on the page prototype
+
+Scoped `set-constant` rules can set `Object.prototype.adBlockerPop` or
+`Object.prototype.adblockPlugin` to `undefined` on a verified top-level
+page. DromYuq applies the rule when the native prototype has no existing
+property of that name. Explicit own properties on page objects, native
+prototypes in other realms and unrelated names keep their behavior.
+Reloading rules removes the owned accessor, and an exact exception
+prevents its installation.
+
 ### Aborting reads or writes to page properties
 
 `abort-on-property-read` (`aopr`) can stop a page script when it reads a
@@ -2139,7 +2149,11 @@ This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media
 
 An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, or `csp` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, `csp`,
+`websocket`, `popup`, `object`, `ping` or `other` as its type.
+The `ping` type covers hyperlink pings and beacons, while `object` covers
+objects and object subrequests. The `other` type requires a verified
+top-level source. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.
