@@ -6911,6 +6911,48 @@ def read_status_probe(browser, timeout, filename="status-probe.json"):
     raise RuntimeError(f"No {filename} from the status dialog in {browser.profile}")
 
 
+def check_native_updates(args, profile_root, report):
+    row = report["native_updates"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "native-update-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for label in ("valid", "wrong-hash"):
+        old = args.native_update_fixtures / f"{label}.xpi"
+        profile = create_profile(profile_root, "native-update-" + label)
+        stage(profile, old)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "native-update-probe").touch()
+        manual = profile / "dromyuq-rules.txt"
+        manual.write_text("/fixture/ad.js$script\n", encoding="utf-8")
+        rule_digest = sha(manual)
+        browser = Browser(args.browser, profile, "about:blank")
+        item = {"scenario": label, "fixture_sha256": sha(old)}
+        row["scenarios"].append(item)
+        try:
+            result = item["update"] = read_status_probe(browser, args.timeout, "native-update.json")
+            if (result.get("oldVersion") != "0.2.0pre1" or result.get("offered") != "0.2.0" or
+                    not result.get("active") or sha(manual) != rule_digest):
+                raise RuntimeError(f"Unexpected native update result: {result!r}")
+            if label == "valid":
+                if result["kind"] != "installed" or result["version"] != "0.2.0":
+                    raise RuntimeError(f"Expected the verified package to install: {result!r}")
+                item["installed"] = installed_parts(profile, package_parts(args.xpi))
+            else:
+                if (result["kind"] != "download-failed" or not result["incorrectHash"] or
+                        result["version"] != "0.2.0pre1"):
+                    raise RuntimeError(f"Expected the incorrect checksum to be rejected: {result!r}")
+                item["installed"] = installed_parts(profile, package_parts(old))
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
+
+
 def check_status_dialogs(args, profile_root, report):
     fixture = Path(__file__).with_name("status-probe")
     probe = args.evidence / "status-probe.xpi"
@@ -20625,6 +20667,8 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--native-update-fixtures", type=Path,
+                         help="verify native HTTPS updates and SHA-256 validation using the prior XPIs in this directory")
     focused.add_argument("--current-window-onload-only", action="store_true",
                          help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--trusted-node-text-only", action="store_true",
@@ -21240,6 +21284,8 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.quoted_storage_scriptlets_only:
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
+        elif args.native_update_fixtures:
+            check_native_updates(args, profiles, report)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.current_window_onload_only:
@@ -21663,6 +21709,8 @@ def main():
         checks.append(report["event_target_current_script"])
     if "current_window_onload" in report:
         checks.append(report["current_window_onload"])
+    if "native_updates" in report:
+        checks.append(report["native_updates"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:

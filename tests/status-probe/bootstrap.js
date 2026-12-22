@@ -300,6 +300,8 @@ const ready = {
     stopReadyObserver();
     if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
+    } else if (profileFile("native-update-probe").exists()) {
+      observeNativeUpdate();
     } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
     } else {
@@ -307,6 +309,40 @@ const ready = {
     }
   }
 };
+
+async function observeNativeUpdate() {
+  try {
+    const installed = () => new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
+    const previous = await installed();
+    const oldVersion = previous && previous.version;
+    if (oldVersion !== "0.2.0pre1" || !previous.isActive) {
+      throw new Error("The older update fixture is missing or inactive.");
+    }
+    const result = await new Promise(resolve => {
+      let found = false;
+      previous.findUpdates({
+        onUpdateAvailable(addon, update) {
+          found = true;
+          const offered = update.version;
+          update.addListener({
+            onDownloadFailed(install) { resolve({offered, kind: "download-failed", errorCode: install.error}); },
+            onInstallFailed(install) { resolve({offered, kind: "install-failed", errorCode: install.error}); },
+            onInstallEnded() { resolve({offered, kind: "installed"}); },
+          });
+          update.install();
+        },
+        onUpdateFinished(addon, errorCode) {
+          if (!found) resolve({kind: "no-update", errorCode});
+        },
+      }, AddonManager.UPDATE_WHEN_USER_REQUESTED);
+    });
+    const after = await installed();
+    writeResult({...result, oldVersion, version: after.version, active: after.isActive,
+      incorrectHash: result.errorCode === AddonManager.ERROR_INCORRECT_HASH}, "native-update.json");
+  } catch (error) {
+    writeResult({failure: String(error)}, "native-update.json");
+  }
+}
 
 // Test-only sandbox: exercise the private implementation without exporting product APIs.
 function observeJSONWildcardAliases() {
