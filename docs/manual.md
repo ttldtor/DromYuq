@@ -267,6 +267,12 @@ can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.
 Opener-less targets and popunders need separate browser attribution and are
 outside this support.
+
+`://example.test^$frame,popup,1p` matches a known first-party frame or verified
+popup. The literal searches the full escaped URL, including its query. The
+caret matches after the hostname at a separator or the end of the URL. The
+same form can select either type alone, and `badfilter` can cancel either type.
+
 [Adblock Plus popup rule syntax](https://help.adblockplus.org/adblock-plus-help-center/how-to-write-filters)
 
 ### Filter list bundles
@@ -1139,6 +1145,13 @@ including an optional priority. An excepted highest-priority token leaves
 the request blocked. An important directive takes precedence over an ordinary
 exception on the same value. Different values still compete by numeric priority.
 An important <code>redirect-rule</code> requires an independent block.
+
+A patternless script rule can constrain a `noopjs` or `noop.js` replacement
+by source and destination. For example,
+`$script,redirect-rule=noopjs,from=publisher.test,to=~assets.publisher.test`
+selects already-blocked scripts on the given source and excludes the named
+destination. This form requires at least one included source and one excluded
+destination. It uses redirect capacity left after older rule forms.
 
 The script resource <code>chartbeat.js</code> also accepts
 <code>static.chartbeat.com/chartbeat.js</code>. It exposes inert
