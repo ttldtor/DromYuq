@@ -3727,6 +3727,54 @@ fetch('/native-script-noop/hold' + location.search).then(() => {
   document.documentElement.appendChild(frame);
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-object-constant/page":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  const params = new URLSearchParams(location.search);
+  function container(value) { return { config: { ads: value, unsafe: "unchanged", localFlag: false } }; }
+  window.DryqTrusted = container("original");
+  const pageValue = window.DryqTrusted.config.ads;
+  const pageOwned = typeof pageValue === "object" && pageValue !== null &&
+    Object.getPrototypeOf(pageValue) === Object.prototype &&
+    Object.getPrototypeOf(pageValue.pause.state) === Object.prototype &&
+    Object.getPrototypeOf(pageValue.types) === Array.prototype;
+  const result = {pageOwned, before:JSON.stringify(pageValue), unsafe:window.DryqTrusted.config.unsafe,
+    ordinary:window.DryqTrusted.config.localFlag};
+  const frame = document.createElement("iframe");
+  document.documentElement.appendChild(frame);
+  const foreign = new frame.contentWindow.Object();
+  window.DryqForeign = foreign;
+  result.foreignTrap = Object.prototype.hasOwnProperty.call(foreign, "config");
+  frame.remove();
+  window.DryqDetached = container("detached-root");
+  const oldRoot = window.DryqDetached.config;
+  result.rootBefore = JSON.stringify(oldRoot.ads);
+  Object.defineProperty(window, "DryqDetached", {value:container("new-root"), writable:true, configurable:true});
+  result.rootAfter = oldRoot.ads;
+  window.DryqIntermediate = container("detached-intermediate");
+  const oldIntermediate = window.DryqIntermediate.config;
+  result.intermediateBefore = JSON.stringify(oldIntermediate.ads);
+  window.DryqIntermediate.config = {ads:"new-intermediate"};
+  result.intermediateAfter = oldIntermediate.ads;
+  if (pageOwned) pageValue.extra = "page";
+  window.DryqTrusted.config.ads = "assigned";
+  result.assigned = JSON.stringify(window.DryqTrusted.config.ads);
+  if (params.has("revoke")) await fetch("/trusted-object-constant/hold?run=" + params.get("run"));
+  result.after = JSON.stringify(window.DryqTrusted.config.ads);
+  window.DryqTrusted = container("replacement");
+  result.replaced = JSON.stringify(window.DryqTrusted.config.ads);
+  result.ordinaryAfter = window.DryqTrusted.config.localFlag;
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-object-constant/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path == "/listener-source/page":
             body = b"""<!doctype html><link rel="icon" href="data:,"><script>
 let calls = 0;
@@ -11958,6 +12006,80 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_trusted_object_constant(args, stand, profile_root, probe, report):
+    row = report["trusted_object_constant"] = {"scenarios": [], "errors": []}
+    source = "constants.dromyuq.test"
+    literal = '{"pause":{"state":{}},"types":[true,2]}'
+    edited = '{"pause":{"state":{}},"types":[true,2],"extra":"page"}'
+    ads = f"DryqTrusted.config.ads, 'json:{literal}'"
+    rules = (f"{source}##+js(trusted-set-constant, {ads})\n"
+             f"except.{source}#@#+js(trusted-set, {ads})\n"
+             f"{source}##+js(trusted-set, DryqForeign.config.ads, 'json:{literal}')\n"
+             f"{source}##+js(trusted-set, DryqDetached.config.ads, 'json:{literal}')\n"
+             f"{source}##+js(trusted-set, DryqIntermediate.config.ads, 'json:{literal}')\n"
+             f"{source}##+js(set, DryqTrusted.config.localFlag, true)\n"
+             f"{source}##+js(trusted-set, DryqTrusted.config.localFlag, 'json:{literal}')\n"
+             f"{source}##+js(trusted-set, DryqTrusted.config.unsafe, 'json:{{\"__proto__\":{{\"x\":1}}}}')\n")
+    encoded = rules.encode("utf-8")
+    for label, host in (("trusted", source), ("exception", f"except.{source}"), ("ordinary", source)):
+        profile = create_profile(profile_root, "trusted-object-constant-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host}");\n')
+            if label != "ordinary":
+                prefs.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("trusted-object-warm"), stand.new_run("trusted-object")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            suffix = "&revoke=1" if label == "trusted" else ""
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/trusted-object-constant/page?run={run}{suffix}"
+            if label == "trusted":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("No checkpoint after reading the trusted object")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trusted object revocation failed: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No trusted object constant results")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"pageOwned": label == "trusted", "before": literal if label == "trusted" else '"original"',
+                        "assigned": edited if label == "trusted" else '"assigned"', "after": '"assigned"',
+                        "replaced": '"replacement"', "unsafe": "unchanged", "foreignTrap": False,
+                        "rootBefore": literal if label != "ordinary" else '"detached-root"',
+                        "rootAfter": "detached-root",
+                        "intermediateBefore": literal if label != "ordinary" else '"detached-intermediate"',
+                        "intermediateAfter": "detached-intermediate",
+                        "ordinary": True, "ordinaryAfter": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_listener_source_classes(args, stand, profile_root, report):
     source = "listener.dromyuq.test"
     pattern = r"/^function\([a-z]\)\{[a-z]\([a-z]\)\}$|!1/"
@@ -17472,6 +17594,8 @@ def main():
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--listener-source-classes-only", action="store_true",
                          help="check fixed function-source classes, alternative patterns, scope, and native controls")
+    focused.add_argument("--trusted-object-constant-only", action="store_true",
+                         help="check trusted JSON objects, property ownership, revocation, and old constants")
     focused.add_argument("--query-brackets-only", action="store_true",
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--dot-js-third-party-only", action="store_true",
@@ -17684,6 +17808,14 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.timer_source_classes_only:
             check_timer_source_classes(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
+        elif args.trusted_object_constant_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_object_constant(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18428,6 +18560,8 @@ def main():
         checks.append(report["scriptlet_wide_scope"])
     if "listener_source_classes" in report:
         checks.append(report["listener_source_classes"])
+    if "trusted_object_constant" in report:
+        checks.append(report["trusted_object_constant"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:

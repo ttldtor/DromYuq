@@ -768,6 +768,14 @@ matched in the status window. Any byte change requires a
 matching new digest. Clearing the preference revokes trust for actions in
 new documents, including while the previous list remains loaded.
 
+A trusted list can define a JSON object at a three-part page property with
+`trusted-set-constant` or `trusted-set`. For example,
+`example.test##+js(trusted-set-constant, Settings.player.ads, 'json:{"enabled":false}')`.
+DromYuq applies it to writable own data slots on page-owned objects. The JSON
+can contain up to 256 values through depth eight and excludes prototype-related
+keys. An exact exception prevents the override. Revoking trust restores ordinary
+property reads in the active document.
+
 `trusted-set-local-storage-item` and `trusted-set-session-storage-item`
 accept value templates up to 128 UTF-16 code units within the storage
 scope above. The template can contain one or more <code>$now$</code>
