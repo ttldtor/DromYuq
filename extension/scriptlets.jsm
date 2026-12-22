@@ -4153,9 +4153,10 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   }
   const get = Cu.exportFunction(() => {
     validate();
-    return wrapper && !assigned && generation !== currentScriptGeneration ? method.value : value;
+    return wrapperIndex !== -1 && !assigned && generation !== currentScriptGeneration ? method.value : value;
   }, page);
   const set = Cu.exportFunction(function (next) {
+    if (!owns()) return;
     validate();
     try {
       if (!this || typeof this !== "object" || Cu.isProxy(this)) return;
@@ -4179,6 +4180,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   installed = stackDescriptor(owner, name);
   if (wrapperIndex !== -1) records.splice(wrapperIndex, 1);
   records.push({target: owner, name, stop() {
+    if (!assigned && wrapperIndex !== -1) value = method.value;
     if (owns()) Object.defineProperty(owner, name, Object.assign({}, method, {value: assigned ? value : method.value}));
   }});
 }
