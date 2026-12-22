@@ -88,7 +88,8 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     fresh = tested["native_file_install"]
     if (fresh["errors"] or not fresh["graceful_exit"] or not fresh["native_deleted"] or
             not fresh["status"]["active"] or fresh["status"]["version"] != version or
-            fresh["installed"]["files"] != installed or fresh["native_sha256"] != installed[native]):
+            fresh["installed_sha256"] != digest or fresh["installed"]["files"] != installed or
+            fresh["native_sha256"] != installed[native] or fresh["http"]["errors"]):
         raise ValueError(f"Add-ons Manager file installation does not qualify {package.name}")
     return version, minimum, maximum, package, digest
 

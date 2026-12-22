@@ -7007,13 +7007,15 @@ def read_status_probe(browser, timeout, filename="status-probe.json"):
     raise RuntimeError(f"No {filename} from the status dialog in {browser.profile}")
 
 
-def check_native_file_install(args, profile_root, probe, report):
+def check_native_file_install(args, stand, profile_root, probe, report):
     row = report["native_file_install"] = {"errors": []}
     profile = create_profile(profile_root, "native-file-install")
     stage(profile, probe, "dromyuq-status-probe")
     shutil.copyfile(args.xpi, profile / "native-file-install.xpi")
     (profile / "dromyuq-rules.txt").write_text(BOTH_RULES, encoding="utf-8")
-    browser = Browser(args.browser, profile, "about:blank")
+    warm, run = stand.new_run("native-install-warm"), stand.new_run("native-file-install")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
     native = None
     try:
         result = row["status"] = read_status_probe(browser, args.timeout, "native-file-install.json")
@@ -7021,6 +7023,9 @@ def check_native_file_install(args, profile_root, probe, report):
             raise RuntimeError(f"Add-ons Manager could not install the package: {result!r}")
         expected = package_parts(args.xpi)
         row["installed"] = installed_parts(profile, expected)
+        row["installed_sha256"] = sha(Path(row["installed"]["path"]))
+        if row["installed_sha256"] != sha(args.xpi):
+            raise RuntimeError("The installed XPI is not the tested input archive.")
         index = wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
         line = diagnostic_lines(profile)[index]
         native = Path(line.split(" dll=", 1)[1])
@@ -7028,6 +7033,11 @@ def check_native_file_install(args, profile_root, probe, report):
         if (native.name != NATIVE_ENTRY or not native.parent.name.startswith("dromyuq-native") or
                 row["native_sha256"] != expected[NATIVE_ENTRY]):
             raise RuntimeError("The loaded native file does not match the installed package.")
+        with stand.lock:
+            stand.runs[warm]["next"] = stand.url(run)
+        http = {"scenarios": []}
+        check_run(stand, run, browser, index, ({"ad"}, True), http, args.timeout)
+        row["http"] = http["scenarios"][0]
     except (OSError, RuntimeError, KeyError, IndexError) as error:
         row["errors"].append(str(error))
     finally:
@@ -21565,7 +21575,7 @@ def main():
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
-            check_native_file_install(args, profiles, probe, report)
+            check_native_file_install(args, stand, profiles, probe, report)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.filtering_activity_only:
@@ -21709,7 +21719,7 @@ def main():
         else:
             exercise(args, stand, profiles, report)
             probe = check_status_dialogs(args, profiles, report)
-            check_native_file_install(args, profiles, probe, report)
+            check_native_file_install(args, stand, profiles, probe, report)
             check_filtering_activity(args, stand, profiles, report)
             check_reload(args, stand, profiles, probe, report)
             check_popup_attribution(args, stand, profiles, probe, report)
