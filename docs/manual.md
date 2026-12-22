@@ -1561,8 +1561,11 @@ depth and scanning limits as other procedural selectors.
 
 The guard matches the escaped path and query without the fragment. It
 supports literal text and the finite regular-expression subset described
-above. Each rule needs a hostname scope and an explicit CSS target. The
-filter reevaluates when the document loads, when a relevant DOM mutation
+above. Each rule needs a hostname scope and an explicit CSS target. The bare
+uAssets selector `:not(:matches-path(/fanza/))` targets the document itself in
+the uBlock Origin 1.77.4 reference. Its hide action requires an element.
+DromYuq reports this form as skipped. The filter reevaluates when the document
+loads, when a relevant DOM mutation
 is observed, and after `popstate`. History changes that emit none of
 these signals are reflected on the next reevaluation.
 
