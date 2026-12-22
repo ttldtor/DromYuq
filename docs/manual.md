@@ -964,11 +964,14 @@ HTML script in the owning document, including an external script. An empty text
 argument behaves the same. The filter leaves callbacks without a current
 script and accesses in other documents alone. URL-context arguments are skipped.
 
-`Date.now` is also supported when the rule supplies a text pattern. The filter
-requires the native Date constructor and Date.now method in the page. Calls
-from scripts that do not match and callbacks without a current script keep
-the native clock. Reloading the rules restores the native descriptor when
-the filter still owns it.
+Unflagged branches can also use one `\s+` between alphanumeric or underscore
+literals. This form matches ECMAScript whitespace, including line breaks.
+
+`Date.now` and `Object.defineProperty` require a text pattern. The filter
+captures each native binding before page scripts and verifies it before
+installation. Calls from scripts that do not match and callbacks without a
+current script keep the current method. Reloading the rules restores the
+captured descriptor when the filter still owns it.
 
 ### Aborting property access by call stack
 
