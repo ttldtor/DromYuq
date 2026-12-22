@@ -97,6 +97,13 @@ skipped rules so you can check whether a list depends on them.
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.
 
+In the status window, **Blocked on current page** counts the checked network
+requests for the selected web document. **Show filtering activity** lists
+recent blocks, local replacements, and allowances with the applicable manual,
+imported, or dynamic rule. The journal stays in memory. It shows request URLs
+without credentials, query strings, or fragments. Cosmetic actions and
+scriptlets have their own effects and are outside these network counts.
+
 ## Write your own rules
 
 Open **Help → Troubleshooting Information → Profile Folder → Open Folder**

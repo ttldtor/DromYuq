@@ -526,6 +526,7 @@ const SAVE_REPORT = "dromyuq-save-import-report";
 const DYNAMIC_COMMAND = "dromyuq-dynamic-rules-command";
 const STATUS_TOPICS = [STATUS_REQUEST, RELOAD_RULES, IMPORT_LIST, REMOVE_IMPORT, SAVE_REPORT, DYNAMIC_COMMAND];
 const IMPORT_MODULE = "chrome://dromyuq/content/filter-import.jsm";
+const ACTIVITY_MODULE = "chrome://dromyuq/content/filter-activity.jsm";
 const COSMETIC_MODULE = "chrome://dromyuq/content/cosmetic.jsm";
 const SCRIPTLET_MODULE = "chrome://dromyuq/content/scriptlets.jsm";
 const NODE_TEXT_SCRIPTLET_MODULE = "chrome://dromyuq/content/node-text-scriptlets.jsm";
@@ -594,6 +595,7 @@ const PARTY_THIRD = 2;
 const DIAGNOSTIC_HOSTS = new Set(["127.0.0.1", "script.dromyuq.test"]);
 let engine = null;
 let listTools = null;
+let activityTools = null;
 let cosmeticTools = null;
 let scriptletTools = null;
 let dynamicTools = null;
@@ -612,7 +614,7 @@ class StartupError extends Error {}
 class RuleLoadError extends Error {}
 
 const statusProvider = {
-  observe(subject, topic) {
+  observe(subject, topic, data) {
     switch (topic) {
       case RELOAD_RULES:
         replaceRules(false);
@@ -630,17 +632,29 @@ const statusProvider = {
         dynamicCommand(subject.QueryInterface(Ci.nsISupportsString));
         break;
       case STATUS_REQUEST:
-        subject.QueryInterface(Ci.nsISupportsString).data = serializeStatus();
+        subject.QueryInterface(Ci.nsISupportsString).data = serializeStatus(true, data === "activity");
         break;
     }
   }
 };
 
-function serializeStatus() {
+function serializeStatus(includePage = false, includeJournal = false) {
   const digest = engine && engine.trustedImportDigest;
   const trusted = Boolean(digest && digest === scriptletTools.configuredTrustDigest());
   const importDetail = (status.importDetail || "") + (trusted ? " Trusted by its SHA-256." : "");
-  return JSON.stringify({ ...status, importDetail, blockedRequests: engine ? engine.blockedRequests : 0 });
+  const current = {...status, importDetail, blockedRequests: engine ? engine.blockedRequests : 0};
+  if (includePage && engine) {
+    let document = null, host = "";
+    try {
+      const browser = Services.wm.getMostRecentWindow("navigator:browser");
+      document = browser && browser.gBrowser.selectedBrowser.contentDocument;
+      host = document ? pageHost(document.nodePrincipal.URI) : "";
+    } catch (_) {
+      // The selected tab can close while the dialog is reading its counters.
+    }
+    current.pageActivity = engine.activity.snapshot(document, host, includeJournal);
+  }
+  return JSON.stringify(current);
 }
 
 function publishStatus(rules, detail = "") {
@@ -731,11 +745,12 @@ function readRuleSource(ctypes) {
     if (length === 0) {
       return { buffer: null, length: 0, rules: "Empty file" };
     }
-    const buffer = ctypes.uint8_t.array(length)(binary.readByteArray(length));
+    const data = binary.readByteArray(length);
+    const buffer = ctypes.uint8_t.array(length)(data);
     if (binary.available() !== 0) {
       throw new RuleLoadError("Rules file changed while being read.");
     }
-    return { buffer, length, rules: "Loaded" };
+    return { buffer, length, rules: "Loaded", lines: activityTools.sourceLines(Uint8Array.from(data)) };
   } finally {
     input.close();
   }
@@ -813,7 +828,8 @@ function openNative(data) {
              headerRules: [],
              importedCount: 0, importReport: null,
              hasImportedNetworkRules: false, popunderCandidates: new WeakMap(), html: null, dynamic: null,
-             dynamicEditor: null,
+             dynamicEditor: null, activity: activityTools.create(),
+             manualLines: null, importedLines: null,
              dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -839,7 +855,7 @@ function createRules(state) {
                                       : "Could not create native ruleset.");
   }
 
-  return { handle, rules: source.rules, prepareMs };
+  return { handle, rules: source.rules, prepareMs, lines: source.lines };
 }
 
 function adoptDynamicRules(state, candidate) {
@@ -940,6 +956,7 @@ function replaceRules(initial) {
   // handle before releasing the old one and sending any status notifications.
   const previous = state.handle;
   state.handle = candidate.handle;
+  state.manualLines = candidate.lines;
   if (previous) {
     state.release(previous);
   }
@@ -1032,6 +1049,7 @@ function loadImport(state, file, mode) {
 
     const cosmeticExceptionTypes = state.getCosmeticExceptions(candidate.handle);
     const inlinePolicyTypes = state.getInlinePolicyTypes(candidate.handle);
+    const importedLines = activityTools.sourceLines(candidate.report.bytes, candidate.report.provenance);
     if (persist) {
       try {
         listTools.saveList(bytes);
@@ -1049,6 +1067,7 @@ function loadImport(state, file, mode) {
     const previousURLSkips = state.urlSkips;
     const previousHeaderRules = state.headerRules;
     state.imported = candidate.handle;
+    state.importedLines = importedLines;
     state.trustedImportDigest = candidate.trustedDigest;
     state.csp = candidate.csp;
     state.redirects = candidate.redirects;
@@ -1149,6 +1168,7 @@ function removeImport() {
     const previousURLSkips = state.urlSkips;
     const previousHeaderRules = state.headerRules;
     state.imported = null;
+    state.importedLines = null;
     state.csp = [];
     state.redirects = [];
     state.queryRules = [];
@@ -1351,6 +1371,51 @@ function topDocumentHost(channel, requireConsistent = false) {
   return selected;
 }
 
+function activityPage(state, channel, info) {
+  try {
+    const source = info.loadingDocument;
+    const window = source && source.defaultView;
+    if (!window || window.closed || window.document !== source ||
+        !info.loadingPrincipal || !info.loadingPrincipal.equals(source.nodePrincipal)) return null;
+    const owner = window.top;
+    let document = null;
+    for (const top of topWindows(channel)) {
+      if (top !== owner) return null;
+      const candidate = top.document;
+      if (!pageHost(candidate.nodePrincipal.URI) || (document && document !== candidate)) return null;
+      document = candidate;
+    }
+    return state.activity.observe(document);
+  } catch (_) {
+    return null;
+  }
+}
+
+function activityURL(uri) {
+  const path = requestPath(uri).split("?", 1)[0];
+  return (uri.scheme + "://" + uri.asciiHostPort + path).slice(0, 512);
+}
+
+function dynamicRuleForActivity(rule) {
+  const fields = rule.split(" ");
+  if (/^https?:\/\//i.test(fields[1])) {
+    const uri = Services.io.newURI(fields[1], null, null);
+    fields[1] = activityURL(uri) + (fields[1].includes("?") ? "?\u2026" : "");
+  }
+  return fields.join(" ");
+}
+
+function recordActivity(state, page, result, uri, resource, origin, line, dynamicRule) {
+  if (!page) return;
+  try {
+    const source = origin === "Manual" ? state.manualLines : state.importedLines;
+    const rule = dynamicRule ? {text: dynamicRuleForActivity(dynamicRule)} : activityTools.sourceRule(source, line);
+    state.activity.record(page, result, activityURL(uri), DYNAMIC_RESOURCE_TYPES[resource], origin, rule);
+  } catch (_) {
+    // Observability must not change a request decision.
+  }
+}
+
 function initialPopupWindow(top, trigger) {
   try {
     const opener = top.opener;
@@ -1540,14 +1605,14 @@ function shouldRejectNonHttpPopup(top, principal, rawURL, scheme) {
   return true;
 }
 
-function dynamicMatch(state, channel, host, resource, url) {
+function dynamicMatch(state, channel, host, resource, url, onRule) {
   const top = topDocumentHost(channel);
   if (!top) {
     return null;
   }
   const party = requestParty(host, top);
   const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
-  return dynamicTools.match(state.dynamic, top, host, DYNAMIC_RESOURCE_TYPES[resource], thirdParty, url);
+  return dynamicTools.match(state.dynamic, top, host, DYNAMIC_RESOURCE_TYPES[resource], thirdParty, url, onRule);
 }
 
 function requestMethodContext(state, channel) {
@@ -2352,22 +2417,28 @@ const observer = {
       if (host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         return;
       }
+      const page = !popup && !navigation && resource !== RESOURCE_DOCUMENT ? activityPage(state, channel, info) : null;
       let dynamicBlocked = false;
       let dynamicAllowed = false;
+      let dynamicRule = null;
       if (dynamic && !popup && !navigation) {
         if (requestURL === undefined && policy.urls.size) {
           requestURL = filterURL(uri);
         }
-        const action = dynamicMatch(state, channel, host, resource, requestURL);
+        const action = dynamicMatch(state, channel, host, resource, requestURL,
+          page ? rule => { dynamicRule = rule; } : null);
         if (action === "block") {
           if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA &&
                                           resource !== RESOURCE_IMAGE && resource !== RESOURCE_SUBDOCUMENT)) {
-            blockRequest(state, channel);
+            if (blockRequest(state, channel)) {
+              recordActivity(state, page, "Blocked", uri, resource, "Dynamic", 0, dynamicRule);
+            }
             return;
           }
           dynamicBlocked = true;
         }
         if (action === "allow") {
+          recordActivity(state, page, "Allowed", uri, resource, "Dynamic", 0, dynamicRule);
           const frameTransform = resource === RESOURCE_SUBDOCUMENT && state.uriTransforms.some(group => group.frame);
           if (!frameTransform && (!state.queryRules.length || !canPruneQuery(channel, resource))) {
             return;
@@ -2378,7 +2449,9 @@ const observer = {
       const manualResource = resource === RESOURCE_SCRIPT || resource === RESOURCE_IMAGE;
       if ((!state.handle || !manualResource) && !imported) {
         if (dynamicBlocked) {
-          blockRequest(state, channel);
+          if (blockRequest(state, channel)) {
+            recordActivity(state, page, "Blocked", uri, resource, "Dynamic", 0, dynamicRule);
+          }
         }
         return;
       }
@@ -2399,6 +2472,7 @@ const observer = {
         decision.value = EXCEPTION;
       }
       const manualAllowed = decision.value === EXCEPTION;
+      let ruleSource = "Manual";
       if (result === 0 && decision.value !== EXCEPTION && imported) {
         const manualDecision = decision.value;
         const manualLine = line.value;
@@ -2408,9 +2482,11 @@ const observer = {
         const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
         result = matchImportedWithContext(state, imported, request, url, context, outputs,
           requestMethodContext(state, channel));
+        ruleSource = "Imported";
         if (result === 0 && manualDecision === BLOCK && decision.value !== EXCEPTION) {
           decision.value = manualDecision;
           line.value = manualLine;
+          ruleSource = "Manual";
         }
       }
       const documentDiagnostics = navigation && diagnostics && DIAGNOSTIC_HOSTS.has(host) &&
@@ -2424,11 +2500,13 @@ const observer = {
           if (decision.value === EXCEPTION && replacement.importantLegacyLine) {
             decision.value = BLOCK;
             line.value = replacement.importantLegacyLine;
+            ruleSource = "Imported";
           }
           if (dynamicBlocked || decision.value !== EXCEPTION) {
             if (replacement.legacyLine && decision.value !== BLOCK) {
               decision.value = BLOCK;
               line.value = replacement.legacyLine;
+              ruleSource = "Imported";
             }
             const blocked = dynamicBlocked || decision.value === BLOCK;
             const frameEligible = resource !== RESOURCE_SUBDOCUMENT ||
@@ -2439,6 +2517,7 @@ const observer = {
                 line.value = replacement.line;
                 ++state.blockedRequests;
                 redirected = true;
+                recordActivity(state, page, "Local replacement", uri, resource, "Imported", replacement.line, null);
                 if (diagnostics && DIAGNOSTIC_HOSTS.has(host) && replacement.uri === NOOP_TEXT_REPLACEMENT) {
                   writeTestLog("replacement redirect resource=image uri=" + NOOP_TEXT_REPLACEMENT);
                 }
@@ -2455,6 +2534,8 @@ const observer = {
       }
       if (!redirected && (dynamicBlocked || (result === 0 && decision.value === BLOCK)) &&
           blockRequest(state, channel)) {
+        recordActivity(state, page, "Blocked", uri, resource, dynamicBlocked ? "Dynamic" : ruleSource,
+          line.value, dynamicBlocked ? dynamicRule : null);
         if (popup) {
           closeBlockedPopup(popup);
         } else if (navigation) {
@@ -2463,6 +2544,9 @@ const observer = {
       }
 
       if (!redirected && !dynamicBlocked && result === 0 && decision.value !== BLOCK) {
+        if (decision.value === EXCEPTION && !dynamicAllowed) {
+          recordActivity(state, page, "Allowed", uri, resource, ruleSource, line.value, null);
+        }
         const spec = requestURL === undefined ? filterURL(uri) : requestURL;
         const sourceHost = navigation ? host : loadingHost(info);
         const context = nativeSourceContext(state, host, sourceHost, navigation ? PARTY_FIRST : undefined);
@@ -2512,6 +2596,7 @@ function startup(data) {
     cosmeticTools = Cu.import(COSMETIC_MODULE, {}).CosmeticFilters;
     scriptletTools = Cu.import(SCRIPTLET_MODULE, {}).ScriptletFilters;
     listTools = Cu.import(IMPORT_MODULE, {}).FilterImport;
+    activityTools = Cu.import(ACTIVITY_MODULE, {}).FilterActivity;
     dynamicTools = Cu.import(DYNAMIC_MODULE, {}).DynamicRules;
     documentTools = Cu.import(DOCUMENT_MODULE, {}).DocumentBlocking;
     popupPolicy = Cu.import(POPUP_POLICY_MODULE, {}).PopupPolicy;

@@ -1742,6 +1742,33 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
         if case is None:
             self.send(404)
             return
+        if path.startswith("/activity-log/"):
+            if path == "/activity-log/page":
+                body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const suffix = "?privateParam=do-not-log&" + location.search.slice(1) + "#privateFragment";
+const resources = ["manual", "imported", "excepted", "dynamic", "allowed", "control"];
+window.addEventListener("pagehide", () => navigator.sendBeacon("/activity-log/late-old" + location.search, "old"));
+Promise.all(resources.map(name => new Promise(resolve => {
+  const node = document.createElement("script");
+  node.onload = () => resolve([name, true]);
+  node.onerror = () => resolve([name, false]);
+  node.src = "/activity-log/" + name + ".js" + suffix;
+  document.head.appendChild(node);
+}))).then(rows => fetch("/result" + location.search, {method:"POST",body:JSON.stringify(Object.fromEntries(rows))}));
+</script>'''
+                mime = "text/html; charset=utf-8"
+            elif path == "/activity-log/blank":
+                body = b'<!doctype html><link rel="icon" href="data:,"><title>Blank activity page</title>'
+                mime = "text/html; charset=utf-8"
+            elif path.endswith(".js"):
+                body, mime = b";", "application/javascript"
+            else:
+                self.send(404)
+                return
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, mime)
+            return
         if path == "/adsbygoogle-fixture/page":
             config = case["adsbygoogle_fixture"]
             body = b'''<!doctype html><link rel="icon" href="data:,"><body>
@@ -6640,6 +6667,12 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/activity-log/late-old" and length == 3:
+            self.rfile.read(length)
+            with self.server.lock:
+                self.record("POST", path, run, case, 204, length)
+            self.send(204)
+            return
         if case is not None and path == "/popup-target" and length == 0:
             body = POPUNDER_TARGET_PAGE.encode("utf-8")
             with self.server.lock:
@@ -15595,6 +15628,69 @@ def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=Fal
                 row["errors"].append(browser.close_message)
 
 
+def check_filtering_activity(args, stand, profile_root, report):
+    row = report["filtering_activity"] = {"errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "activity-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "filtering-activity")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "activity-probe").touch()
+    (profile / "dromyuq-rules.txt").write_text("/activity-log/manual.js$script\n", encoding="utf-8")
+    (profile / "dromyuq-imported-filters.txt").write_text(
+        "/activity-log/imported.js$script\n/activity-log/excepted.js$script\n"
+        "@@/activity-log/excepted.js$script\n/activity-log/allowed.js$script\n/activity-log/late-old$ping\n",
+        encoding="utf-8")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    dynamic_block = f"127.0.0.1 {origin}/activity-log/dynamic.js script block"
+    dynamic_allow = f"127.0.0.1 {origin}/activity-log/allowed.js?privateParam=do-not-log script allow"
+    redacted_allow = f"127.0.0.1 {origin}/activity-log/allowed.js?… script allow"
+    (profile / "dromyuq-dynamic-rules.txt").write_text(f"{dynamic_block}\n{dynamic_allow}\n", encoding="utf-8")
+    warm, run = stand.new_run("activity-warm"), stand.new_run("activity-page")
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        initial = read_status_probe(browser, args.timeout)
+        if "error" in initial:
+            raise RuntimeError(initial["error"])
+        case = stand.runs[run]
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{origin}/activity-log/page?run={run}"
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Filtering activity HTTP fixture did not finish")
+        expected = {"manual": False, "imported": False, "excepted": True,
+                    "dynamic": False, "allowed": True, "control": True}
+        if case["result"] != expected:
+            raise RuntimeError(f"Unexpected applied rules: {case['result']!r}")
+        (profile / "activity-ready.go").touch()
+        activity = row["dialog"] = read_status_probe(browser, args.timeout, "activity.json")
+        first = activity["first"]
+        journal = first["journal"]
+        required = (
+            f"Blocked · script · {origin}/activity-log/manual.js\nManual · line 1 · /activity-log/manual.js$script",
+            f"Blocked · script · {origin}/activity-log/imported.js\nImported · line 1 · /activity-log/imported.js$script",
+            f"Allowed · script · {origin}/activity-log/excepted.js\nImported · line 3 · @@/activity-log/excepted.js$script",
+            f"Blocked · script · {origin}/activity-log/dynamic.js\nDynamic · {dynamic_block}",
+            f"Allowed · script · {origin}/activity-log/allowed.js\nDynamic · {redacted_allow}",
+        )
+        if (first["session"] != "3" or not first["page"].startswith("3 of ") or
+                len(journal.split("\n\n")) != len(required) or not all(entry in journal for entry in required) or
+                "privateParam" in journal or "privateFragment" in journal or activity["restored"] != first or
+                activity["otherTab"] != {"page": "No web page selected", "session": "3", "journal": ""} or
+                activity["nextPage"] != {"page": "0 of 0 checked requests · 127.0.0.1", "session": "4", "journal": ""} or
+                any(request["path"] == "/activity-log/late-old" for request in case["requests"])):
+            raise RuntimeError(f"Incorrect activity counters, tab attribution or rule journal: {activity!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_prototype_undefined(args, stand, profile_root, probe, report):
     row = report["prototype_undefined"] = {"scenarios": [], "errors": []}
     for label in ("stock", "active", "exception", "reload", "descriptor", "root"):
@@ -20813,6 +20909,8 @@ def main():
                          help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--prototype-undefined-only", action="store_true",
                          help="check scoped prototype constants, native assignments and teardown")
+    focused.add_argument("--filtering-activity-only", action="store_true",
+                         help="verify page counters, exact applied network rules and tab isolation")
     focused.add_argument("--dynamic-auxiliary-resources-only", action="store_true",
                          help="check dynamic URL precedence for objects, pings and other requests")
     focused.add_argument("--trusted-node-text-only", action="store_true",
@@ -21430,6 +21528,8 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
+        elif args.filtering_activity_only:
+            check_filtering_activity(args, stand, profiles, report)
         elif args.prototype_undefined_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21868,6 +21968,8 @@ def main():
         checks.append(report["current_window_onload"])
     if "prototype_undefined" in report:
         checks.append(report["prototype_undefined"])
+    if "filtering_activity" in report:
+        checks.append(report["filtering_activity"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:

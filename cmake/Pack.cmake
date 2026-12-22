@@ -27,6 +27,7 @@ set(extension_files
   status.xul
   status.js
   filter-import.jsm
+  filter-activity.jsm
   cosmetic.jsm
   scriptlets.jsm
   node-text-scriptlets.jsm

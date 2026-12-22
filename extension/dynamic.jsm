@@ -278,7 +278,7 @@ function hostsFromMostSpecific(host) {
   return hosts;
 }
 
-function matchURL(index, sources, reqURL, type) {
+function matchURL(index, sources, reqURL, type, onRule) {
   if (!reqURL) {
     return null;
   }
@@ -291,7 +291,9 @@ function matchURL(index, sources, reqURL, type) {
       for (const [prefix, action] of prefixes) {
         if (reqURL.startsWith(prefix)) {
           // A generic URL block does not select the popup behavior.
-          return type === "popup" && ruleType === "*" && action === "block" ? null : action;
+          if (type === "popup" && ruleType === "*" && action === "block") return null;
+          if (onRule) onRule(`${source} ${prefix} ${ruleType} ${action}`);
+          return action;
         }
       }
     }
@@ -299,11 +301,12 @@ function matchURL(index, sources, reqURL, type) {
   return null;
 }
 
-function matchHostname(index, sources, target, type, thirdParty) {
+function matchHostname(index, sources, target, type, thirdParty, onRule) {
   function fromSources(destination, ruleType) {
     for (const candidate of sources) {
       const action = index.get(candidate + " " + destination + " " + ruleType);
       if (action) {
+        if (onRule) onRule(`${candidate} ${destination} ${ruleType} ${action}`);
         return action;
       }
     }
@@ -338,15 +341,15 @@ function matchHostname(index, sources, target, type, thirdParty) {
   return fromSources("*", "*");
 }
 
-function match(index, sourceHost, targetHost, type, thirdParty, reqURL) {
+function match(index, sourceHost, targetHost, type, thirdParty, reqURL, onRule) {
   const source = hostname(sourceHost);
   const target = hostname(targetHost);
   if (!source || !target || source === "*" || target === "*") {
     return null;
   }
   const sources = [...hostsFromMostSpecific(source), "*"];
-  return matchURL(index.urls, sources, reqURL, type) ||
-    matchHostname(index.hosts, sources, target, type, thirdParty);
+  return matchURL(index.urls, sources, reqURL, type, onRule) ||
+    matchHostname(index.hosts, sources, target, type, thirdParty, onRule);
 }
 
 function matchPopup(index, sourceHost, targetHost, thirdParty, reqURL) {
