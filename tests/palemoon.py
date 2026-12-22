@@ -8031,13 +8031,16 @@ def check_scoped_image_suffix(args, stand, profile_root, report):
                 raise RuntimeError("No scoped image suffix result")
             with stand.lock:
                 item["page"], events = case["result"], list(case["requests"])
+            item["origin_gets"] = {}
             for request in requests:
                 name = request["name"]
                 url = urlsplit(request["url"])
                 passed = host != source or name not in blocked
                 hits = sum(event["method"] == "GET" and event["host"] == url.netloc and
                            event["path"] == url.path and event["query"] == url.query for event in events)
-                if hits != int(passed) or item["page"].get(name) != {"loaded": passed, "executed": passed}:
+                item["origin_gets"][name] = hits
+                # A successful image load can retry at the transport layer. A blocked image may not reach the origin.
+                if bool(hits) != passed or item["page"].get(name) != {"loaded": passed, "executed": passed}:
                     raise RuntimeError(f"{host} {name}: expected pass={passed}, got {item['page'].get(name)!r}, GETs={hits}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
