@@ -1668,6 +1668,11 @@ fetch("/navigator-gpc/echo?run=" + run).then(response => response.json())
         if path == "/next":
             with self.server.lock:
                 target = case["next"]
+                delay = case.get("next_delivery_delay", 0)
+                if target and delay:
+                    case["next_deliveries"] = case.get("next_deliveries", 0) + 1
+            if target and delay:
+                time.sleep(delay)
             self.send(200, target.encode("ascii")) if target else self.send(204)
             return
         if path == "/cosmetic-command":
@@ -3124,9 +3129,17 @@ setTimeout(() => fetch("/result" + location.search, {
             mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/warm":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
-setInterval(function() { fetch('/next' + location.search).then(function(r) {
-  if (r.status === 200) r.text().then(function(url) { location.replace(url); });
-}); }, 100);</script>'''
+async function next() {
+  try {
+    const response = await fetch('/next' + location.search);
+    if (response.status === 200) {
+      location.replace(await response.text());
+      return;
+    }
+  } catch (_) { }
+  setTimeout(next, 100);
+}
+setTimeout(next, 100);</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/xhr-abort/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
@@ -15488,12 +15501,18 @@ def check_document_query_prune(args, stand, profile_root, probe, report):
                         status.get("import", {}).get("skipped") != "1"):
                     raise RuntimeError(f"Unexpected document query import: {status!r}")
                 with stand.lock:
+                    if label == "bypass":
+                        stand.runs[warm]["next_delivery_delay"] = 0.35
                     stand.runs[warm]["next"] = f"{base}frame?run={run}" if label == "iframe" else url
                 case = stand.runs[run]
                 if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError(f"No document query result for {label}")
                 with stand.lock:
                     item["page"] = case["result"]
+                    if label == "bypass":
+                        item["warm_deliveries"] = stand.runs[warm].get("next_deliveries", 0)
+                if label == "bypass" and item["warm_deliveries"] != 1:
+                    raise RuntimeError(f"Expected exactly one warm navigation delivery: {item['warm_deliveries']}")
                 expected = (f"{base}allowed?run={run}&keep=1#fragment" if label == "allowed" else url)
                 if item["page"] != {"href": expected}:
                     raise RuntimeError(f"Unexpected document URL for {label}: {item['page']!r}")
