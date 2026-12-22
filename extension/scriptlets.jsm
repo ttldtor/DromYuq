@@ -107,6 +107,7 @@ const STRING_ARGUMENT_METHODS = new Map([["String.prototype.startsWith", "starts
   ["String.prototype.indexOf", "indexOf"]]);
 const MAX_STRING_ARGUMENT_UNITS = 4096;
 const MAX_OUTBOUND_TEXT_UNITS = 4096;
+const TEXT_DECODER_TARGET = "TextDecoder.prototype.decode";
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
@@ -1282,10 +1283,31 @@ function parseStringArgument(args) {
     key: "string-argument:" + JSON.stringify(args.slice(1))};
 }
 
+function parseDecodedSpan(pattern) {
+  if (!pattern.startsWith("/") || !pattern.endsWith("/")) return null;
+  const parts = pattern.slice(1, -1).split(".+?");
+  const regexLiteral = /^(?:[^\\^$.*+?()[\]{}|/]|\\[\\^$.*+?()[\]{}|/-])+$/;
+  if (parts.length !== 2 || !parts.every(part => regexLiteral.test(part))) return null;
+  const [prefix, suffix] = parts.map(part => part.replace(/\\([\\^$.*+?()[\]{}|/-])/g, "$1"));
+  return {prefix, suffix};
+}
+
 function parseOutboundText(args) {
-  const [, target, pattern, replacement] = args;
-  if (args.length !== 4 || target !== "atob" || pattern.length > MAX_METHOD_PREDICATE_LENGTH ||
+  const [, target, pattern, replacement = ""] = args;
+  if ((args.length !== 3 && args.length !== 4) || !pattern || pattern.length > MAX_METHOD_PREDICATE_LENGTH ||
       replacement.length > MAX_METHOD_PREDICATE_LENGTH || /[^ -~]|\$/.test(replacement)) return null;
+  if (target === TEXT_DECODER_TARGET) {
+    if (/[^ -~]/.test(pattern)) return null;
+    if (pattern.startsWith("/")) {
+      const span = replacement === "" && parseDecodedSpan(pattern);
+      return span ? {family: "outboundDecodedSpan", target, span, condition: {literal: span.prefix},
+        requiresTrust: true, key: "outbound-span:" + pattern} : null;
+    }
+    if (args.length !== 4) return null;
+    return {family: "outboundDecodedText", target, replacement, condition: {literal: pattern}, requiresTrust: true,
+      key: "outbound-decoded:" + JSON.stringify(args.slice(1))};
+  }
+  if (target !== "atob" || args.length !== 4) return null;
   const urlStart = "/^https:\\/\\/";
   const suffix = ".+/";
   if (!pattern.startsWith(urlStart) || !pattern.endsWith(suffix)) return null;
@@ -2597,17 +2619,34 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
+function removeDecodedSpan(text, {prefix, suffix}) {
+  let start = 0;
+  const lineEnd = /[\n\r\u2028\u2029]/g;
+  for (;;) {
+    const separator = lineEnd.exec(text);
+    const end = separator ? separator.index : text.length;
+    const line = text.slice(start, end);
+    const first = line.indexOf(prefix);
+    if (first >= 0) {
+      const last = line.indexOf(suffix, first + prefix.length + 1);
+      if (last >= 0) return text.slice(0, start + first) + text.slice(start + last + suffix.length);
+    }
+    if (!separator) return text;
+    start = end + 1;
+  }
+}
+
 function installNativeTransforms(page, window, document, rules, records, mayUseTrusted) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const generation = currentScriptGeneration;
   if (!snapshot || !snapshot.argumentProxy || !sameStackDescriptor(page, "Proxy", snapshot.argumentProxy)) return;
   for (const [target, binding] of snapshot.argumentTargets) {
     const applicable = rules.filter(rule => rule.target === target);
-    const {owner, method, previous, stringRoot} = binding;
-    const sameRoot = () => !stringRoot || (sameStackDescriptor(page, "String", stringRoot.slot) &&
-      sameStackDescriptor(stringRoot.value, "prototype", stringRoot.prototype));
+    const {owner, method, previous, rootName, root, output} = binding;
+    const sameRoot = () => !root || (sameStackDescriptor(page, rootName, root.slot) &&
+      sameStackDescriptor(root.value, "prototype", root.prototype));
     if (!applicable.length || !sameRoot() || !sameStackDescriptor(owner, method, previous)) continue;
-    const maximumLength = stringRoot ? MAX_STRING_ARGUMENT_UNITS : MAX_NUMERIC_ARGUMENT_UNITS;
+    const maximumLength = root ? MAX_STRING_ARGUMENT_UNITS : MAX_NUMERIC_ARGUMENT_UNITS;
     let installed = null;
     const owns = () => {
       const current = Object.getOwnPropertyDescriptor(owner, method);
@@ -2619,7 +2658,7 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
     function replaceArgument(args) {
       if (args.length === 0) return;
       const value = args[0];
-      if (typeof value === "string" || (!stringRoot && (typeof value === "number" || value === null))) {
+      if (typeof value === "string" || (!root && (typeof value === "number" || value === null))) {
         const text = String(value);
         try {
           if (text.length <= maximumLength && applicable.some(rule => patternMatches(rule.condition, text)) && active()) {
@@ -2635,7 +2674,7 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
     }
     const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
     Object.setPrototypeOf(handler, null);
-    handler.apply = target === "atob" ?
+    handler.apply = output ?
       Cu.exportFunction((_target, receiver, args) => {
         const original = Reflect.apply(previous.value, receiver, args);
         if (typeof original !== "string" || original.length > MAX_OUTBOUND_TEXT_UNITS ||
@@ -2643,7 +2682,10 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
         try {
           if (!active()) return original;
           let result = original;
-          for (const rule of applicable) result = result.replace(rule.condition.regex, rule.replacement);
+          for (const rule of applicable) {
+            result = rule.span ? removeDecodedSpan(result, rule.span) :
+              result.replace(rule.condition.regex || rule.condition.literal, rule.replacement);
+          }
           return result;
         } catch (_) {
           return original;
@@ -3840,14 +3882,21 @@ const stackCreationObserver = {
       }
       const atob = stackDescriptor(page, "atob");
       if (atob && atob.configurable && atob.writable && pageNativeFunction(page, atob.value, "atob")) {
-        argumentTargets.set("atob", {owner: page, method: "atob", previous: atob});
+        argumentTargets.set("atob", {owner: page, method: "atob", previous: atob, output: true});
+      }
+      const decoder = stackConstructor(page, "TextDecoder");
+      const decode = decoder && stackDescriptor(decoder.owner, "decode");
+      if (decode && decode.configurable && decode.writable &&
+          pageNativeFunction(page, decoder.value, "TextDecoder") && pageNativeFunction(page, decode.value, "decode")) {
+        argumentTargets.set(TEXT_DECODER_TARGET, {owner: decoder.owner, method: "decode", previous: decode,
+          rootName: "TextDecoder", root: decoder, output: true});
       }
       const stringRoot = stackConstructor(page, "String");
       if (stringRoot && pageNativeFunction(page, stringRoot.value, "String")) {
         for (const [target, method] of STRING_ARGUMENT_METHODS) {
           const previous = stackDescriptor(stringRoot.owner, method);
           if (previous && previous.configurable && previous.writable && pageNativeFunction(page, previous.value, method)) {
-            argumentTargets.set(target, {owner: stringRoot.owner, method, previous, stringRoot});
+            argumentTargets.set(target, {owner: stringRoot.owner, method, previous, rootName: "String", root: stringRoot});
           }
         }
       }
@@ -5024,7 +5073,8 @@ const observer = {
         }
       }
       const nativeTransforms = applicable.filter(rule => rule.family === "numericArgument" ||
-        rule.family === "stringArgument" || rule.family === "outboundText");
+        rule.family === "stringArgument" || rule.family === "outboundText" || rule.family === "outboundDecodedText" ||
+        rule.family === "outboundDecodedSpan");
       if (nativeTransforms.length) {
         try {
           installNativeTransforms(page, window, document, nativeTransforms, records, mayUseTrustedScriptlet);

@@ -814,6 +814,20 @@ input conversion and errors remain intact. DromYuq only considers decoded
 results up to 4,096 code units. An exact exception, loss of trust, rule
 reload or replacement of the native binding stops the edit.
 
+For a verified `TextDecoder.prototype.decode` the same scriptlet also
+accepts a nonempty printable ASCII substring and a literal replacement.
+It changes only the first match in each returned chunk. The browser
+retains control of streaming input, partial characters and decoding errors.
+
+~~~text
+example.test##+js(trusted-replace-outbound-text, TextDecoder.prototype.decode, ad-placeholder, filtered)
+~~~
+
+For removal, the decoder variant also accepts two literal delimiters
+separated by a single `.+?` in slash notation. This removes the first
+nonempty delimited span on one line. The 4,096-code-unit limit applies
+to each returned chunk, and exact exceptions and list trust still apply.
+
 ### Renaming a key in a trusted JSON argument
 
 Use `trusted-replace-argument` on argument `0` of the page's native
