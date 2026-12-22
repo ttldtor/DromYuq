@@ -6218,8 +6218,8 @@ void allResourceFilters() {
         "All-resource rules retain separate ordinary and explicit cancellation atoms");
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
     // uBO's $all includes popup, document and inline contexts, but not popunder or hiding.
-    const bool outsideAll = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE ||
-                            resource == Resource::POPUNDER;
+    const bool outsideAll =
+      resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE || resource == Resource::POPUNDER;
     const auto decision = outsideAll ? Decision::NO_MATCH : Decision::BLOCK;
     expectContext(rules, decision, outsideAll ? 0 : 1, "https://target.test/all?q", Party::FIRST, "target.test",
                   resource);
@@ -6250,8 +6250,8 @@ void leadingWildcardLiterals() {
   check(dispositions == std::vector<std::uint8_t>({1, 7, 8, 1, 1}),
         "Leading wildcard literals keep typed exceptions and badfilter identities");
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool outsideAll = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE ||
-                            resource == Resource::POPUNDER;
+    const bool outsideAll =
+      resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE || resource == Resource::POPUNDER;
     expectContext(rules, outsideAll ? Decision::NO_MATCH : Decision::BLOCK, outsideAll ? 0 : 1,
                   "https://content.steamplay.example/x", Party::THIRD, "content.steamplay.example", resource);
   }

@@ -217,9 +217,9 @@ inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::I
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT,        Resource::IMAGE,      Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::POPUP,         Resource::MEDIA,      Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE,  Resource::OBJECT,     Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER,
+  Resource::SCRIPT,        Resource::IMAGE,       Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
+  Resource::POPUP,         Resource::MEDIA,       Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
+  Resource::SPECIFICHIDE,  Resource::OBJECT,      Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER,
   Resource::INLINE_SCRIPT, Resource::INLINE_FONT, Resource::POPUNDER};
 
 /// Navigation types which require an explicit positive filter option.

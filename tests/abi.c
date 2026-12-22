@@ -643,23 +643,23 @@ static int popunderContract(void) {
     CHECK(dispositions[index] == DROMYUQ_IMPORT_UNSUPPORTED);
   }
 
-  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
-                  "sub.source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD, "sub.source.test", &decision,
+                  &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_BLOCK && line == 1);
-  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/allowed", DROMYUQ_PARTY_THIRD,
-                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/allowed", DROMYUQ_PARTY_THIRD, "source.test", &decision,
+                  &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
-  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_FIRST,
-                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_FIRST, "source.test", &decision,
+                  &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
-                  "unrelated.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD, "unrelated.test", &decision,
+                  &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
-                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD, "source.test", &decision, &line) ==
+        DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchSite(rules, DROMYUQ_DOCUMENT, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
-                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(matchSite(rules, DROMYUQ_DOCUMENT, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD, "source.test", &decision,
+                  &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
 
@@ -734,8 +734,8 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, DROMYUQ_POPUNDER + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision,
-                     &line) == DROMYUQ_OK);
+  CHECK(matchContext(rules, DROMYUQ_POPUNDER + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision, &line) ==
+        DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
   rules = NULL;
