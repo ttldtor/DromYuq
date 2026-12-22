@@ -1108,6 +1108,12 @@ local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
 reports important rewrite directives and important modifier exceptions
 as unsupported.
 
+With an explicit `$media` type, `noopmp3-0.1s` and `noop-0.1s.mp3`
+select a local MP3 generated from 100 milliseconds of silence. The same
+priority and exact modifier exceptions apply. Pale Moon checks the page's
+media CSP and decodes the response with its native audio support. A rule
+combining media and XHR with this token is reported as skipped.
+
 [uBlock Origin redirect syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#redirect)
 
 ### Query parameter removal
