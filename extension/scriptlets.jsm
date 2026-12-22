@@ -1203,11 +1203,20 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       key: "remove-class:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
-    return parseFetch(args, true);
+    if (args.length !== 2 && args.length !== 3) return null;
+    const body = args.length === 3 ? XHRScriptlets.parseResponseLength(args[2]) : null;
+    if (args.length === 3 && !body) return null;
+    const request = parseFetch(args.slice(0, 2), true);
+    return request ? Object.assign(request, {body,
+      key: body ? "fetch-body:" + JSON.stringify(args.slice(1)) : request.key}) : null;
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
-    const request = parseFetch(args);
-    return request ? Object.assign(request, { family: "xhr", key: "xhr:" + args[1] }) : null;
+    if (args.length !== 2 && args.length !== 3) return null;
+    const body = args.length === 3 ? XHRScriptlets.parseResponseLength(args[2]) : null;
+    if (args.length === 3 && !body) return null;
+    const request = parseFetch(args.slice(0, 2));
+    return request ? Object.assign(request, { family: "xhr", body,
+      key: body ? "xhr-body:" + JSON.stringify(args.slice(1)) : "xhr:" + args[1] }) : null;
   }
   if (token === "trusted-json-edit") {
     return trustedSource || exception ? parseJsonEdit(args) : null;
@@ -1274,9 +1283,14 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
     const name = documentProperty ? target.slice("document.".length) : target;
+    const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
+    if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
+      return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
+        key: "current-script:" + JSON.stringify([target]) };
+    }
     const pattern = parseCurrentScriptPattern(args[2] || "");
     if (args.length !== 3 || !pattern || (!pattern.ordered && !hasPattern(pattern)) ||
-        (documentProperty ? !CURRENT_DOCUMENT_METHODS.has(name) : !validPropertyName(name))) {
+        (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
     return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty,
@@ -2335,8 +2349,20 @@ function preventFetch(page, rules) {
       try {
         const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
         const details = ownCall ? fetchMethod(options, objectPrototype) : null;
-        if (details && rules.some(rule => (details.mode === undefined || rule.predicates.has("mode")) &&
-            fetchMatches(rule, url, details.method, details.mode))) {
+        let selected = null, conflict = false;
+        if (details) {
+          for (const rule of rules) {
+            if ((details.mode !== undefined && !rule.predicates.has("mode")) ||
+                !fetchMatches(rule, url, details.method, details.mode)) continue;
+            // Previously supported empty substitutions keep their precedence over new numeric bodies.
+            if (!rule.body) { selected = rule; conflict = false; break; }
+            if (!selected) selected = rule;
+            else if (selected.body.minimum !== rule.body.minimum || selected.body.maximum !== rule.body.maximum) {
+              conflict = true;
+            }
+          }
+        }
+        if (selected && !conflict) {
           // Validate the same literal method and mode before substituting the response.
           if (details.method === undefined && details.mode === undefined) {
             new Request(url);
@@ -2349,7 +2375,17 @@ function preventFetch(page, rules) {
             new Request(url, requestInit);
           }
           if (generation !== fetchGeneration) return Reflect.apply(original, receiver, args);
-          const response = new Response("", responseInit);
+          const text = selected.body ? XHRScriptlets.generateResponseText(selected.body) : "";
+          let init = responseInit;
+          if (selected.body) {
+            // Per-response fields cannot change the shared default-empty initialization or another response.
+            const fields = Cu.waiveXrays(Cu.cloneInto({"content-length": String(text.length)}, page));
+            Object.setPrototypeOf(fields, null);
+            init = Cu.waiveXrays(Cu.cloneInto({}, page));
+            Object.setPrototypeOf(init, null);
+            init.headers = fields;
+          }
+          const response = new Response(text, init);
           Object.defineProperties(Cu.waiveXrays(response), {
             url: { value: url },
             statusText: { value: "OK" },
@@ -3427,10 +3463,8 @@ function installNestedReadAborts(page, signal, rules, records, conflictingRoots)
   }
 }
 
-function currentScriptText(document, work) {
-  const script = document.currentScript;
-  if (!script || script.ownerDocument !== document || script.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
-      script.localName !== "script" || script.hasAttribute("src")) {
+function currentScriptText(script, work) {
+  if (script.hasAttribute("src")) {
     return null;
   }
   const parts = [];
@@ -3473,14 +3507,19 @@ function currentScriptProperty(target, name, allowInherited) {
 
 function currentScriptMatcher(document, group, work) {
   const generation = currentScriptGeneration;
+  const anyScript = group.some(rule => rule.anyScript);
   const scans = group.reduce((total, rule) => total +
     (rule.ordered ? rule.literals.length + rule.ordered.length + 1 : 1), 0);
   return () => {
-    if (generation !== currentScriptGeneration || work.checks === 0 || work.text === 0) return false;
+    if (generation !== currentScriptGeneration || work.checks === 0 || (!anyScript && work.text === 0)) return false;
     work.checks--;
     let text;
     try {
-      text = currentScriptText(document, work);
+      const script = document.currentScript;
+      if (!script || script.ownerDocument !== document || script.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+          script.localName !== "script") return false;
+      if (anyScript) return true;
+      text = currentScriptText(script, work);
     } catch (_) {
       return false;
     }

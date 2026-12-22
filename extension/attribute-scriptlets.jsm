@@ -82,7 +82,7 @@ function parseRemoval(args) {
   }
   const attributes = args[0].split(/\s*\|\s*/).map(attr => attr.toLowerCase());
   if (attributes.length > MAX_REMOVED_ATTRIBUTES ||
-      !attributes.every(attr => attr === "style" || validAttribute(attr))) {
+      !attributes.every(attr => attr === "style" || attr === "onerror" || validAttribute(attr))) {
     return null;
   }
   const behavior = args[2] || "";

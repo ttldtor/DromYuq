@@ -487,6 +487,19 @@ const MEDIA_REPLACEMENT = "data:video/mp4;base64," +
   "cHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAR//73iB8yy2+catdqphTfAAAACUGaJGxBD/6rgAAAAAhB" +
   "nkJ4h39GwQAAAAgBnmF0Q39MQAAAAAgBnmNqQ39MQQAAAA9BmmhJqEFomUwId//+q4EAAAAKQZ6GRREsO/9GwQAAAAgBnqV0Q39M" +
   "QQAAAAgBnqdqQ39MQAAAAA5BmqlJqEFsmUwIb//+qw==";
+// Original silent MP3: 4410 zero PCM samples at 44100 Hz, a nominal 100 ms, encoded deterministically.
+const MP3_REPLACEMENT = "data:audio/mpeg;base64," +
+  "//tAwAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAFAAACwABoaGhoaGhoaGhoaGhoaGhoaGhojo6Ojo6Ojo6Ojo6Ojo6O" +
+  "jo6Ojo60tLS0tLS0tLS0tLS0tLS0tLS0tNra2tra2tra2tra2tra2tra2tra//////////////////////////8AAAAATGF2" +
+  "ZiBsYW1lAAAAAAAAAAAAAAAAJAMGAAAAAAAAAsDL8WviAAAAAAD/+xDEAAPAAAGkAAAAIAAANIAAAARMQU1FMy4xMDBVVVVV" +
+  "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7" +
+  "EsQpg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+  "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/7EMRTg8AAAaQAAAAgAAA0gAAABFVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+  "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sSxH0DwAAB" +
+  "pAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+  "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxKcDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+  "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=";
+const MEDIA_REPLACEMENTS = new Map([["", MEDIA_REPLACEMENT], ["noop-0.1s.mp3", MP3_REPLACEMENT]]);
 const NOOP_TEXT_REPLACEMENT = "data:text/plain;base64,Cg==";
 // Code-owned image-request replacements, including transparent bitmaps of the requested dimensions.
 const IMAGE_REPLACEMENTS = new Map([
@@ -1478,7 +1491,7 @@ function replacementMatch(state, request, spec, context) {
       importantLegacyLine = sourceLine;
     if (group.blockOnly) continue;
     const uri = type === "script" ? SCRIPT_REPLACEMENTS.get(group.token) :
-      type === "media" ? MEDIA_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
+      type === "media" ? MEDIA_REPLACEMENTS.get(group.token) : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
     if (!previous || (group.important && !previous.important) ||
         (group.important === previous.important && sourceLine < previous.line)) {
@@ -1956,6 +1969,7 @@ function installJSONResponse(state, channel, info, type) {
 const responseObserver = {
   observe(subject, topic) {
     const state = engine;
+    const dynamic = state && state.dynamic && (state.dynamic.hosts.size || state.dynamic.urls.size);
     const scriptingSwitch = state && state.dynamic && state.dynamic.scriptingSwitches.size;
     const headerRules = state && state.imported && state.headerRules.length;
     const htmlRules = state && state.html && topic === "http-on-examine-response";
@@ -1963,7 +1977,7 @@ const responseObserver = {
     const remoteFontSwitch = state && state.dynamic && state.dynamic.remoteFontSwitches.size;
     const largeMediaSwitch = state && state.dynamic && state.dynamic.largeMediaSwitches.size;
     const jsonRules = state && topic === "http-on-examine-response" && scriptletTools && scriptletTools.hasJSONResponses();
-    if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies &&
+    if (!state || ((!state.imported || !state.csp.length) && !inlinePolicies && !dynamic &&
                    !scriptingSwitch && !remoteFontSwitch && !headerRules && !largeMediaSwitch && !htmlRules && !jsonRules)) {
       return;
     }
@@ -2004,6 +2018,17 @@ const responseObserver = {
       }
       const path = requestPath(uri);
       const spec = filterURL(uri);
+      let inlineAction = null;
+      if (!scriptingDisabled && dynamic && topHost && spec && host &&
+          host.length <= MAX_HOST_BYTES && path.length <= MAX_PATH_BYTES) {
+        const party = requestParty(host, topHost);
+        const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
+        // Dynamic rules use the top site; their virtual target is the protected document.
+        inlineAction = dynamicTools.match(state.dynamic, topHost, host, "inline-script", thirdParty, spec);
+        if (inlineAction === "block") {
+          policies.push(NO_INLINE_SCRIPT_CSP);
+        }
+      }
       if (!state.imported || (!state.csp.length && !inlinePolicies) || !spec || !host ||
           host.length > MAX_HOST_BYTES || path.length > MAX_PATH_BYTES) {
         appendCspPolicies(channel, policies, type, path);
@@ -2028,6 +2053,7 @@ const responseObserver = {
 
       // Inline scripts use the protected document. Inline fonts keep the normal frame initiator.
       if ((inlinePolicies & INLINE_SCRIPT_POLICY) && !scriptingDisabled &&
+          inlineAction !== "block" && inlineAction !== "allow" &&
           matchInline(RESOURCE_INLINE_SCRIPT, nativeSourceContext(state, host, host))) {
         policies.push(NO_INLINE_SCRIPT_CSP);
       }

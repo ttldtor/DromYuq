@@ -672,11 +672,15 @@ matches one character within a fixed-length alternative. Use `mode:no-cors`
 to match an explicit own `mode` field in a plain options object.
 Supported options are a string URL and an optional plain options object with an
 explicit method or the supported mode. A match resolves to a browser Response
-with an empty body and status 200. Scoped exceptions use the original fetch.
+with status 200 and an empty body by default. A `length:10001` argument supplies
+generated ASCII text of that length and its `Content-Length`, including for a
+matched `method:HEAD` rule. Numeric ranges and bounds follow the same rules as
+XHR response lengths. Exact exceptions and conflicting lengths use the original
+fetch. An overlapping empty-response rule keeps its existing behavior.
 
-Request objects, complex options, custom bodies and response
-overrides remain outside this subset. The importer reports unsupported rule forms
-in the skipped-lines report, including property conditions with additional colons.
+Request objects and complex options use the browser's native fetch. The import
+report lists unsupported rule forms, including other response overrides and
+property conditions with additional colons.
 
 ### Setting and removing site storage items
 
@@ -763,7 +767,9 @@ The same supported names, scope rules, argument limits and source trust apply.
 
 `remove-attr` (also `ra`) removes supported passive HTML attributes once.
 Separate names with vertical bars, and optionally provide a CSS selector.
-Use any passive attribute accepted for setting, or the style attribute.
+Use any passive attribute accepted for setting, the style attribute,
+or an inline `onerror` attribute. Script listeners registered with
+`addEventListener` remain active after removing the attribute.
 The default action runs when the rule is installed in an eligible document.
 Use complete or idle to run once after loading. The stay option removes
 the selected attributes when matching elements are added or when page changes
@@ -830,12 +836,17 @@ global property or one of `document.createElement`, `document.getElementsByTagNa
 with the actual value. Hostname or entity scope and exact scriptlet exceptions
 apply.
 
-The filter observes the current script in the top-level document. It excludes
-external scripts and URL-context arguments. It inspects at most 16 Ki UTF-16
-code units per inline script and shares a bounded inspection budget per document.
+The filter observes the current script in the top-level document. A text match
+inspects at most 16 Ki UTF-16 code units per inline script and shares a bounded
+inspection budget per document.
 Unflagged patterns can also use literal alternatives with a single `.+?`
 between two literals in a branch. The gap matches at least one character
 within the same line.
+
+For the listed document methods, omit the text argument to match any active
+HTML script in the owning document, including an external script. An empty text
+argument behaves the same. The filter leaves callbacks without a current
+script and accesses in other documents alone. URL-context arguments are skipped.
 
 ### Aborting property access by call stack
 
@@ -885,13 +896,19 @@ both in one argument. Conditions match the strings passed to `open()`.
 They accept literal text and the finite regular-expression subset described
 above. Hostname and entity scopes and matching scriptlet exceptions apply.
 
-A matching standard request completes with status 200 and empty text without
-contacting the server. Synthetic DOM events are untrusted and run in timer tasks. Their ordering
-relative to page microtasks can differ from uBlock Origin. The response preserves the
-original URL string. This subset covers requests without a body, explicit
-credentials, or timeout. Synchronous requests, other response types,
-custom response content, synthetic headers and abort events are outside
-the supported subset.
+A matching standard request completes with status 200 without contacting the
+server. It returns empty text by default. Add `length:10` as the next argument
+for generated inert ASCII text of exactly ten characters. A range such as
+`length:1000-1010` can return 1,000 to 1,009 characters. Both bounds are limited
+to 16,384. An exception matches the same written length argument. If more than
+one rule applies, an existing empty response takes precedence. Conflicting
+explicit lengths leave the request on its native path.
+
+Synthetic DOM events are untrusted and run in timer tasks. Ordering relative
+to page microtasks can differ from uBlock Origin. The response preserves the
+original URL string. This subset covers asynchronous text requests without a
+body, explicit credentials, or timeout. Custom response strings, synthetic
+headers and abort events remain outside the supported subset.
 
 ### Pruning parsed JSON fields
 
@@ -1092,6 +1109,12 @@ local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
 <code>rewrite=abp-resource:blank-mp4</code> forms are accepted. The importer
 reports important rewrite directives and important modifier exceptions
 as unsupported.
+
+With an explicit `$media` type, `noopmp3-0.1s` and `noop-0.1s.mp3`
+select a local MP3 generated from 100 milliseconds of silence. The same
+priority and exact modifier exceptions apply. Pale Moon checks the page's
+media CSP and decodes the response with its native audio support. A rule
+combining media and XHR with this token is reported as skipped.
 
 [uBlock Origin redirect syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#redirect)
 
@@ -1745,7 +1768,7 @@ Edits made in the window use LF line endings when saved.
 Each network rule has four fields, `source destination type action`. The source is
 the top-level page's hostname. Hostnames also match their subdomains. A
 destination hostname rule takes a `*` type. With `*` as the destination, you
-can select `*`, `image`, `1p-script`, `3p-script`, `3p`, or `3p-frame`.
+can select `*`, `image`, `1p-script`, `3p-script`, `3p`, `3p-frame`, or `inline-script`.
 
 ~~~text
 * ads.example * block
@@ -1761,7 +1784,7 @@ This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media
 
 An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, `xmlhttprequest`, `media`, or `font` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, `media`, `font`, or `inline-script` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.
@@ -1773,6 +1796,21 @@ news.example https://ads.example/banner/control.png image allow
 ~~~
 
 [uBlock Origin dynamic URL filtering](https://github.com/gorhill/uBlock/wiki/Dynamic-URL-filtering)
+
+### Dynamic inline scripts
+
+Use `news.example * inline-script block` to block inline scripts in matching
+top-level documents and their frames. The verified top-level site is the source
+and the protected document is the destination. A literal HTTP(S) destination
+prefix can select an individual document path. For example,
+`news.example https://static.example/widget/ inline-script allow` permits the
+inline scripts that DromYuq would otherwise block on matching frame documents.
+
+`allow` skips the static inline-script decision. `noop` leaves it to the
+static rules. An inline block adds a document CSP, so changes apply to new
+document loads. External script requests keep their own rules. The site's
+existing CSP, the `no-scripting` switch, and other imported CSP directives
+still apply.
 
 ### Cosmetic filtering by site
 
