@@ -1435,6 +1435,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return trustedSource || exception ? parseInertHTML(args) : null;
   }
   if (token === "spoof-css") return parseComputedStyle(args);
+  if (token === "multiup") return args.length === 1 ? {family: "multiup", key: "multiup"} : null;
   if (token === "trusted-override-element-method") {
     return trustedSource || exception ? parseLinkClickOverride(args) : null;
   }
@@ -2757,6 +2758,38 @@ function installLinkClickOverride(page, window, document, rules, mayUseTrusted) 
   } catch (_) {
     return null;
   }
+}
+
+function installMultiupNavigation(window, document) {
+  const generation = currentScriptGeneration;
+  const onClick = event => {
+    if (generation !== currentScriptGeneration || window.document !== document || !event.isTrusted ||
+        event.defaultPrevented || !event.cancelable || event.button !== 0 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (!target || Cu.getClassName(target, true) !== "HTMLButtonElement" || target.ownerDocument !== document ||
+        !target.parentElement || Cu.getClassName(target.parentElement, true) !== "HTMLFormElement" ||
+        !document.documentElement || !document.documentElement.contains(target)) return;
+    const link = (target.getAttribute("link") || "").trim();
+    if (!link) return;
+    let url;
+    try {
+      const base = Services.io.newURI(document.baseURI, null, null);
+      url = Services.io.newURI(link, null, base);
+      if ((!url.schemeIs("https") && !url.schemeIs("http")) || url.userPass) return;
+    } catch (_) {
+      return;
+    }
+    // Use the document's native link activation for policy and referrer handling.
+    const anchor = document.createElementNS("http://www.w3.org/1999/xhtml", "a");
+    anchor.setAttribute("href", url.spec);
+    anchor.setAttribute("target", "_self");
+    event.preventDefault();
+    event.stopPropagation();
+    anchor.click();
+  };
+  document.addEventListener("click", onClick, true);
+  return {stop() { document.removeEventListener("click", onClick, true); }};
 }
 
 function preventWindowOpen(page, rules, stillScoped = null) {
@@ -5137,6 +5170,9 @@ const observer = {
       if (linkClickRules.length) {
         const click = installLinkClickOverride(page, window, document, linkClickRules, mayUseTrustedScriptlet);
         if (click) records.push(click);
+      }
+      if (top && applicable.some(rule => rule.family === "multiup")) {
+        records.push(installMultiupNavigation(window, document));
       }
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
