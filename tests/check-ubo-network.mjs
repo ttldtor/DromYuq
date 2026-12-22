@@ -130,6 +130,39 @@ try {
     }));
   urlFixture.reference = { version: fixture.reference.version, decisions: urlDecisions };
 
+  const auxiliary = matrix.dynamic_auxiliary_resources;
+  if (auxiliary) {
+    assert.deepEqual(auxiliary.errors, []);
+    assert.equal(auxiliary.scenarios.length, 12);
+    const requestTypes = {
+      object: {object: "object", embed: "object", image: "image", frame: "sub_frame"},
+      ping: {ping: "ping", beacon: "ping", fetch: "xmlhttprequest"},
+      other: {prefetch: "other", fetch: "xmlhttprequest"},
+    };
+    const observed = [];
+    for (const row of auxiliary.scenarios) {
+      const [, prefix] = row.rule.trim().split(/\s+/);
+      const endpoint = new URL(prefix);
+      const originURL = endpoint.origin;
+      const rules = new URLRules();
+      rules.fromString(row.rule);
+      const staticRules = row.action === "allow" || row.action === "noop"
+        ? endpoint.pathname + "?*$" + row.resource + "\n" : "";
+      await engine.useLists([{name: "DromYuq dynamic auxiliary fixture", raw: staticRules}]);
+      for (const [name, type] of Object.entries(requestTypes[row.resource])) {
+        const url = prefix + name;
+        const dynamicDecision = rules.evaluateZ(endpoint.hostname, url, type);
+        const decision = dynamicDecision === 0 || dynamicDecision === 3
+          ? engine.matchRequest({originURL, url, type}) : dynamicDecision;
+        const allowed = decision !== 1;
+        assert.equal(allowed, row.requested.includes(name), row.resource + "/" + row.action + "/" + name);
+        observed.push({resource: row.resource, action: row.action, name, type, dynamicDecision, allowed});
+      }
+    }
+    assert.equal(observed.length, 36);
+    auxiliary.reference = {version: fixture.reference.version, decisions: observed};
+  }
+
   const dynamicPopups = matrix.popup_site_switch;
   const popupDynamicCases = dynamicPopups.scenarios.filter(row =>
     ["popup-url-block", "generic-url-block", "generic-url-allow", "host-allow", "popup-noop"].includes(row.scenario));
