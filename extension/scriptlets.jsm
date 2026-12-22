@@ -2855,7 +2855,9 @@ function filterAnimationFrames(page, rules) {
 function ordinaryPrototypeIncludes(receiver, owner) {
   for (let prototype = Object.getPrototypeOf(receiver); prototype; prototype = Object.getPrototypeOf(prototype)) {
     if (Cu.isProxy(prototype)) return false;
-    if (Cu.waiveXrays(prototype) === owner) return true;
+    prototype = Cu.waiveXrays(prototype);
+    if (Cu.isProxy(prototype)) return false;
+    if (prototype === owner) return true;
   }
   return false;
 }

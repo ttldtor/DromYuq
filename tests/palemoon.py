@@ -5394,6 +5394,11 @@ if (saved[0]) {
     const detached = nativeObject.create(null);
     saved[0].set.call(detached, 55);
     page.detached = detached[names[0]] ?? null;
+    let reads = 0;
+    const parent = new Proxy({}, {getPrototypeOf() { reads++; throw new Error("proxy ancestry"); }});
+    const viaProxy = nativeObject.create(parent);
+    saved[0].set.call(viaProxy, 57);
+    page.proxy = [reads, nativeObject.getOwnPropertyDescriptor(viaProxy, names[0]) === undefined];
     window.Object = nativeObject;
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
@@ -15647,6 +15652,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected["callable"] = [[51, True]] * 2
                 expected["deep"] = [[53, True]] * 2
                 expected["detached"] = None
+                expected["proxy"] = [0, True]
             if label == "descriptor":
                 expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
             if page != expected:
