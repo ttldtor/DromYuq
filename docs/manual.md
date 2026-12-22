@@ -662,6 +662,22 @@ Observation ends when the document leaves its loading state. Matching
 scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
 document, with a bound on inspected nodes and children.
 
+### Scoping scriptlets to a frame ancestor
+
+A trusted or ordinary list can use a hostname followed by `>>` to match
+a descendant frame. Pale Moon checks the document and each ancestor
+against its native HTTP(S) principal. The supported chain contains at
+most 12 ancestors.
+
+~~~text
+publisher.test>>##+js(nowoif)
+publisher.test>>##+js(rpnt, script, oldCue, inactiveCue)
+~~~
+
+This form supports unqualified `nowoif` and trusted literal inline-script
+replacement. A matching exception on the child also applies. Pale Moon
+applies the child document's CSP to inline scripts.
+
 ### Replacing text in trusted inline scripts
 
 In a SHA-256–trusted list, use <code>trusted-replace-node-text</code>,
