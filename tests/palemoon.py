@@ -3295,6 +3295,43 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
                 return
             body = response
 
+        elif path == "/trusted-atob/page":
+            body = br'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const original = "https://asset.dromyuq.test/ads", other = "https://other.dromyuq.test/ads";
+const kept = btoa(original), retained = atob;
+function errorName(invoke) {
+  try { invoke(); return "no error"; } catch (error) { return error.name; }
+}
+let coercions = 0;
+const encodedObject = {toString() { coercions++; return kept; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = frame.contentWindow;
+const slot = Object.getOwnPropertyDescriptor(window, "atob");
+const result = {
+  matching: atob(kept), unmatched: atob(btoa(other)), foreign: foreign.atob(kept),
+  newline: atob(btoa(original + "\nnext line")), long: atob(btoa(original + "a".repeat(4096))).length,
+  object: atob(encodedObject), coercions,
+  invalid: errorName(() => atob("%")), missing: errorName(() => atob()),
+  shape: [atob.name, atob.length, slot.configurable, slot.enumerable, slot.writable],
+};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = atob(kept);
+    result.retained = retained(kept);
+    result.sameSlot = atob === retained;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    window.atob = assigned;
+    result.assignment = atob === assigned;
+    result.retained = retained(kept);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/string-argument/page":
             body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
 const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
@@ -11878,6 +11915,78 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_atob_text(args, stand, profile_root, probe, report):
+    row = report["trusted_atob_text"] = {"scenarios": [], "errors": []}
+    original, replacement = "https://asset.dromyuq.test/ads", "window.location.href"
+    arguments = r"atob, /^https:\/\/asset\.dromyuq\.test.+/, 'window.location.href')"
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "trusted-atob-" + label)
+        rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + arguments + "\n"
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + arguments + "\n"
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("trusted-atob-warm"), stand.new_run("trusted-atob")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-atob/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("outbound text checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("outbound text reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no outbound text result")
+            page = item["page"] = case["result"]
+            match = original if label in ("untrusted", "exception") else replacement
+            expected = {"matching": match, "unmatched": "https://other.dromyuq.test/ads", "foreign": original,
+                        "newline": match + "\nnext line", "long": len(original) + 4096,
+                        "object": match, "coercions": 1, "invalid": "InvalidCharacterError",
+                        "missing": "TypeError", "shape": ["atob", 1, True, True, True]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": original})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_string_argument(args, stand, profile_root, probe, report):
     row = report["trusted_string_argument"] = {"scenarios": [], "errors": []}
     ordinary = [False, False, False, False, 6, 11, False]
@@ -20273,6 +20382,8 @@ def main():
                          help="check trusted Number calls, native construction, exceptions and revocation")
     focused.add_argument("--trusted-string-argument-only", action="store_true",
                          help="check trusted native string arguments, receivers, scope, exceptions and revocation")
+    focused.add_argument("--trusted-atob-text-only", action="store_true",
+                         help="check the trusted native atob text edit and unchanged decoder behavior")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20727,6 +20838,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.trusted_atob_text_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_atob_text(args, stand, profiles, probe, report)
+            check_trusted_string_argument(args, stand, profiles, probe, report)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_string_argument_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21239,6 +21359,8 @@ def main():
         checks.append(report["trusted_number_argument"])
     if "trusted_string_argument" in report:
         checks.append(report["trusted_string_argument"])
+    if "trusted_atob_text" in report:
+        checks.append(report["trusted_atob_text"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:

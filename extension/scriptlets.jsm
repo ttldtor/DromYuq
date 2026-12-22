@@ -106,6 +106,7 @@ const MAX_NUMERIC_ARGUMENT_UNITS = 64;
 const STRING_ARGUMENT_METHODS = new Map([["String.prototype.startsWith", "startsWith"],
   ["String.prototype.indexOf", "indexOf"]]);
 const MAX_STRING_ARGUMENT_UNITS = 4096;
+const MAX_OUTBOUND_TEXT_UNITS = 4096;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
@@ -1281,6 +1282,20 @@ function parseStringArgument(args) {
     key: "string-argument:" + JSON.stringify(args.slice(1))};
 }
 
+function parseOutboundText(args) {
+  const [, target, pattern, replacement] = args;
+  if (args.length !== 4 || target !== "atob" || pattern.length > MAX_METHOD_PREDICATE_LENGTH ||
+      replacement.length > MAX_METHOD_PREDICATE_LENGTH || /[^ -~]|\$/.test(replacement)) return null;
+  const urlStart = "/^https:\\/\\/";
+  const suffix = ".+/";
+  if (!pattern.startsWith(urlStart) || !pattern.endsWith(suffix)) return null;
+  const host = pattern.slice(urlStart.length, -suffix.length);
+  if (!/^[a-z0-9-]+(?:\\\.[a-z0-9-]+)+$/.test(host)) return null;
+  const condition = {regex: new RegExp(pattern.slice(1, -1))};
+  return {family: "outboundText", target, replacement, condition, requiresTrust: true,
+    key: "outbound-text:" + JSON.stringify(args.slice(1))};
+}
+
 function parseSelectorArgument(args) {
   const target = args[1];
   const method = SELECTOR_ARGUMENT_TARGETS.get(target);
@@ -1379,6 +1394,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     if (NUMERIC_ARGUMENT_METHODS.has(args[1])) return parseNumericArgument(args);
     if (STRING_ARGUMENT_METHODS.has(args[1])) return parseStringArgument(args);
     return args[1] === "JSON.parse" ? parseJSONArgumentRename(args) : parseSelectorArgument(args);
+  }
+  if (token === "trusted-replace-outbound-text") {
+    return trustedSource || exception ? parseOutboundText(args) : null;
   }
   if (token === "trusted-create-html") {
     return trustedSource || exception ? parseInertHTML(args) : null;
@@ -2579,7 +2597,7 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
-function installNativeArguments(page, window, document, rules, records, mayUseTrusted) {
+function installNativeTransforms(page, window, document, rules, records, mayUseTrusted) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const generation = currentScriptGeneration;
   if (!snapshot || !snapshot.argumentProxy || !sameStackDescriptor(page, "Proxy", snapshot.argumentProxy)) return;
@@ -2596,16 +2614,15 @@ function installNativeArguments(page, window, document, rules, records, mayUseTr
       return current && installed && current.value === installed.value && current.writable === installed.writable &&
         current.configurable === installed.configurable && current.enumerable === installed.enumerable;
     };
+    const active = () => generation === currentScriptGeneration && !window.closed && window.document === document &&
+      sameRoot() && owns() && mayUseTrusted();
     function replaceArgument(args) {
       if (args.length === 0) return;
       const value = args[0];
       if (typeof value === "string" || (!stringRoot && (typeof value === "number" || value === null))) {
         const text = String(value);
         try {
-          if (text.length <= maximumLength &&
-              applicable.some(rule => patternMatches(rule.condition, text)) &&
-              generation === currentScriptGeneration && !window.closed && window.document === document &&
-              sameRoot() && owns() && mayUseTrusted()) {
+          if (text.length <= maximumLength && applicable.some(rule => patternMatches(rule.condition, text)) && active()) {
             for (let index = applicable.length - 1; index >= 0; index--) {
               const rule = applicable[index];
               if (patternMatches(rule.condition, String(args[0]))) args[0] = rule.replacement;
@@ -2618,10 +2635,24 @@ function installNativeArguments(page, window, document, rules, records, mayUseTr
     }
     const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
     Object.setPrototypeOf(handler, null);
-    handler.apply = Cu.exportFunction((_target, receiver, args) => {
-      replaceArgument(args);
-      return Reflect.apply(previous.value, receiver, args);
-    }, page);
+    handler.apply = target === "atob" ?
+      Cu.exportFunction((_target, receiver, args) => {
+        const original = Reflect.apply(previous.value, receiver, args);
+        if (typeof original !== "string" || original.length > MAX_OUTBOUND_TEXT_UNITS ||
+            !applicable.some(rule => patternMatches(rule.condition, original))) return original;
+        try {
+          if (!active()) return original;
+          let result = original;
+          for (const rule of applicable) result = result.replace(rule.condition.regex, rule.replacement);
+          return result;
+        } catch (_) {
+          return original;
+        }
+      }, page) :
+      Cu.exportFunction((_target, receiver, args) => {
+        replaceArgument(args);
+        return Reflect.apply(previous.value, receiver, args);
+      }, page);
     if (method === "Number") {
       handler.construct = Cu.exportFunction((_target, args, newTarget) => {
         replaceArgument(args);
@@ -3807,6 +3838,10 @@ const stackCreationObserver = {
           argumentTargets.set(method, {owner: page, method, previous});
         }
       }
+      const atob = stackDescriptor(page, "atob");
+      if (atob && atob.configurable && atob.writable && pageNativeFunction(page, atob.value, "atob")) {
+        argumentTargets.set("atob", {owner: page, method: "atob", previous: atob});
+      }
       const stringRoot = stackConstructor(page, "String");
       if (stringRoot && pageNativeFunction(page, stringRoot.value, "String")) {
         for (const [target, method] of STRING_ARGUMENT_METHODS) {
@@ -4988,10 +5023,11 @@ const observer = {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
-      const argumentRules = applicable.filter(rule => rule.family === "numericArgument" || rule.family === "stringArgument");
-      if (argumentRules.length) {
+      const nativeTransforms = applicable.filter(rule => rule.family === "numericArgument" ||
+        rule.family === "stringArgument" || rule.family === "outboundText");
+      if (nativeTransforms.length) {
         try {
-          installNativeArguments(page, window, document, argumentRules, records, mayUseTrustedScriptlet);
+          installNativeTransforms(page, window, document, nativeTransforms, records, mayUseTrustedScriptlet);
         } catch (_) {
           // Missing native bindings leave those functions unchanged.
         }
