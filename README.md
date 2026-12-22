@@ -101,8 +101,10 @@ In the status window, **Blocked on current page** counts the checked network
 requests for the selected web document. **Show filtering activity** lists
 recent blocks, local replacements, and allowances with the applicable manual,
 imported, or dynamic rule. The journal stays in memory. It shows request URLs
-without credentials, query strings, or fragments. Cosmetic actions and
-scriptlets have their own effects and are outside these network counts.
+without credentials, query strings, or fragments. The window counts procedural
+cosmetic actions separately and shows the rule that hid an element or removed
+an element, attribute, or class. Stylesheet rules and scriptlets remain outside
+these counters.
 
 ## Write your own rules
 

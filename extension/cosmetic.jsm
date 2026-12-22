@@ -57,6 +57,7 @@ const ENTITY_SUFFIX = HostnameScopes.entitySuffix;
 
 let active = null;
 let cosmeticPolicy = null;
+let reportEffect = null;
 // These are also the bits returned by dromyuqCosmeticExceptions.
 const GENERIC = 1;
 const SPECIFIC = 2;
@@ -1013,7 +1014,7 @@ function compile(lines, compileRegex) {
     const id = rules.length;
     const isGeneric = !parsed.domains.positive.length;
     rules.push({ selector, exception: parsed.exception, excluded: parsed.domains.negative,
-                 mode: isGeneric ? GENERIC : SPECIFIC });
+                 mode: isGeneric ? GENERIC : SPECIFIC, line: source.line });
     hasHidingRules = hasHidingRules || !parsed.exception;
     acceptedLines.push(source.line);
     if (isGeneric) {
@@ -1086,7 +1087,7 @@ function effectsForHost(host, modes) {
       applicable.add(id);
     }
   }
-  const hidden = new Set();
+  const hidden = new Map();
   const styled = new Map();
   const exceptions = new Set();
   for (const id of applicable) {
@@ -1102,8 +1103,8 @@ function effectsForHost(host, modes) {
         if (previous === undefined || id > previous) {
           styled.set(rule.selector, id);
         }
-      } else {
-        hidden.add(rule.selector);
+      } else if (!hidden.has(rule.selector)) {
+        hidden.set(rule.selector, rule.line);
       }
     }
   }
@@ -1111,12 +1112,16 @@ function effectsForHost(host, modes) {
     hidden.delete(selector);
     styled.delete(selector);
   }
-  const selectors = Array.from(hidden, id => active.selectors[id]);
+  const selectors = Array.from(hidden.keys(), id => active.selectors[id]);
   const styles = Array.from(styled).sort((left, right) => left[1] - right[1])
     .map(([id]) => active.selectors[id]);
   const sheets = sheetChunks(
     selectors.filter(selector => typeof selector === "string" || selector.media).concat(styles));
-  const procedural = selectors.filter(selector => typeof selector !== "string" && !selector.media);
+  const procedural = [];
+  for (const [id, line] of hidden) {
+    const selector = active.selectors[id];
+    if (typeof selector !== "string" && !selector.media) procedural.push({...selector, line});
+  }
   const bytes = sheets.reduce((sum, sheet) => sum + sheet.length, 0) +
     procedural.reduce((sum, rule) => {
       sum += rule.subject.length + (rule.needle || "").length + (rule.sibling || "").length;
@@ -1231,7 +1236,7 @@ function apply(state) {
     }
     const utils = windowUtils(document);
     const { sheets, procedural } = effectsForHost(host, modes);
-    const marker = ProceduralText.start(document, procedural);
+    const marker = ProceduralText.start(document, procedural, reportEffect);
     const documentSheets = marker ? sheets.concat(sheetChunks([marker])) : sheets;
     for (const sheet of documentSheets) {
       utils.loadSheetUsingURIString(sheet, Ci.nsIDOMWindowUtils.USER_SHEET);
@@ -1344,6 +1349,7 @@ const observer = {
 };
 
 function stop() {
+  reportEffect = null;
   if (observing) {
     Services.obs.removeObserver(observer, DOCUMENT_TOPIC);
     observing = false;
@@ -1364,7 +1370,8 @@ function refresh() {
   }
 }
 
-function replace(cosmetics, policy) {
+function replace(cosmetics, policy, activity) {
+  reportEffect = activity || null;
   if (!cosmetics || !cosmetics.hasHidingRules) {
     stop();
     return;
