@@ -13616,6 +13616,94 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
                 row["errors"].append(browser.close_message)
 
 
+def check_patternless_script_redirect(args, stand, profile_root, report):
+    row = report["patternless_script_redirect"] = {"scenarios": [], "errors": []}
+    source, asset, excluded = "page.dromyuq.test", "asset.dromyuq.test", "excluded.dromyuq.test"
+    port = stand.server_port
+    paths = "/pattern/redirect-scopes/"
+    rules = f"$script,redirect-rule=noopjs,from={source},to=~{excluded}\n"
+    for name in ("replace", "exact", "excluded", "previous"):
+        rules += f"{paths}{name}$script\n"
+    rules += (f"@@{paths}exact$script,redirect-rule=noopjs\n"
+              f"{paths}previous$script,redirect-rule=noopjs\n")
+    for host in (source, "outside.test"):
+        profile = create_profile(profile_root, "patternless-script-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},{asset},{excluded}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("patternless-script-warm"), stand.new_run("patternless-script")
+        expected = {"control": "original", "replace": "local" if host == source else "blocked", "exact": "blocked",
+                    "excluded": "blocked", "previous": "local"}
+        requests = [{"name": name, "url": f"http://{excluded if name == 'excluded' else asset}:{port}"
+                                          f"{paths}{name}?run={run}", "image": False} for name in expected]
+        case = stand.runs[run]
+        with stand.lock:
+            case["pattern_cases"] = requests
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"source": host, "expected": expected}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing patternless redirect result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            for request in requests:
+                name, url = request["name"], urlsplit(request["url"])
+                outcome = expected[name]
+                hits = sum(event["method"] == "GET" and event["path"] == url.path and event["host"] == url.netloc
+                           and event["query"] == url.query for event in item["http"])
+                marker = {"loaded": outcome != "blocked", "executed": outcome == "original"}
+                if hits != int(outcome == "original") or item["page"].get(name) != marker:
+                    raise RuntimeError(f"Unexpected {host} {name}: {item['page'].get(name)!r}, {hits} GETs")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
+    profile = create_profile(profile_root, "patternless-script-capacity")
+    stage(profile, args.xpi)
+    image = "/pattern/redirect-capacity/image"
+    existing = "".join(f"||asset{index}.test^$script,redirect-rule=noopjs\n" for index in range(127))
+    rules = (f"$script,redirect-rule=noopjs,from={source},to=~{excluded}\n" + existing +
+             f"{image}$image,redirect=nooptext\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    run = stand.new_run("patternless-redirect-capacity")
+    root = f"http://127.0.0.1:{port}"
+    case = stand.runs[run]
+    with stand.lock:
+        case["pattern_cases"] = [{"name": "image", "image": True, "url": f"{root}{image}?run={run}"}]
+    browser = Browser(args.browser, profile, f"{root}/pattern-test?run={run}")
+    item = {"source": "capacity"}
+    row["scenarios"].append(item)
+    try:
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Missing existing staged image result at the redirect row limit")
+        with stand.lock:
+            item["page"] = case["result"]
+            item["http"] = list(case["requests"])
+        if item["page"].get("image") != {"loaded": False, "executed": False} or any(
+                event["method"] == "GET" and event["path"] == image for event in item["http"]):
+            raise RuntimeError(f"The new script rule displaced an existing image replacement: {item['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        item["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_local_replacements(args, stand, profile_root, probe, report):
     row = report["local_replacements"] = {"errors": []}
     profile = create_profile(profile_root, "local-replacements")
@@ -18506,6 +18594,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_silent_mp3_replacement(args, stand, profiles, report)
+            check_patternless_script_redirect(args, stand, profiles, report)
             check_local_replacements(args, stand, profiles, probe, report)
         elif args.adsbygoogle_replacement_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -18604,6 +18693,7 @@ def main():
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
             check_adsbygoogle_replacement(args, stand, profiles, report, extended=False)
+            check_patternless_script_redirect(args, stand, profiles, report)
             check_silent_mp3_replacement(args, stand, profiles, report, extended=False)
             check_opaque_popup_filter(args, stand, profiles, report)
             check_csp_report_switch(args, stand, profiles, report)
@@ -18910,6 +19000,8 @@ def main():
         checks.append(report["query_prune"])
     if "local_replacements" in report:
         checks.append(report["local_replacements"])
+    if "patternless_script_redirect" in report:
+        checks.append(report["patternless_script_redirect"])
     if "silent_mp3_replacement" in report:
         checks.append(report["silent_mp3_replacement"])
     if "adsbygoogle_replacement" in report:

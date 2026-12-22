@@ -927,7 +927,7 @@ function parseRedirect(source) {
   if (source.length > MAX_REDIRECT_RULE_BYTES || /[^\x20-\x7E]/.test(source)) return null;
   const exception = source.startsWith("@@");
   const at = source.lastIndexOf("$");
-  if (at < 1) return null;
+  if (at < 0) return null;
   const options = source.slice(at + 1).split(",");
   const modifiers = options.filter(option => /^(?:redirect(?:-rule)?(?:=|$)|rewrite=)/.test(option));
   if (modifiers.length !== 1) return null;
@@ -965,15 +965,26 @@ function parseRedirect(source) {
   if (token === "googlesyndication_adsbygoogle.js" && !exception &&
       (types.length !== 1 || types[0] !== "script")) return null;
   if (token === "noop-0.1s.mp3" && !exception && (types.length !== 1 || types[0] !== "media")) return null;
-  const staged = token === "nooptext" || token === "noop.txt";
-  if (staged && (types.length !== 1 || types[0] !== "image")) return null;
+  const stagedImage = token === "nooptext" || token === "noop.txt";
+  if (stagedImage && (types.length !== 1 || types[0] !== "image")) return null;
+  const patternless = at === 0;
+  if (patternless) {
+    const sources = conditions.filter(option => option.startsWith("from="));
+    const destinations = conditions.filter(option => option.startsWith("to="));
+    if (!["redirect-rule=noopjs", "redirect-rule=noop.js"].includes(modifier) || important ||
+        conditions.length !== 3 || types.length !== 1 || types[0] !== "script" ||
+        sources.length !== 1 || destinations.length !== 1 ||
+        !sources[0].slice(5).split("|").every(host => host && !host.startsWith("~")) ||
+        !destinations[0].slice(3).split("|").every(host => host.startsWith("~") && host.length > 1)) return null;
+  }
   if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
       !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
       !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) return null;
   if (resource && types.some(type => type !== resource)) return null;
   const resources = resource ? [resource] : types.length ? types : ["script", "media", "image"];
   const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
-  return { resources, raw, priority, token, legacy, exception, broad, staged, important: important === 1,
+  return { resources, raw, priority, token, legacy, exception, broad, staged: stagedImage, patternless,
+    important: important === 1,
     rules: resources.map(type => pattern + "$" +
       conditions.filter(option => !types.includes(option)).concat(type).join(",")) };
 }
@@ -983,7 +994,7 @@ function redirectGroups(candidates) {
   // Match every role independently. A modifier exception must not become an ordinary network allowance.
   for (const row of candidates) {
     row.resources.forEach((resource, index) => {
-      const key = JSON.stringify([resource, row.raw, row.legacy, row.exception, row.broad, row.important]);
+      const key = JSON.stringify([resource, row.raw, row.legacy, row.exception, row.broad, row.important, row.patternless]);
       if (!selectedGroups.has(key)) selectedGroups.set(key, []);
       selectedGroups.get(key).push({ ...row, resource, rule: row.rules[index] });
     });
@@ -992,29 +1003,34 @@ function redirectGroups(candidates) {
 }
 
 function compileRedirects(engine, bytes, dispositions, lines) {
-  const candidates = [], staged = [];
+  const candidates = [], staged = [], patternless = [];
   for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
     const parsed = parseRedirect(source.text);
-    if (parsed) (parsed.staged ? staged : candidates).push({ ...parsed, line: source.line });
+    if (parsed) (parsed.patternless ? patternless : parsed.staged ? staged : candidates)
+      .push({ ...parsed, line: source.line });
   }
   if (candidates.length > MAX_REDIRECT_RULES) {
-    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
-    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
+    for (const stage of [candidates, staged, patternless]) {
+      for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
+    }
     return [];
   }
   const selectedGroups = redirectGroups(candidates);
   if (selectedGroups.size > MAX_REDIRECT_RULES) {
-    for (const row of candidates) dispositions[row.line - 1] = NETWORK_LIMIT;
-    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
+    for (const stage of [candidates, staged, patternless]) {
+      for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
+    }
     return [];
   }
-  // Newly supported tokens cannot displace previously supported rows at either admission limit.
-  const stagedGroups = candidates.length + staged.length <= MAX_REDIRECT_RULES ? redirectGroups(staged) : null;
-  if (!stagedGroups || selectedGroups.size + stagedGroups.size > MAX_REDIRECT_RULES) {
-    for (const row of staged) dispositions[row.line - 1] = NETWORK_LIMIT;
-  } else {
-    candidates.push(...staged);
-    for (const [key, selected] of stagedGroups) selectedGroups.set(key, selected);
+  // Admit staged image rows before patternless script rows, preserving both prior admission limits.
+  for (const stage of [staged, patternless]) {
+    const stageGroups = candidates.length + stage.length <= MAX_REDIRECT_RULES ? redirectGroups(stage) : null;
+    if (!stageGroups || selectedGroups.size + stageGroups.size > MAX_REDIRECT_RULES) {
+      for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
+      continue;
+    }
+    candidates.push(...stage);
+    for (const [key, selected] of stageGroups) selectedGroups.set(key, selected);
   }
   const groups = [];
   const acceptedLines = new Set();
