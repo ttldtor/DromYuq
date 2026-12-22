@@ -1385,8 +1385,7 @@ function initialPopup(channel, info) {
 function rememberPopunderCandidate(state, popup, channel) {
   try {
     const { top, opener } = popup;
-    if (opener !== opener.top || channel.requestMethod !== "GET" ||
-        !channel.originalURI || !channel.originalURI.equals(channel.URI)) {
+    if (opener !== opener.top) {
       return;
     }
     const owner = opener.document;
@@ -1397,6 +1396,9 @@ function rememberPopunderCandidate(state, popup, channel) {
       if (prior.child && prior.child.deref() !== top) {
         prior.child = null;
       }
+      return;
+    }
+    if (channel.requestMethod !== "GET" || !channel.originalURI || !channel.originalURI.equals(channel.URI)) {
       return;
     }
     state.popunderCandidates.set(owner, {
@@ -1476,8 +1478,12 @@ function matchesPopunder(state, handle, channel, info, url) {
   const line = ctypes.uint32_t();
   const request = [scheme, scheme.length - 1, host, host.length - 1, path, path.length - 1, RESOURCE_POPUNDER];
   const outputs = [decision.address(), line.address()];
-  return matchImportedWithContext(state, handle, request, target, nativeSourceContext(state, uri.asciiHost, source),
-                                  outputs) === 0 && decision.value === BLOCK;
+  const context = nativeSourceContext(state, uri.asciiHost, source);
+  if (state.dynamic && dynamicTools.allowsPopunder(state.dynamic, source, uri.asciiHost,
+                                                 context.party === PARTY_THIRD, url)) {
+    return false;
+  }
+  return matchImportedWithContext(state, handle, request, target, context, outputs) === 0 && decision.value === BLOCK;
 }
 
 function closeBlockedPopup(popup, expectedEngine = null) {
