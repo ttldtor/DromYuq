@@ -6250,8 +6250,9 @@ void leadingWildcardLiterals() {
   check(dispositions == std::vector<std::uint8_t>({1, 7, 8, 1, 1}),
         "Leading wildcard literals keep typed exceptions and badfilter identities");
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool hiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
-    expectContext(rules, hiding ? Decision::NO_MATCH : Decision::BLOCK, hiding ? 0 : 1,
+    const bool outsideAll = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE ||
+                            resource == Resource::POPUNDER;
+    expectContext(rules, outsideAll ? Decision::NO_MATCH : Decision::BLOCK, outsideAll ? 0 : 1,
                   "https://content.steamplay.example/x", Party::THIRD, "content.steamplay.example", resource);
   }
   expectContext(rules, Decision::BLOCK, 1, "https://other.test/content.steamplay.example/x", Party::THIRD,
