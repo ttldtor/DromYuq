@@ -55,6 +55,7 @@ workflow installs the release packages on macOS 15 before publication.
 [Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
 · [Platform CI](https://github.com/ttldtor/DromYuq/actions/workflows/ci.yml)
+· [macOS 15 qualification](https://github.com/ttldtor/DromYuq/actions/runs/50933016244)
 
 The Windows x64 development XPI was also tested in x64 Pale Moon 35.1.0
 on Windows 11 ARM64 through emulation. Native Windows ARM64 qualification
@@ -71,11 +72,11 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/50937553424)
-imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,353 rules from
-the uAssets 2026 list with 204 skipped lines. The same uAssets snapshot imported
-1,420 rules with 137 skipped lines when explicitly trusted by its SHA-256
-digest. Of those 137 lines, 55 were excluded by list conditionals.
+The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/50941172167)
+imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,354 rules from
+the uAssets 2026 list with 203 skipped lines. The same uAssets snapshot imported
+1,424 rules with 133 skipped lines when explicitly trusted by its SHA-256
+digest. Of those 133 lines, 55 were excluded by list conditionals.
 
 | Rule family | Implemented in this checkout |
 | --- | --- |

@@ -8586,7 +8586,7 @@ def check_dynamic_inline_reload(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
-def check_dynamic_csp_allow(args, stand, profile_root, report):
+def check_dynamic_csp_allow(args, stand, profile_root, report, extended=True):
     source, frame = "csp-source.test", "csp-target.test"
     port = stand.server_port
     prefix = f"http://{frame}:{port}/csp-allow/frame?"
@@ -8604,6 +8604,8 @@ def check_dynamic_csp_allow(args, stand, profile_root, report):
     )
     row = report["dynamic_csp_allow"] = {"scenarios": [], "errors": []}
     for label, override, styles, scripts in cases:
+        if not extended and label not in ("frame-csp", "top-host"):
+            continue
         profile = create_profile(profile_root, "dynamic-csp-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -18062,6 +18064,7 @@ def main():
             check_ping_resource(args, stand, profiles, report)
             check_no_scripting(args, stand, profiles, report)
             check_no_scripting(args, stand, profiles, report, dynamic_inline=True, extended=False)
+            check_dynamic_csp_allow(args, stand, profiles, report, extended=False)
             check_large_media_switch(args, stand, profiles, report)
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
