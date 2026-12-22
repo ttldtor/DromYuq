@@ -47,6 +47,8 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_SCRIPT_REMOVAL_PATTERN_LENGTH = 512;
+const MAX_SCRIPT_REMOVAL_ALTERNATIVES = 32;
 const MAX_NODE_TEXT_FIXED_LETTERS = 32;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
@@ -751,6 +753,19 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function parseScriptRemovalAlternatives(value) {
+  const expression = /^\/(.+)\/$/.exec(value);
+  if (!expression || expression[1].length > MAX_SCRIPT_REMOVAL_PATTERN_LENGTH) return null;
+  const body = expression[1];
+  const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
+  if (branches.length < 2 || branches.length > MAX_SCRIPT_REMOVAL_ALTERNATIVES ||
+      branches.join("|") !== body) return null;
+  // Only fixed-width literal branches. Unescaped braces are literal unless they start a repetition.
+  const literal = /^(?:(?![\\^$.*+?()[\]|/]|{[0-9,])[ -~]|\\[\\^$.*+?()[\]{}|/'",nrt-])+$/;
+  if (branches.some(branch => !literal.test(branch))) return null;
+  return {regex: new RegExp(body), removalAlternatives: branches.length};
+}
+
 function parseNodeText(args) {
   const nodeName = args[1] || "";
   const optionCount = args.length - 3;
@@ -767,7 +782,8 @@ function parseNodeText(args) {
   if (options.has("excludes") && (!excludes || !hasPattern(excludes))) return null;
   // Named includes replaces the positional include, including otherwise unsupported positional syntax.
   const include = options.has("includes") ? options.get("includes") : args[2];
-  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include);
+  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include) ||
+    (/^script$/i.test(nodeName) ? parseScriptRemovalAlternatives(include) : null);
   if (!text || (!text.all && !hasPattern(text))) return null;
   return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(), excludes,
     key: "text:" + JSON.stringify(args.slice(1)) });
