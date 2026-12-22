@@ -782,6 +782,22 @@ function. `Number` also uses native construction with the original
 `new.target`. Exact exceptions, trust revocation, rule reload and
 replacement of the verified binding end the corresponding rewrite.
 
+### Replacing the search argument of a native string method
+
+A SHA-256–trusted rule can replace the first primitive string argument to
+`String.prototype.startsWith` or `String.prototype.indexOf` in a top-level
+document with verified native bindings. Use position `0`, an empty
+replacement or a printable ASCII JSON string after `json:`, followed by
+`condition` and a nonempty substring or finite regular expression.
+
+~~~text
+example.test##+js(trusted-replace-argument, String.prototype.indexOf, 0, json:"none", condition, VAST)
+~~~
+
+The native method still handles its receiver, subsequent arguments and
+search values requiring conversion. Exact exceptions and list trust use
+the same lifecycle as the numeric argument rules.
+
 ### Renaming a key in a trusted JSON argument
 
 Use `trusted-replace-argument` on argument `0` of the page's native
