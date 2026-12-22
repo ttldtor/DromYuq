@@ -217,6 +217,63 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+EVENT_TARGET_CURRENT_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const owner = EventTarget.prototype;
+const initial = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+const target = document.createElement("button");
+function outcome(operation) {
+  try { return operation(); } catch (error) { return error.name; }
+}
+function registration(type) {
+  let called = 0;
+  function listener() { called++; }
+  target.addEventListener(type, listener);
+  target.dispatchEvent(new Event(type));
+  target.removeEventListener(type, listener);
+  target.dispatchEvent(new Event(type));
+  return called;
+}
+const result = {trap: typeof initial.get === "function", ordinary: outcome(() => registration("control")),
+  quiet: outcome(() => registration("quiet"))};
+</script><script>
+result.read = outcome(() => typeof target.addEventListener); /* window.open */
+result.write = outcome(() => { target.addEventListener = function() {}; return "assigned"; });
+result.ownAfterInline = Object.prototype.hasOwnProperty.call(target, "addEventListener");
+delete target.addEventListener;
+</script><script>
+(async function () {
+  if (mode === "reload" || mode === "assigned") {
+    let seen = 0;
+    if (mode === "assigned") {
+      HTMLButtonElement.prototype.addEventListener = function() { seen++; };
+      target.addEventListener("saved", () => {});
+      result.beforeReload = seen;
+    }
+    await fetch("/stack-create/hold?run=" + run);
+    const restored = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+    result.restored = typeof restored.value === "function";
+    const retained = initial.get.call(owner);
+    let fired = 0;
+    const node = document.createElement("button");
+    retained.call(node, "retained", () => { fired++; });
+    node.dispatchEvent(new Event("retained"));
+    result.retained = fired;
+    if (mode === "assigned") {
+      const own = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "addEventListener");
+      target.addEventListener("saved", () => {});
+      result.assigned = seen;
+      result.flags = own ? [own.configurable, own.enumerable, own.writable] : [];
+    }
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
 ELEMENT_REMOVE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><body><script>
 const query = new URLSearchParams(location.search);
@@ -3078,6 +3135,8 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/event-target-current/page":
+            body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-remove/page":
             body, mime = ELEMENT_REMOVE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-create/page":
@@ -9906,6 +9965,68 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_event_target_current_script(args, stand, profile_root, probe, report):
+    row = report["event_target_current_script"] = {"scenarios": [], "errors": []}
+    for label in ("open", "window-open", "exception", "composed", "reload", "assigned"):
+        profile = create_profile(profile_root, "event-target-current-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        needle = "open" if label == "open" else "window.open"
+        rules = f"127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, {needle})\n"
+        if label == "exception":
+            rules += (f"127.0.0.1#@#+js(abort-current-script.js, EventTarget.prototype.addEventListener, {needle})\n")
+        if label == "composed":
+            rules += "127.0.0.1##+js(aeld, quiet)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("event-target-warm"), stand.new_run("event-target-current")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/event-target-current/page?run={run}&mode={label}"
+            if label in ("reload", "assigned"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: native listener reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: native listener reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native listener result")
+            item["page"] = case["result"]
+            excepted = label == "exception"
+            expected = {"trap": not excepted, "ordinary": 1, "quiet": 0 if label == "composed" else 1,
+                        "read": "function" if excepted else "ReferenceError",
+                        "write": "assigned" if excepted else "ReferenceError", "ownAfterInline": excepted}
+            if label in ("reload", "assigned"):
+                expected.update({"restored": True, "retained": 1})
+            if label == "assigned":
+                expected.update({"beforeReload": 1, "assigned": 2, "flags": [True, True, True]})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 
 
 def check_element_remove_stack(args, stand, profile_root, probe, report):
@@ -19454,6 +19575,8 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--html-insert-stack-only", action="store_true",
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--event-target-current-only", action="store_true",
+                         help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
                          help="check scoped native Element and HTMLElement removal stacks")
     focused.add_argument("--document-create-stack-only", action="store_true",
@@ -19895,6 +20018,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.event_target_current_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_event_target_current_script(args, stand, profiles, probe, report)
+            check_listener_source_classes(args, stand, profiles, report)
+            check_current_document_without_needle(args, stand, profiles, report)
         elif args.element_remove_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20355,6 +20487,8 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "event_target_current_script" in report:
+        checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:
