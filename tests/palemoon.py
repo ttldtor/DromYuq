@@ -217,6 +217,47 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+TRUSTED_FETCH_LITERAL_BODY = ' ' * 110 + '{"features":["existing"], "nested":{"features":["keep"]}, "n":9007199254740993}'
+TRUSTED_FETCH_EMPTY_BODY = ' ' * 110 + '{"features":[],"note":"retain"}'
+TRUSTED_FETCH_COMPACT_BODY = '{"features":["existing"],"note":"no space"}'
+TRUSTED_FETCH_LITERAL_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const path = "/owa/startupdata.ashx";
+function url(resource, kind) { return resource + "?run=" + run + "&kind=" + kind; }
+async function inspect(resource) {
+  const response = await fetch(resource);
+  return {body:await response.text(), status:response.status, type:response.type,
+    url:response.url, mime:response.headers.get("Content-Type"), length:response.headers.get("Content-Length")};
+}
+function inspectXHR() {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", url(path, "xhr"));
+    request.onload = () => resolve(request.responseText);
+    request.onerror = reject;
+    request.send();
+  });
+}
+(async function () {
+  const result = {matching:await inspect(url(path, "matching")), compact:await inspect(url(path, "compact")),
+    empty:await inspect(url(path, "empty")), outside:await inspect(url("/owa/control", "outside")),
+    xhr:await inspectXHR()};
+  try {
+    await fetch("http://odd.dromyuq.test:" + location.port + url(path, "cors"));
+    result.cors = "resolved";
+  } catch (error) { result.cors = error.name; }
+  if (mode === "revoked") {
+    result.held = await inspect(url(path, "held"));
+    result.after = await inspect(url(path, "after"));
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>"""
+
+
 EVENT_TARGET_CURRENT_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><body><script>
 const query = new URLSearchParams(location.search);
@@ -3133,6 +3174,28 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-fetch-literal/page":
+            body, mime = TRUSTED_FETCH_LITERAL_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/owa/startupdata.ashx", "/owa/control"):
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            original = {"empty": TRUSTED_FETCH_EMPTY_BODY, "compact": TRUSTED_FETCH_COMPACT_BODY}
+            response = original.get(kind, TRUSTED_FETCH_LITERAL_BODY).encode("utf-8")
+            mime = "application/json; charset=utf-8"
+            if kind == "held":
+                with self.server.lock:
+                    self.record("GET", path, run, case, 200, len(response))
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(response)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.flush()
+                case["hold_headers"].set()
+                case["hold_release"].wait(30)
+                self.wfile.write(response)
+                return
+            body = response
+
         elif path == "/event-target-current/page":
             body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-remove/page":
@@ -11452,6 +11515,80 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_fetch_literal_response(args, stand, profile_root, probe, report):
+    row = report["trusted_fetch_literal_response"] = {"scenarios": [], "errors": []}
+    host = "site.dromyuq.test"
+    filter_tail = r'/"features":\[/, "features":["ads-shutdown-nativeAds"\,"ads-shutdown-displayAds"\,, /\/owa\/startupdata\.ashx/'
+    for label in ("trusted", "untrusted", "exception", "revoked"):
+        profile = create_profile(profile_root, "trusted-fetch-literal-" + label)
+        source = f"{host}##+js(trusted-rpfr, {filter_tail})\n"
+        if label == "exception":
+            source += f"{host}#@#+js(trusted-replace-fetch-response.js, {filter_tail})\n"
+        encoded = source.encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},odd.dromyuq.test");\n')
+            if label != "untrusted":
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("fetch-literal-warm"), stand.new_run("fetch-literal")
+        case = stand.runs[run]
+        case["hold_headers"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/trusted-fetch-literal/page?run={run}&mode={label}"
+            if label == "revoked":
+                if not case["hold_headers"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Missing held response before revocation")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Unexpected trust revocation: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no Fetch literal response result")
+            page = item["page"] = case["result"]
+            with stand.lock:
+                item["http"] = list(case["requests"])
+            original = TRUSTED_FETCH_LITERAL_BODY
+            edited = ('{"features":["ads-shutdown-nativeAds","ads-shutdown-displayAds","existing"],'
+                      '"nested":{"features":["keep"]},"n":9007199254740993}').ljust(len(original))
+            cases = {"matching": edited if label in ("trusted", "revoked") else original,
+                     "compact": TRUSTED_FETCH_COMPACT_BODY, "empty": TRUSTED_FETCH_EMPTY_BODY, "outside": original}
+            if label == "revoked":
+                cases.update(held=original, after=original)
+            for name, body in cases.items():
+                path = "/owa/control" if name == "outside" else "/owa/startupdata.ashx"
+                expected = {"body": body, "status": 200, "type": "basic",
+                            "url": f"http://{host}:{port}{path}?run={run}&kind={name}",
+                            "mime": "application/json; charset=utf-8", "length": str(len(body))}
+                if page.get(name) != expected:
+                    raise RuntimeError(f"{label}/{name}: expected {expected!r}, got {page.get(name)!r}")
+            if page.get("xhr") != original or page.get("cors") != "TypeError":
+                raise RuntimeError(f"{label}: XHR or native CORS behavior changed")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not exit normally")
+
+
+
 def check_json_response_reload(args, stand, profile_root, probe, report):
     row = report["json_response_reload"] = {"errors": []}
     host = "site.dromyuq.test"
@@ -19630,6 +19767,8 @@ def main():
                          help="run scoped native innerHTML prevention and reload controls")
     focused.add_argument("--json-response-reload-only", action="store_true",
                          help="run in-flight JSON response rule reload checks")
+    focused.add_argument("--trusted-fetch-literal-response-only", action="store_true",
+                         help="check trusted literal Fetch JSON edits, native limits and revocation")
     focused.add_argument("--json-response-text-only", action="store_true",
                          help="run private JSON response text comparisons for native Fetch and XHR")
     focused.add_argument("--filtered-json-response-only", action="store_true",
@@ -19905,6 +20044,15 @@ def main():
                     package.write(fixture / name, name)
             check_composed_json_response(args, stand, profiles, probe, report)
             check_composed_json_boundaries(args, stand, profiles, probe, report)
+        elif args.trusted_fetch_literal_response_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
+            check_json_response_prune(args, stand, profiles, probe, report)
+            check_composed_json_response(args, stand, profiles, probe, report)
         elif args.json_response_text_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20444,6 +20592,8 @@ def main():
         checks.append(report["json_response_prune"])
     if "prevent_innerhtml" in report:
         checks.append(report["prevent_innerhtml"])
+    if "trusted_fetch_literal_response" in report:
+        checks.append(report["trusted_fetch_literal_response"])
     if "json_response_reload" in report:
         checks.append(report["json_response_reload"])
     if "json_descendants" in report:
