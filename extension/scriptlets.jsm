@@ -698,7 +698,7 @@ function scriptletArguments(body, mustQuote) {
 function methodPredicate(pattern, singleDot = false) {
   const negated = pattern.startsWith("!");
   const value = negated ? pattern.slice(1) : pattern;
-  const parsed = parseFinitePattern(value, singleDot);
+  const parsed = parseFinitePattern(value, singleDot ? "dot" : undefined);
   if (!parsed || (negated && !value)) {
     return null;
   }
@@ -817,7 +817,7 @@ function parseFetch(args, fetchOptions = false) {
   return { family: "fetch", predicates, key: "fetch:" + properties };
 }
 
-function parseFinitePattern(pattern, singleDot = false) {
+function parseFinitePattern(pattern, extraToken) {
   const expression = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
   if (!expression) {
     return pattern.length <= MAX_METHOD_PREDICATE_LENGTH ? { literal: pattern } : null;
@@ -828,7 +828,9 @@ function parseFinitePattern(pattern, singleDot = false) {
     return null;
   }
   const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
-  const finite = singleDot ?
+  // The listener-only class consumes one character, so each accepted alternative has fixed width.
+  const finite = extraToken === "asciiClass" ?
+    /^\^?(?:\[a-z\]|(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/ : extraToken === "dot" ?
     /^\^?(?:(?![\\^$*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/ :
     /^\^?(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/nrt-])+\$?$/;
   if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body ||
@@ -1300,7 +1302,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   }
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
-    const handler = parseFinitePattern(args[2] || "");
+    const handler = parseFinitePattern(args[2] || "", "asciiClass");
     if (args.length > 3 || !eventType || !handler) {
       return null;
     }

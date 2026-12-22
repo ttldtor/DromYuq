@@ -599,7 +599,9 @@ matching scriptlet exceptions apply.
 `prevent-addEventListener` (`aeld`, `addEventListener-defuser`)
 can suppress registration of a function listener by exact event type and a
 case-sensitive substring of its source. Either field can also use a supported
-regular expression. Omit either argument to match any value in that field.
+regular expression. Function-source expressions can also contain `[a-z]`
+as a fixed single-character class in each alternative. Omit either argument
+to match any value in that field.
 A rule with neither argument leaves registration unchanged. Host and entity
 scopes and scriptlet exceptions apply. Element selectors and method protection
 are reported as skipped. Listeners

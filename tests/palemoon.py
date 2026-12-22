@@ -3727,6 +3727,35 @@ fetch('/native-script-noop/hold' + location.search).then(() => {
   document.documentElement.appendChild(frame);
 })();</script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/listener-source/page":
+            body = b"""<!doctype html><link rel="icon" href="data:,"><script>
+let calls = 0;
+function b() { ++calls; }
+function B() { ++calls; }
+const fixed = function(a){b(a)};
+const candidates = [
+  ["fixed", "error", fixed], ["upper", "error", function(a){B(a)}],
+  ["longName", "error", function(arg){b(arg)}],
+  ["alternative", "error", function(a){if(!1)b(a);}],
+  ["otherEvent", "click", fixed], ["unsupported", "load", fixed],
+  ["object", "error", {handleEvent() { ++calls; }}],
+  ["bound", "error", fixed.bind(null)]
+];
+const result = {receiverError:false};
+for (const [name, type, handler] of candidates) {
+  const target = document.createElement("span");
+  const before = calls;
+  target.addEventListener(type, handler);
+  target.dispatchEvent(new Event(type));
+  target.removeEventListener(type, handler);
+  target.dispatchEvent(new Event(type));
+  result[name] = calls - before;
+}
+try { EventTarget.prototype.addEventListener.call({}, "error", fixed); }
+catch (error) { result.receiverError = error.name === "TypeError"; }
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+</script>"""
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-wide/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const result = {late: window.__dryqWideLate319 === true,
@@ -11929,6 +11958,50 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_listener_source_classes(args, stand, profile_root, report):
+    source = "listener.dromyuq.test"
+    pattern = r"/^function\([a-z]\)\{[a-z]\([a-z]\)\}$|!1/"
+    invalid = r"/^function\([a-z]+\)\{[a-z]\([a-z]\)\}$/"
+    rules = (f"{source}##+js(aeld, error, {pattern})\n"
+             f"except.{source}#@#+js(prevent-addEventListener, error, {pattern})\n"
+             f"{source}##+js(aeld, load, {invalid})\n")
+    row = report["listener_source_classes"] = {"scenarios": [], "errors": []}
+    for host in (source, f"except.{source}", "outside.listener.test"):
+        profile = create_profile(profile_root, "listener-source-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("listener-source-warm"), stand.new_run("listener-source")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"source": host}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/listener-source/page?run={run}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No listener callback execution results")
+            with stand.lock:
+                item["page"] = case["result"]
+            blocked = host == source
+            expected = {"fixed": int(not blocked), "alternative": int(not blocked), "upper": 1, "longName": 1,
+                        "otherEvent": 1, "unsupported": 1, "object": 1, "bound": 1, "receiverError": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{host}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
+
+
 def check_scriptlet_wide_scope(args, stand, profile_root, report):
     scope = ",".join(f"late{index}.test" for index in range(128))
     overflow = scope + ",overflow.test"
@@ -17397,6 +17470,8 @@ def main():
                          help="check bounded callback source classes and existing scriptlet timer behavior")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
+    focused.add_argument("--listener-source-classes-only", action="store_true",
+                         help="check fixed function-source classes, alternative patterns, scope, and native controls")
     focused.add_argument("--query-brackets-only", action="store_true",
                          help="run the loopback literal bracket query checks only")
     focused.add_argument("--dot-js-third-party-only", action="store_true",
@@ -17610,6 +17685,9 @@ def main():
         elif args.timer_source_classes_only:
             check_timer_source_classes(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
+        elif args.listener_source_classes_only:
+            check_listener_source_classes(args, stand, profiles, report)
+            check_scriptlet_wide_scope(args, stand, profiles, report)
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -18348,6 +18426,8 @@ def main():
         checks.append(report["constant_scriptlet"])
     if "scriptlet_wide_scope" in report:
         checks.append(report["scriptlet_wide_scope"])
+    if "listener_source_classes" in report:
+        checks.append(report["listener_source_classes"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
