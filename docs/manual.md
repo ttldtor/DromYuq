@@ -776,6 +776,11 @@ the selected attributes when matching elements are added or when page changes
 make the selector apply again. Hostname or entity scope, matching exceptions
 and the existing per-document work budget apply.
 
+Use `asap, quitAfter, 1` after the selector to start immediately and observe
+changes for one second after the rule starts watching. This explicit form
+accepts 1 to 1,000 seconds and includes the timing arguments in exact exceptions.
+Attributes removed before expiry stay removed until the page restores them.
+
 ### Removing selected classes
 
 `remove-class` (also `rc`) removes up to eight named CSS classes per rule.
