@@ -101,7 +101,7 @@ const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
-const NUMERIC_ARGUMENT_METHODS = new Set(["parseInt", "parseFloat"]);
+const NUMERIC_ARGUMENT_METHODS = new Set(["parseInt", "parseFloat", "Number"]);
 const MAX_NUMERIC_ARGUMENT_UNITS = 64;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
@@ -2567,10 +2567,8 @@ function installNumericArguments(page, window, document, rules, records, mayUseT
       return current && installed && current.value === installed.value && current.writable === installed.writable &&
         current.configurable === installed.configurable && current.enumerable === installed.enumerable;
     };
-    const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
-    Object.setPrototypeOf(handler, null);
-    handler.apply = Cu.exportFunction((_target, receiver, args) => {
-      if (args.length === 0) return Reflect.apply(previous.value, receiver, args);
+    function replaceArgument(args) {
+      if (args.length === 0) return;
       const value = args[0];
       if (typeof value === "string" || typeof value === "number" || value === null) {
         const text = String(value);
@@ -2588,8 +2586,19 @@ function installNumericArguments(page, window, document, rules, records, mayUseT
           args[0] = value;
         }
       }
+    }
+    const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
+    Object.setPrototypeOf(handler, null);
+    handler.apply = Cu.exportFunction((_target, receiver, args) => {
+      replaceArgument(args);
       return Reflect.apply(previous.value, receiver, args);
     }, page);
+    if (method === "Number") {
+      handler.construct = Cu.exportFunction((_target, args, newTarget) => {
+        replaceArgument(args);
+        return Reflect.construct(previous.value, args, newTarget);
+      }, page);
+    }
     const wrapped = new snapshot.numericProxy.value(previous.value, handler);
     Object.defineProperty(page, method, {...previous, value: wrapped});
     installed = Object.getOwnPropertyDescriptor(page, method);

@@ -3298,8 +3298,10 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
         elif path == "/numeric-argument/page":
             body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><script>
 const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
-const retainedInt = parseInt, retainedFloat = parseFloat, sample = "1790000000000";
-const normalized = number => Number.isNaN(number) ? "NaN" : number;
+const retainedInt = parseInt, retainedFloat = parseFloat, retainedNumber = Number, sample = "1790000000000";
+const withNumber = query.get("withNumber") === "1";
+const isNaN = Number.isNaN;
+const normalized = number => isNaN(number) ? "NaN" : number;
 function values(integer, fractional) {
   return [integer(sample), fractional(sample), integer(+sample), fractional(+sample),
     normalized(integer(null)), normalized(fractional(null)), integer(sample, 16)];
@@ -3314,15 +3316,28 @@ const flags = method => {
   return [slot.configurable, slot.enumerable, slot.writable];
 };
 function emptyCalls() {
-  let reads = 0, integer, fractional;
+  let reads = 0, integer, fractional, numeric, boxed;
   Object.defineProperty(Array.prototype, "0", {configurable:true, get() { reads++; throw new Error("array index"); }});
   try {
     integer = normalized(parseInt());
     fractional = normalized(parseFloat());
+    numeric = Number();
+    boxed = new Number().valueOf();
   } finally {
     delete Array.prototype[0];
   }
-  return [integer, fractional, reads];
+  return withNumber ? [integer, fractional, numeric, boxed, reads] : [integer, fractional, reads];
+}
+function numberValues(callable) {
+  const boxed = new callable(sample);
+  class Derived extends callable {}
+  const derived = new Derived(sample);
+  function Alternate() {}
+  Alternate.prototype = Object.create(callable.prototype);
+  const alternate = Reflect.construct(callable, [sample], Alternate);
+  return [callable(sample), boxed.valueOf(), callable(null), new callable(null).valueOf(),
+    derived.valueOf(), alternate.valueOf(), Object.getPrototypeOf(boxed) === callable.prototype,
+    derived instanceof Derived, Object.getPrototypeOf(alternate) === Alternate.prototype];
 }
 const result = {
   initial: values(parseInt, parseFloat),
@@ -3333,17 +3348,34 @@ const result = {
     constructorResult(parseInt), constructorResult(parseFloat), flags("parseInt"), flags("parseFloat")],
   empty: emptyCalls(),
 };
+if (withNumber) {
+  let symbol;
+  try { Number(Symbol("test")); } catch (error) { symbol = error.name; }
+  result.numeric = numberValues(Number);
+  result.numericShape = [Number.name, Number.length, Number.MAX_SAFE_INTEGER, Number.isNaN === isNaN, flags("Number")];
+  result.numericControls = [Number("42"), normalized(Number(undefined)), symbol, Number(object), coercions];
+}
 (async () => {
   if (mode === "revoked" || mode === "reload") {
     await fetch("/stack-create/hold?run=" + run);
     result.current = values(parseInt, parseFloat);
     result.retained = values(retainedInt, retainedFloat);
     result.sameSlots = parseInt === retainedInt && parseFloat === retainedFloat;
+    if (withNumber) {
+      result.numericCurrent = numberValues(Number);
+      result.numericRetained = numberValues(retainedNumber);
+      result.sameNumber = Number === retainedNumber;
+    }
   } else if (mode === "descriptor") {
     const sentinel = () => 18;
     window.parseInt = sentinel;
     result.replacement = parseInt === sentinel;
     result.retained = values(retainedInt, retainedFloat);
+    if (withNumber) {
+      window.Number = sentinel;
+      result.numberReplacement = Number === sentinel;
+      result.numericRetained = numberValues(retainedNumber);
+    }
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
 })().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
@@ -11806,18 +11838,23 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
-def check_trusted_numeric_argument(args, stand, profile_root, probe, report):
-    row = report["trusted_numeric_argument"] = {"scenarios": [], "errors": []}
+def check_trusted_numeric_argument(args, stand, profile_root, probe, report, with_number=False):
+    name = "trusted_number_argument" if with_number else "trusted_numeric_argument"
+    row = report[name] = {"scenarios": [], "errors": []}
     original, replacement = 1790000000000, 1800000000000
     ordinary = [original] * 4 + ["NaN", "NaN", int(str(original), 16)]
     filtered = [replacement] * 6 + [int(str(replacement), 16)]
     for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
-        profile = create_profile(profile_root, "numeric-argument-" + label)
+        profile = create_profile(profile_root, name + "-" + label)
         tail = r', 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)'
         rules = ''.join('127.0.0.1##+js(trusted-replace-argument, ' + method + tail + "\n"
                         for method in ("parseInt", "parseFloat"))
+        if with_number:
+            rules += '127.0.0.1##+js(trusted-replace-argument, Number' + tail + "\n"
         if label == "exception":
             rules += '127.0.0.1#@#+js(trusted-replace-argument.js, parseFloat' + tail + "\n"
+            if with_number:
+                rules += '127.0.0.1#@#+js(trusted-replace-argument.js, Number' + tail + "\n"
         encoded = rules.encode("ascii")
         if label != "untrusted":
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -11840,7 +11877,8 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report):
             if "error" in status:
                 raise RuntimeError(status["error"])
             with stand.lock:
-                stand.runs[warm]["next"] = f"{origin}/numeric-argument/page?run={run}&mode={label}"
+                stand.runs[warm]["next"] = (f"{origin}/numeric-argument/page?run={run}&mode={label}"
+                                            f"&withNumber={int(with_number)}")
             if label in ("revoked", "reload"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("numeric parser checkpoint was missed")
@@ -11872,6 +11910,21 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report):
             if label == "descriptor":
                 expected.update({"replacement": True,
                                  "retained": [ordinary[i] if i % 2 == 0 else filtered[i] for i in range(7)]})
+            if with_number:
+                native_number = [original, original, 0, 0, original, original, True, True, True]
+                filtered_number = [replacement] * 6 + [True, True, True]
+                number_active = label not in ("untrusted", "exception")
+                expected["numeric"] = filtered_number if number_active else native_number
+                if number_active:
+                    expected["controls"][2:4] = [replacement, replacement]
+                expected["numericShape"] = ["Number", 1, 9007199254740991, True, [True, False, True]]
+                expected["numericControls"] = [42, "NaN", "TypeError", original, 3]
+                expected["empty"] = ["NaN", "NaN", 0, 0, 0]
+                if label in ("revoked", "reload"):
+                    expected.update({"numericCurrent": native_number, "numericRetained": native_number,
+                                     "sameNumber": label == "revoked"})
+                if label == "descriptor":
+                    expected.update({"numberReplacement": True, "numericRetained": native_number})
             if page != expected:
                 raise RuntimeError(f"expected {expected!r}, observed {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -20088,6 +20141,8 @@ def main():
                          help="check native protected event listeners, replacement and reload")
     focused.add_argument("--trusted-numeric-argument-only", action="store_true",
                          help="check trusted numeric argument replacements, native coercion, exceptions and revocation")
+    focused.add_argument("--trusted-number-argument-only", action="store_true",
+                         help="check trusted Number calls, native construction, exceptions and revocation")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20542,13 +20597,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
-        elif args.trusted_numeric_argument_only:
+        elif args.trusted_numeric_argument_only or args.trusted_number_argument_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
-            check_trusted_numeric_argument(args, stand, profiles, probe, report)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report,
+                                           with_number=args.trusted_number_argument_only)
         elif args.protected_event_listener_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21039,6 +21095,8 @@ def main():
         checks.append(report["protected_event_listener"])
     if "trusted_numeric_argument" in report:
         checks.append(report["trusted_numeric_argument"])
+    if "trusted_number_argument" in report:
+        checks.append(report["trusted_number_argument"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:
