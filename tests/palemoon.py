@@ -3469,6 +3469,11 @@ try { ACTION } catch (error) { report({error: String(error)}); }
     }
   }, true);
   await fetch("/trusted-click-control/hold" + location.search);
+  if (new URLSearchParams(location.search).get("expired") === "1") {
+    const boundary = setTimeout(() => {}, 15000);
+    for (let id = Math.max(1, boundary - 128); id <= boundary; ++id) clearTimeout(id);
+    await new Promise(resolve => setTimeout(resolve, 10500));
+  }
   const base = document.createElement("base");
   base.target = "_blank";
   document.head.appendChild(base);
@@ -12605,7 +12610,7 @@ def check_trusted_click_control(args, stand, profile_root, probe, report):
     selectors = ('button[aria-label^="Watch an"]', 'button[aria-label="Play an example"]',
                  'section.stand > a.action.play[href="#"]', 'button[aria-label="Send an example"]',
                  'section.stand > a.forbidden[href="#"]', 'section.stand > a.inherits[href="#"]')
-    for label in ("trusted", "untrusted", "exception", "revoked", "outside-scope"):
+    for label in ("trusted", "untrusted", "exception", "revoked", "outside-scope", "expired"):
         profile = create_profile(profile_root, "trusted-click-control-" + label)
         domain = "outside.test" if label == "outside-scope" else "127.0.0.1"
         rules = "".join(f"{domain}##+js(trusted-click-element, {selector})\n" for selector in selectors)
@@ -12633,7 +12638,8 @@ def check_trusted_click_control(args, stand, profile_root, probe, report):
             if "error" in status:
                 raise RuntimeError(status["error"])
             with stand.lock:
-                stand.runs[warm]["next"] = f"{origin}/trusted-click-control/page?run={run}"
+                expiry = "&expired=1" if label == "expired" else ""
+                stand.runs[warm]["next"] = f"{origin}/trusted-click-control/page?run={run}{expiry}"
             if not case["hold_arrived"].wait(args.timeout):
                 raise RuntimeError(f"No control click checkpoint for {label}")
             if label == "revoked":

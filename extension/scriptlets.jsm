@@ -4608,18 +4608,19 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
   let remainingQueries = MAX_TRUSTED_CLICK_QUERIES;
   let timer = null;
   let deadline = null;
+  const expiresAt = Date.now() + TRUSTED_CLICK_LIFETIME_MS;
   const observer = new window.MutationObserver(schedule);
   function stop() {
     if (stopped) return;
     stopped = true;
     observer.disconnect();
     window.removeEventListener("pagehide", stop, true);
-    if (timer !== null) window.clearTimeout(timer);
-    if (deadline !== null) window.clearTimeout(deadline);
+    if (timer !== null) timer.cancel();
+    if (deadline !== null) deadline.cancel();
     pending.clear();
   }
   function stillActive() {
-    return !stopped && mayUseTrusted() && window.document === document && !window.closed;
+    return !stopped && Date.now() < expiresAt && mayUseTrusted() && window.document === document && !window.closed;
   }
   function canClick(element, button) {
     if (!element || element.ownerDocument !== document || element.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
@@ -4648,13 +4649,17 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
   }
   function schedule() {
     if (!stillActive()) { stop(); return; }
-    if (timer === null) timer = window.setTimeout(scan, TRUSTED_CLICK_RESCAN_DELAY_MS);
+    if (timer === null) {
+      timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+      timer.initWithCallback({notify: scan}, TRUSTED_CLICK_RESCAN_DELAY_MS, Ci.nsITimer.TYPE_ONE_SHOT);
+    }
   }
   try {
     observer.observe(document, {childList: true, subtree: true, attributes: true,
       attributeFilter: ["aria-label", "class", "disabled", "download", "form", "href", "target", "type"]});
     window.addEventListener("pagehide", stop, true);
-    deadline = window.setTimeout(stop, TRUSTED_CLICK_LIFETIME_MS);
+    deadline = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    deadline.initWithCallback({notify: stop}, TRUSTED_CLICK_LIFETIME_MS, Ci.nsITimer.TYPE_ONE_SHOT);
     schedule();
   } catch (_) {
     stop();
