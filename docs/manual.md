@@ -392,6 +392,11 @@ requires an image request and a positive DNS source scope. A more specific
 excluded source or a matching exception can still allow the request.
 These rules use the remaining capacity of the four-rule late reserve shared
 with negative-path rules, with a total of 16 source memberships.
+Source-scoped media rules such as `*pre-roll$media,from=example.test` can also
+use the remaining reserve after image rules. The bounded keyword matches
+case-insensitively anywhere in the escaped URL, including query values. Both
+the bare keyword and one leading wildcard are supported. The source scope
+must include a positive DNS name.
 A final allocation covers up to 40 unscoped image or default-type rules
 with two literal fragments separated by one wildcard. At least one fragment
 must be six bytes or longer. The fragments must appear in order without
@@ -699,6 +704,12 @@ generated ASCII text of that length and its `Content-Length`, including for a
 matched `method:HEAD` rule. Numeric ranges and bounds follow the same rules as
 XHR response lengths. Exact exceptions and conflicting lengths use the original
 fetch. An overlapping empty-response rule keeps its existing behavior.
+
+For a default empty response, leave the body and response type blank and use
+`throttle` to delay resolution by 1 to 1,000 milliseconds.
+`example.test##+js(no-fetch-if, ad-probe, , , throttle, 40)` applies a 40 ms delay.
+Previously supported immediate or explicit-body rules keep their precedence.
+An exact exception or two conflicting delays leave the request to native Fetch.
 
 An explicitly trusted list can use `trusted-prevent-fetch` to return a
 nonempty printable ASCII literal, for example
