@@ -1531,11 +1531,13 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       return request ? Object.assign(request, {delay, key: "fetch-throttle:" + JSON.stringify([args[1], delay])}) : null;
     }
     if (args.length !== 2 && args.length !== 3) return null;
+    // uBlock Origin 1.77.4 returns an empty body for this pinned resource directive.
+    const localEmpty = args[1] === "adsbygoogle" && args[2] === "war:googlesyndication_adsbygoogle.js";
     const body = args.length === 3 ? XHRScriptlets.parseResponseLength(args[2]) : null;
-    if (args.length === 3 && !body) return null;
+    if (args.length === 3 && !body && !localEmpty) return null;
     const request = parseFetch(args.slice(0, 2), true);
     return request ? Object.assign(request, {body,
-      key: body ? "fetch-body:" + JSON.stringify(args.slice(1)) : request.key}) : null;
+      key: body || localEmpty ? "fetch-body:" + JSON.stringify(args.slice(1)) : request.key}) : null;
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     if (args.length !== 2 && args.length !== 3) return null;

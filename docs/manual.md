@@ -930,6 +930,9 @@ generated ASCII text of that length and its `Content-Length`, including for a
 matched `method:HEAD` rule. Numeric ranges and bounds follow the same rules as
 XHR response lengths. Exact exceptions and conflicting lengths use the original
 fetch. An overlapping empty-response rule keeps its existing behavior.
+The pinned form `no-fetch-if, adsbygoogle, war:googlesyndication_adsbygoogle.js`
+also supplies an empty response, matching uBlock Origin 1.77.4. Other resource
+directives are outside this supported form.
 
 For a default empty response, leave the body and response type blank and use
 `throttle` to delay resolution by 1 to 1,000 milliseconds.

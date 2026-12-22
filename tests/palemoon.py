@@ -4402,8 +4402,10 @@ try { ACTION } catch (error) { report({error: String(error)}); }
       nativeGet: await measure(url("head"), {method:"GET"}, "head"),
     };
     for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials", "throttled",
-      "throttle-exempt", "throttle-fast", "throttle-conflict", "throttle-unsupported"]) {
-      result[label] = await measure(url(label), label === "credentials" ? {credentials:"include"} : undefined, label);
+      "throttle-exempt", "throttle-fast", "throttle-conflict", "throttle-unsupported", "adsbygoogle",
+      "adsbygoogle-native", "other-resource"]) {
+      const options = ["credentials", "adsbygoogle-native"].includes(label) ? {credentials:"include"} : undefined;
+      result[label] = await measure(url(label), options, label);
     }
   } catch (error) {
     result = {error:String(error)};
@@ -13896,9 +13898,10 @@ def check_fetch_mode_and_finite_url(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
-def check_fetch_length_scriptlet(args, stand, profile_root, report):
-    row = report["fetch_length_scriptlet"] = {"errors": []}
-    profile = create_profile(profile_root, "fetch-response-length")
+def check_fetch_length_scriptlet(args, stand, profile_root, report, resource_excepted=False):
+    key = "fetch_ads_resource_exception" if resource_excepted else "fetch_length_scriptlet"
+    row = report[key] = {"errors": []}
+    profile = create_profile(profile_root, key)
     stage(profile, args.xpi)
     paths = "/scriptlet-fetch-length/"
     make_rule = "127.0.0.1{}+js({}, url:" + paths + "{}{})\n"
@@ -13913,6 +13916,11 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
     ))
     rules += make_rule.format("#@#", "prevent-fetch", "exempt", ", length:10")
     rules += make_rule.format("#@#", "prevent-fetch", "throttle-exempt", ", , , throttle, 40")
+    resource = "adsbygoogle, war:googlesyndication_adsbygoogle.js"
+    rules += f"127.0.0.1##+js(no-fetch-if, {resource})\n"
+    rules += "127.0.0.1##+js(no-fetch-if, other-resource, war:other.js)\n"
+    if resource_excepted:
+        rules += f"127.0.0.1#@#+js(prevent-fetch, {resource})\n"
     row["rules"] = rules
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     warm, run = stand.new_run("fetch-response-length-warm"), stand.new_run("fetch-response-length")
@@ -13931,8 +13939,11 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
         if page.get("error"):
             raise RuntimeError(page["error"])
         expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials",
-                         "throttle-exempt", "throttle-conflict", "throttle-unsupported")}
+                         "throttle-exempt", "throttle-conflict", "throttle-unsupported", "adsbygoogle-native",
+                         "other-resource")}
         expected_wire.add(("HEAD", "head"))
+        if resource_excepted:
+            expected_wire.add(("GET", "adsbygoogle"))
         if Counter((item["method"], item["path"].removeprefix(paths)) for item in hits) != Counter(expected_wire):
             raise RuntimeError(f"Unexpected original Fetch traffic: {hits!r}")
         for label, sample in page.items():
@@ -13944,6 +13955,12 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             sample = page[label]
             if sample["size"] not in span or not sample["ascii"] or sample["length"] != str(sample["size"]):
                 raise RuntimeError(f"Unexpected generated Fetch body for {label}: {sample!r}")
+        resource = page["adsbygoogle"]
+        if resource_excepted:
+            if not resource["original"]:
+                raise RuntimeError(f"The resource exception did not restore native Fetch: {resource!r}")
+        elif resource["size"] or resource["length"] != "0":
+            raise RuntimeError(f"The pinned resource did not return an empty Fetch response: {resource!r}")
         if page["nativeHead"]["size"] or page["nativeHead"]["length"] != "13":
             raise RuntimeError(f"Unexpected native HEAD semantics: {page['nativeHead']!r}")
         if page["throttled"]["first"] != "timer" or page["throttled"]["elapsed"] < 30:
@@ -13951,7 +13968,7 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
         if page["throttle-fast"]["first"] != "response":
             raise RuntimeError(f"The existing immediate response was delayed: {page['throttle-fast']!r}")
         for label in ("nativeGet", "exempt", "conflict", "credentials", "throttle-exempt", "throttle-conflict",
-                      "throttle-unsupported"):
+                      "throttle-unsupported", "adsbygoogle-native", "other-resource"):
             if not page[label]["original"]:
                 raise RuntimeError(f"Expected a native Fetch body for {label}: {page[label]!r}")
     except (OSError, RuntimeError, KeyError) as error:
@@ -21864,10 +21881,12 @@ def main():
                     package.write(fixture / name, name)
             check_trusted_fetch_literal(args, stand, profiles, probe, report)
             check_fetch_length_scriptlet(args, stand, profiles, report)
+            check_fetch_length_scriptlet(args, stand, profiles, report, resource_excepted=True)
             check_trusted_xhr_literal(args, stand, profiles, probe, report)
             check_xhr_length_scriptlet(args, stand, profiles, report)
         elif args.fetch_length_only:
             check_fetch_length_scriptlet(args, stand, profiles, report)
+            check_fetch_length_scriptlet(args, stand, profiles, report, resource_excepted=True)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_xhr_length_scriptlet(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
@@ -22034,6 +22053,7 @@ def main():
             check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
             check_fetch_length_scriptlet(args, stand, profiles, report)
+            check_fetch_length_scriptlet(args, stand, profiles, report, resource_excepted=True)
             check_trusted_fetch_literal(args, stand, profiles, probe, report)
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
@@ -22124,8 +22144,9 @@ def main():
         checks.append(report["rmnt_scriptlet"])
     if "fetch_mode_and_finite_url" in report:
         checks.append(report["fetch_mode_and_finite_url"])
-    if "fetch_length_scriptlet" in report:
-        checks.append(report["fetch_length_scriptlet"])
+    for key in ("fetch_length_scriptlet", "fetch_ads_resource_exception"):
+        if key in report:
+            checks.append(report[key])
     if "trusted_fetch_literal" in report:
         checks.append(report["trusted_fetch_literal"])
     if "fetch_scriptlet" in report:
