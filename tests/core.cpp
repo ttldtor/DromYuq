@@ -5345,7 +5345,7 @@ void sourceEntityScriptRegex() {
   for (const auto scope : {R"(from=/^sample\.co\.uk$/)", R"(from=sample.*,to=/^sample\.co\.uk$/)",
                            R"(from=/^(?:sample,unused|sample)\.co\.uk$/)"}) {
     const auto uncertain = importFilters(std::string("/overlap/$script\n/marked/$script,1p,from=sample.*\n"
-                                                      "@@/overlap/$script,1p,") +
+                                                     "@@/overlap/$script,1p,") +
                                            scope + '\n',
                                          dispositions);
     check(match(uncertain, "/overlap", "sample.co.uk", "sample").decision == Decision::INDETERMINATE &&
@@ -5365,7 +5365,7 @@ void sourceEntityScriptRegex() {
   for (const auto control : {R"(badfilter,from=/^sample\.co\.uk$/)", R"(from=/^sample\.co\.uk$/,badfilter)",
                              R"(from=/^(?:sample,unused|sample)\.co\.uk$/,badfilter)"}) {
     const auto controlOnly = importFilters(std::string("/old7/$script\n/marked/$script,1p,from=sample.*\n"
-                                                        "@@/old7/$script,1p,") +
+                                                       "@@/old7/$script,1p,") +
                                              control + '\n',
                                            dispositions);
     check(match(controlOnly, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,

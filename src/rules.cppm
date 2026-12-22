@@ -970,8 +970,8 @@ private:
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
-  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
-                      bool opaque, std::uint64_t *sharedRegexBudget = nullptr) const noexcept;
+  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost, bool opaque,
+                      std::uint64_t *sharedRegexBudget = nullptr) const noexcept;
   Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
@@ -4167,8 +4167,8 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
 
     output.importEntityScopes(originalText, dispositions, limitReasons, false, &entityCapacity);
     output.importEntityScopes(originalText, dispositions, limitReasons, true);
-    output.importEntityScriptRegex(originalText, dispositions, limitReasons, entityCapacity,
-                                   regexCount, regexStates, regexBytes, cancellations, cancellationBytes);
+    output.importEntityScriptRegex(originalText, dispositions, limitReasons, entityCapacity, regexCount, regexStates,
+                                   regexBytes, cancellations, cancellationBytes);
   }
   lines = number;
 
@@ -4401,6 +4401,7 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     bool cancelled = false;
     std::size_t group = 0;
   };
+
   struct Group {
     EntityScope scope;
     std::string key;
@@ -4411,6 +4412,7 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     std::string_view text;
     bool invalid = false;
   };
+
   // Scope regexes are opaque: only commas after their closing slash divide options.
   const auto nextOption = [](std::string_view &remaining) -> OptionToken {
     const auto text = remaining;
@@ -4438,8 +4440,9 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         remaining.remove_prefix(index + 1);
         return {text.substr(0, index), remaining.empty()};
       }
-      const bool scopeEntry = scope && (index == value || (index > value && text[index - 1] == '|') ||
-        (index > value && text[index - 1] == '~' && (index == value + 1 || text[index - 2] == '|')));
+      const bool scopeEntry =
+        scope && (index == value || (index > value && text[index - 1] == '|') ||
+                  (index > value && text[index - 1] == '~' && (index == value + 1 || text[index - 2] == '|')));
       if (character == '/' && scopeEntry)
         scopeRegex = true;
     }
@@ -4469,8 +4472,7 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         characterClass = true;
       else if (character == ']')
         characterClass = false;
-      else if (character == '/' && !characterClass &&
-               index + 1 < line.text.size() && line.text[index + 1] == '$') {
+      else if (character == '/' && !characterClass && index + 1 < line.text.size() && line.text[index + 1] == '$') {
         at = index + 1;
         break;
       }
@@ -4510,9 +4512,12 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         return std::nullopt;
 
       Candidate candidate;
-      candidate.rule = {.pattern = {}, .line = line.number, .resources = resourceBit(Resource::SCRIPT),
+      candidate.rule = {.pattern = {},
+                        .line = line.number,
+                        .resources = resourceBit(Resource::SCRIPT),
                         .action = offset ? RuleAction::EXCEPTION : RuleAction::BLOCK,
-                        .party = PartyRestriction::FIRST, .regex = true};
+                        .party = PartyRestriction::FIRST,
+                        .regex = true};
       candidate.badfilter = badfilter;
       candidate.limited = true;
       candidate.limitReason = ImportLimitReason::SCOPE_SETS;
@@ -4547,8 +4552,8 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
           const auto value = option.substr(3);
           unparsedDestination = unparsedDestination || value.contains('/') || value.contains(".*");
         }
-        candidate.supported = candidate.supported &&
-          (option == "script" || option == "1p" || option == "first-party" || option == "match-case");
+        candidate.supported = candidate.supported && (option == "script" || option == "1p" || option == "first-party" ||
+                                                      option == "match-case");
         stripped += hasOption ? ',' : '$';
         stripped += option;
         hasOption = true;
@@ -4617,8 +4622,8 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     if (!parsed || !parsed->regex || !parsed->appliesTo(Resource::SCRIPT) || !parsed->appliesToParty(Party::FIRST))
       return std::nullopt;
     candidate.supported = candidate.supported && positiveEntity && !delegated.active() &&
-      parsed->resources == resourceBit(Resource::SCRIPT) && parsed->party == PartyRestriction::FIRST &&
-      parsed->action != RuleAction::IMPORTANT_BLOCK;
+                          parsed->resources == resourceBit(Resource::SCRIPT) &&
+                          parsed->party == PartyRestriction::FIRST && parsed->action != RuleAction::IMPORTANT_BLOCK;
     candidate.rule = std::move(*parsed);
     if (candidate.limited)
       return candidate;
@@ -4727,8 +4732,8 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
         cancellations.emplace(candidate.key, resourceBit(Resource::SCRIPT));
       }
     }
-    classify(candidate.rule.line, reason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER
-                                                                   : ImportDisposition::LIMIT, reason);
+    classify(candidate.rule.line,
+             reason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER : ImportDisposition::LIMIT, reason);
     if (controlLimit == ImportLimitReason::NONE)
       controlLimit = reason;
   }
@@ -4753,8 +4758,8 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
       if (candidate.badfilter || candidate.cancelled || candidate.rule.isException() != exceptionsFirst)
         continue;
       if (!exceptionsFirst && (uncertainEntityScriptRegexException || legacyExceptionMissing)) {
-        classify(candidate.rule.line, exceptionLimit == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED
-                                                                                : ImportDisposition::LIMIT,
+        classify(candidate.rule.line,
+                 exceptionLimit == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED : ImportDisposition::LIMIT,
                  exceptionLimit);
         continue;
       }
@@ -4770,8 +4775,8 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
       else if (compiled->storageBytes() > MAX_REGEX_BYTES - regexBytes)
         reason = ImportLimitReason::REGEX_STORAGE;
       if (!compiled || reason != ImportLimitReason::NONE) {
-        classify(candidate.rule.line, reason == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED
-                                                                        : ImportDisposition::LIMIT, reason);
+        classify(candidate.rule.line,
+                 reason == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED : ImportDisposition::LIMIT, reason);
         if (exceptionsFirst) {
           uncertainEntityScriptRegexException = true;
           if (exceptionLimit == ImportLimitReason::NONE)
@@ -5856,8 +5861,8 @@ Match Ruleset::matchRequestWithSiteAndEntity(Request request, std::string_view u
     result = combineMatch(result, match);
   }
 
-  const bool uncertainScript = uncertainEntityScriptRegexException &&
-                               request.resource == Resource::SCRIPT && party == Party::FIRST;
+  const bool uncertainScript =
+    uncertainEntityScriptRegexException && request.resource == Resource::SCRIPT && party == Party::FIRST;
 
   if ((incomplete || uncertainScript) && result.decision != Decision::EXCEPTION && !result.important &&
       result.decision != Decision::NO_MATCH) {
