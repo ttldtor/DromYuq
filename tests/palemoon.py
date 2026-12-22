@@ -217,6 +217,64 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+DOM_STACK_BINDING_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+const surfaces = new Map([
+  [document, "document"], [HTMLDocument.prototype, "HTMLDocument"],
+  [Document.prototype, "Document"], [Element.prototype, "Element"],
+  [HTMLElement.prototype, "HTMLElement"], [Node.prototype, "Node"]
+]);
+function binding(receiver, property) {
+  const direct = Object.prototype.hasOwnProperty.call(receiver, property);
+  for (let owner = receiver; owner; owner = Object.getPrototypeOf(owner)) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, property);
+    if (!descriptor) continue;
+    return { direct, declared: surfaces.get(owner), configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable, writable: descriptor.writable,
+      native: typeof descriptor.value === "function" &&
+        Function.prototype.toString.call(descriptor.value).includes("[native code]") };
+  }
+  return null;
+}
+const early = {
+  create: binding(document, "createElement"),
+  element: binding(Element.prototype, "remove"),
+  html: binding(HTMLElement.prototype, "remove")
+};
+function startOrchestrator() {
+  const node = document.createElement("span");
+  return { name: node.localName, owner: node.ownerDocument === document,
+    stack: new Error().stack.includes("startOrchestrator") };
+}
+function openNewTab() {
+  const create = document.createElement;
+  const node = create.call(document, "div");
+  return { name: node.localName, owner: node.ownerDocument === document,
+    stack: new Error().stack.includes("openNewTab") };
+}
+function probe(node) {
+  document.body.appendChild(node);
+  node.remove();
+  return { removed: !node.parentNode, stack: new Error().stack.includes("probe") };
+}
+addEventListener("DOMContentLoaded", () => {
+  const html = document.createElement("span");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  const htmlResult = probe(html);
+  const svgResult = probe(svg);
+  const late = {
+    create: binding(document, "createElement"),
+    element: binding(Element.prototype, "remove"),
+    html: binding(HTMLElement.prototype, "remove")
+  };
+  fetch("/result?run=" + run, {method: "POST", body: JSON.stringify({
+    early, late, create: startOrchestrator(), retained: openNewTab(), html: htmlResult, svg: svgResult
+  })});
+});
+</script>"""
+
+
 POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run");
@@ -5315,6 +5373,8 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
             body, mime = b"window.switchNetworkLoaded = true;", "application/javascript"
         elif path == "/popunder-ready":
             body, mime = b"ready", "text/plain; charset=utf-8"
+        elif path == "/dom-stack-bindings":
+            body, mime = DOM_STACK_BINDING_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-fixture":
             page = POPUNDER_FIXTURE_PAGE if parse_qs(urlsplit(self.path).query).get("mode") else POPUP_FIXTURE_PAGE
             body, mime = page.encode("utf-8"), "text/html; charset=utf-8"
@@ -17944,6 +18004,44 @@ def check_popup_attribution(args, stand, profile_root, probe, report):
 
 
 
+def check_dom_stack_bindings(args, stand, profile_root, report):
+    profile = create_profile(profile_root, "dom-stack-bindings")
+    run = stand.new_run("dom-stack-bindings")
+    origin = f"http://127.0.0.1:{stand.server_port}/dom-stack-bindings?run={run}"
+    row = report["dom_stack_bindings"] = {"origin": origin, "errors": []}
+    browser = Browser(args.browser, profile, origin)
+    try:
+        case = stand.runs[run]
+        deadline = time.monotonic() + args.timeout
+        while not case["ready"].wait(0.2):
+            if browser.process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("Native DOM fixture did not report its bindings")
+        page = case["result"]
+        row["page"] = page
+        with stand.lock:
+            row["http"] = list(case["requests"])
+        if page["early"] != page["late"]:
+            raise RuntimeError(f"Native descriptors changed during ordinary operations: {page!r}")
+        for name, declaring, direct in (("create", "Document", False), ("element", "Element", True),
+                                        ("html", "Element", False)):
+            observed = page["early"].get(name) or {}
+            if (observed.get("declared") != declaring or observed.get("direct") is not direct or
+                    observed.get("native") is not True):
+                raise RuntimeError(f"Unexpected native owner for {name}: {observed!r}")
+        if (page["create"] != {"name": "span", "owner": True, "stack": True} or
+                page["retained"] != {"name": "div", "owner": True, "stack": True} or
+                any(page[key] != {"removed": True, "stack": True} for key in ("html", "svg"))):
+            raise RuntimeError(f"Native DOM behavior or source stack was missing: {page!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append("Browser did not exit normally")
+
+
+
 def check_popunder_attribution(args, stand, profile_root, probe, report):
     result = report["popunder_attribution"] = {"scenarios": [], "errors": []}
     modes = ("reversed", "ordinary", "navigation", "closed", "changed", "aged", "user", "outside", "excepted",
@@ -19121,6 +19219,8 @@ def main():
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--popup-class-only", action="store_true",
                          help="check anchored popup predicates alongside existing scriptlet coverage")
+    focused.add_argument("--dom-stack-bindings-only", action="store_true",
+                         help="measure Pale Moon native DOM binding ownership and named stacks")
     focused.add_argument("--popunder-attribution-only", action="store_true",
                          help="verify popunder cancellation, exceptions and native navigation controls")
     focused.add_argument("--popup-switch-only", action="store_true",
@@ -19349,6 +19449,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_reload(args, stand, profiles, probe, report)
+        elif args.dom_stack_bindings_only:
+            check_dom_stack_bindings(args, stand, profiles, report)
         elif args.popunder_attribution_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20260,6 +20362,8 @@ def main():
         checks.append(report["dot_js_third_party"])
     if "webtracking_domain" in report:
         checks.append(report["webtracking_domain"])
+    if "dom_stack_bindings" in report:
+        checks.append(report["dom_stack_bindings"])
     if "popunder_attribution" in report:
         checks.append(report["popunder_attribution"])
     if "popup_attribution" in report:
