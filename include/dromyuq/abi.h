@@ -71,7 +71,7 @@ enum DromYuqResource {
   DROMYUQ_OTHER = 15,        /**< Other HTTP resource requests, contextual only. */
   DROMYUQ_INLINE_SCRIPT = 16, /**< Explicit inline-script document context. */
   DROMYUQ_INLINE_FONT = 17,   /**< Explicit inline-font document context. */
-  DROMYUQ_POPUNDER = 18      /**< Verified popunder navigation, contextual only. */
+  DROMYUQ_POPUNDER = 18       /**< Verified popunder navigation, contextual only. */
 };
 
 /** Values used in the uint32_t party field of contextual matching. */
