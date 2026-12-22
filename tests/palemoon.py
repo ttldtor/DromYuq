@@ -19255,6 +19255,7 @@ def main():
             check_native_script_noop_reload(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_comma_span(args, stand, profiles, report)
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
