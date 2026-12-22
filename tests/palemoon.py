@@ -3295,6 +3295,48 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
                 return
             body = response
 
+        elif path == "/numeric-argument/page":
+            body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const retainedInt = parseInt, retainedFloat = parseFloat, sample = "1790000000000";
+const normalized = number => Number.isNaN(number) ? "NaN" : number;
+function values(integer, fractional) {
+  return [integer(sample), fractional(sample), integer(+sample), fractional(+sample),
+    normalized(integer(null)), normalized(fractional(null)), integer(sample, 16)];
+}
+function constructorResult(callable) {
+  try { new callable(sample); return "constructed"; } catch (error) { return error.name; }
+}
+let coercions = 0;
+const object = {toString() { coercions++; return sample; }};
+const flags = method => {
+  const slot = Object.getOwnPropertyDescriptor(window, method);
+  return [slot.configurable, slot.enumerable, slot.writable];
+};
+const result = {
+  initial: values(parseInt, parseFloat),
+  objects: [parseInt(object), parseFloat(object), coercions],
+  controls: [parseInt("42", 16), parseFloat("17.75junk"), Number(sample), new Number(sample).valueOf(),
+    normalized(parseInt()), normalized(parseFloat()), normalized(parseInt(undefined))],
+  shape: [parseInt.name, parseInt.length, parseFloat.name, parseFloat.length,
+    constructorResult(parseInt), constructorResult(parseFloat), flags("parseInt"), flags("parseFloat")],
+};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = values(parseInt, parseFloat);
+    result.retained = values(retainedInt, retainedFloat);
+    result.sameSlots = parseInt === retainedInt && parseFloat === retainedFloat;
+  } else if (mode === "descriptor") {
+    const sentinel = () => 18;
+    window.parseInt = sentinel;
+    result.replacement = parseInt === sentinel;
+    result.retained = values(retainedInt, retainedFloat);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/protected-listener/page":
             body, mime = PROTECTED_EVENT_LISTENER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/protected-listener/child":
@@ -11752,6 +11794,84 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_numeric_argument(args, stand, profile_root, probe, report):
+    row = report["trusted_numeric_argument"] = {"scenarios": [], "errors": []}
+    original, replacement = 1790000000000, 1800000000000
+    ordinary = [original] * 4 + ["NaN", "NaN", int(str(original), 16)]
+    filtered = [replacement] * 6 + [int(str(replacement), 16)]
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "numeric-argument-" + label)
+        tail = r', 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)'
+        rules = ''.join('127.0.0.1##+js(trusted-replace-argument, ' + method + tail + "\n"
+                        for method in ("parseInt", "parseFloat"))
+        if label == "exception":
+            rules += '127.0.0.1#@#+js(trusted-replace-argument.js, parseFloat' + tail + "\n"
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("numeric-argument-warm"), stand.new_run("numeric-argument")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/numeric-argument/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("numeric parser checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("numeric parser reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no numeric parser result")
+            page = item["page"] = case["result"]
+            initial = (ordinary if label == "untrusted" else
+                       [filtered[i] if i % 2 == 0 else ordinary[i] for i in range(7)]
+                       if label == "exception" else filtered)
+            expected = {"initial": initial, "objects": [original, original, 2],
+                        "controls": [66, 17.75, original, original, "NaN", "NaN", "NaN"],
+                        "shape": ["parseInt", 2, "parseFloat", 1, "TypeError", "TypeError",
+                                  [True, False, True], [True, False, True]]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": ordinary, "retained": ordinary, "sameSlots": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"replacement": True,
+                                 "retained": [ordinary[i] if i % 2 == 0 else filtered[i] for i in range(7)]})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_fetch_literal_response(args, stand, profile_root, probe, report):
     row = report["trusted_fetch_literal_response"] = {"scenarios": [], "errors": []}
     host = "site.dromyuq.test"
@@ -19953,6 +20073,8 @@ def main():
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
     focused.add_argument("--protected-event-listener-only", action="store_true",
                          help="check native protected event listeners, replacement and reload")
+    focused.add_argument("--trusted-numeric-argument-only", action="store_true",
+                         help="check trusted numeric argument replacements, native coercion, exceptions and revocation")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20407,6 +20529,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.trusted_numeric_argument_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report)
         elif args.protected_event_listener_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20895,6 +21024,8 @@ def main():
         checks.append(report["decode_stack_abort"])
     if "protected_event_listener" in report:
         checks.append(report["protected_event_listener"])
+    if "trusted_numeric_argument" in report:
+        checks.append(report["trusted_numeric_argument"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:

@@ -101,6 +101,8 @@ const MAX_OPEN_ARGUMENTS = 16;
 const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
+const NUMERIC_ARGUMENT_METHODS = new Set(["parseInt", "parseFloat"]);
+const MAX_NUMERIC_ARGUMENT_UNITS = 64;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
@@ -1242,6 +1244,19 @@ function parseJSONArgumentRename(args) {
     requiresTrust: true, key: "json-argument-rename:" + JSON.stringify(args.slice(1))};
 }
 
+function parseNumericArgument(args) {
+  const [, method, position, replacement, option, pattern] = args;
+  if (args.length !== 6 || !NUMERIC_ARGUMENT_METHODS.has(method) || position !== "0" || option !== "condition") {
+    return null;
+  }
+  const text = /^json:"(-?[0-9]{1,24})"$/.exec(replacement);
+  const bounded = /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
+  if (!text || !bounded || bounded[1].length + Number(bounded[2]) > MAX_NUMERIC_ARGUMENT_UNITS) return null;
+  const condition = new RegExp(pattern.slice(1, -1));
+  return {family: "numericArgument", method, replacement: text[1], condition, requiresTrust: true,
+    key: "numeric-argument:" + JSON.stringify(args.slice(1))};
+}
+
 function parseSelectorArgument(args) {
   const target = args[1];
   const method = SELECTOR_ARGUMENT_TARGETS.get(target);
@@ -1337,6 +1352,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   const token = (args[0] || "").replace(/\.js$/, "");
   if (token === "trusted-replace-argument") {
     if (!trustedSource && !exception) return null;
+    if (NUMERIC_ARGUMENT_METHODS.has(args[1])) return parseNumericArgument(args);
     return args[1] === "JSON.parse" ? parseJSONArgumentRename(args) : parseSelectorArgument(args);
   }
   if (token === "trusted-create-html") {
@@ -2538,6 +2554,50 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
+function installNumericArguments(page, window, document, rules, records, mayUseTrusted) {
+  const snapshot = verifiedDocumentSnapshot(document, window);
+  const generation = currentScriptGeneration;
+  if (!snapshot || !snapshot.numericProxy || !sameStackDescriptor(page, "Proxy", snapshot.numericProxy)) return;
+  for (const [method, previous] of snapshot.numericTargets) {
+    const applicable = rules.filter(rule => rule.method === method);
+    if (!applicable.length || !sameStackDescriptor(page, method, previous)) continue;
+    let installed = null;
+    const owns = () => {
+      const current = Object.getOwnPropertyDescriptor(page, method);
+      return current && installed && current.value === installed.value && current.writable === installed.writable &&
+        current.configurable === installed.configurable && current.enumerable === installed.enumerable;
+    };
+    const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
+    Object.setPrototypeOf(handler, null);
+    handler.apply = Cu.exportFunction((_target, receiver, args) => {
+      const value = args[0];
+      if (typeof value === "string" || typeof value === "number" || value === null) {
+        const text = String(value);
+        try {
+          if (text.length <= MAX_NUMERIC_ARGUMENT_UNITS &&
+              applicable.some(rule => rule.condition.test(text)) &&
+              generation === currentScriptGeneration && !window.closed && window.document === document &&
+              owns() && mayUseTrusted()) {
+            for (let index = applicable.length - 1; index >= 0; index--) {
+              const rule = applicable[index];
+              if (rule.condition.test(String(args[0]))) args[0] = rule.replacement;
+            }
+          }
+        } catch (_) {
+          args[0] = value;
+        }
+      }
+      return Reflect.apply(previous.value, receiver, args);
+    }, page);
+    const wrapped = new snapshot.numericProxy.value(previous.value, handler);
+    Object.defineProperty(page, method, {...previous, value: wrapped});
+    installed = Object.getOwnPropertyDescriptor(page, method);
+    records.push({stop() {
+      if (owns()) Object.defineProperty(page, method, previous);
+    }});
+  }
+}
+
 function installLinkClickOverride(page, window, document, rules, mayUseTrusted) {
   try {
     const target = Cu.waiveXrays(window.HTMLElement.prototype);
@@ -3699,7 +3759,17 @@ const stackCreationObserver = {
           pageNativeFunction(page, addListener.value, "addEventListener")) {
         currentStaticTargets.set(CURRENT_EVENT_TARGET, {eventTarget, method: addListener});
       }
-      const snapshot = { error, referenceError, getter, targets, currentStaticTargets, inner, document: reference };
+      const proxy = stackDescriptor(page, "Proxy");
+      const numericProxy = proxy && pageNativeFunction(page, proxy.value, "Proxy") ? proxy : null;
+      const numericTargets = new Map();
+      for (const method of NUMERIC_ARGUMENT_METHODS) {
+        const descriptor = stackDescriptor(page, method);
+        if (descriptor && descriptor.configurable && descriptor.writable && pageNativeFunction(page, descriptor.value, method)) {
+          numericTargets.set(method, descriptor);
+        }
+      }
+      const snapshot = {error, referenceError, getter, targets, currentStaticTargets, numericProxy, numericTargets,
+        inner, document: reference};
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
       stackPrototypes.set(error.owner, snapshot);
@@ -4868,6 +4938,14 @@ const observer = {
           installSelectorArguments(page, window, document, selectorRules, records);
         } catch (_) {
           // A missing DOM binding leaves the page's selectors unchanged.
+        }
+      }
+      const numericRules = applicable.filter(rule => rule.family === "numericArgument");
+      if (numericRules.length) {
+        try {
+          installNumericArguments(page, window, document, numericRules, records, mayUseTrustedScriptlet);
+        } catch (_) {
+          // Missing native bindings leave the numeric functions unchanged.
         }
       }
       const computedStyleRules = applicable.filter(rule => rule.family === "computedStyle");
