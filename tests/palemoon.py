@@ -13562,7 +13562,7 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
                 if mode == "video" and page.get("width") != 0:
                     raise RuntimeError(f"The silent audio decoded as a video track: {page!r}")
             elif expected == "mp4":
-                if state != "loaded" or duration is None or duration < 0.7 or not page.get("width"):
+                if state != "loaded" or duration is None or not 0.95 <= duration <= 1.05 or page.get("width") != 64:
                     raise RuntimeError(f"Unexpected native MP4 priority result: {page!r}")
             elif expected == "original" and mode != "fetch":
                 if state != "loaded" or duration is None or not 0.48 <= duration <= 0.52:
@@ -13718,9 +13718,9 @@ def check_local_replacements(args, stand, profile_root, probe, report):
                      "priority-upper-except.png", "priority-exact.png", "priority-broad.png"):
             expected_images[name] = {"loadError": True}
         expected = {"replacement": True, "exception": True, "dynamic": True, "control": True,
-                    "video": {"width": 32, "height": 32, "duration": 1},
-                    "videoControl": {"width": 32, "height": 32, "duration": 1},
-                    "videoDirect": {"width": 32, "height": 32, "duration": 1},
+                    "video": {"width": 64, "height": 64, "duration": 1},
+                    "videoControl": {"width": 64, "height": 64, "duration": 1},
+                    "videoDirect": {"width": 64, "height": 64, "duration": 1},
                     "marks": {name: True for name in allowed}, "images": expected_images,
                     "imagePayloads": expected_payloads}
         seen = Counter(event["path"].rsplit("/", 1)[-1] for event in row["http"]
