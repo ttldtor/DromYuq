@@ -2358,10 +2358,12 @@ and rule line. It is disabled in ordinary profiles.
 
 ## Publishing
 
-Use a tag of the form `vX.Y.Z` for a stable release or `vX.Y.Z-test.N` for
-a prerelease. The tag must point to a commit on `main` and its version must
-match the CMake project version. Put stable release notes in
-`docs/releases/X.Y.Z.md` in that commit. Include applicable changes,
+Use a tag of the form `vX.Y.Z` for a stable release or `vX.Y.Z-rc.N` for
+a release candidate. The tag must point to a commit on `main` and its numeric
+version must match the CMake project version. A candidate uses `X.Y.ZpreN`
+as its Pale Moon add-on version so the final `X.Y.Z` can supersede it. Put release
+notes in `docs/releases/X.Y.Z.md` or `docs/releases/X.Y.Z-rc.N.md` in that
+commit. Include applicable changes,
 tested Pale Moon versions and platforms, and instructions for updating.
 The tag workflow repeats the CI matrix before publishing the qualified
 Windows x64, Linux x64, Linux ARM64, macOS Intel and macOS ARM64 XPIs with

@@ -21,6 +21,8 @@ PLATFORMS = {
     "macos-x64": ("Darwin_x86_64-gcc3", "libdromyuq.dylib", "AMD64", False),
 }
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+CANDIDATE_NUMBER = r"[1-9][0-9]*"
+XPI_VERSION = rf"{VERSION}(?:pre{CANDIDATE_NUMBER})?"
 NAMESPACES = {
     "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
     "em": "http://www.mozilla.org/2004/em-rdf#",
@@ -50,7 +52,7 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     app_id = application.findtext("em:id", namespaces=NAMESPACES)
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
-    if (re.fullmatch(VERSION, version or "") is None or target != expected_platform or
+    if (re.fullmatch(XPI_VERSION, version or "") is None or target != expected_platform or
             settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "true"} or app_id != PALE_MOON or
             package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
@@ -68,6 +70,8 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
             loaded["installed"]["files"] != installed or
             status["filtering"] != "Active" or status["rules"] != "Loaded"):
         raise ValueError(f"Browser evidence does not qualify {package.name}")
+    if "pre" in version and dialog.get("candidate") != {"version": version, "beforeFinal": True}:
+        raise ValueError(f"Pale Moon did not recognize {package.name} as older than its final version")
 
     if needs_upgrade:
         upgrade = tested["upgrade"]
@@ -89,8 +93,12 @@ def assemble(artifacts, output, tag):
     if any(row[:3] != rows[0][:3] for row in rows[1:]):
         raise ValueError("Packages disagree on extension version or Pale Moon version range")
     if tag:
-        match = re.fullmatch(rf"v({VERSION})(?:-test\.[0-9]+)?", tag)
-        if not match or match[1] != rows[0][0]:
+        match = re.fullmatch(rf"v({VERSION})(?:(?:-test\.[0-9]+)|(?:-rc\.({CANDIDATE_NUMBER})))?", tag)
+        if not match:
+            raise ValueError("Invalid release tag")
+        project_version, candidate = match.groups()
+        expected = f"{project_version}pre{candidate}" if candidate else project_version
+        if expected != rows[0][0]:
             raise ValueError("Release tag does not match the manifest version")
 
     output.mkdir()

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 cmake_minimum_required(VERSION 4.4)
-project(DromYuq VERSION 0.2.0 LANGUAGES C CXX)
+project(DromYuq VERSION 0.3.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "DromYuq requires a supported 64-bit platform.")
@@ -62,8 +62,10 @@ else()
   set(DROMYUQ_TARGET_PLATFORM Linux_${DROMYUQ_ARCH}-gcc3)
 endif()
 
+set(DROMYUQ_RC_NUMBER 1)
+set(DROMYUQ_XPI_VERSION "${PROJECT_VERSION}pre${DROMYUQ_RC_NUMBER}")
 configure_file(extension/install.rdf.in extension/install.rdf @ONLY)
-set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${PROJECT_VERSION}-$<CONFIG>.xpi")
+set(xpi "${CMAKE_CURRENT_BINARY_DIR}/DromYuq-${DROMYUQ_XPI_VERSION}-$<CONFIG>.xpi")
 add_custom_target(package_xpi
   COMMAND "${CMAKE_COMMAND}"
     "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"

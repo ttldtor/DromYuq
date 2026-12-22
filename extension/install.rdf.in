@@ -4,7 +4,7 @@
   <Description about="urn:mozilla:install-manifest">
     <em:id>dromyuq@ttldtor</em:id>
     <em:name>DromYuq</em:name>
-    <em:version>@PROJECT_VERSION@</em:version>
+    <em:version>@DROMYUQ_XPI_VERSION@</em:version>
     <em:type>2</em:type>
     <em:bootstrap>true</em:bootstrap>
     <em:unpack>true</em:unpack>

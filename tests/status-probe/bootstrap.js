@@ -240,6 +240,10 @@ async function probe(parent) {
     const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial],
                platform: Services.appinfo.OS + "_" + Services.appinfo.XPCOMABI };
+    const candidateVersion = /^([0-9]+\.[0-9]+\.[0-9]+)pre[1-9][0-9]*$/.exec(addon.version);
+    if (candidateVersion) {
+      result.candidate = {version: addon.version, beforeFinal: Services.vc.compare(addon.version, candidateVersion[1]) < 0};
+    }
     if (dynamicUI) {
       const doc = dialog.document;
       const node = id => doc.getElementById(id);
