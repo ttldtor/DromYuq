@@ -1,0 +1,95 @@
+# Copyright 2026 ttldtor
+# SPDX-License-Identifier: BSL-1.0
+
+name: DRYQ-584 Bare path selector upstream reference
+on:
+  push:
+    branches:
+      - task/DRYQ-584-CI-compare-bare-path-selector
+
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Pinned upstream decisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Get pinned upstream sources
+        run: |
+          archive="$RUNNER_TEMP/ubo-1.77.4.tar.gz"
+          source="$RUNNER_TEMP/ubo-1.77.4"
+          reference="$RUNNER_TEMP/dromyuq-ubo-reference"
+          filters="$RUNNER_TEMP/filters-2026.txt"
+          curl --fail --location --retry 3 --max-filesize 15000000 \
+            'https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/1.77.4' --output "$archive"
+          curl --fail --location --retry 3 --max-filesize 1000000 \
+            'https://raw.githubusercontent.com/uBlockOrigin/uAssets/4d6a3276a74cf860acd7b741ae864d9ec0c69f43/filters/filters-2026.txt' \
+            --output "$filters"
+          echo "d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200  $archive" | sha256sum --check
+          echo "1b2a258ad3d6b2e420e26d6c659536bd03586df1c330585b5cf0e4b793effa16  $filters" | sha256sum --check
+          mkdir "$source"
+          tar -xzf "$archive" --strip-components=1 -C "$source"
+          cd "$source"
+          bash tools/make-nodejs.sh "$reference"
+          cp -a src/js/. "$reference/js/"
+          cp -a src/lib/. "$reference/lib/"
+          cp platform/npm/package.json "$reference/"
+      - name: Compare bare and structural path selectors
+        run: |
+          cd "$RUNNER_TEMP/dromyuq-ubo-reference"
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
+          import assert from "node:assert/strict";
+          import { readFile, writeFile } from "node:fs/promises";
+          import { join } from "node:path";
+          import { runInNewContext } from "node:vm";
+          import { AstFilterParser } from "./js/static-filtering-parser.js";
+
+          const [temp] = process.argv.slice(2);
+          const lines = (await readFile(join(temp, "filters-2026.txt"), "utf8")).split(/\r?\n/);
+          const source = await readFile("./js/contentscript-extra.js", "utf8");
+          const attributes = new Set();
+          const node = {setAttribute: name => attributes.add(name), querySelectorAll: () => [node]};
+          const document = {querySelectorAll: () => [node]};
+          const self = {location: new URL("https://site.dromyuq.test/")};
+          const vAPI = {hideStyle: "display:none!important"};
+          const { PSelector, ProceduralFilterer } = runInNewContext(
+            source.slice(source.indexOf("const regexFromString ="), source.indexOf("vAPI.DOMProceduralFilterer =")) +
+            "\n({PSelector, ProceduralFilterer});", {document, self, vAPI}, {timeout: 1000});
+          const parser = new AstFilterParser();
+          const rows = [];
+          for (const line of [811, 812, 813]) {
+            parser.parse(lines[line - 1]);
+            const item = {line, accepted: parser.isCosmeticFilter() && !parser.hasError(), decisions: []};
+            rows.push(item);
+            if (!item.accepted) continue;
+            item.compiled = JSON.parse(parser.result.compiled);
+            for (const path of ["/normal/", "/fanza/"]) {
+              self.location = new URL(path, self.location);
+              attributes.clear();
+              const candidates = new PSelector(item.compiled).exec(document);
+              const decision = {path, candidates: Array.from(candidates, candidate => candidate === document ?
+                "document" : "element")};
+              try {
+                ProceduralFilterer.prototype.processNodes.call({
+                  masterToken: "master", styleTokenFromStyle: () => "hide", styledNodes: new Set()
+                }, candidates, item.compiled.action);
+              } catch (error) {
+                decision.actionError = String(error);
+              }
+              decision.elementHidden = attributes.has("hide");
+              item.decisions.push(decision);
+            }
+          }
+          parser.finish();
+          assert.equal(rows.length, 3);
+          assert.ok(rows[0].accepted && rows[2].accepted);
+          const result = JSON.stringify({reference:"uBlock Origin 1.77.4", rows}, null, 2) + "\n";
+          await writeFile(join(temp, "path-selector-reference.json"), result);
+          process.stdout.write(result);
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: path-selector-reference
+          path: ${{ runner.temp }}/path-selector-reference.json
+          if-no-files-found: error
