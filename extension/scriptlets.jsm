@@ -2570,6 +2570,7 @@ function installNumericArguments(page, window, document, rules, records, mayUseT
     const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
     Object.setPrototypeOf(handler, null);
     handler.apply = Cu.exportFunction((_target, receiver, args) => {
+      if (args.length === 0) return Reflect.apply(previous.value, receiver, args);
       const value = args[0];
       if (typeof value === "string" || typeof value === "number" || value === null) {
         const text = String(value);
