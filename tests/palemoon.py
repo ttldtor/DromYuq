@@ -287,7 +287,7 @@ function start() {
       }
       afterClose();
     } else if (mode === "changed") {
-      location.href = "/popup-fixture?run=" + run + "&mode=changed-ready";
+      location.href = content + "/popup-fixture?run=" + run + "&mode=changed-ready";
     } else if (mode === "two-post") {
       postedChild = open("about:blank", "popunder-posted-child");
       const form = document.createElement("form");
@@ -18041,7 +18041,9 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
                     raise RuntimeError("Live children do not match the committed navigations")
                 if mode == "two-post" and targets[1]["method"] != "POST":
                     raise RuntimeError("Second child was not opened with POST")
-                if mode == "changed" and "mode=changed-ready" not in (final["top"] or ""):
+                if mode == "changed" and (not final["top"] or
+                                          urlsplit(final["top"]).hostname != "content.popunder-source.test" or
+                                          "mode=changed-ready" not in final["top"]):
                     raise RuntimeError("Original document replacement was never committed")
                 if mode == "aged" and final["when"] - entries[0]["when"] < 10000:
                     raise RuntimeError("Old popup candidate did not age for ten seconds")
