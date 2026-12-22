@@ -1785,6 +1785,60 @@ window.addEventListener('load', function() {
                 return
         elif path == "/test":
             body, mime = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/ancestor-scriptlet/parent", "/ancestor-scriptlet/middle"):
+            nested = path.endswith("/parent") and case["ancestor_scriptlet_variant"] == "nested"
+            target_host = "middle.ancestor.test" if nested else "child.ancestor.test"
+            target_path = "/ancestor-scriptlet/middle" if nested else "/ancestor-scriptlet/leaf"
+            target = f"http://{target_host}:{self.server.server_port}{target_path}?run={run}"
+            script = '''window.addEventListener("message", event => {
+  if (!event.data || !event.data.ancestorProof) return;
+  if (window.parent !== window) window.parent.postMessage(event.data, "*");
+  else fetch("/result" + location.search, {method:"POST", body:JSON.stringify(event.data.ancestorProof)});
+});
+const frame = document.createElement("iframe");
+frame.src = __TARGET__;
+if (__OPAQUE__) frame.setAttribute("sandbox", "allow-scripts");
+document.body.appendChild(frame);'''
+            body = ("<!doctype html><link rel='icon' href='data:,'><body><script>" +
+                    script.replace("__TARGET__", json.dumps(target)).replace(
+                        "__OPAQUE__", json.dumps(case["ancestor_scriptlet_variant"] == "opaque")) +
+                    "</script>").encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/ancestor-scriptlet/leaf":
+            subject = b'window.ancestorValue = "oldCue625";'
+            observe = b'''(async () => {
+  const retained = window.open;
+  function sample() {
+    let conversions = 0;
+    try { retained.call(window, {toString() { ++conversions; return "http://["; }}, "_self"); }
+    catch (_) {}
+    return conversions;
+  }
+  const data = {ancestorProof: {value: window.ancestorValue, conversions: sample()}};
+  if (__RELOAD__) {
+    await fetch("/ancestor-scriptlet/hold" + location.search);
+    data.ancestorProof.afterReload = sample();
+  }
+  if (window.parent !== window) window.parent.postMessage(data, "*");
+  else fetch("/result" + location.search, {method:"POST", body:JSON.stringify(data.ancestorProof)});
+})();'''
+            observe = observe.replace(b"__RELOAD__", b"true" if case["ancestor_scriptlet_variant"] == "reload"
+                                      else b"false")
+            body = (b"<!doctype html><link rel='icon' href='data:,'><script>" + subject +
+                    b"</script><script>" + observe + b"</script>")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if case["ancestor_scriptlet_variant"] == "csp":
+                hashes = [base64.b64encode(hashlib.sha256(block).digest()).decode("ascii")
+                          for block in (subject, observe)]
+                self.send_header("Content-Security-Policy", "script-src " +
+                                 " ".join(f"'sha256-{digest}'" for digest in hashes))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif path == "/rmnt203/page":
             body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
 <script id="parser-inline">window.parser203 = "REMOVE203";</script>
@@ -3444,7 +3498,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold",
-                      "/json-argument-rename/hold"):
+                      "/json-argument-rename/hold", "/ancestor-scriptlet/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -12308,6 +12362,79 @@ def check_text_removal_targets(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_ancestor_scriptlets(args, stand, profile_root, probe, report):
+    row = report["ancestor_scriptlets"] = {"scenarios": [], "errors": []}
+    direct = "publisher.ancestor.test"
+    unrelated = "outside.ancestor.test"
+    rules = (f"{direct}>>##+js(nowoif)\n"
+             f"{direct}>>##+js(rpnt, script, oldCue625, newCue625)\n")
+    labels = ("direct", "nested", "top", "outside", "exception", "untrusted", "csp", "opaque", "reload")
+    for label in labels:
+        profile = create_profile(profile_root, "ancestor-scriptlet-" + label)
+        stored = rules
+        if label == "exception":
+            stored += "child.ancestor.test#@#+js(prevent-window-open)\n"
+        data = stored.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            hosts = ",".join((direct, unrelated, "middle.ancestor.test", "child.ancestor.test"))
+            prefs.write(f'\nuser_pref("network.dns.localDomains", "{hosts}");\n')
+            if label != "untrusted":
+                digest = hashlib.sha256(data).hexdigest()
+                prefs.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        if label == "reload":
+            stage(profile, probe, "dromyuq-status-probe")
+            (profile / "reload-probe").touch()
+        warm = stand.new_run("ancestor-scriptlet-warm")
+        run = stand.new_run("ancestor-scriptlet-" + label)
+        case = stand.runs[run]
+        case["ancestor_scriptlet_variant"] = label
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        host = unrelated if label == "outside" else direct
+        origin = f"http://{host}:{stand.server_port}"
+        path = "/ancestor-scriptlet/leaf" if label == "top" else "/ancestor-scriptlet/parent"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            if label == "reload":
+                status = read_status_probe(browser, args.timeout)
+                if "error" in status:
+                    raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}{path}?run={run}"
+            if label == "reload":
+                if not case["hold_arrived"].wait(args.timeout):
+                    raise RuntimeError("No retained frame method checkpoint")
+                (profile / "dromyuq-imported-filters.txt").write_text("||unused-ancestor.test^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Frame rules reload failed: {item['reload']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"No ancestor scriptlet result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"value": "newCue625" if label in ("direct", "nested", "exception", "reload") else "oldCue625",
+                        "conversions": int(label in ("top", "outside", "exception", "opaque"))}
+            if label == "reload":
+                expected["afterReload"] = 1
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected ancestor scriptlets for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            if label == "reload":
+                (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_rmnt_scriptlet(args, stand, profile_root, report):
     row = report["rmnt_scriptlet"] = {"scenarios": [], "errors": []}
     script_rule = "127.0.0.1##+js(rmnt, script, REMOVE203)\n"
@@ -19286,6 +19413,7 @@ def main():
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
+            check_ancestor_scriptlets(args, stand, profiles, probe, report)
         elif args.ima_resource_only:
             check_ima_resource(args, stand, profiles, report)
         elif args.dddata_popup_only:
@@ -19572,6 +19700,8 @@ def main():
         checks.append(report["trusted_comma_span"])
     if "trusted_fixed_letters" in report:
         checks.append(report["trusted_fixed_letters"])
+    if "ancestor_scriptlets" in report:
+        checks.append(report["ancestor_scriptlets"])
     if "json_argument_rename" in report:
         checks.append(report["json_argument_rename"])
     if "trusted_node_text_hash_csp" in report:
