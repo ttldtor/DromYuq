@@ -7649,7 +7649,7 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         }
 
 
-def check_entity_unanchored_fragments(args, stand, profile_root, report):
+def check_entity_unanchored_fragments(args, stand, profile_root, report, extended=True):
     site, asset = "www.slreamplay.co.uk", "asset.slreamplay.co.uk"
     rules = (f"||{asset}^$frame\n"
              "@@player*.html$frame,1p,domain=slreamplay.*\n"
@@ -7666,7 +7666,8 @@ def check_entity_unanchored_fragments(args, stand, profile_root, report):
         ("script-substring", "script", "substring.js", "&next=1"),
         ("script-control", "script", "control.js", "&quantity=1"),
     )
-    for host in (site, "outside.dromyuq.test"):
+    hosts = (site, "outside.dromyuq.test")
+    for host in (hosts if extended else hosts[:1]):
         profile = create_profile(profile_root, "entity-unanchored-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
@@ -8565,14 +8566,15 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
-def check_timed_remove_attr(args, stand, profile_root, report):
+def check_timed_remove_attr(args, stand, profile_root, report, extended=True):
     row = report["timed_remove_attr"] = {"scenarios": [], "errors": []}
     source = "timed.dromyuq.test"
     rules = (f"{source}##+js(ra, onerror, script[data-timed], asap, quitAfter, 1)\n"
              f"{source}##+js(ra, onerror, script[data-untimed], stay)\n"
              f"except.{source}#@#+js(remove-attr, onerror, script[data-timed], asap, quitAfter, 1)\n")
-    for host, timed, stay, slow in ((source, True, True, False), (f"except.{source}", False, True, False),
-                                     ("other.dromyuq.test", False, False, False), (source, True, True, True)):
+    cases = ((source, True, True, False), (f"except.{source}", False, True, False),
+             ("other.dromyuq.test", False, False, False), (source, True, True, True))
+    for host, timed, stay, slow in (cases if extended else cases[:1]):
         label = host + ("-slow" if slow else "")
         profile = create_profile(profile_root, "timed-remove-attr-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
@@ -11694,7 +11696,7 @@ def check_popup_class_scriptlet(args, stand, profile_root, report, extended=True
                 row["errors"].append(f"{label}: {browser.close_message}")
 
 
-def check_timer_source_classes(args, stand, profile_root, report):
+def check_timer_source_classes(args, stand, profile_root, report, extended=True):
     row = report["timer_source_classes"] = {"scenarios": [], "errors": []}
     repeat, fixed = "repeat.timer.test", "fixed.timer.test"
     repeated_pattern = r"/\{[a-z]+\(\)\}/"
@@ -11708,7 +11710,7 @@ def check_timer_source_classes(args, stand, profile_root, report):
         (fixed, "fixed", {"longCatch": 1, "longName": 1, "plain": 1}),
         ("outside.timer.test", "fixed", {"fixed": 1, "longCatch": 1, "longName": 1, "plain": 1}),
     )
-    for host, mode, expected in cases:
+    for host, mode, expected in (cases if extended else (cases[0], cases[2])):
         profile = create_profile(profile_root, "timer-source-class-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
@@ -17693,6 +17695,7 @@ def main():
             check_xpath_inequality(args, stand, profiles, report)
             check_terminal_has(args, stand, profiles, report)
             check_literal_patterns(args, stand, profiles, report)
+            check_entity_unanchored_fragments(args, stand, profiles, report, extended=False)
             check_text_removal(args, stand, profiles, report)
             check_escaped_text_subject(args, stand, profiles, report)
             check_large_cosmetic_scope(args, stand, profiles, probe, report)
@@ -17719,6 +17722,7 @@ def main():
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
+            check_timer_source_classes(args, stand, profiles, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
@@ -17729,6 +17733,7 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
             check_attribute_scriptlet(args, stand, profiles, report)
             check_remove_attr_stay(args, stand, profiles, report, probe=probe, extended=False)
+            check_timed_remove_attr(args, stand, profiles, report, extended=False)
             check_trusted_set_attr(args, stand, profiles, probe, report)
             check_trusted_set_attr_adoption(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report)
