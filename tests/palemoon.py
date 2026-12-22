@@ -245,10 +245,12 @@ function probeRemoveCue(node) {
     htmlOwn: Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "remove"),
     ordinary: [outcome(() => normalRemove(makeHTML())), outcome(() => normalRemove(makeSVG()))],
     matching: [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())]};
-  if (mode === "reload" || mode === "assigned") {
+  if (mode === "reload" || mode === "assigned" || mode === "html-assigned") {
     const native = Element.prototype.remove;
-    if (mode === "assigned") {
-      HTMLElement.prototype.remove = function() { native.call(this); this.dataset.removed = "own"; };
+    if (mode !== "reload") {
+      HTMLDivElement.prototype.remove = function() { native.call(this); this.dataset.removed = "div"; };
+      SVGElement.prototype.remove = function() { native.call(this); this.setAttribute("data-removed", "svg"); };
+      HTMLElement.prototype.remove = function() { native.call(this); this.dataset.removed = "html"; };
     }
     await fetch("/stack-create/hold?run=" + run);
     result.after = [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())];
@@ -258,12 +260,16 @@ function probeRemoveCue(node) {
     document.body.appendChild(node);
     original.get.call(node).call(node);
     result.retained = !node.parentNode;
-    if (mode === "assigned") {
-      const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "remove");
-      const assigned = makeHTML();
-      normalRemove(assigned);
-      result.assignment = {flags: [own.configurable, own.enumerable, own.writable],
-        executed: assigned.dataset.removed === "own"};
+    if (mode !== "reload") {
+      const assigned = [[HTMLElement.prototype, makeHTML(), "html"],
+                        [HTMLDivElement.prototype, document.createElement("div"), "div"],
+                        [SVGElement.prototype, makeSVG(), "svg"]];
+      result.assignment = assigned.map(([prototype, node, marker]) => {
+        const own = Object.getOwnPropertyDescriptor(prototype, "remove");
+        normalRemove(node);
+        return !!own && own.configurable && own.enumerable && own.writable &&
+          node.getAttribute("data-removed") === marker;
+      });
     }
   }
   await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
@@ -9898,14 +9904,19 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_element_remove_stack(args, stand, profile_root, probe, report):
     row = report["element_remove_stack"] = {"scenarios": [], "errors": []}
-    for label in ("both", "element", "html", "exception", "reload", "assigned"):
+    for label in ("both", "element", "html", "exception", "reload", "assigned", "html-assigned"):
         profile = create_profile(profile_root, "element-remove-stack-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
         (profile / "reload-probe").touch()
         element = "127.0.0.1##+js(aost, Element.prototype.remove, probeRemoveCue)\n"
         html = "127.0.0.1##+js(aost, HTMLElement.prototype.remove, probeRemoveCue)\n"
-        rules = element if label == "element" else html if label == "html" else element + html
+        if label == "element":
+            rules = element
+        elif label in ("html", "html-assigned"):
+            rules = html
+        else:
+            rules = element + html
         if label == "exception":
             rules += "127.0.0.1#@#+js(abort-on-stack-trace.js, Element.prototype.remove, probeRemoveCue)\n"
         list_path = profile / "dromyuq-imported-filters.txt"
@@ -9923,7 +9934,7 @@ def check_element_remove_stack(args, stand, profile_root, probe, report):
                 raise RuntimeError(status["error"])
             with stand.lock:
                 stand.runs[warm]["next"] = f"{origin}/stack-remove/page?run={run}&mode={label}"
-            if label in ("reload", "assigned"):
+            if label in ("reload", "assigned", "html-assigned"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError(f"{label}: native remove reload checkpoint was missed")
                 list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
@@ -9935,13 +9946,13 @@ def check_element_remove_stack(args, stand, profile_root, probe, report):
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"{label}: no native remove stack result")
             item["page"] = case["result"]
-            svg_match = True if label in ("html", "exception") else "ReferenceError"
+            svg_match = True if label in ("html", "exception", "html-assigned") else "ReferenceError"
             expected = {"trap": True, "htmlOwn": False, "ordinary": [True, True],
                         "matching": ["ReferenceError", svg_match]}
-            if label in ("reload", "assigned"):
+            if label in ("reload", "assigned", "html-assigned"):
                 expected.update({"after": [True, True], "restored": True, "retained": True})
-            if label == "assigned":
-                expected["assignment"] = {"flags": [True, True, True], "executed": True}
+            if label in ("assigned", "html-assigned"):
+                expected["assignment"] = [True, True, True]
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
