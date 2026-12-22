@@ -4625,7 +4625,9 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
     if (!element || element.ownerDocument !== document || element.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
         !Reflect.apply(contains, document, [element])) return false;
     if (button) return !element.disabled && (!element.form || element.type === "button");
-    return !element.hasAttribute("download") && (!element.target || element.target === "_self") &&
+    const baseTarget = element.target ? null : document.querySelector("base[target]");
+    const target = element.target || (baseTarget ? baseTarget.getAttribute("target") : "");
+    return !element.hasAttribute("download") && (!target || target.toLowerCase() === "_self") &&
       element.href.split("#")[0] === document.documentURI.split("#")[0];
   }
   function scan() {

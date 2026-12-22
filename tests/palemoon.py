@@ -3459,7 +3459,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
         elif path == "/trusted-click-control/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
 (async () => {
-  const clicks = {prefix:0, exact:0, link:0, submit:0, otherTarget:0, duplicate:0, trusted:0};
+  const clicks = {prefix:0, exact:0, link:0, submit:0, otherTarget:0, inheritedTarget:0, duplicate:0, trusted:0};
   document.addEventListener("click", event => {
     const key = event.target.id;
     if (Object.prototype.hasOwnProperty.call(clicks, key)) {
@@ -3469,12 +3469,16 @@ try { ACTION } catch (error) { report({error: String(error)}); }
     }
   }, true);
   await fetch("/trusted-click-control/hold" + location.search);
+  const base = document.createElement("base");
+  base.target = "_blank";
+  document.head.appendChild(base);
   const mount = document.createElement("div");
   mount.innerHTML = '<button id="prefix" aria-label="Watch an example"></button>' +
     '<button id="exact" aria-label="Play an example"></button>' +
     '<form><button id="submit" aria-label="Send an example"></button></form>' +
-    '<section class="stand"><a class="action play" id="link" href="#"></a></section>' +
-    '<section class="stand"><a class="forbidden" id="otherTarget" href="#" target="_blank"></a></section>';
+    '<section class="stand"><a class="action play" id="link" href="#" target="_self"></a></section>' +
+    '<section class="stand"><a class="forbidden" id="otherTarget" href="#" target="_blank"></a></section>' +
+    '<section class="stand"><a class="inherits" id="inheritedTarget" href="#"></a></section>';
   document.body.appendChild(mount);
   await new Promise(resolve => setTimeout(resolve, 550));
   const duplicate = document.createElement("button");
@@ -12600,7 +12604,7 @@ def check_trusted_click_control(args, stand, profile_root, probe, report):
     row = report["trusted_click_control"] = {"scenarios": [], "errors": []}
     selectors = ('button[aria-label^="Watch an"]', 'button[aria-label="Play an example"]',
                  'section.stand > a.action.play[href="#"]', 'button[aria-label="Send an example"]',
-                 'section.stand > a.forbidden[href="#"]')
+                 'section.stand > a.forbidden[href="#"]', 'section.stand > a.inherits[href="#"]')
     for label in ("trusted", "untrusted", "exception", "revoked", "outside-scope"):
         profile = create_profile(profile_root, "trusted-click-control-" + label)
         domain = "outside.test" if label == "outside-scope" else "127.0.0.1"
@@ -12644,7 +12648,7 @@ def check_trusted_click_control(args, stand, profile_root, probe, report):
                 item["page"] = case["result"]
             active = int(label in ("trusted", "exception"))
             expected = {"prefix": active, "exact": int(label == "trusted"), "link": active,
-                        "submit": 0, "otherTarget": 0, "duplicate": 0, "trusted": 0}
+                        "submit": 0, "otherTarget": 0, "inheritedTarget": 0, "duplicate": 0, "trusted": 0}
             if item["page"] != expected:
                 raise RuntimeError(f"Unexpected control activation for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
