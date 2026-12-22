@@ -299,17 +299,28 @@ function crossDocument() {
     const deadline = setTimeout(function () { child.close(); reject(new Error("protected child navigation timeout")); }, 8000);
     function receive(event) {
       if (event.origin !== location.origin || event.source !== child || !event.data || event.data.run !== run) return;
-      if (event.data.stage === "before") {
-        prototype = child.EventTarget.prototype;
-        getter = Object.getOwnPropertyDescriptor(prototype, "addEventListener").get;
-        retained = prototype.addEventListener;
-        child.location.href = "/protected-listener/child?run=" + run + "&stage=after";
-      } else if (event.data.stage === "after") {
+      try {
+        if (event.data.stage === "before") {
+          prototype = child.EventTarget.prototype;
+          const descriptor = Object.getOwnPropertyDescriptor(prototype, "addEventListener");
+          if (!descriptor || typeof descriptor.get !== "function") {
+            throw new Error("child listener is not protected");
+          }
+          getter = descriptor.get;
+          retained = prototype.addEventListener;
+          child.location.href = "/protected-listener/child?run=" + run + "&stage=after";
+        } else if (event.data.stage === "after") {
+          const outcome = [count("click", getter.call(prototype)), count("click", retained)];
+          removeEventListener("message", receive);
+          clearTimeout(deadline);
+          child.close();
+          resolve(outcome);
+        }
+      } catch (error) {
         removeEventListener("message", receive);
         clearTimeout(deadline);
-        const outcome = [count("click", getter.call(prototype)), count("click", retained)];
         child.close();
-        resolve(outcome);
+        reject(error);
       }
     }
     addEventListener("message", receive);
