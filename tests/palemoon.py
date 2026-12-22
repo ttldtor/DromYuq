@@ -3313,6 +3313,17 @@ const flags = method => {
   const slot = Object.getOwnPropertyDescriptor(window, method);
   return [slot.configurable, slot.enumerable, slot.writable];
 };
+function emptyCalls() {
+  let reads = 0, integer, fractional;
+  Object.defineProperty(Array.prototype, "0", {configurable:true, get() { reads++; throw new Error("array index"); }});
+  try {
+    integer = normalized(parseInt());
+    fractional = normalized(parseFloat());
+  } finally {
+    delete Array.prototype[0];
+  }
+  return [integer, fractional, reads];
+}
 const result = {
   initial: values(parseInt, parseFloat),
   objects: [parseInt(object), parseFloat(object), coercions],
@@ -3320,6 +3331,7 @@ const result = {
     normalized(parseInt()), normalized(parseFloat()), normalized(parseInt(undefined))],
   shape: [parseInt.name, parseInt.length, parseFloat.name, parseFloat.length,
     constructorResult(parseInt), constructorResult(parseFloat), flags("parseInt"), flags("parseFloat")],
+  empty: emptyCalls(),
 };
 (async () => {
   if (mode === "revoked" || mode === "reload") {
@@ -11853,7 +11865,8 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report):
             expected = {"initial": initial, "objects": [original, original, 2],
                         "controls": [66, 17.75, original, original, "NaN", "NaN", "NaN"],
                         "shape": ["parseInt", 2, "parseFloat", 1, "TypeError", "TypeError",
-                                  [True, False, True], [True, False, True]]}
+                                  [True, False, True], [True, False, True]],
+                        "empty": ["NaN", "NaN", 0]}
             if label in ("revoked", "reload"):
                 expected.update({"current": ordinary, "retained": ordinary, "sameSlots": label == "revoked"})
             if label == "descriptor":
