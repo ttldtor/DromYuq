@@ -7,6 +7,7 @@ var EXPORTED_SYMBOLS = ["NodeTextScriptlets"];
 const MAX_NODE_TEXT = 64 * 1024;
 const MAX_INLINE_POLICY_JSON = 64 * 1024;
 const MAX_DOCUMENT_TEXT = 4 * 1024 * 1024;
+const MAX_EXPANDED_REMOVAL_WORK = 16 * 1024 * 1024;
 const MAX_TEXT_CHILDREN = 256;
 const MAX_ADDED_NODES = 8192;
 const MAX_DEFERRED_MUTATIONS = 256;
@@ -64,6 +65,7 @@ function start(document, rules, isTrusted) {
   let timer = null;
   let budget = MAX_ADDED_NODES;
   let textBudget = MAX_DOCUMENT_TEXT;
+  let expandedRemovalWork = MAX_EXPANDED_REMOVAL_WORK;
   let replacementTextBudget = MAX_DOCUMENT_TEXT;
   let replacementBudget = MAX_ADDED_NODES;
   let replacementWork = MAX_DOCUMENT_TEXT;
@@ -99,8 +101,14 @@ function start(document, rules, isTrusted) {
   }
 
   function removes(name, text) {
-    return text !== null && text.length !== 0 && filters.has(name) && filters.get(name)
-      .some(rule => matchesPredicate(rule, text) && (!rule.excludes || !matchesPredicate(rule.excludes, text)));
+    return text !== null && text.length !== 0 && filters.has(name) && filters.get(name).some(rule => {
+      if (rule.removalAlternatives) {
+        const cost = text.length * rule.removalAlternatives;
+        if (cost > expandedRemovalWork) return false;
+        expandedRemovalWork -= cost;
+      }
+      return matchesPredicate(rule, text) && (!rule.excludes || !matchesPredicate(rule.excludes, text));
+    });
   }
 
   function matches(node) {

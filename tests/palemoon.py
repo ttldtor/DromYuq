@@ -1788,6 +1788,8 @@ window.addEventListener('load', function() {
         elif path == "/rmnt203/page":
             body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
 <script id="parser-inline">window.parser203 = "REMOVE203";</script>
+<script id="rmnt-expanded" type="application/json">"sample.${''}end"</script>
+<script id="rmnt-expanded-near" type="application/json">"sampleX${''}end"</script>
 <script id="creator">
 const token203 = "REMOVE" + "203";
 function appendScript(id, property, explicit) {
@@ -1826,6 +1828,8 @@ window.addEventListener("load", () => setTimeout(() => {
       explicit:window.explicit203 || null, delayed:window.delayed203 || null,
       delayedState:window.delayedState203, control:!!window.control203,
       inertText:inert203.textContent, styleText:style203.textContent,
+      expanded:document.getElementById("rmnt-expanded").textContent,
+      expandedNear:document.getElementById("rmnt-expanded-near").textContent,
       override302:override302.textContent, positional302:positional302.textContent,
       excluded302:excluded302.textContent, style302:style302.textContent, protected302:protected302.textContent})});
 }, 500));
@@ -12220,6 +12224,8 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
     regex_rule = "127.0.0.1##+js(rmnt, script, /remove203|SECOND203/i)\n"
     named_script = "127.0.0.1##+js(rmnt, script, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
     named_style = "127.0.0.1##+js(rmnt, style, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
+    alternatives = "|".join([f"marker616_{index:02d}" for index in range(31)] + [r"sample\.\${''}end"])
+    expanded = f"127.0.0.1##+js(rmnt, script, /{alternatives}/)\n"
     cases = (
         ("active", script_rule + style_rule, False, False),
         ("script-exception-alias", script_rule + style_rule +
@@ -12229,6 +12235,9 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
         ("finite-regex", regex_rule + style_rule, False, False),
         ("finite-regex-exception", regex_rule + style_rule +
          "127.0.0.1#@#+js(remove-node-text, script, /remove203|SECOND203/i)\n", True, False),
+        ("expanded", script_rule + style_rule + expanded, False, False),
+        ("expanded-exception", script_rule + style_rule + expanded +
+         expanded.replace("##+js(rmnt", "#@#+js(remove-node-text", 1), False, False),
         ("named", script_rule + style_rule + named_script + named_style, False, False),
         ("named-exception", script_rule + style_rule + named_script + named_style +
          named_script.replace("##+js(rmnt", "#@#+js(remove-node-text", 1) +
@@ -12266,6 +12275,9 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
                 raise RuntimeError(f"{label}: unexpected inert script text: {page!r}")
             if ("REMOVE203" in page["styleText"]) != style_excepted:
                 raise RuntimeError(f"{label}: unexpected style text: {page!r}")
+            if (page["expanded"] != ("" if label == "expanded" else '"sample.${\'\'}end"') or
+                    page["expandedNear"] != '"sampleX${\'\'}end"'):
+                raise RuntimeError(f"{label}: incorrect expanded literal matching: {page!r}")
             named = label == "named"
             if (page["override302"] != ("" if named else "OVERRIDE302") or
                     page["style302"] != ("" if named or label == "sentinel" else "/* OVERRIDE302 */") or
