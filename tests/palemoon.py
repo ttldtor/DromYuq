@@ -290,7 +290,11 @@ window.opener.postMessage(new URLSearchParams(location.search).get("run"), locat
 </script>"""
 
 POPUP_FILTER_TARGET = """<!doctype html><meta charset="UTF-8">
-<link rel="icon" href="data:,"><script>
+<link rel="icon" href="data:,">
+<script>window.popupInlineRan = true;</script>
+<script src="/popup27-marker.js?run=__RUN__"></script>"""
+
+POPUP_FILTER_MARKER = """
 var params = new URLSearchParams(location.search), kind = params.get("case"), run = params.get("run");
 var request = new XMLHttpRequest(); request.open("POST", "/popup27-seen?run=" + run);
 request.onload = function () {
@@ -301,8 +305,8 @@ request.onload = function () {
     next.send();
   }, 300);
 };
-request.send(JSON.stringify({kind: kind, executed: true}));
-</script>"""
+request.send(JSON.stringify({kind: kind, executed: true, inlineExecuted: window.popupInlineRan === true}));
+"""
 
 POPUP_SWITCH_REUSE_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
 <script>
@@ -4619,7 +4623,10 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
         elif path == "/popup27-reuse":
             body, mime = POPUP_FILTER_REUSE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup27-target":
-            body, mime = POPUP_FILTER_TARGET.encode("utf-8"), "text/html; charset=utf-8"
+            body = POPUP_FILTER_TARGET.replace("__RUN__", run).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/popup27-marker.js":
+            body, mime = POPUP_FILTER_MARKER.encode("utf-8"), "application/javascript; charset=utf-8"
         elif path == "/dynamic-frame-test":
             body, mime = DYNAMIC_FRAME_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/dynamic-frame-child":
@@ -15919,6 +15926,9 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
                            if event["method"] == "GET" and event["path"] == "/popup27-target")
             if gets != expected or Counter(m.get("kind") for m in markers if m.get("executed")) != expected:
                 raise RuntimeError(f"Unexpected popup requests: {dict(gets)!r}, {markers!r}")
+            inline_expected = label != "generic-url-block"
+            if any(marker.get("inlineExecuted") is not inline_expected for marker in markers):
+                raise RuntimeError(f"Unexpected inline execution under {label}: {markers!r}")
             if any(event["status"] != 200 or event["bytes"] == 0 for event in events):
                 raise RuntimeError("Unexpected popup HTTP response")
             if any(case["result"].get(name) is not True for name in
