@@ -20347,6 +20347,10 @@ def main():
             check_admiral_stack_abort(args, stand, profiles, probe, report)
             check_decode_stack_abort(args, stand, profiles, probe, report)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_document_create_stack(args, stand, profiles, probe, report)
+                check_element_remove_stack(args, stand, profiles, probe, report)
+                check_event_target_current_script(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)

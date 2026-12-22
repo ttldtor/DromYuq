@@ -1031,6 +1031,10 @@ installation. Calls from scripts that do not match and callbacks without a
 current script keep the current method. Reloading the rules restores the
 captured descriptor when the filter still owns it.
 
+A text pattern can also trap the native `EventTarget.prototype.addEventListener`
+under its original prototype. It composes with `prevent-addEventListener` and
+retains native registration for scripts and receivers outside the rule.
+
 ### Aborting property access by call stack
 
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
@@ -1063,6 +1067,14 @@ for the pinned EasyPrivacy chunk-script shape. The filter uses the native
 method inherited from `Node.prototype` and applies to HTML elements in the
 matching document. It preserves the native method for other calls and
 removes its own property when reloaded without a matching rule.
+Literal stack matches also cover `document.createElement`, `Element.prototype.remove`,
+and `HTMLElement.prototype.remove`. Document creation uses its captured
+inherited method on the owning document and composes with an inline rule for
+that method. The HTMLElement form applies only through the native HTML
+prototype chain. The Element form applies to both HTML and SVG elements.
+Reloading the rules restores the captured bindings and keeps ordinary page
+assignments.
+
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.
