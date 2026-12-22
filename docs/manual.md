@@ -1237,6 +1237,13 @@ With explicit `$image`, `redirect=nooptext` and `redirect=noop.txt` substitute
 a local one-byte `text/plain` response containing a line feed. Image decoders
 reject that payload. Both tokens require the image type in this subset.
 
+For a directly loaded first-party frame, `redirect=noopframe` and
+`redirect=noop.html` provide an inert local HTML document with an opaque
+origin. Use `$frame` or `$subdocument`, an explicit first-party condition,
+and an included source domain. Pale Moon applies the frame CSP to
+the replacement. A matching redirect exception leaves the request blocked.
+These rules apply only to direct GET requests.
+
 With explicit `$script`, `redirect=googlesyndication_adsbygoogle.js` supplies a
 local inert queue façade and empty iframe placeholders for up to 64
 `ins.adsbygoogle` elements. It preserves an existing object or array,

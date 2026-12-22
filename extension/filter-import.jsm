@@ -899,6 +899,8 @@ function compileURLSkips(engine, bytes, dispositions, lines, trustedSource) {
 
 const MAX_REDIRECT_RULES = 128;
 const MAX_REDIRECT_RULE_BYTES = 4096;
+const REDIRECT_TYPES = ["script", "media", "image", "subdocument"];
+const REDIRECT_PARTY_OPTIONS = ["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"];
 const REDIRECT_RESOURCES = new Map([
   ["rewrite=abp-resource:blank-js", "script"],
   ["rewrite=abp-resource:blank-mp4", "media"],
@@ -918,7 +920,9 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=3x2.png", "image"],
   ["redirect=32x32.png", "image"],
   ["redirect=nooptext", "image"],
-  ["redirect=noop.txt", "image"]
+  ["redirect=noop.txt", "image"],
+  ["redirect=noopframe", "subdocument"],
+  ["redirect=noop.html", "subdocument"]
 ]);
 
 const MAX_REDIRECT_PRIORITY = 32767;
@@ -947,6 +951,7 @@ function parseRedirect(source) {
       const match = /^([^:]+)(?::(-?[0-9]+))?$/.exec(raw);
       if (!match) return null;
       resource = REDIRECT_RESOURCES.get("redirect=" + match[1]);
+      if (match[1] === "noopframe") raw = "noop.html" + raw.slice(match[1].length);
       priority = match[2] === undefined ? 0 : Number(match[2]);
       if (!Number.isSafeInteger(priority) || Math.abs(priority) > MAX_REDIRECT_PRIORITY) return null;
       token = resource === "image" ? match[1] :
@@ -960,13 +965,22 @@ function parseRedirect(source) {
   }
   const important = options.filter(option => option === "important").length;
   if (important > 1 || (important && (exception || modifier.startsWith("rewrite=")))) return null;
-  const conditions = options.filter(option => option !== modifier && option !== "important");
-  const types = conditions.filter(option => ["script", "media", "image"].includes(option));
+  const conditions = options.filter(option => option !== modifier && option !== "important")
+    .map(option => option === "frame" ? "subdocument" : option);
+  const types = conditions.filter(option => REDIRECT_TYPES.includes(option));
   if (token === "googlesyndication_adsbygoogle.js" && !exception &&
       (types.length !== 1 || types[0] !== "script")) return null;
   if (token === "noop-0.1s.mp3" && !exception && (types.length !== 1 || types[0] !== "media")) return null;
   const stagedImage = token === "nooptext" || token === "noop.txt";
   if (stagedImage && (types.length !== 1 || types[0] !== "image")) return null;
+  const stagedFrame = resource === "subdocument" || (broad && types.includes("subdocument"));
+  if (stagedFrame && !exception) {
+    const parties = conditions.filter(option => REDIRECT_PARTY_OPTIONS.includes(option));
+    const scopes = conditions.filter(option => option.startsWith("domain=") || option.startsWith("from="));
+    if (!legacy || important || types.length !== 1 || types[0] !== "subdocument" ||
+        parties.length !== 1 || !["1p", "first-party"].includes(parties[0]) ||
+        scopes.length !== 1 || !/^(?:domain|from)=[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(scopes[0])) return null;
+  }
   const patternless = at === 0;
   if (patternless) {
     const sources = conditions.filter(option => option.startsWith("from="));
@@ -977,16 +991,17 @@ function parseRedirect(source) {
         !sources[0].slice(5).split("|").every(host => host && !host.startsWith("~")) ||
         !destinations[0].slice(3).split("|").every(host => host.startsWith("~") && host.length > 1)) return null;
   }
-  if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
-      !["third-party", "first-party", "~third-party", "~first-party", "3p", "1p", "~3p", "~1p"].includes(option) &&
+  if (types.length > 1 || conditions.some(option => !REDIRECT_TYPES.includes(option) &&
+      !REDIRECT_PARTY_OPTIONS.includes(option) &&
       !option.startsWith("domain=") && !option.startsWith("from=") && !option.startsWith("to="))) return null;
   if (resource && types.some(type => type !== resource)) return null;
   const resources = resource ? [resource] : types.length ? types : ["script", "media", "image"];
   const pattern = source.slice(exception ? 2 : 0, at) || "|http*://";
-  return { resources, raw, priority, token, legacy, exception, broad, staged: stagedImage, patternless,
+  const ruleFor = type => pattern + "$" + conditions.filter(option => !types.includes(option)).concat(type).join(",");
+  return { resources, raw, priority, token, legacy, exception, broad, staged: stagedFrame ? "frame" : stagedImage ? "image" : "",
+    patternless, frameException: broad && types.length === 0 ? ruleFor("subdocument") : null,
     important: important === 1,
-    rules: resources.map(type => pattern + "$" +
-      conditions.filter(option => !types.includes(option)).concat(type).join(",")) };
+    rules: resources.map(ruleFor) };
 }
 
 function redirectGroups(candidates) {
@@ -1003,30 +1018,37 @@ function redirectGroups(candidates) {
 }
 
 function compileRedirects(engine, bytes, dispositions, lines) {
-  const candidates = [], staged = [], patternless = [];
+  const candidates = [], staged = [], patternless = [], frames = [];
   for (const source of cosmeticCandidates(bytes, dispositions, lines)) {
     const parsed = parseRedirect(source.text);
-    if (parsed) (parsed.patternless ? patternless : parsed.staged ? staged : candidates)
+    if (parsed) (parsed.patternless ? patternless : parsed.staged === "frame" ? frames : parsed.staged ? staged : candidates)
       .push({ ...parsed, line: source.line });
   }
   if (candidates.length > MAX_REDIRECT_RULES) {
-    for (const stage of [candidates, staged, patternless]) {
+    for (const stage of [candidates, staged, patternless, frames]) {
       for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
     }
     return [];
   }
   const selectedGroups = redirectGroups(candidates);
   if (selectedGroups.size > MAX_REDIRECT_RULES) {
-    for (const stage of [candidates, staged, patternless]) {
+    for (const stage of [candidates, staged, patternless, frames]) {
       for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
     }
     return [];
   }
-  // Admit staged image rows before patternless script rows, preserving both prior admission limits.
-  for (const stage of [staged, patternless]) {
+  // Expand broad exceptions only when a frame replacement can use them. The original rows keep their earlier admission.
+  if (frames.some(row => !row.exception)) {
+    for (const row of candidates) {
+      if (row.frameException) frames.push({...row, resources: ["subdocument"], rules: [row.frameException],
+        staged: "frame", frameExpansion: true});
+    }
+  }
+  // Keep the existing order and capacity for image and patternless script candidates.
+  for (const stage of [staged, patternless, frames]) {
     const stageGroups = candidates.length + stage.length <= MAX_REDIRECT_RULES ? redirectGroups(stage) : null;
     if (!stageGroups || selectedGroups.size + stageGroups.size > MAX_REDIRECT_RULES) {
-      for (const row of stage) dispositions[row.line - 1] = NETWORK_LIMIT;
+      for (const row of stage) if (!row.frameExpansion) dispositions[row.line - 1] = NETWORK_LIMIT;
       continue;
     }
     candidates.push(...stage);
@@ -1036,7 +1058,7 @@ function compileRedirects(engine, bytes, dispositions, lines) {
   const acceptedLines = new Set();
   const refusedLines = new Map();
   let refusedException = false;
-  let refusedStagedException = false;
+  const refusedStagedExceptions = new Set();
   try {
     for (const selected of selectedGroups.values()) {
       const text = selected.map(row => row.rule).join("\n") + "\n";
@@ -1061,12 +1083,12 @@ function compileRedirects(engine, bytes, dispositions, lines) {
         const row = selected[index];
         const outcome = outcomes[index];
         if (outcome === IMPORTED) {
-          acceptedLines.add(row.line);
+          if (!row.frameExpansion) acceptedLines.add(row.line);
           anyAccepted = true;
         } else {
-          refusedLines.set(row.line, outcome === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED);
+          if (!row.frameExpansion) refusedLines.set(row.line, outcome === NETWORK_LIMIT ? NETWORK_LIMIT : UNSUPPORTED);
           if (row.exception) {
-            if (row.staged) refusedStagedException = true;
+            if (row.staged) refusedStagedExceptions.add(row.staged);
             else refusedException = true;
           }
         }
@@ -1076,12 +1098,12 @@ function compileRedirects(engine, bytes, dispositions, lines) {
         engine.release(handle);
       }
     }
-    if (refusedException || refusedStagedException) {
+    if (refusedException || refusedStagedExceptions.size) {
       // A refused modifier exception must not activate a replacement that it could suppress.
       // Keep admitted legacy blocks and preserve the ordinary decision when replacements are uncertain.
       for (let index = groups.length - 1; index >= 0; --index) {
         const group = groups[index];
-        if (!refusedException && !group.staged) continue;
+        if (!refusedException && !refusedStagedExceptions.has(group.staged)) continue;
         if (group.legacy) {
           group.blockOnly = true;
         } else {
@@ -1091,8 +1113,9 @@ function compileRedirects(engine, bytes, dispositions, lines) {
       }
     }
     for (const row of candidates) {
+      if (row.frameExpansion) continue;
       dispositions[row.line - 1] = refusedLines.get(row.line) ||
-        (acceptedLines.has(row.line) && (!(refusedException || (row.staged && refusedStagedException)) || row.legacy)
+        (acceptedLines.has(row.line) && (!(refusedException || refusedStagedExceptions.has(row.staged)) || row.legacy)
           ? IMPORTED : UNSUPPORTED);
     }
     return groups;

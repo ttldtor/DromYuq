@@ -497,6 +497,8 @@ const MP3_REPLACEMENT = "data:audio/mpeg;base64," +
   "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxKcDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
   "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=";
 const MEDIA_REPLACEMENTS = new Map([["", MEDIA_REPLACEMENT], ["noop-0.1s.mp3", MP3_REPLACEMENT]]);
+const FRAME_REPLACEMENT = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Cmeta%20charset%3Dutf-8%3E" +
+  "%3Ctitle%3E%3C%2Ftitle%3E";
 const NOOP_TEXT_REPLACEMENT = "data:text/plain;base64,Cg==";
 // Code-owned image-request replacements, including transparent bitmaps of the requested dimensions.
 const IMAGE_REPLACEMENTS = new Map([
@@ -1456,7 +1458,7 @@ function blockRequest(state, channel) {
 function replacementMatch(state, request, spec, context) {
   const resource = request[request.length - 1];
   const type = resource === RESOURCE_SCRIPT ? "script" : resource === RESOURCE_MEDIA ? "media" :
-    resource === RESOURCE_IMAGE ? "image" : "";
+    resource === RESOURCE_IMAGE ? "image" : resource === RESOURCE_SUBDOCUMENT ? "subdocument" : "";
   const groups = state.redirects.filter(candidate => candidate.resource === type);
   if (!groups.length || !spec) {
     return null;
@@ -1488,7 +1490,8 @@ function replacementMatch(state, request, spec, context) {
       importantLegacyLine = sourceLine;
     if (group.blockOnly) continue;
     const uri = type === "script" ? SCRIPT_REPLACEMENTS.get(group.token) :
-      type === "media" ? MEDIA_REPLACEMENTS.get(group.token) : IMAGE_REPLACEMENTS.get(group.token);
+      type === "media" ? MEDIA_REPLACEMENTS.get(group.token) :
+      type === "subdocument" ? FRAME_REPLACEMENT : IMAGE_REPLACEMENTS.get(group.token);
     const previous = candidates.get(group.raw);
     if (!previous || (group.important && !previous.important) ||
         (group.important === previous.important && sourceLine < previous.line)) {
@@ -2240,7 +2243,7 @@ const observer = {
         const action = dynamicMatch(state, channel, host, resource, requestURL);
         if (action === "block") {
           if (!state.redirects.length || (resource !== RESOURCE_SCRIPT && resource !== RESOURCE_MEDIA &&
-                                          resource !== RESOURCE_IMAGE)) {
+                                          resource !== RESOURCE_IMAGE && resource !== RESOURCE_SUBDOCUMENT)) {
             blockRequest(state, channel);
             return;
           }
@@ -2310,7 +2313,9 @@ const observer = {
               line.value = replacement.legacyLine;
             }
             const blocked = dynamicBlocked || decision.value === BLOCK;
-            if (blocked && replacement.uri && channel.status === Cr.NS_OK) {
+            const frameEligible = resource !== RESOURCE_SUBDOCUMENT ||
+              (channel.requestMethod === "GET" && channel.originalURI && channel.originalURI.equals(uri));
+            if (blocked && replacement.uri && frameEligible && channel.status === Cr.NS_OK) {
               try {
                 channel.redirectTo(Services.io.newURI(replacement.uri, null, null));
                 line.value = replacement.line;
@@ -2318,6 +2323,9 @@ const observer = {
                 redirected = true;
                 if (diagnostics && DIAGNOSTIC_HOSTS.has(host) && replacement.uri === NOOP_TEXT_REPLACEMENT) {
                   writeTestLog("replacement redirect resource=image uri=" + NOOP_TEXT_REPLACEMENT);
+                }
+                if (diagnostics && DIAGNOSTIC_HOSTS.has(host) && replacement.uri === FRAME_REPLACEMENT) {
+                  writeTestLog("replacement redirect resource=subdocument uri=" + FRAME_REPLACEMENT);
                 }
               } catch (error) {
                 // A failed replacement retains the blocking decision.

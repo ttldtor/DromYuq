@@ -4613,6 +4613,27 @@ fetch("/result" + location.search, {method:"POST", body:JSON.stringify({
 })});
 </script>'''
             mime = "text/html; charset=utf-8"
+        elif path == "/frame-replacement/page":
+            target = json.dumps(case["frame_replacement_target"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+let originMessage = false;
+addEventListener("message", event => { if (event.data === "original-frame") originMessage = true; });
+const frame = document.createElement("iframe");
+frame.src = __TARGET__;
+document.body.appendChild(frame);
+setTimeout(() => fetch("/result" + location.search, {method:"POST", body:JSON.stringify({originMessage})}), 700);
+</script>''').replace("__TARGET__", target).encode("utf-8")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if case["frame_replacement_csp"]:
+                self.send_header("Content-Security-Policy", "frame-src 'self'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/frame-replacement/target":
+            body = b'''<!doctype html><script>parent.postMessage("original-frame", "*");</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-node-text/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.order343=[];</script>
@@ -16895,6 +16916,79 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_scoped_frame_replacement(args, stand, profile_root, probe, report):
+    row = report["scoped_frame_replacement"] = {"scenarios": [], "errors": []}
+    host = "script.dromyuq.test"
+    port = stand.server_port
+    # The literal path follows the authority, which has a nondefault port in this test.
+    rule = f"||{host}:{port}/frame-replacement/target"
+    cases = {
+        "replace": "", "csp": "", "third-party": "", "allow": f"@@{rule}$subdocument\n",
+        "exact-exception": f"@@{rule}$frame,redirect-rule=noop.html\n",
+        "broad-exception": f"@@{rule}$redirect-rule\n",
+    }
+    for name, exception in cases.items():
+        source = "outside.test" if name == "third-party" else host
+        profile = create_profile(profile_root, "scoped-frame-replacement-" + name)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},outside.test");\n')
+        (profile / "dromyuq-imported-filters.txt").write_text(
+            f"{rule}$frame,1p,domain={host},redirect=noopframe\n" + exception, encoding="utf-8")
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "frame-replacement-probe").touch()
+        (profile / "import-probe").touch()
+        warm, run = stand.new_run("frame-replacement-warm"), stand.new_run("frame-replacement-" + name)
+        case = stand.runs[run]
+        with stand.lock:
+            case["frame_replacement_target"] = f"http://{host}:{port}/frame-replacement/target?run={run}"
+            case["frame_replacement_csp"] = name == "csp"
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"name": name}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{source}:{port}/frame-replacement/page?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing scoped frame result for {name}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["origin_gets"] = sum(e["method"] == "GET" and e["path"] == "/frame-replacement/target"
+                                          for e in case["requests"])
+            item["log"] = [line for line in diagnostic_lines(profile) if "/frame-replacement/" in line or
+                           "replacement redirect" in line or
+                           line.startswith("channel error")]
+            item["redirected"] = any("replacement redirect resource=subdocument" in line for line in item["log"])
+            proof = profile / "frame-replacement-probe.json"
+            item["commit"] = json.loads(proof.read_text(encoding="utf-8")) if proof.is_file() else None
+            error = profile / "frame-replacement-observer-error.json"
+            if error.is_file():
+                item["observer_error"] = json.loads(error.read_text(encoding="utf-8"))
+            passed = name in ("allow", "third-party")
+            if (bool(item["origin_gets"]) != passed or item["page"] != {"originMessage": passed} or
+                    item["redirected"] != (name in ("replace", "csp"))):
+                raise RuntimeError(f"Unexpected scoped frame wire behavior for {name}")
+            commit = item["commit"] or {}
+            local = commit.get("uri", "").startswith("data:text/html;charset=utf-8,")
+            if local != (name == "replace"):
+                raise RuntimeError(f"Unexpected native frame commit for {name}: {commit!r}")
+            principal = commit.get("principal") or ""
+            if local and principal != "null" and not principal.startswith("moz-nullprincipal:"):
+                raise RuntimeError(f"Local frame acquired a non-opaque principal: {principal!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_frame_uri_transform(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_frame_uri_transform"] = {"scenarios": [], "errors": []}
     port = stand.server_port
@@ -18925,6 +19019,7 @@ def main():
             if args.trusted_uri_transform_only:
                 check_trusted_uri_transform(args, stand, profiles, probe, report)
                 check_trusted_frame_uri_transform(args, stand, profiles, probe, report)
+                check_scoped_frame_replacement(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -19232,6 +19327,8 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_trusted_frame_uri_transform(args, stand, profiles, probe, report, extended=False)
+            if not WINDOWS and not MACOS:
+                check_scoped_frame_replacement(args, stand, profiles, probe, report)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_timer_source_classes(args, stand, profiles, report, extended=False)
@@ -19613,6 +19710,8 @@ def main():
         checks.append(report["trusted_uri_transform"])
     if "trusted_frame_uri_transform" in report:
         checks.append(report["trusted_frame_uri_transform"])
+    if "scoped_frame_replacement" in report:
+        checks.append(report["scoped_frame_replacement"])
     if "urlskip" in report:
         checks.append(report["urlskip"])
     if "document_filter" in report:
