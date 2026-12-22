@@ -4622,12 +4622,19 @@ function startTrustedClicks(document, window, rules, mayUseTrusted) {
   function stillActive() {
     return !stopped && Date.now() < expiresAt && mayUseTrusted() && window.document === document && !window.closed;
   }
+  function anchorTarget(element) {
+    if (element.target) return element.target;
+    const bases = document.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "base");
+    for (const base of bases) {
+      if (base.hasAttribute("target")) return base.target;
+    }
+    return "";
+  }
   function canClick(element, button) {
     if (!element || element.ownerDocument !== document || element.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
         !Reflect.apply(contains, document, [element])) return false;
     if (button) return !element.disabled && (!element.form || element.type === "button");
-    const baseTarget = element.target ? null : document.querySelector("base[target]");
-    const target = element.target || (baseTarget ? baseTarget.getAttribute("target") : "");
+    const target = anchorTarget(element);
     return !element.hasAttribute("download") && (!target || target.toLowerCase() === "_self") &&
       element.href.split("#")[0] === document.documentURI.split("#")[0];
   }

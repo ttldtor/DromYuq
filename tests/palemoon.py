@@ -3474,6 +3474,9 @@ try { ACTION } catch (error) { report({error: String(error)}); }
     for (let id = Math.max(1, boundary - 128); id <= boundary; ++id) clearTimeout(id);
     await new Promise(resolve => setTimeout(resolve, 10500));
   }
+  const decoy = document.createElementNS("http://www.w3.org/2000/svg", "base");
+  decoy.setAttribute("target", "_self");
+  document.head.appendChild(decoy);
   const base = document.createElement("base");
   base.target = "_blank";
   document.head.appendChild(base);
