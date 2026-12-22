@@ -345,11 +345,14 @@ function observePopupFixture(parent) {
   const safe = read => { try { return read(); } catch (_) { return null; } };
   const windowURL = win => win ? safe(() => win.location.href) : null;
   const principalURL = principal => principal ? safe(() => principal.URI.spec) : null;
+  const isFixtureTarget = url =>
+    /^http:\/\/(?:127\.0\.0\.1|content\.popunder-(?:source|other)\.test|ad\.popunder-target\.test):\d+\/popup-target\?/
+      .test(url);
   const observer = {
     observe(subject) {
       const channel = safe(() => subject.QueryInterface(Ci.nsIHttpChannel));
       const url = channel && safe(() => channel.URI.spec);
-      if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) return;
+      if (!url || !isFixtureTarget(url)) return;
       const callbacks = safe(() => channel.notificationCallbacks);
       const groupCallbacks = safe(() => channel.loadGroup.notificationCallbacks);
       const context = (callbacks && safe(() => callbacks.getInterface(Ci.nsILoadContext))) ||
@@ -361,9 +364,31 @@ function observePopupFixture(parent) {
       const associatedURL = windowURL(associated);
       const topOpenerURL = windowURL(top && safe(() => top.opener));
       const associatedOpenerURL = windowURL(associated && safe(() => associated.opener));
+      const original = safe(() => originalBrowser.contentWindow);
+      const requestor = top && safe(() => top.QueryInterface(Ci.nsIInterfaceRequestor));
+      const docShell = requestor && safe(() =>
+        requestor.getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocShell));
+      const windowUtils = requestor && safe(() => requestor.getInterface(Ci.nsIDOMWindowUtils));
+      const liveChildren = Array.from(parent.gBrowser.browsers, browser => {
+        const child = safe(() => browser.contentWindow);
+        const address = windowURL(child);
+        return top && child && safe(() => !child.closed && child.opener === top) &&
+          isFixtureTarget(address) ? address : null;
+      }).filter(Boolean);
       entries.push({
         url,
         top: topURL,
+        originalTop: !!top && top === original,
+        when: Date.now(),
+        topDocumentPrincipal: principalURL(top && safe(() => top.document.nodePrincipal)),
+        referrer: safe(() => channel.referrer.spec),
+        loadFlags: channel.loadFlags,
+        docShellLoadType: docShell && safe(() => docShell.loadType),
+        normalCommand: Ci.nsIDocShell.LOAD_CMD_NORMAL,
+        linkFlag: Ci.nsIWebNavigation.LOAD_FLAGS_IS_LINK,
+        handlingInput: windowUtils && safe(() => windowUtils.isHandlingUserInput),
+        gesture: safe(() => loadInfo.hasValidUserGestureActivation()),
+        liveChildren,
         associated: associatedURL,
         topOpener: topOpenerURL,
         associatedOpener: associatedOpenerURL,
@@ -388,12 +413,13 @@ function observePopupFixture(parent) {
       return;
     }
     Services.obs.removeObserver(observer, "http-on-modify-request");
+    const originalAfter = windowURL(safe(() => originalBrowser.contentWindow));
     let closedTabs = 0;
     const tabs = Array.from(parent.gBrowser.tabs);
     for (const tab of tabs) {
       const browser = parent.gBrowser.getBrowserForTab(tab);
       const url = safe(() => browser.currentURI.spec) || "";
-      if (browser !== originalBrowser && /^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) {
+      if (browser !== originalBrowser && isFixtureTarget(url)) {
         parent.gBrowser.removeTab(tab);
         ++closedTabs;
       }
@@ -404,12 +430,12 @@ function observePopupFixture(parent) {
       const win = windows.getNext();
       if (win === parent) continue;
       const url = safe(() => win.gBrowser.selectedBrowser.currentURI.spec) || "";
-      if (/^http:\/\/127\.0\.0\.1:\d+\/popup-target\?/.test(url)) {
+      if (isFixtureTarget(url)) {
         win.close();
         ++closedWindows;
       }
     }
-    writeResult({entries, closedTabs, closedWindows}, "popup-observations.json");
+    writeResult({entries, originalAfter, closedTabs, closedWindows}, "popup-observations.json");
   }
   parent.setTimeout(poll, 50);
 }
