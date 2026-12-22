@@ -696,6 +696,19 @@ rules wrap the same method.
 
 [uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
 
+### Creating inert elements from a trusted list
+
+`trusted-create-html` can append one empty element to the first matching
+parent in a top-level HTTP(S) document. A trusted list can use forms such as
+`example.test##+js(trusted-create-html, head, <div id="placeholder"></div>)`
+or `example.test##+js(trusted-create-html, #slot > div, <iframe></iframe>)`.
+The iframe has no source attribute. The div accepts only an identifier.
+Parent selectors can use simple tags, IDs, classes, and `data-` attribute
+presence joined by child combinators. A late parent can be discovered within
+20 seconds and the bounded lookup budget. Exact exceptions and revoking list
+trust prevent future insertion. Markup with content, resource URLs, or event
+handlers is reported as unsupported.
+
 ### Preventing matching fetch calls
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
