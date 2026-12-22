@@ -1255,6 +1255,13 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return request ? Object.assign(request, { family: "xhr", body,
       key: body ? "xhr-body:" + JSON.stringify(args.slice(1)) : "xhr:" + args[1] }) : null;
   }
+  if (token === "trusted-prevent-xhr") {
+    if ((!trustedSource && !exception) || args.length !== 3) return null;
+    const body = XHRScriptlets.parseLiteralResponse(args[2]);
+    const request = body && parseFetch(args.slice(0, 2));
+    return request ? Object.assign(request, { family: "xhr", body, requiresTrust: true,
+      key: "trusted-xhr-body:" + JSON.stringify(args.slice(1)) }) : null;
+  }
   if (token === "trusted-json-edit") {
     return trustedSource || exception ? parseJsonEdit(args) : null;
   }
@@ -3950,7 +3957,10 @@ const observer = {
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
         try {
-          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCapture));
+          const digest = trustedDigest;
+          const mayUseTrusted = () => digest !== null && digest === trustedDigest && digest === configuredTrustDigest();
+          records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCapture,
+            mayUseTrusted));
         } catch (_) {
           // An unavailable native XHR contract does not prevent independent scriptlets from installing.
         }

@@ -2133,9 +2133,10 @@ setTimeout(() => {
         elif path == "/scriptlet-xhr-length/page":
             body = b"""<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
-const run = new URLSearchParams(location.search).get("run");
-function request(name, credentials = false) {
-  return new Promise(resolve => {
+const params = new URLSearchParams(location.search);
+const run = params.get("run");
+function request(name, credentials = false, wait = false) {
+  return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const target = "/scriptlet-xhr-length/" + name + "?run=" + run;
     const states = [];
@@ -2148,19 +2149,32 @@ function request(name, credentials = false) {
         rightUrl:xhr.responseURL === location.origin + target, states});
     });
     if (credentials) xhr.withCredentials = true;
-    xhr.send();
+    if (wait) fetch("/scriptlet-xhr-length/hold?run=" + run).then(() => xhr.send()).catch(reject);
+    else xhr.send();
   });
 }
 (async () => {
   const result = {};
-  for (const label of ["fixed", "ranged", "exempt", "retained", "empty", "invalid", "overlap", "conflict",
-    "credentials"]) {
-    result[label] = await request(label, label === "credentials");
+  const mode = params.get("literal");
+  const labels = mode ? ["text", "inert", "excepted", "reserved", "same", "mixed", "priority", "credentialed",
+    "revoked", "late"] : ["fixed", "ranged", "exempt", "retained", "empty", "invalid", "overlap", "conflict",
+    "credentials"];
+  for (const label of labels) {
+    result[label] = await request(label, label === "credentials" || label === "credentialed",
+      label === "revoked" && mode === "trusted");
   }
+  if (mode) result.executed = window.__dryqXhrText === true;
   fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
 })();
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-xhr-length/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path.startswith("/scriptlet-xhr-length/"):
             body, mime = b"original xhr length fixture", "text/plain; charset=utf-8"
         elif path == "/scriptlet-current-document/page":
@@ -9741,6 +9755,90 @@ def check_xhr_length_scriptlet(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_trusted_xhr_literal(args, stand, profile_root, probe, report):
+    row = report["trusted_xhr_literal"] = {"scenarios": [], "errors": []}
+    paths = "/scriptlet-xhr-length/"
+    literal = "thistextshouldbethere"
+    inert = "window.__dryqXhrText = true"
+    rule = "127.0.0.1{}+js({}, url:" + paths + "{}? method:/^GET$/{})\n"
+    rules = "".join(rule.format("##", "trusted-prevent-xhr", name, ", " + value) for name, value in (
+        ("text", literal), ("inert", inert), ("excepted", literal), ("reserved", "join:--x"),
+        ("same", literal), ("mixed", literal), ("priority", literal),
+        ("credentialed", literal), ("revoked", literal), ("late", literal),
+    ))
+    rules += rule.format("#@#", "trusted-prevent-xhr", "excepted", ", " + literal)
+    rules += f"127.0.0.1##+js(trusted-prevent-xhr, url:{paths}same?, {literal})\n"
+    rules += rule.format("##", "prevent-xhr", "mixed", ", length:11")
+    rules += rule.format("##", "prevent-xhr", "priority", "")
+    encoded = rules.encode("utf-8")
+    for mode in ("ordinary", "trusted"):
+        profile = create_profile(profile_root, "xhr-literal-" + mode)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        if mode == "trusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("xhr-literal-warm"), stand.new_run("xhr-literal")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"mode": mode}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{paths}page?run={run}&literal={mode}"
+            if mode == "trusted":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("XHR did not reach the checkpoint between open and send")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust revocation failed: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No trusted XHR literal results")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                hits = item["traffic"] = [request["path"].removeprefix(paths) for request in case["requests"]
+                                          if request["method"] == "GET" and request["path"].startswith(paths)]
+            expected = {"priority": ""}
+            wire = {"page", "excepted", "reserved", "credentialed", "revoked", "late"}
+            if mode == "trusted":
+                expected.update(text=literal, inert=inert, same=literal)
+                wire.update(("hold", "mixed"))
+            else:
+                wire.update(("text", "inert", "same"))
+                mixed = page["mixed"]["text"]
+                if not re.fullmatch(r"[a-z0-9 ]{11}", mixed):
+                    raise RuntimeError(f"Ordinary generated body changed: {mixed!r}")
+                expected["mixed"] = mixed
+            if Counter(hits) != Counter(wire) or page["executed"]:
+                raise RuntimeError(f"Unexpected network or executable response: {hits!r}")
+            for label, value in expected.items():
+                size = len(value)
+                if page[label] != {"status": 200, "text": value, "same": True, "rightUrl": True,
+                                   "states": [[1, 0], [2, 0], [3, size], [4, size]]}:
+                    raise RuntimeError(f"Unexpected synthetic XHR result for {label}: {page[label]!r}")
+            for label in wire - {"page", "hold"}:
+                if page[label]["text"] != "original xhr length fixture" or not page[label]["rightUrl"]:
+                    raise RuntimeError(f"Unexpected original response for {label}: {page[label]!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{mode}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
     row = report["xhr_scriptlet"] = {"scenarios": [], "errors": []}
     filter_text = "127.0.0.1##+js(no-xhr-if, url:/scriptlet-xhr/ad method:/^GET$/)\n"
@@ -17057,6 +17155,8 @@ def main():
                          help="check numeric Fetch bodies, native HEAD controls, and existing Fetch/XHR scriptlets")
     focused.add_argument("--xhr-length-only", action="store_true",
                          help="check bounded synthetic XHR text and run existing event and abort scenarios")
+    focused.add_argument("--trusted-xhr-literal-only", action="store_true",
+                         help="check inert trusted XHR text, revocation, and existing XHR event coverage")
     focused.add_argument("--xhr-events-only", action="store_true",
                         help="run the warmed active and excepted XHR event checks only")
     focused.add_argument("--ipv6-filter-only", action="store_true",
@@ -17601,6 +17701,16 @@ def main():
             check_xhr_length_scriptlet(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
             check_xhr_abort_traffic(args, stand, profiles, report)
+        elif args.trusted_xhr_literal_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_xhr_literal(args, stand, profiles, probe, report)
+            check_xhr_length_scriptlet(args, stand, profiles, report)
+            check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
+            check_xhr_abort_traffic(args, stand, profiles, report)
         elif args.xhr_length_only:
             check_xhr_length_scriptlet(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report, warmed=True)
@@ -17886,6 +17996,8 @@ def main():
         checks.append(report["stack_abort"])
     if "xhr_length_scriptlet" in report:
         checks.append(report["xhr_length_scriptlet"])
+    if "trusted_xhr_literal" in report:
+        checks.append(report["trusted_xhr_literal"])
     if "xhr_scriptlet" in report:
         checks.append(report["xhr_scriptlet"])
     if "xhr_abort_traffic" in report:

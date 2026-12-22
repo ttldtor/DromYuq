@@ -922,11 +922,19 @@ to 16,384. An exception matches the same written length argument. If more than
 one rule applies, an existing empty response takes precedence. Conflicting
 explicit lengths leave the request on its native path.
 
+An explicitly trusted list can use `trusted-prevent-xhr` with a nonempty
+printable ASCII literal body, for example
+`example.test##+js(trusted-prevent-xhr, ad-probe, thistextshouldbethere)`.
+The response contains exactly those characters. An exact exception can cancel
+the action. Trust must still be active when the request opens and sends.
+An existing empty response has priority, and conflicting explicit bodies use
+the original request. Other trusted response directives are reported as skipped.
+
 Synthetic DOM events are untrusted and run in timer tasks. Ordering relative
 to page microtasks can differ from uBlock Origin. The response preserves the
 original URL string. This subset covers asynchronous text requests without a
-body, explicit credentials, or timeout. Custom response strings, synthetic
-headers and abort events remain outside the supported subset.
+body, explicit credentials, or timeout. Synthetic headers and abort events
+remain outside the supported subset.
 
 ### Pruning parsed JSON fields
 
