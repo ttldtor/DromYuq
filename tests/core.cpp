@@ -5335,12 +5335,31 @@ void sourceEntityScriptRegex() {
           match(missingException, "/old7", "sample.co.uk", "sample", Party::THIRD).decision == Decision::BLOCK,
         "An omitted entity exception leaves otherwise matching first-party script blocks unresolved");
 
-  const auto cancelledException =
-    importFilters(controls + "@@/old(?=7)/$script,1p,domain=sample.*\n"
-                             "@@/old(?=7)/$script,first-party,badfilter,from=SAMPLE.*\n", dispositions);
+  const auto cancelledException = importFilters(controls + "@@/old(?=7)/$script,1p,domain=sample.*\n"
+                                                           "@@/old(?=7)/$script,first-party,badfilter,from=SAMPLE.*\n",
+                                                dispositions);
   check(dispositions[dispositions.size() - 2] == 7 && dispositions.back() == 8 &&
           match(cancelledException, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,
         "An exact cancellation disarms an exception before spending regex capacity");
+
+  for (const auto scope : {R"(from=/^sample\.co\.uk$/)", R"(from=sample.*,to=/^sample\.co\.uk$/)"}) {
+    const auto uncertain = importFilters(std::string("/overlap/$script\n/marked/$script,1p,from=sample.*\n"
+                                                      "@@/overlap/$script,1p,") +
+                                           scope + '\n',
+                                         dispositions);
+    check(match(uncertain, "/overlap", "sample.co.uk", "sample").decision == Decision::INDETERMINATE &&
+            match(uncertain, "/marked", "sample.co.uk", "sample").decision == Decision::NO_MATCH,
+          "An anchor in an unsupported hostname regex does not hide a protective exception");
+  }
+
+  std::string oversized = "@@/old7/$script,1p,domain=sample.*";
+  while (oversized.size() <= dromyuq::MAX_ENTITY_SCOPE_BYTES) {
+    oversized += "|partner.example";
+  }
+  const auto limitedException = importFilters("/old7/$script\n" + oversized + '\n', dispositions);
+  check(dispositions.front() == 1 && dispositions.back() == 5 &&
+          match(limitedException, "/old7", "sample.co.uk", "sample").decision == Decision::INDETERMINATE,
+        "An oversized source scope retains protective exception uncertainty within the bounded import");
 }
 
 void sourceEntityPaths() {

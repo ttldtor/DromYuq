@@ -1199,6 +1199,12 @@ The matcher supports literals, character classes, anchors, groups,
 alternation, greedy quantifiers, and ASCII word and non-word boundaries.
 Word characters are ASCII letters, digits and underscores. Lookaround,
 backreferences, Unicode classes and lazy quantifiers are skipped.
+
+A `script,1p` expression can include one `domain=` or `from=` condition
+with a positive source entity such as `source.*`. That condition can include
+ordinary hostname alternatives and exclusions. The loading document supplies
+the source entity using the browser's public suffix data.
+
 An explicit `doc` or `document` option can scope a regular expression to
 strict top-level document filtering. This form accepts blocking rules,
 URL-pattern exceptions, and exact `badfilter` cancellation. Its document

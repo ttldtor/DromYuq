@@ -4397,6 +4397,7 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     bool badfilter = false;
     bool supported = true;
     bool limited = false;
+    ImportLimitReason limitReason = ImportLimitReason::SCOPE_ENTRIES;
     bool cancelled = false;
     std::size_t group = 0;
   };
@@ -4407,14 +4408,81 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
   };
 
   const auto parse = [&](ImportLine line) -> std::optional<Candidate> {
-    const auto at = line.text.rfind('$');
+    const auto offset = line.text.starts_with("@@") ? std::size_t{2} : std::size_t{0};
+    if (line.text.size() <= offset || line.text[offset] != '/')
+      return std::nullopt;
+
+    auto at = line.text.npos;
+    bool escaped = false;
+    bool characterClass = false;
+    for (auto index = offset + 1; index < line.text.size(); ++index) {
+      const auto character = line.text[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character == '\\') {
+        escaped = true;
+        continue;
+      }
+      if (character == '[')
+        characterClass = true;
+      else if (character == ']')
+        characterClass = false;
+      else if (character == '/' && !characterClass) {
+        if (index + 1 < line.text.size() && line.text[index + 1] == '$')
+          at = index + 1;
+        break;
+      }
+    }
     if (at == line.text.npos)
       return std::nullopt;
 
-    auto pattern = line.text.substr(0, at);
-    const auto positive = pattern.starts_with("@@") ? pattern.substr(2) : pattern;
-    if (!positive.starts_with('/') || !positive.ends_with('/'))
-      return std::nullopt;
+    const auto pattern = line.text.substr(0, at);
+    const auto optionText = line.text.substr(at + 1);
+    if (line.text.size() > MAX_ENTITY_SCOPE_BYTES) {
+      // Oversized rows are inspected as views only; no body, scope or cancellation identity is retained.
+      bool entityScope = false;
+      bool badfilter = false;
+      bool opaqueScope = false;
+      ResourceMask included = 0;
+      ResourceMask excluded = 0;
+      std::uint8_t sides = 0;
+      auto options = optionText;
+      while (!options.empty()) {
+        const auto comma = options.find(',');
+        const auto option = options.substr(0, comma);
+        const bool negative = option.starts_with('~');
+        if (!opaqueScope) {
+          if (const auto resource = resourceOption(negative ? option.substr(1) : option))
+            (negative ? excluded : included) |= resourceBit(*resource);
+          if (const auto party = partyOption(option))
+            sides |= party->side;
+        }
+        if (option.starts_with("domain=") || option.starts_with("from=") || option.starts_with("to=")) {
+          const auto value = option.substr(option.find('=') + 1);
+          entityScope = entityScope || value.contains(".*") || value.contains('/');
+          opaqueScope = opaqueScope || value.contains('/');
+        }
+        badfilter = badfilter || option == "badfilter";
+        if (comma == options.npos)
+          break;
+        options.remove_prefix(comma + 1);
+      }
+      const auto resources = (included ? included : ALL_HTTP_RESOURCE_MASK) & ~excluded;
+      if (!entityScope || (resources & resourceBit(Resource::SCRIPT)) == 0 ||
+          (sides != 0 && (sides & FIRST_PARTY_SIDE) == 0))
+        return std::nullopt;
+
+      Candidate candidate;
+      candidate.rule = {.pattern = {}, .line = line.number, .resources = resourceBit(Resource::SCRIPT),
+                        .action = offset ? RuleAction::EXCEPTION : RuleAction::BLOCK,
+                        .party = PartyRestriction::FIRST, .regex = true};
+      candidate.badfilter = badfilter;
+      candidate.limited = true;
+      candidate.limitReason = ImportLimitReason::SCOPE_SETS;
+      return candidate;
+    }
 
     Candidate candidate;
     std::string stripped(pattern);
@@ -4423,7 +4491,9 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     bool hasSource = false;
     bool hasOption = false;
     bool conservativeOption = false;
-    auto options = line.text.substr(at + 1);
+    bool unparsedDestination = false;
+    bool opaqueScope = false;
+    auto options = optionText;
     while (!options.empty()) {
       const auto comma = options.find(',');
       const auto option = options.substr(0, comma);
@@ -4432,11 +4502,17 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
           return std::nullopt;
         hasSource = true;
         source = option.substr(option.find('=') + 1);
+        opaqueScope = source.contains('/');
       } else if (option == "badfilter") {
         if (candidate.badfilter)
           return std::nullopt;
         candidate.badfilter = true;
       } else {
+        if (option.starts_with("to=")) {
+          const auto value = option.substr(3);
+          unparsedDestination = unparsedDestination || value.contains('/') || value.contains(".*");
+          opaqueScope = value.contains('/');
+        }
         candidate.supported = candidate.supported &&
           (option == "script" || option == "1p" || option == "first-party" || option == "match-case");
         stripped += hasOption ? ',' : '$';
@@ -4449,18 +4525,22 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
           conservativeOption = true;
         }
       }
+      // Commas inside unsupported scope regexes must not become resource or party modifiers.
+      if (opaqueScope)
+        break;
       if (comma == options.npos)
         break;
       options.remove_prefix(comma + 1);
       if (options.empty())
         return std::nullopt;
     }
-    if (!source.contains(".*") && !source.contains('/'))
+    if (!source.contains(".*") && !source.contains('/') && !unparsedDestination)
       return std::nullopt;
 
     std::vector<std::string> tokens;
     const bool unparsedSource = source.contains('/');
     bool positiveEntity = false;
+    std::size_t entries = 0;
     candidate.supported = candidate.supported && !unparsedSource;
     while (!unparsedSource && !source.empty()) {
       const auto pipe = source.find('|');
@@ -4474,13 +4554,13 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
       if (!validHost(host) || host.find_first_not_of("0123456789.") == host.npos)
         return std::nullopt;
 
-      std::string normalized(host);
-      std::ranges::transform(normalized, normalized.begin(), asciiLower);
-      tokens.push_back((negative ? "~" : "") + normalized + (entity ? ".*" : ""));
-      candidate.limited = candidate.limited || tokens.size() > MAX_SOURCE_DOMAINS;
+      candidate.limited = ++entries > MAX_SOURCE_DOMAINS;
       candidate.supported = candidate.supported && !(negative && entity);
       positiveEntity = positiveEntity || (entity && !negative);
       if (!candidate.limited) {
+        std::string normalized(host);
+        std::ranges::transform(normalized, normalized.begin(), asciiLower);
+        tokens.push_back((negative ? "~" : "") + normalized + (entity ? ".*" : ""));
         if (entity && !negative)
           candidate.scope.entities.push_back(normalized);
         else if (!entity)
@@ -4501,12 +4581,21 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
       parsed = parseFilterRule(conservative, line.number, delegated, nullptr, &candidate.matchCase);
       candidate.supported = false;
     }
+    if (!parsed) {
+      // A native-unsupported regex body still needs a conservative exception type/party check.
+      const auto options = conservative.substr(pattern.size());
+      const auto probe = std::string(offset ? "@@/marker/" : "/marker/") + options;
+      delegated = {};
+      parsed = parseFilterRule(probe, line.number, delegated);
+    }
     if (!parsed || !parsed->regex || !parsed->appliesTo(Resource::SCRIPT) || !parsed->appliesToParty(Party::FIRST))
       return std::nullopt;
     candidate.supported = candidate.supported && positiveEntity && !delegated.active() &&
       parsed->resources == resourceBit(Resource::SCRIPT) && parsed->party == PartyRestriction::FIRST &&
       parsed->action != RuleAction::IMPORTANT_BLOCK;
     candidate.rule = std::move(*parsed);
+    if (candidate.limited)
+      return candidate;
     std::ranges::sort(tokens);
     for (const auto &token : tokens) {
       candidate.scopeKey += token;
@@ -4546,12 +4635,16 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     const auto disposition = static_cast<ImportDisposition>(dispositions[number - 1]);
     if (line.text.starts_with("@@/") &&
         (disposition == ImportDisposition::UNSUPPORTED || disposition == ImportDisposition::LIMIT)) {
-      FilterScopes scope;
-      CancellationIdentity identity;
-      auto exception = parseFilterRule(line.text, number, scope, &identity);
-      if (exception && exception->regex && exception->appliesTo(Resource::SCRIPT) &&
-          exception->appliesToParty(Party::FIRST) && !identity.badfilter)
+      if (line.text.size() > MAX_ENTITY_SCOPE_BYTES)
         legacyExceptionMissing = true;
+      else {
+        FilterScopes scope;
+        CancellationIdentity identity;
+        auto exception = parseFilterRule(line.text, number, scope, &identity);
+        if (exception && exception->regex && exception->appliesTo(Resource::SCRIPT) &&
+            exception->appliesToParty(Party::FIRST) && !identity.badfilter)
+          legacyExceptionMissing = true;
+      }
     }
     if (disposition != ImportDisposition::UNSUPPORTED)
       continue;
@@ -4564,10 +4657,10 @@ void Ruleset::importEntityScriptRegex(std::string_view text, std::span<std::uint
     }
     hasException = hasException || (candidate->rule.isException() && !candidate->badfilter);
     if (candidate->limited) {
-      classify(number, ImportDisposition::LIMIT, ImportLimitReason::SCOPE_ENTRIES);
+      classify(number, ImportDisposition::LIMIT, candidate->limitReason);
       unsupportedException = unsupportedException || (candidate->rule.isException() && !candidate->badfilter);
       if (candidate->badfilter)
-        controlLimit = ImportLimitReason::SCOPE_ENTRIES;
+        controlLimit = candidate->limitReason;
       continue;
     }
     auto found = std::ranges::find(groups, candidate->scopeKey, &Group::key);
