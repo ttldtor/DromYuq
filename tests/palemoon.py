@@ -245,6 +245,9 @@ inlineValue = outcome(() => document.createElement("b").localName); /* combined-
 (async function () {
   const result = { trap: !!initial, ordinary: outcome(ordinary), matching: startOrchestrator(),
     reading: openNewTab(), inline: inlineValue };
+  if (mode === "overlap-global") {
+    result.globalTrap = typeof Object.getOwnPropertyDescriptor(window, "ReferenceError").get === "function";
+  }
   if (mode === "replaced") {
     Document.prototype.createElement = function(name) {
       return native.call(this, name === "span" ? "section" : name);
@@ -9845,7 +9848,7 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_document_create_stack(args, stand, profile_root, probe, report):
     row = report["document_create_stack"] = {"scenarios": [], "errors": []}
-    for label in ("active", "exception", "overlap", "replaced", "reload", "reload-assigned"):
+    for label in ("active", "exception", "overlap", "overlap-global", "replaced", "reload", "reload-assigned"):
         profile = create_profile(profile_root, "document-create-stack-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -9855,8 +9858,10 @@ def check_document_create_stack(args, stand, profile_root, probe, report):
         if label == "exception":
             rules += ("127.0.0.1#@#+js(abort-on-stack-trace.js, document.createElement, startOrchestrator)\n"
                       "127.0.0.1#@#+js(aost, document.createElement, openNewTab)\n")
-        if label == "overlap":
+        if label in ("overlap", "overlap-global"):
             rules += "127.0.0.1##+js(acs, document.createElement, combined-create-inline-marker)\n"
+        if label == "overlap-global":
+            rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
         list_path = profile / "dromyuq-imported-filters.txt"
         list_path.write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("document-create-warm"), stand.new_run("document-create-stack")
@@ -9884,10 +9889,13 @@ def check_document_create_stack(args, stand, profile_root, probe, report):
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"{label}: no native document stack result")
             item["page"] = case["result"]
+            stack_inactive = label in ("exception", "overlap-global")
             expected = {"trap": label != "exception", "ordinary": "div",
-                        "matching": "span" if label == "exception" else "ReferenceError",
-                        "reading": "function" if label == "exception" else "ReferenceError",
-                        "inline": "ReferenceError" if label == "overlap" else "b"}
+                        "matching": "span" if stack_inactive else "ReferenceError",
+                        "reading": "function" if stack_inactive else "ReferenceError",
+                        "inline": "ReferenceError" if label in ("overlap", "overlap-global") else "b"}
+            if label == "overlap-global":
+                expected["globalTrap"] = True
             if label == "replaced":
                 expected.update({"after": "section", "ownAfter": False})
             elif label == "reload":
