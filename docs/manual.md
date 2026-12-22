@@ -654,6 +654,10 @@ predicate keeps the element's text. Repeated names use their last
 value. The exact all-text predicate `/^/gms` requires a supported
 nonempty exclusion. Other named options are skipped.
 
+For script removal, an unflagged pattern can contain up to 32 fixed
+literal alternatives and 512 characters. The expanded matcher has a
+separate per-document budget based on text length and alternative count.
+
 Observation ends when the document leaves its loading state. Matching
 scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
 document, with a bound on inspected nodes and children.
