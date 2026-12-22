@@ -269,9 +269,15 @@ function start() {
     return;
   }
   let child;
+  let postedChild;
   addEventListener("message", event => {
-    if (event.source !== child || event.origin !== content || event.data !== run) return;
-    if (mode === "reversed" || mode === "outside" || mode === "excepted") {
+    if (event.origin !== content || event.data !== run) return;
+    if (mode === "two-post" && event.source === postedChild) {
+      location.href = target(ad, mode);
+      return;
+    }
+    if (event.source !== child) return;
+    if (["reversed", "outside", "excepted", "dynamic-host", "dynamic-url"].indexOf(mode) !== -1) {
       location.href = target(ad, mode);
     } else if (mode === "closed") {
       child.close();
@@ -282,6 +288,14 @@ function start() {
       afterClose();
     } else if (mode === "changed") {
       location.href = "/popup-fixture?run=" + run + "&mode=changed-ready";
+    } else if (mode === "two-post") {
+      postedChild = open("about:blank", "popunder-posted-child");
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = target(content, "linked-post");
+      form.target = "popunder-posted-child";
+      document.body.appendChild(form);
+      form.submit();
     } else if (mode === "aged") {
       setTimeout(() => { location.href = target(ad, mode); }, 10500);
     } else if (mode === "user") {
@@ -310,7 +324,7 @@ waitForObserver();
 POPUNDER_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
 <script>
 const query = new URLSearchParams(location.search);
-if (query.get("kind") === "linked-child" && opener) {
+if (["linked-child", "linked-post"].indexOf(query.get("kind")) !== -1 && opener) {
   opener.postMessage(query.get("run"), "http://127.0.0.1:" + location.port);
 }
 </script>"""
@@ -5307,7 +5321,7 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
         elif path == "/popup-target":
             mode = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
             modes = ("linked-child", "reversed", "ordinary", "navigation", "closed", "changed", "aged", "user",
-                     "outside", "excepted")
+                     "outside", "excepted", "dynamic-host", "dynamic-url", "two-post")
             page = POPUNDER_TARGET_PAGE if mode in modes else POPUP_TARGET_PAGE
             body, mime = page.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/scheme-navigation/page":
@@ -5888,6 +5902,12 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/popup-target" and length == 0:
+            body = POPUNDER_TARGET_PAGE.encode("utf-8")
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body, mime="text/html; charset=utf-8")
+            return
         if length == 0 and path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
             return
@@ -17926,7 +17946,8 @@ def check_popup_attribution(args, stand, profile_root, probe, report):
 
 def check_popunder_attribution(args, stand, profile_root, probe, report):
     result = report["popunder_attribution"] = {"scenarios": [], "errors": []}
-    modes = ("reversed", "ordinary", "navigation", "closed", "changed", "aged", "user", "outside", "excepted")
+    modes = ("reversed", "ordinary", "navigation", "closed", "changed", "aged", "user", "outside", "excepted",
+             "dynamic-host", "dynamic-url", "two-post")
     for mode in modes:
         profile = create_profile(profile_root, f"popunder-{mode}")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -17942,6 +17963,13 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
         if mode == "excepted":
             rules += "@@/popup-target$popunder,3p,domain=popunder-source.test\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        dynamic = ""
+        if mode == "dynamic-host":
+            dynamic = "popunder-source.test ad.popunder-target.test * allow\n"
+        elif mode == "dynamic-url":
+            dynamic = f"popunder-source.test http://ad.popunder-target.test:{stand.server_port}/popup-target * allow\n"
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
         stage(profile, probe, "popup-status-probe")
         (profile / "popup-probe").touch()
         run = stand.new_run(f"popunder-{mode}")
@@ -17956,6 +17984,8 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
             with stand.lock:
                 case["next"] = "popup-ready"
             expected = [mode] if mode in ("ordinary", "navigation") else ["linked-child", mode]
+            if mode == "two-post":
+                expected.insert(1, "linked-post")
             wire_expected = ["linked-child"] if mode == "reversed" else expected
             if mode == "user":
                 focus_deadline = time.monotonic() + args.timeout
@@ -17973,7 +18003,7 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
             while time.monotonic() < deadline and browser.process.poll() is None:
                 with stand.lock:
                     targets = [event for event in case["requests"]
-                               if event["method"] == "GET" and event["path"] == "/popup-target"]
+                               if event["path"] == "/popup-target"]
                     activated = case["ready"].is_set()
                 if len(targets) >= len(wire_expected) and (mode != "user" or activated):
                     break
@@ -17985,7 +18015,7 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
                 time.sleep(1)
                 with stand.lock:
                     targets = [event for event in case["requests"]
-                               if event["method"] == "GET" and event["path"] == "/popup-target"]
+                               if event["path"] == "/popup-target"]
             observed = [parse_qs(event["query"]).get("kind", [""])[0] for event in targets]
             row["requests"] = targets
             (profile / "popup-stop").touch()
@@ -18002,12 +18032,15 @@ def check_popunder_attribution(args, stand, profile_root, probe, report):
                 if final["originalTop"] or final["topOpener"] != origin:
                     raise RuntimeError(f"Ordinary popup did not preserve its verified opener: {final!r}")
             else:
-                expected_children = 0 if mode in ("closed", "navigation") else 1
+                expected_children = 0 if mode in ("closed", "navigation") else 2 if mode == "two-post" else 1
                 if (not final["originalTop"] or final["topOpenerPresent"] or
                         len(final["liveChildren"]) != expected_children):
                     raise RuntimeError(f"Original tab and live children were ambiguous: {final!r}")
-                if expected_children and final["liveChildren"][0] != entries[0]["url"]:
-                    raise RuntimeError("Live child does not match the committed navigation")
+                expected_live = {entry["url"] for entry in entries[:expected_children]}
+                if set(final["liveChildren"]) != expected_live:
+                    raise RuntimeError("Live children do not match the committed navigations")
+                if mode == "two-post" and targets[1]["method"] != "POST":
+                    raise RuntimeError("Second child was not opened with POST")
                 if mode == "changed" and "mode=changed-ready" not in (final["top"] or ""):
                     raise RuntimeError("Original document replacement was never committed")
                 if mode == "aged" and final["when"] - entries[0]["when"] < 10000:
