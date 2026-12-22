@@ -265,8 +265,22 @@ Pale Moon configuration, attempted data windows otherwise stayed blank.
 The opener supplies the source domain and party. An `@@` rule with `$popup`
 can permit a matching destination. When a rule blocks the request, DromYuq
 closes the newly opened context while it still shows the initial blank page.
-Opener-less targets and popunders need separate browser attribution and are
-outside this support.
+Opener-less targets need separate browser attribution.
+
+#### Blocking scoped popunders
+
+Development builds support scoped third-party popunder rules such as
+`*$popunder,3p,domain=downloads.example`. DromYuq evaluates the child site's
+hostname as the source and the original tab's new URL as the destination.
+A matching rule cancels the scripted GET and leaves both tabs in place.
+A rule can use a literal URL fragment, and a matching `@@` exception allows
+the navigation. Matching dynamic URL and hostname allows also take precedence.
+Pale Moon must confirm one recently opened, committed child
+from the current original document and a direct scripted navigation. Ordinary
+link navigation, closed children, redirects and expired candidates are outside
+this supported subset.
+
+[uBlock Origin popunder syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#popunder)
 
 `://example.test^$frame,popup,1p` matches a known first-party frame or verified
 popup. The literal searches the full escaped URL, including its query. The

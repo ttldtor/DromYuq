@@ -556,6 +556,8 @@ const RESOURCE_SUBDOCUMENT = 3;
 const RESOURCE_STYLESHEET = 4;
 const RESOURCE_XMLHTTPREQUEST = 5;
 const RESOURCE_POPUP = 6;
+const RESOURCE_POPUNDER = 18;
+const POPUNDER_CANDIDATE_MS = 10000;
 const RESOURCE_MEDIA = 7;
 const RESOURCE_DOCUMENT = 8;
 const RESOURCE_FONT = 9;
@@ -807,7 +809,8 @@ function openNative(data) {
              handle: null, imported: null, csp: [], redirects: [], queryRules: [], uriTransforms: [], urlSkips: [],
              headerRules: [],
              importedCount: 0, importReport: null,
-             hasImportedNetworkRules: false, html: null, dynamic: null, dynamicEditor: null,
+             hasImportedNetworkRules: false, popunderCandidates: new WeakMap(), html: null, dynamic: null,
+             dynamicEditor: null,
              dynamicRules: "Not loaded", dynamicDetail: "",
              importDetail: "", blockedRequests: 0, dll: diagnostics ? dll.path : "" };
   } catch (error) {
@@ -1053,6 +1056,7 @@ function loadImport(state, file, mode) {
     replaceHTMLIndex(state, candidate.html);
     state.importedCount = candidate.report.accepted;
     state.hasImportedNetworkRules = candidate.report.networkCount > 0;
+    state.popunderCandidates = new WeakMap();
     state.cosmeticExceptionTypes = cosmeticExceptionTypes;
     state.inlinePolicyTypes = inlinePolicyTypes;
     adopted = true;
@@ -1151,6 +1155,7 @@ function removeImport() {
     replaceHTMLIndex(state, null);
     state.importedCount = 0;
     state.hasImportedNetworkRules = false;
+    state.popunderCandidates = new WeakMap();
     state.cosmeticExceptionTypes = 0;
     state.inlinePolicyTypes = 0;
     state.importReport = null;
@@ -1375,6 +1380,110 @@ function initialPopup(channel, info) {
     }
   }
   return null;
+}
+
+function rememberPopunderCandidate(state, popup, channel) {
+  try {
+    const { top, opener } = popup;
+    if (opener !== opener.top) {
+      return;
+    }
+    const owner = opener.document;
+    const now = opener.performance.now();
+    const prior = state.popunderCandidates.get(owner);
+    if (prior && now < prior.expires) {
+      // A second child makes the attribution ambiguous until the original deadline.
+      if (prior.child && prior.child.deref() !== top) {
+        prior.child = null;
+      }
+      return;
+    }
+    if (channel.requestMethod !== "GET" || !channel.originalURI || !channel.originalURI.equals(channel.URI)) {
+      return;
+    }
+    state.popunderCandidates.set(owner, {
+      child: new WeakRef(top),
+      initial: new WeakRef(popup.document),
+      target: channel.URI,
+      expires: now + POPUNDER_CANDIDATE_MS
+    });
+  } catch (error) {
+    // A detached or inaccessible popup does not qualify as a candidate.
+  }
+}
+
+function popunderSource(state, channel, info) {
+  if (channel.requestMethod !== "GET" || !info.triggeringPrincipal ||
+      !channel.originalURI || !channel.originalURI.equals(channel.URI)) {
+    return "";
+  }
+  let source = "";
+  let owner = null;
+  for (const top of topWindows(channel)) {
+    try {
+      const document = top.document;
+      if (owner === document) {
+        continue;
+      }
+      if (owner) {
+        return "";
+      }
+      owner = document;
+      const candidate = state.popunderCandidates.get(document);
+      state.popunderCandidates.delete(document);
+      if (!candidate || !candidate.child || top.closed || top !== top.top ||
+          top.performance.now() >= candidate.expires ||
+          !info.triggeringPrincipal.equals(document.nodePrincipal)) {
+        continue;
+      }
+      const docShell = top.QueryInterface(Ci.nsIInterfaceRequestor)
+        .getInterface(Ci.nsIWebNavigation).QueryInterface(Ci.nsIDocShell);
+      const scriptNavigation = Ci.nsIDocShell.LOAD_CMD_NORMAL | (Ci.nsIWebNavigation.LOAD_FLAGS_STOP_CONTENT << 16);
+      if (docShell.loadType !== scriptNavigation) {
+        continue;
+      }
+      const child = candidate.child.deref();
+      if (!child || child.closed || child.opener !== top || child.document === candidate.initial.deref() ||
+          child.location.href !== candidate.target.spec) {
+        continue;
+      }
+      const principal = child.document.nodePrincipal;
+      if (principal.URI && principal.URI.equals(candidate.target)) {
+        source = pageHost(principal.URI);
+      }
+    } catch (error) {
+      return "";
+    }
+  }
+  return source;
+}
+
+function matchesPopunder(state, handle, channel, info, url) {
+  if (!url) {
+    return false;
+  }
+  const source = popunderSource(state, channel, info);
+  const uri = channel.URI;
+  const rawPath = requestPath(uri);
+  if (!source || !uri.asciiHost || uri.asciiHost.length > MAX_HOST_BYTES ||
+      !rawPath || rawPath.length > MAX_PATH_BYTES) {
+    return false;
+  }
+  const { ctypes } = state;
+  const scheme = ctypes.char.array()(uri.scheme);
+  const host = ctypes.char.array()(uri.asciiHost);
+  const path = ctypes.char.array()(rawPath);
+  const target = ctypes.char.array()(url);
+  const decision = ctypes.int32_t();
+  const line = ctypes.uint32_t();
+  const request = [scheme, scheme.length - 1, host, host.length - 1, path, path.length - 1, RESOURCE_POPUNDER];
+  const outputs = [decision.address(), line.address()];
+  const context = nativeSourceContext(state, uri.asciiHost, source);
+  if (state.dynamic && dynamicTools.allowsPopunder(state.dynamic, source, uri.asciiHost,
+                                                 context.party === PARTY_THIRD, url)) {
+    return false;
+  }
+  return matchImportedWithContext(state, handle, request, target, context, outputs) === 0 && decision.value === BLOCK;
 }
 
 function closeBlockedPopup(popup, expectedEngine = null) {
@@ -2169,6 +2278,9 @@ const observer = {
       let requestURL;
       let filterScheme = scheme;
       if (popup) {
+        if (imported) {
+          rememberPopunderCandidate(state, popup, channel);
+        }
         const site = popupSwitch || dynamic ? topPageHost(popup.opener) : "";
         const switched = popupSwitch && dynamicTools.blocksPopups(policy, site);
         let popupAction;
@@ -2191,6 +2303,9 @@ const observer = {
         resource = RESOURCE_POPUP;
       } else if (type === Ci.nsIContentPolicy.TYPE_DOCUMENT && imported) {
         requestURL = filterURL(uri);
+        if (matchesPopunder(state, imported, channel, info, requestURL) && blockRequest(state, channel)) {
+          return;
+        }
         navigation = documentTools.begin(topWindows(channel), requestURL, uri.spec, channel.requestMethod);
         if (!navigation || (policy && dynamicTools.bypassesStrictBlocking(policy, uri.asciiHost))) {
           return;

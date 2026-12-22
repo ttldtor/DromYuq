@@ -6217,9 +6217,11 @@ void allResourceFilters() {
   check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 8, 8, 1, 8}),
         "All-resource rules retain separate ordinary and explicit cancellation atoms");
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool syntheticHiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
-    const auto decision = syntheticHiding ? Decision::NO_MATCH : Decision::BLOCK;
-    expectContext(rules, decision, syntheticHiding ? 0 : 1, "https://target.test/all?q", Party::FIRST, "target.test",
+    // uBO's $all includes popup, document and inline contexts, but not popunder or hiding.
+    const bool outsideAll =
+      resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE || resource == Resource::POPUNDER;
+    const auto decision = outsideAll ? Decision::NO_MATCH : Decision::BLOCK;
+    expectContext(rules, decision, outsideAll ? 0 : 1, "https://target.test/all?q", Party::FIRST, "target.test",
                   resource);
   }
   expectContext(rules, Decision::NO_MATCH, 0, "https://target.test/excluded?q", Party::FIRST, "target.test",
@@ -6248,8 +6250,9 @@ void leadingWildcardLiterals() {
   check(dispositions == std::vector<std::uint8_t>({1, 7, 8, 1, 1}),
         "Leading wildcard literals keep typed exceptions and badfilter identities");
   for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
-    const bool hiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
-    expectContext(rules, hiding ? Decision::NO_MATCH : Decision::BLOCK, hiding ? 0 : 1,
+    const bool outsideAll =
+      resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE || resource == Resource::POPUNDER;
+    expectContext(rules, outsideAll ? Decision::NO_MATCH : Decision::BLOCK, outsideAll ? 0 : 1,
                   "https://content.steamplay.example/x", Party::THIRD, "content.steamplay.example", resource);
   }
   expectContext(rules, Decision::BLOCK, 1, "https://other.test/content.steamplay.example/x", Party::THIRD,

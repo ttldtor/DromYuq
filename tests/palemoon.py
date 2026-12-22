@@ -251,6 +251,85 @@ POPUP_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" hre
   setTimeout(function () { window.close(); }, 500);
 }</script>"""
 
+
+POPUNDER_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const sourceHost = mode === "outside" ? "content.popunder-other.test" : "content.popunder-source.test";
+const content = "http://" + sourceHost + ":" + location.port;
+const ad = "http://ad.popunder-target.test:" + location.port;
+function target(origin, kind) {
+  return origin + "/popup-target?run=" + run + "&kind=" + kind;
+}
+function start() {
+  if (mode === "navigation" || mode === "changed-ready") {
+    location.href = target(ad, mode === "changed-ready" ? "changed" : mode);
+    return;
+  }
+  let child;
+  let postedChild;
+  addEventListener("message", event => {
+    if (event.origin !== content || event.data !== run) return;
+    if (mode === "two-post" && event.source === postedChild) {
+      location.href = target(ad, mode);
+      return;
+    }
+    if (event.source !== child) return;
+    if (["reversed", "outside", "excepted", "dynamic-host", "dynamic-url"].indexOf(mode) !== -1) {
+      location.href = target(ad, mode);
+    } else if (mode === "closed") {
+      child.close();
+      function afterClose() {
+        if (child.closed) location.href = target(ad, mode);
+        else setTimeout(afterClose, 20);
+      }
+      afterClose();
+    } else if (mode === "changed") {
+      location.href = content + "/popup-fixture?run=" + run + "&mode=changed-ready";
+    } else if (mode === "two-post") {
+      postedChild = open("about:blank", "popunder-posted-child");
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = target(content, "linked-post");
+      form.target = "popunder-posted-child";
+      document.body.appendChild(form);
+      form.submit();
+    } else if (mode === "aged") {
+      setTimeout(() => { location.href = target(ad, mode); }, 10500);
+    } else if (mode === "user") {
+      const link = document.createElement("a");
+      link.href = target(ad, mode);
+      link.textContent = "Continue";
+      link.addEventListener("click", click => {
+        navigator.sendBeacon("/result?run=" + run, JSON.stringify({trusted:click.isTrusted}));
+      });
+      document.body.appendChild(link);
+      link.focus();
+      fetch("/popunder-ready?run=" + run);
+    }
+  });
+  child = open(target(content, mode === "ordinary" ? mode : "linked-child"), "_blank");
+}
+function waitForObserver() {
+  fetch("/next?run=" + run).then(response => response.text()).then(text => {
+    if (text === "popup-ready") start();
+    else setTimeout(waitForObserver, 100);
+  });
+}
+waitForObserver();
+</script>"""
+
+POPUNDER_TARGET_PAGE = """<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+const query = new URLSearchParams(location.search);
+if (["linked-child", "linked-post"].indexOf(query.get("kind")) !== -1 && opener) {
+  opener.postMessage(query.get("run"), "http://127.0.0.1:" + location.port);
+}
+</script>"""
+
+
 POPUP_FILTER_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run");
@@ -5240,10 +5319,17 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
             body, mime = COSMETIC_SWITCH_FRAME.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/switch/network.js":
             body, mime = b"window.switchNetworkLoaded = true;", "application/javascript"
+        elif path == "/popunder-ready":
+            body, mime = b"ready", "text/plain; charset=utf-8"
         elif path == "/popup-fixture":
-            body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+            page = POPUNDER_FIXTURE_PAGE if parse_qs(urlsplit(self.path).query).get("mode") else POPUP_FIXTURE_PAGE
+            body, mime = page.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-target":
-            body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+            mode = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            modes = ("linked-child", "reversed", "ordinary", "navigation", "closed", "changed", "aged", "user",
+                     "outside", "excepted", "dynamic-host", "dynamic-url", "two-post")
+            page = POPUNDER_TARGET_PAGE if mode in modes else POPUP_TARGET_PAGE
+            body, mime = page.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/scheme-navigation/page":
             with self.server.lock:
                 configured = json.dumps(case["scheme_navigation"])
@@ -5822,6 +5908,12 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/popup-target" and length == 0:
+            body = POPUNDER_TARGET_PAGE.encode("utf-8")
+            with self.server.lock:
+                self.record("POST", path, run, case, 200, len(body))
+            self.send(200, body, mime="text/html; charset=utf-8")
+            return
         if length == 0 and path.startswith("/method-filter/"):
             self.send_method_control(path, run, case)
             return
@@ -17857,6 +17949,124 @@ def check_popup_attribution(args, stand, profile_root, probe, report):
             row["errors"].append("Browser did not exit normally")
 
 
+
+def check_popunder_attribution(args, stand, profile_root, probe, report):
+    result = report["popunder_attribution"] = {"scenarios": [], "errors": []}
+    modes = ("reversed", "ordinary", "navigation", "closed", "changed", "aged", "user", "outside", "excepted",
+             "dynamic-host", "dynamic-url", "two-post")
+    for mode in modes:
+        profile = create_profile(profile_root, f"popunder-{mode}")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("browser.link.open_newwindow", 3);\n'
+                         'user_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         'user_pref("browser.tabs.loadDivertedInBackground", true);\n'
+                         'user_pref("network.dns.localDomains", '
+                         '"content.popunder-source.test,content.popunder-other.test,ad.popunder-target.test");\n')
+        stage(profile, args.xpi)
+        rules = "*$popunder,3p,domain=popunder-source.test\n"
+        if mode == "excepted":
+            rules += "@@/popup-target$popunder,3p,domain=popunder-source.test\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        dynamic = ""
+        if mode == "dynamic-host":
+            dynamic = "popunder-source.test ad.popunder-target.test * allow\n"
+        elif mode == "dynamic-url":
+            dynamic = f"popunder-source.test http://ad.popunder-target.test:{stand.server_port}/popup-target * allow\n"
+        if dynamic:
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        stage(profile, probe, "popup-status-probe")
+        (profile / "popup-probe").touch()
+        run = stand.new_run(f"popunder-{mode}")
+        origin = f"http://127.0.0.1:{stand.server_port}/popup-fixture?run={run}&mode={mode}"
+        row = {"scenario": mode, "origin": origin}
+        result["scenarios"].append(row)
+        browser = Browser(args.browser, profile, origin)
+        try:
+            if read_status_probe(browser, args.timeout, "popup-ready.json").get("ready") is not True:
+                raise RuntimeError("Popup observer did not start")
+            case = stand.runs[run]
+            with stand.lock:
+                case["next"] = "popup-ready"
+            expected = [mode] if mode in ("ordinary", "navigation") else ["linked-child", mode]
+            if mode == "two-post":
+                expected.insert(1, "linked-post")
+            wire_expected = ["linked-child"] if mode == "reversed" else expected
+            if mode == "user":
+                focus_deadline = time.monotonic() + args.timeout
+                while time.monotonic() < focus_deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        link_ready = any(event["path"] == "/popunder-ready" for event in case["requests"])
+                    if link_ready:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("Native link was never made ready")
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+1"], timeout=5, check=True)
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], timeout=5, check=True)
+            deadline = time.monotonic() + args.timeout
+            while time.monotonic() < deadline and browser.process.poll() is None:
+                with stand.lock:
+                    targets = [event for event in case["requests"]
+                               if event["path"] == "/popup-target"]
+                    activated = case["ready"].is_set()
+                if len(targets) >= len(wire_expected) and (mode != "user" or activated):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Missing loopback popup navigation")
+            if mode == "reversed":
+                # Wait for the attempted navigation and possible commit after the child response.
+                time.sleep(1)
+                with stand.lock:
+                    targets = [event for event in case["requests"]
+                               if event["path"] == "/popup-target"]
+            observed = [parse_qs(event["query"]).get("kind", [""])[0] for event in targets]
+            row["requests"] = targets
+            (profile / "popup-stop").touch()
+            observations = read_status_probe(browser, args.timeout, "popup-observations.json")
+            row["observations"] = observations
+            entries = observations["entries"]
+            entry_kinds = [parse_qs(urlsplit(entry["url"]).query)["kind"][0] for entry in entries]
+            if observed != wire_expected or entry_kinds != expected or any(item["status"] != 200 for item in targets):
+                raise RuntimeError(f"Unexpected popup request order: {observed!r}, {entry_kinds!r}")
+            final = entries[-1]
+            if mode == "reversed" and (observations["originalAfter"] != origin or observations["closedTabs"] != 1):
+                raise RuntimeError("Blocked navigation disturbed the original or surviving child tab")
+            if mode == "ordinary":
+                if final["originalTop"] or final["topOpener"] != origin:
+                    raise RuntimeError(f"Ordinary popup did not preserve its verified opener: {final!r}")
+            else:
+                expected_children = 0 if mode in ("closed", "navigation") else 2 if mode == "two-post" else 1
+                if (not final["originalTop"] or final["topOpenerPresent"] or
+                        len(final["liveChildren"]) != expected_children):
+                    raise RuntimeError(f"Original tab and live children were ambiguous: {final!r}")
+                expected_live = {entry["url"] for entry in entries[:expected_children]}
+                if set(final["liveChildren"]) != expected_live:
+                    raise RuntimeError("Live children do not match the committed navigations")
+                if mode == "two-post" and targets[1]["method"] != "POST":
+                    raise RuntimeError("Second child was not opened with POST")
+                if mode == "changed" and (not final["top"] or
+                                          urlsplit(final["top"]).hostname != "content.popunder-source.test" or
+                                          "mode=changed-ready" not in final["top"]):
+                    raise RuntimeError("Original document replacement was never committed")
+                if mode == "aged" and final["when"] - entries[0]["when"] < 10000:
+                    raise RuntimeError("Old popup candidate did not age for ten seconds")
+                if mode == "user":
+                    row["activation"] = case["result"]
+                    if row["activation"] != {"trusted": True}:
+                        raise RuntimeError(f"Expected an authentic link activation: {row['activation']!r}")
+        except (OSError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            result["errors"].append(f"{mode}: {error}")
+        finally:
+            browser.close()
+            row["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                result["errors"].append(f"{mode}: browser did not exit normally")
+
+
+
 def check_dynamic_url_rules(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "dynamic-url-rules")
     hosts = ("sub.page.one.test", "page.one.test", "allow.dromyuq.test",
@@ -18917,6 +19127,8 @@ def main():
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--popup-class-only", action="store_true",
                          help="check anchored popup predicates alongside existing scriptlet coverage")
+    focused.add_argument("--popunder-attribution-only", action="store_true",
+                         help="verify popunder cancellation, exceptions and native navigation controls")
     focused.add_argument("--popup-switch-only", action="store_true",
                          help="check popup filters, dynamic rules, and the reused window after reload")
     focused.add_argument("--timer-source-classes-only", action="store_true",
@@ -19143,6 +19355,13 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_reload(args, stand, profiles, probe, report)
+        elif args.popunder_attribution_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_popunder_attribution(args, stand, profiles, probe, report)
         elif args.popup_switch_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -19596,6 +19815,8 @@ def main():
             probe = check_status_dialogs(args, profiles, report)
             check_reload(args, stand, profiles, probe, report)
             check_popup_attribution(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_popunder_attribution(args, stand, profiles, probe, report)
             check_navigation_owner(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report, regex=True, destination_scoped=True)
@@ -20045,6 +20266,8 @@ def main():
         checks.append(report["dot_js_third_party"])
     if "webtracking_domain" in report:
         checks.append(report["webtracking_domain"])
+    if "popunder_attribution" in report:
+        checks.append(report["popunder_attribution"])
     if "popup_attribution" in report:
         checks.append(report["popup_attribution"])
     if "navigation_owner" in report:

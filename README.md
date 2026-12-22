@@ -49,8 +49,8 @@ Pale Moon packages.
 | macOS Apple silicon | `macos-arm64` | v0.2.0 and CI |
 
 macOS packages target macOS 15.0 or later on Intel and Apple silicon.
-Development CI runs on macOS 26 with that deployment target. The tag
-workflow installs the release packages on macOS 15 before publication.
+Development CI runs on macOS 15 on Apple silicon and macOS 26 on Intel.
+The tag workflow installs both release packages on macOS 15 before publication.
 
 [Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
@@ -72,16 +72,16 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/50994610351)
-imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,370 rules from
-the uAssets 2026 list with 187 skipped lines. The same uAssets snapshot imported
-1,453 rules with 104 skipped lines when explicitly trusted by its SHA-256
-digest. Of those 104 lines, 55 were excluded by list conditionals.
+The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/51001742730)
+imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,371 rules from
+the uAssets 2026 list with 186 skipped lines. The same uAssets snapshot imported
+1,454 rules with 103 skipped lines when explicitly trusted by its SHA-256
+digest. Of those 103 lines, 55 were excluded by list conditionals.
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
 | Static network rules | [URL anchors, wildcards, separators, and finite regexes](docs/manual.md#url-anchors-and-wildcards), source and destination scopes, party and resource types, [HTTP methods](docs/manual.md#http-methods), exceptions, priority, and badfilter. |
-| Popups and navigation | Scoped popup rules for verified openers and [document filters](docs/manual.md#explicit-document-filters) for top-level HTTP(S). |
+| Popups and navigation | Scoped popup rules for verified openers, [scoped third-party popunders](docs/manual.md#blocking-scoped-popunders), and [document filters](docs/manual.md#explicit-document-filters) for top-level HTTP(S). |
 | Element hiding and CSS actions | [Generic, hostname, and entity selectors](docs/manual.md#css-element-hiding), [declarative styles](docs/manual.md#declarative-cosmetic-styles), and supported [element removal](docs/manual.md#removing-page-elements) actions. |
 | Procedural cosmetics | [Text and element relationships](docs/manual.md#procedural-text-hiding), [ancestor selection](docs/manual.md#selecting-an-ancestor-with-upward), [document path](docs/manual.md#scoping-cosmetic-rules-by-document-path), [attribute tests](docs/manual.md#matching-attributes-in-a-cosmetic-rule), [media queries](docs/manual.md#responsive-cosmetic-filters), [computed styles](docs/manual.md#computed-element-styles), and [legacy ABP stylesheet properties](docs/manual.md#legacy-abp-stylesheet-properties) within the documented subsets. |
 | HTML rules | [Scoped removal by ID, script text, or selected head attributes](docs/manual.md#html-filtering-before-parsing) in small UTF-8 documents. |

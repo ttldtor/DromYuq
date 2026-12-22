@@ -205,7 +205,8 @@ enum class Resource {
   WEBSOCKET,
   OTHER,
   INLINE_SCRIPT,
-  INLINE_FONT
+  INLINE_FONT,
+  POPUNDER
 };
 
 /// Ordinary HTTP request types eligible for negative-only type filters.
@@ -216,10 +217,10 @@ inline constexpr std::array ALL_HTTP_RESOURCES{Resource::SCRIPT,     Resource::I
 
 /// Contextual resource types, in stable zero-based ABI order.
 inline constexpr std::array SUPPORTED_RESOURCES{
-  Resource::SCRIPT,        Resource::IMAGE,      Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
-  Resource::POPUP,         Resource::MEDIA,      Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
-  Resource::SPECIFICHIDE,  Resource::OBJECT,     Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER,
-  Resource::INLINE_SCRIPT, Resource::INLINE_FONT};
+  Resource::SCRIPT,        Resource::IMAGE,       Resource::SUBDOCUMENT, Resource::STYLESHEET, Resource::XMLHTTPREQUEST,
+  Resource::POPUP,         Resource::MEDIA,       Resource::DOCUMENT,    Resource::FONT,       Resource::GENERICHIDE,
+  Resource::SPECIFICHIDE,  Resource::OBJECT,      Resource::PING,        Resource::WEBSOCKET,  Resource::OTHER,
+  Resource::INLINE_SCRIPT, Resource::INLINE_FONT, Resource::POPUNDER};
 
 /// Navigation types which require an explicit positive filter option.
 inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
@@ -227,7 +228,8 @@ inline constexpr std::array NAVIGATION_RESOURCES{Resource::POPUP,
 
 /// Non-HTTP matching contexts with lazily allocated literal summaries.
 inline constexpr std::array EXPLICIT_RESOURCES{Resource::POPUP,        Resource::DOCUMENT,      Resource::GENERICHIDE,
-                                               Resource::SPECIFICHIDE, Resource::INLINE_SCRIPT, Resource::INLINE_FONT};
+                                               Resource::SPECIFICHIDE, Resource::INLINE_SCRIPT, Resource::INLINE_FONT,
+                                               Resource::POPUNDER};
 
 /// Effective outcome of matching a request.
 enum class Decision { NO_MATCH, BLOCK, EXCEPTION, INDETERMINATE };
@@ -618,8 +620,9 @@ private:
     (1u << static_cast<unsigned>(Resource::SPECIFICHIDE));
   static constexpr ResourceMask INLINE_RESOURCE_MASK =
     (1u << static_cast<unsigned>(Resource::INLINE_SCRIPT)) | (1u << static_cast<unsigned>(Resource::INLINE_FONT));
+  static constexpr ResourceMask POPUNDER_RESOURCE_MASK = 1u << static_cast<unsigned>(Resource::POPUNDER);
   static constexpr ResourceMask EXPLICIT_RESOURCE_MASK =
-    NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK | INLINE_RESOURCE_MASK;
+    NAVIGATION_RESOURCE_MASK | COSMETIC_RESOURCE_MASK | INLINE_RESOURCE_MASK | POPUNDER_RESOURCE_MASK;
 
   enum class PartyRestriction : std::uint8_t { ANY, FIRST, THIRD };
   enum class RuleAction : std::uint8_t { BLOCK, EXCEPTION, IMPORTANT_BLOCK };
@@ -708,17 +711,17 @@ private:
     std::vector<ExplicitSummary> explicitSummaries;
   };
 
-  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 96);
+  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 112);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
-  // Explicit payload reserves four bytes per state and 96 per explicit
+  // Explicit payload reserves four bytes per state and 112 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
-  // 4 * (262144 + 898) + 96 * floor(262144 / 3) = 9,440,744 payload bytes.
+  // 4 * (262144 + 898) + 112 * floor(262144 / 3) = 10,838,840 payload bytes.
   static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
@@ -1948,6 +1951,7 @@ std::optional<Resource> resourceOption(std::string_view option) noexcept {
                                Option{"xmlhttprequest", Resource::XMLHTTPREQUEST},
                                Option{"xhr", Resource::XMLHTTPREQUEST},
                                Option{"popup", Resource::POPUP},
+                               Option{"popunder", Resource::POPUNDER},
                                Option{"media", Resource::MEDIA},
                                Option{"document", Resource::DOCUMENT},
                                Option{"doc", Resource::DOCUMENT},
@@ -2286,6 +2290,15 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
       }
 
       options.remove_prefix(comma + 1);
+    }
+
+    // The browser only qualifies explicit, positively scoped third-party popunder rules.
+    if (((included | excluded) & POPUNDER_RESOURCE_MASK) != 0 &&
+        (included != POPUNDER_RESOURCE_MASK || excluded != 0 || allTypes || regexPattern ||
+         partySides != THIRD_PARTY_SIDE || strictSides != 0 || important || !scopes.source ||
+         scopes.source->positive.empty() || !scopes.source->negative.empty() || scopes.destination ||
+         scopes.methodPresent || denyallow || (pattern != "*" && !validFragment(pattern)))) {
+      return std::unexpected(line);
     }
 
     const auto documentBit = resourceBit(Resource::DOCUMENT);
