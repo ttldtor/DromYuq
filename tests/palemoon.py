@@ -15975,7 +15975,8 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
         else:
             raise RuntimeError("Reused popup did not navigate after enabling switch")
         gets = [event for event in events if event["method"] == "GET" and event["path"] == "/popup27-target"]
-        if (observed != {"closed": True} or markers != [{"kind": "reused", "executed": True}] or
+        expected_marker = {"kind": "reused", "executed": True, "inlineExecuted": True}
+        if (observed != {"closed": True} or markers != [expected_marker] or
                 len(gets) != 1 or parse_qs(gets[0]["query"]).get("case") != ["reused"]):
             raise RuntimeError(f"Unexpected reused popup result: {observed!r}, {markers!r}")
         item.update({"http": events, "page": observed, "target_markers": markers})
@@ -16732,6 +16733,8 @@ def main():
                         help="run the loopback underscore hostname filtering check only")
     focused.add_argument("--popup-class-only", action="store_true",
                          help="check anchored popup predicates alongside existing scriptlet coverage")
+    focused.add_argument("--popup-switch-only", action="store_true",
+                         help="check popup filters, dynamic rules, and the reused window after reload")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
@@ -16927,6 +16930,14 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
         elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
+        elif args.popup_switch_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_popup_filter(args, stand, profiles, probe, report)
+            check_popup_site_switch(args, stand, profiles, probe, report)
         elif args.popup_class_only:
             check_popup_class_scriptlet(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
