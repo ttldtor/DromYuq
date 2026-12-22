@@ -102,6 +102,7 @@ const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if",
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
+const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -1493,8 +1494,10 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
+    const eventPrototype = target === CURRENT_EVENT_TARGET;
     const root = CURRENT_STATIC_TARGETS.get(target);
-    const name = root ? target.slice(root.length + 1) : documentProperty ? target.slice("document.".length) : target;
+    const name = eventPrototype ? "addEventListener" :
+      root ? target.slice(root.length + 1) : documentProperty ? target.slice("document.".length) : target;
     const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
     if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
       return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
@@ -1505,7 +1508,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
         (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
-    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, root,
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, eventPrototype, root,
       key: "current-script:" + JSON.stringify(args.slice(1)) });
   }
   if (PROPERTY_ABORTS.has(token)) {
@@ -3558,6 +3561,12 @@ const stackCreationObserver = {
         const captured = captureCurrentStaticTarget(page, root, path.slice(root.length + 1));
         if (captured) currentStaticTargets.set(path, captured);
       }
+      const eventTarget = stackConstructor(page, "EventTarget");
+      const addListener = eventTarget && stackDescriptor(eventTarget.owner, "addEventListener");
+      if (addListener && addListener.configurable && addListener.writable &&
+          pageNativeFunction(page, addListener.value, "addEventListener")) {
+        currentStaticTargets.set(CURRENT_EVENT_TARGET, {eventTarget, method: addListener});
+      }
       const snapshot = { error, referenceError, getter, targets, currentStaticTargets, inner, document: reference };
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
@@ -4112,6 +4121,67 @@ function verifyCurrentStaticTarget(page, root, name, captured) {
   return captured.owner.value;
 }
 
+function installCurrentEventTargetAbort(page, document, window, signal, group, work, records) {
+  const snapshot = verifiedDocumentSnapshot(document, window);
+  const captured = snapshot && snapshot.currentStaticTargets.get(CURRENT_EVENT_TARGET);
+  if (!captured) return;
+  const {eventTarget, method} = captured;
+  const {owner} = eventTarget;
+  const name = "addEventListener";
+  const sameOwner = () => sameStackDescriptor(page, "EventTarget", eventTarget.slot) &&
+    sameStackDescriptor(eventTarget.value, "prototype", eventTarget.prototype);
+  if (!sameOwner()) return;
+
+  const wrapperIndex = records.findIndex(record => record.target === owner && record.name === name);
+  const wrapper = records[wrapperIndex];
+  const current = stackDescriptor(owner, name);
+  const dataFields = ["value", "configurable", "enumerable", "writable"];
+  const sameData = (left, right) => left && right && dataFields.every(field =>
+    left[field] === (field === "value" ? Cu.waiveXrays(right.value) : right[field]));
+  // Accept a listener wrapper only when its owned data slot and its saved native method both match.
+  if (wrapper ? !sameData(method, wrapper.previous) || !sameData(current, wrapper.installed) :
+      !sameStackDescriptor(owner, name, method)) return;
+
+  let value = current.value;
+  let assigned = false;
+  let installed = null;
+  const matches = currentScriptMatcher(document, group, work);
+  const owns = () => installed && sameStackDescriptor(owner, name, installed);
+  function validate() {
+    if (owns() && sameOwner() && matches()) signal.throwError();
+  }
+  const get = Cu.exportFunction(() => {
+    validate();
+    return value;
+  }, page);
+  const set = Cu.exportFunction(function (next) {
+    validate();
+    try {
+      if (!this || typeof this !== "object" || Cu.isProxy(this)) return;
+      const receiver = Cu.waiveXrays(this);
+      if (receiver === owner) {
+        value = next;
+        assigned = true;
+      } else if (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === page &&
+                 stackPrototypeIncludes(receiver, owner)) {
+        const slot = Object.getOwnPropertyDescriptor(receiver, name);
+        if (slot ? slot.writable === true : Object.isExtensible(receiver)) {
+          Object.defineProperty(receiver, name, slot ? {value: next} :
+            {value: next, configurable: true, enumerable: true, writable: true});
+        }
+      }
+    } catch (_) {
+      // A foreign or detached receiver cannot establish its own listener slot here.
+    }
+  }, page);
+  Object.defineProperty(owner, name, {configurable: method.configurable, enumerable: method.enumerable, get, set});
+  installed = stackDescriptor(owner, name);
+  if (wrapperIndex !== -1) records.splice(wrapperIndex, 1);
+  records.push({target: owner, name, stop() {
+    if (owns()) Object.defineProperty(owner, name, Object.assign({}, method, {value: assigned ? value : method.value}));
+  }});
+}
+
 function installCurrentScriptAborts(page, document, window, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
@@ -4122,8 +4192,12 @@ function installCurrentScriptAborts(page, document, window, signal, rules, work,
     }
   }
   for (const group of grouped.values()) {
-    const { name, documentProperty, root, target: path } = group[0];
+    const { name, documentProperty, eventPrototype, root, target: path } = group[0];
     try {
+      if (eventPrototype) {
+        installCurrentEventTargetAbort(page, document, window, signal, group, work, records);
+        continue;
+      }
       const snapshot = root ? verifiedDocumentSnapshot(document, window) : null;
       const captured = snapshot && snapshot.currentStaticTargets.get(path);
       const target = root ? verifyCurrentStaticTarget(page, root, name, captured) :
