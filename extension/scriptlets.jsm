@@ -980,7 +980,7 @@ function jsonPaths(text, allowWildcard = false) {
   if (text === "") {
     return [];
   }
-  // Only json-prune enables standalone wildcard segments; other traversal operators remain unsupported.
+  // Pruning may allow standalone wildcard segments. Other traversal operators need separate handling.
   const paths = text.split(/ +/);
   if (paths.length > MAX_JSON_PATHS_PER_LIST) {
     return null;
@@ -1023,13 +1023,15 @@ function jsonResponseURL(args, option) {
 
 function parseJSONResponse(args, transport) {
   if (args.length !== 2 && args.length !== 3 && args.length !== 5) return null;
-  const prunePaths = jsonPaths(args[1] || "");
-  const requiredPaths = jsonPaths(args[2] || "");
+  const prunePaths = jsonPaths(args[1] || "", true);
+  const requiredPaths = jsonPaths(args[2] || "", true);
   if (!prunePaths || !prunePaths.length || !requiredPaths) return null;
   const urlNeedle = jsonResponseURL(args, 3);
   if (urlNeedle === null) return null;
+  const paths = prunePaths.concat(requiredPaths);
+  const wildcard = paths.some(path => path.includes("*"));
   return { family: transport === "fetch" ? "jsonFetchResponse" : "jsonXHRResponse", prunePaths, requiredPaths,
-    urlNeedle, steps: prunePaths.concat(requiredPaths).reduce((total, path) => total + path.length, 0),
+    urlNeedle, wildcard, steps: wildcard ? 0 : paths.reduce((total, path) => total + path.length, 0),
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
@@ -1786,6 +1788,14 @@ function selectJSONResponse(host, transport, url) {
           }
         } else if (rule.selectionPath) {
           if (!pruneJSONResponseChildren(result, rule, work)) return null;
+        } else if (rule.wildcard) {
+          // The channel transform owns this intrinsic parse. It serves as both the target and its traversal shape.
+          const targets = jsonWildcardPruneTargets(result, result, rule, work);
+          if (!targets || targets.length > MAX_JSON_DESCENDANT_TARGETS - work.changed) return null;
+          for (const { target, name } of targets) {
+            if (!Reflect.deleteProperty(target, name)) return null;
+            ++work.changed;
+          }
         } else {
           if (!rule.requiredPaths.every(path => jsonPathTarget(result, path))) continue;
           for (const path of rule.prunePaths) {

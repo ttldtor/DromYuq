@@ -1073,6 +1073,23 @@ def pixel():
             chunk(b"IEND", b""))
 
 
+def json_prune_fixture(name):
+    if name == "wildcard-limit":
+        return {"rows": [{"ad": index} for index in range(257)], "gate": {"*": 1}, "marker": 1}
+    if name in ("wildcard", "wildcard-needs"):
+        gate = {"*": 1} if name == "wildcard" else {"unrelated": 1}
+        return {"first": {"ad": 1, "keep": "text", "__proto__": {"preserve": True}},
+                "rows": [{"ad": 2, "label": "story"}, {"ad": 3}], "gate": gate, "number": 5}
+    if name == "ordered":
+        return {"rows": ["one", "gone", "keep"], "ad": 1}
+    data = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
+    if name == "eligible-no-needle":
+        data["meta"] = {}
+    if name == "eligible-oversize":
+        data["padding"] = "x" * (16 * 1024)
+    return data
+
+
 def audio_wave(frames=4000):
     output = io.BytesIO()
     with wave.open(output, "wb") as stream:
@@ -2552,8 +2569,8 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (async function() {
   const params = new URLSearchParams(location.search), run = params.get('run'), child = params.has('child');
-  const names = child ? ['eligible-normal'] : ['eligible-normal', 'eligible-no-needle', 'nomatch',
-    'eligible-nostore', 'eligible-oversize', 'eligible-redirect', 'ordered'];
+  const names = child ? ['eligible-normal', 'wildcard'] : ['eligible-normal', 'eligible-no-needle', 'nomatch',
+    'eligible-nostore', 'eligible-oversize', 'eligible-redirect', 'ordered', 'wildcard', 'wildcard-needs', 'wildcard-limit'];
   function url(name, api) { return '/json-response/' + name + '?run=' + run + '&api=' + api +
     (child ? '&child=1' : ''); }
   async function fetchCase(name) {
@@ -2598,13 +2615,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)})
                 self.send_header("Location", target)
                 self.send_header("Content-Length", "0")
                 self.end_headers(); return
-            data = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
-            if name == "eligible-no-needle":
-                data["meta"] = {}
-            if name == "ordered":
-                data = {"rows": ["one", "gone", "keep"], "ad": 1}
-            if name == "eligible-oversize":
-                data["padding"] = "x" * (16 * 1024)
+            data = json_prune_fixture(name)
             body = json.dumps(data, separators=(",", ":")).encode("ascii")
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -10523,11 +10534,17 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
              "except.site.dromyuq.test#@#+js(" + fetch_rule.replace("json-prune-fetch-response,", "json-prune-fetch-response.js,") + ")\n" +
              "except.site.dromyuq.test#@#+js(" + xhr_rule.replace("json-prune-xhr-response,", "json-prune-xhr-response.js,") + ")\n" +
              prefix + "json-prune-fetch-response, __proto__.polluted)\n" +
-             prefix + "json-prune-xhr-response, ads.*)\n")
+             prefix + "json-prune-xhr-response, ads.[-])\n")
     for operation in ("rows.1, ", "ad, rows.1"):
         ordered = f"json-prune-fetch-response, {operation}, propsToMatch, /json-response/ordered"
         rules += prefix + ordered + ")\n"
         rules += "except.site.dromyuq.test#@#+js(" + ordered + ")\n"
+    for transport, path in (("fetch", "*.*"), ("xhr", "rows.*.ad")):
+        token = f"json-prune-{transport}-response"
+        rules += f"site.dromyuq.test,~except.site.dromyuq.test##+js({token}, marker, , propsToMatch, /json-response/wildcard-limit)\n"
+        wildcard = f"{token}, {path}, gate.*, propsToMatch, /json-response/wildcard"
+        rules += prefix + wildcard + ")\n"
+        rules += "except.site.dromyuq.test#@#+js(" + wildcard + ")\n"
     row = report["json_response_prune"] = {"scenarios": [], "errors": []}
     for host, active in (("site.dromyuq.test", True), ("except.site.dromyuq.test", False), ("other.test", False)):
         profile = create_profile(profile_root, "json-response-prune-" + host)
@@ -10547,7 +10564,7 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
         try:
             status = read_status_probe(browser, args.timeout)
             item["status"] = status
-            if ("error" in status or status.get("import", {}).get("imported") != "8 active rules" or
+            if ("error" in status or status.get("import", {}).get("imported") != "14 active rules" or
                     status.get("import", {}).get("skipped") != "2"):
                 raise RuntimeError(f"Unexpected JSON response import: {status!r}")
             with stand.lock:
@@ -10560,18 +10577,12 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
             if "error" in item["page"]:
                 raise RuntimeError(item["page"]["error"])
             names = ("eligible-normal", "eligible-no-needle", "nomatch", "eligible-nostore",
-                     "eligible-oversize", "eligible-redirect", "ordered")
+                     "eligible-oversize", "eligible-redirect", "ordered", "wildcard", "wildcard-needs", "wildcard-limit")
             for child in (False, True):
                 values = item["page"]["child"] if child else item["page"]
-                for name in (("eligible-normal",) if child else names):
+                for name in (("eligible-normal", "wildcard") if child else names):
                     for api in ("fetch", "xhr"):
-                        original = {"ads": {"banner": "ad", "keep": "ok"}, "meta": {"enabled": True}}
-                        if name == "eligible-no-needle":
-                            original["meta"] = {}
-                        if name == "eligible-oversize":
-                            original["padding"] = "x" * (16 * 1024)
-                        if name == "ordered":
-                            original = {"rows": ["one", "gone", "keep"], "ad": 1}
+                        original = json_prune_fixture(name)
                         raw = json.dumps(original, separators=(",", ":"))
                         parsed = json.loads(raw)
                         if active and not child and name == "eligible-normal":
@@ -10581,6 +10592,14 @@ def check_json_response_prune(args, stand, profile_root, probe, report):
                         if active and not child and name == "ordered" and api == "fetch":
                             parsed["rows"][1] = None
                             del parsed["ad"]
+                            compact = json.dumps(parsed, separators=(",", ":"))
+                            raw = compact + " " * (len(raw) - len(compact))
+                        if active and not child and name == "wildcard":
+                            if api == "fetch":
+                                parsed = {"first": {"__proto__": {"preserve": True}},
+                                          "rows": [None, None], "gate": {}, "number": 5}
+                            else:
+                                parsed["rows"] = [{"label": "story"}, {}]
                             compact = json.dumps(parsed, separators=(",", ":"))
                             raw = compact + " " * (len(raw) - len(compact))
                         path = "eligible-target" if name == "eligible-redirect" else name

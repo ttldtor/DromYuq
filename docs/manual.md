@@ -976,8 +976,11 @@ own fields from eligible Fetch and XHR responses, respectively.
 example.test##+js(json-prune-fetch-response, data.ads, , propsToMatch, /api/config)
 ~~~
 
-Separate literal dotted paths with spaces. The optional second argument lists
-paths that must all exist before any field is removed. An empty second
+Separate dotted paths with spaces. A standalone `*` matches own enumerable
+fields at that level, so `*.*` removes the fields inside each top-level object
+or array. Removed array entries serialize as `null`. The optional second argument lists
+paths that must all exist before any field is removed. Its terminal `*` matches
+an own key literally named `*`. An empty second
 argument leaves that check disabled. `propsToMatch` accepts a literal
 substring of the resolved request URL. Use a matching scriptlet exception
 to cancel the rule for an eligible document.
