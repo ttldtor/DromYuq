@@ -4580,6 +4580,21 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
             self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
+        elif path == "/trusted-node-text/comma-span":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+window.crossLine = {dryqRemove:1
+};
+window.config = {head:1, dryqRemove:1, tailDrop:2, tailKeep:3};
+window.laterLine = {dryqRemove:4, other:5};
+</script>
+<script>
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify({
+  crossLine:Object.keys(window.crossLine || {}), config:Object.keys(window.config || {}),
+  laterLine:Object.keys(window.laterLine || {})
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-node-text/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.order343=[];</script>
@@ -13663,6 +13678,46 @@ def check_trusted_node_text(args, stand, profile_root, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_trusted_comma_span(args, stand, profile_root, report):
+    row = report["trusted_comma_span"] = {"scenarios": [], "errors": []}
+    rule = r"rpnt, script, /dryqRemove.*\,/"
+    for label in ("trusted", "untrusted", "exception"):
+        profile = create_profile(profile_root, "trusted-comma-span-" + label)
+        text = f"127.0.0.1##+js({rule})\n"
+        if label == "exception":
+            text += f"127.0.0.1#@#+js({rule}, '')\n"
+        data = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(data).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        warm, run = stand.new_run("trusted-comma-span-warm"), stand.new_run("trusted-comma-span-" + label)
+        case = stand.runs[run]
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/comma-span?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing comma-span result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            config = ["head", "tailKeep"] if label == "trusted" else ["head", "dryqRemove", "tailDrop", "tailKeep"]
+            expected = {"crossLine": ["dryqRemove"], "config": config, "laterLine": ["dryqRemove", "other"]}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected comma-span behavior for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_node_text_revocation(args, stand, profile_root, probe, report):
     row = report["trusted_node_text_revocation"] = {"errors": []}
     profile = create_profile(profile_root, "trusted-node-text-revocation")
@@ -18969,6 +19024,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_comma_span(args, stand, profiles, report)
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
@@ -19248,6 +19304,8 @@ def main():
         checks.append(report["fingerprint2_redirect"])
     if "trusted_node_text" in report:
         checks.append(report["trusted_node_text"])
+    if "trusted_comma_span" in report:
+        checks.append(report["trusted_comma_span"])
     if "trusted_node_text_hash_csp" in report:
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
