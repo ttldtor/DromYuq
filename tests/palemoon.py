@@ -2169,6 +2169,12 @@ dryqScriptResult.active = [
 dryqScriptResult.clock = {inline: dryqCheck(() => typeof Date.now())};
 setTimeout(() => { dryqScriptResult.clock.callback = dryqCheck(() => typeof Date.now()); }, 0);
 </script><script>
+/* dryq-define614 */
+const defineSample = () => dryqCheck(() => Object.defineProperty({}, "value", {value: 4}).value);
+dryqScriptResult.define = {inline: defineSample()};
+setTimeout(() => { dryqScriptResult.define.callback = defineSample(); }, 0);
+</script><script>
+dryqScriptResult.define.control = defineSample();
 dryqScriptResult.control = [
   dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
 ];
@@ -10241,7 +10247,8 @@ def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
                    "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n"
-                   "127.0.0.1##+js(acs, Date.now, dryq-clock609)\n")
+                   "127.0.0.1##+js(acs, Date.now, dryq-clock609)\n"
+                   "127.0.0.1##+js(acs, Object.defineProperty, dryq-define614)\n")
     for label in ("active", "excepted", "overlapping-traps"):
         excepted = label == "excepted"
         profile = create_profile(profile_root, "current-script-abort-" + label)
@@ -10250,6 +10257,7 @@ def check_current_script_abort(args, stand, profile_root, report):
         if excepted:
             rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
             rules += "127.0.0.1#@#+js(abort-current-inline-script, Date.now, dryq-clock609)\n"
+            rules += "127.0.0.1#@#+js(acis, Object.defineProperty, dryq-define614)\n"
         if label == "overlapping-traps":
             rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
@@ -10270,7 +10278,8 @@ def check_current_script_abort(args, stand, profile_root, report):
             expected = {"active": [*active, "ReferenceError"],
                         "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": [],
                         "clock": {"inline": "number" if excepted else "ReferenceError", "control": "number",
-                                  "callback": "number"}}
+                                  "callback": "number"},
+                        "define": {"inline": 4 if excepted else "ReferenceError", "control": 4, "callback": 4}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:

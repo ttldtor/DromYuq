@@ -94,6 +94,7 @@ const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
+const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -1437,8 +1438,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
-    const dateNow = target === "Date.now";
-    const name = dateNow ? "now" : documentProperty ? target.slice("document.".length) : target;
+    const root = CURRENT_STATIC_TARGETS.get(target);
+    const name = root ? target.slice(root.length + 1) : documentProperty ? target.slice("document.".length) : target;
     const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
     if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
       return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
@@ -1449,8 +1450,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
         (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
-    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, dateNow,
-      root: dateNow ? "Date" : undefined,
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, root,
       key: "current-script:" + JSON.stringify(args.slice(1)) });
   }
   if (PROPERTY_ABORTS.has(token)) {
@@ -3384,7 +3384,12 @@ const stackCreationObserver = {
       const htmlInsert = captureStackHTMLInsert(page);
       if (htmlInsert) targets.set(STACK_HTML_INSERT_TARGET, {owner: htmlInsert.html.owner, name: "insertBefore",
         descriptor: null, htmlInsert, inheritedValue: htmlInsert.method.value});
-      const snapshot = { error, referenceError, getter, targets, inner, document: reference };
+      const currentStaticTargets = new Map();
+      for (const [path, root] of CURRENT_STATIC_TARGETS) {
+        const captured = captureCurrentStaticTarget(page, root, path.slice(root.length + 1));
+        if (captured) currentStaticTargets.set(path, captured);
+      }
+      const snapshot = { error, referenceError, getter, targets, currentStaticTargets, inner, document: reference };
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
       stackPrototypes.set(error.owner, snapshot);
@@ -3396,7 +3401,7 @@ const stackCreationObserver = {
   },
 };
 
-function verifiedStackSnapshot(page, document, window) {
+function verifiedDocumentSnapshot(document, window) {
   const key = Cu.waiveXrays(document);
   const snapshot = stackSnapshots.get(key);
   if (!snapshot || stackReferent(snapshot.document) !== key || snapshot.inner !== stackInner(window) ||
@@ -3404,6 +3409,12 @@ function verifiedStackSnapshot(page, document, window) {
       stackReferent(stackInners.get(snapshot.inner)) !== key) {
     return null;
   }
+  return snapshot;
+}
+
+function verifiedStackSnapshot(page, document, window) {
+  const snapshot = verifiedDocumentSnapshot(document, window);
+  if (!snapshot) return null;
   for (const [name, captured] of [["Error", snapshot.error], ["ReferenceError", snapshot.referenceError]]) {
     if (!sameStackDescriptor(page, name, captured.slot) ||
         !sameStackDescriptor(captured.value, "prototype", captured.prototype)) {
@@ -3882,18 +3893,32 @@ function currentScriptMatcher(document, group, work) {
   };
 }
 
-function nativeDateNowTarget(page) {
-  const owner = Object.getOwnPropertyDescriptor(page, "Date");
-  const target = owner && owner.value;
-  if (typeof target !== "function" || Cu.isProxy(target) || Cu.waiveXrays(Cu.getGlobalForObject(target)) !== page ||
-      !/^function Date\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(target))) return null;
-  const method = Object.getOwnPropertyDescriptor(target, "now");
-  return method && typeof method.value === "function" && !Cu.isProxy(method.value) &&
-    /^function now\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(method.value)) ?
-    target : null;
+function pageNativeFunction(page, value, name) {
+  if (typeof value !== "function" || Cu.isProxy(value) || Cu.waiveXrays(Cu.getGlobalForObject(value)) !== page) {
+    return false;
+  }
+  const source = /^function ([A-Za-z]+)\(\)\s*\{\s*\[native code\]\s*\}$/.exec(Function.prototype.toString.call(value));
+  return source !== null && source[1] === name;
 }
 
-function installCurrentScriptAborts(page, document, signal, rules, work, records) {
+function captureCurrentStaticTarget(page, root, name) {
+  try {
+    const owner = stackDescriptor(page, root);
+    if (!owner || !pageNativeFunction(page, owner.value, root)) return null;
+    const method = stackDescriptor(owner.value, name);
+    return method && pageNativeFunction(page, method.value, name) ? {owner, method} : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function verifyCurrentStaticTarget(page, root, name, captured) {
+  if (!captured || !sameStackDescriptor(page, root, captured.owner) ||
+      !sameStackDescriptor(captured.owner.value, name, captured.method)) return null;
+  return captured.owner.value;
+}
+
+function installCurrentScriptAborts(page, document, window, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
     if (grouped.has(rule.target)) {
@@ -3903,9 +3928,12 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
     }
   }
   for (const group of grouped.values()) {
-    const { name, documentProperty, dateNow } = group[0];
+    const { name, documentProperty, root, target: path } = group[0];
     try {
-      const target = dateNow ? nativeDateNowTarget(page) : documentProperty ? Cu.waiveXrays(document) : page;
+      const snapshot = root ? verifiedDocumentSnapshot(document, window) : null;
+      const captured = snapshot && snapshot.currentStaticTargets.get(path);
+      const target = root ? verifyCurrentStaticTarget(page, root, name, captured) :
+        documentProperty ? Cu.waiveXrays(document) : page;
       if (!target || records.some(record => (record.target || page) === target && record.name === name)) continue;
       const current = currentScriptProperty(target, name, documentProperty);
       if (!current) {
@@ -3917,8 +3945,8 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       let installed = null;
       const matches = currentScriptMatcher(document, group, work);
       function validate() {
-        if (dateNow) {
-          const owner = Object.getOwnPropertyDescriptor(page, "Date");
+        if (root) {
+          const owner = Object.getOwnPropertyDescriptor(page, root);
           const slot = Object.getOwnPropertyDescriptor(target, name);
           if (!owner || owner.value !== target || !slot || !installed || slot.get !== installed.get ||
               slot.set !== installed.set || !slot.configurable || slot.enumerable !== installed.enumerable) return;
@@ -3936,7 +3964,7 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       }, page);
       const enumerable = inherited ? false : !!(descriptor && descriptor.enumerable);
       Object.defineProperty(target, name, { configurable: true, enumerable, get, set });
-      installed = dateNow ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
+      installed = root ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
       records.push({ target, name, stop() {
         const owned = Object.getOwnPropertyDescriptor(target, name);
         if (!owned || !installed || !owned.configurable || owned.enumerable !== enumerable ||
@@ -4446,7 +4474,7 @@ const observer = {
             }
           }
           if (currentScriptRules.length) {
-            installCurrentScriptAborts(page, document, signal, currentScriptRules, currentScriptWork, records);
+            installCurrentScriptAborts(page, document, window, signal, currentScriptRules, currentScriptWork, records);
           }
           if (records.length !== before) {
             records.push(signal.listen());
