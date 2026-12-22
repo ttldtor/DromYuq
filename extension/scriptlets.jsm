@@ -112,6 +112,7 @@ const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-i
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
 const CURRENT_WINDOW_ONLOAD = "onload";
+const PROTOTYPE_UNDEFINED_NAMES = new Set(["adBlockerPop", "adblockPlugin"]);
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -1660,6 +1661,12 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "trusted-set-constant" || token === "trusted-set") {
     return trustedSource || exception ? parseTrustedObjectConstant(args) : null;
   }
+  if ((token === "set-constant" || token === "set") && args.length === 3 && args[2] === "undefined" &&
+      args[1].startsWith("Object.prototype.")) {
+    const name = args[1].slice("Object.prototype.".length);
+    return PROTOTYPE_UNDEFINED_NAMES.has(name) ? {family: "prototypeUndefined", name,
+      key: "set:" + args[1] + ":undefined"} : null;
+  }
   const segments = (args[1] || "").split(".");
   if (args.length < 2 || args.length > 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
       !segments.every(validPropertyName)) {
@@ -2845,7 +2852,7 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
-function assignEventListenerProperty(receiver, owner, name, value, assignOwner) {
+function assignInheritedDataProperty(receiver, owner, name, value, assignOwner) {
   try {
     if (!receiver || typeof receiver !== "object" || Cu.isProxy(receiver)) return;
     receiver = Cu.waiveXrays(receiver);
@@ -2870,7 +2877,7 @@ function protectEventListenerRecord(page, record, protection) {
   const get = Cu.exportFunction(() => protection.current() ? installed.value : previous.value, page);
   const set = Cu.exportFunction(function (next) {
     if (protection.current() || !owns()) return;
-    assignEventListenerProperty(this, target, name, next, value => {
+    assignInheritedDataProperty(this, target, name, next, value => {
       Object.defineProperty(target, name, {...previous, value});
     });
   }, page);
@@ -3917,8 +3924,16 @@ const stackCreationObserver = {
           }
         }
       }
+      const prototypeRoot = stackConstructor(page, "Object");
+      const prototypeNames = new Set();
+      if (prototypeRoot && Object.getPrototypeOf(prototypeRoot.owner) === null &&
+          pageNativeFunction(page, prototypeRoot.value, "Object")) {
+        for (const name of PROTOTYPE_UNDEFINED_NAMES) {
+          if (!Object.getOwnPropertyDescriptor(prototypeRoot.owner, name)) prototypeNames.add(name);
+        }
+      }
       const snapshot = {error, referenceError, getter, targets, currentStaticTargets, argumentProxy, argumentTargets,
-        inner, document: reference};
+        prototypeRoot, prototypeNames, inner, document: reference};
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
       stackPrototypes.set(error.owner, snapshot);
@@ -4514,7 +4529,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
     if (!owns()) return;
     validate();
     if (protection && protection.current()) return;
-    assignEventListenerProperty(this, owner, name, next, valueAfterWrite => {
+    assignInheritedDataProperty(this, owner, name, next, valueAfterWrite => {
       if (protection) Object.defineProperty(owner, name, {...method, value: valueAfterWrite});
       value = valueAfterWrite;
       assigned = true;
@@ -4557,6 +4572,35 @@ function installCurrentWindowOnloadAbort(page, document, window, signal, group, 
   records.push({target: page, name, stop() {
     if (owns()) Object.defineProperty(page, name, previous);
   }});
+}
+
+function installPrototypeUndefined(page, document, window, rules, records) {
+  const snapshot = verifiedDocumentSnapshot(document, window);
+  const root = snapshot && snapshot.prototypeRoot;
+  if (!root || !snapshot.prototypeNames.size) return;
+  const {owner} = root;
+  const generation = currentScriptGeneration;
+  const sameRoot = () => sameStackDescriptor(page, "Object", root.slot) &&
+    sameStackDescriptor(root.value, "prototype", root.prototype) && Object.getPrototypeOf(owner) === null;
+  if (!sameRoot()) return;
+  for (const {name} of rules) {
+    if (!snapshot.prototypeNames.has(name) || Object.getOwnPropertyDescriptor(owner, name)) continue;
+    let installed = null;
+    const owns = () => installed && sameStackDescriptor(owner, name, installed);
+    const get = Cu.exportFunction(() => undefined, page);
+    const set = Cu.exportFunction(function (next) {
+      if (!owns()) return;
+      if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) return;
+      assignInheritedDataProperty(this, owner, name, next, value => {
+        Object.defineProperty(owner, name, {configurable: true, enumerable: true, writable: true, value});
+      });
+    }, page);
+    Object.defineProperty(owner, name, {configurable: true, enumerable: false, get, set});
+    installed = stackDescriptor(owner, name);
+    records.push({target: owner, name, stop() {
+      if (owns()) Reflect.deleteProperty(owner, name);
+    }});
+  }
 }
 
 function installCurrentScriptAborts(page, document, window, signal, rules, work, records) {
@@ -5187,6 +5231,14 @@ const observer = {
         }
       }
       const chains = new Map();
+      const prototypeConstants = applicable.filter(rule => rule.family === "prototypeUndefined");
+      if (prototypeConstants.length) {
+        try {
+          installPrototypeUndefined(page, document, window, prototypeConstants, records);
+        } catch (_) {
+          // Missing early ownership leaves the page prototype unchanged.
+        }
+      }
       const simpleNames = new Set(applicable.filter(rule => rule.family === "constant" && !rule.root)
         .map(rule => rule.name));
       const ordinaryConstants = new Set(applicable.filter(rule => rule.family === "constant" && !rule.jsonObject)
