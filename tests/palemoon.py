@@ -3376,13 +3376,18 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   const base = location.origin + "/scriptlet-fetch-length/";
   const url = label => base + label + "?run=" + run;
   async function measure(input, options, label) {
+    const started = performance.now();
     const pending = options === undefined ? fetch(input) : fetch(input, options);
+    const first = await Promise.race([pending.then(() => "response"),
+      new Promise(done => setTimeout(() => done("timer"), 0))]);
     const response = await pending;
+    const elapsed = performance.now() - started;
     const copy = response.clone();
     const text = await response.text();
     return {status:response.status, length:response.headers.get("content-length"), size:text.length,
       ascii:/^[a-zA-Z0-9 ]*$/.test(text), original:text === "real response", same:text === await copy.text(),
-      rightUrl:response.url === url(label), promise:pending instanceof Promise, response:response instanceof Response};
+      rightUrl:response.url === url(label), promise:pending instanceof Promise, response:response instanceof Response,
+      first, elapsed};
   }
   let result;
   try {
@@ -3391,7 +3396,8 @@ try { ACTION } catch (error) { report({error: String(error)}); }
       nativeHead: await measure(new Request(url("head"), {method:"HEAD"}), undefined, "head"),
       nativeGet: await measure(url("head"), {method:"GET"}, "head"),
     };
-    for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials"]) {
+    for (const label of ["ranged", "exempt", "empty", "overlap", "conflict", "credentials", "throttled",
+      "throttle-exempt", "throttle-fast", "throttle-conflict", "throttle-unsupported"]) {
       result[label] = await measure(url(label), label === "credentials" ? {credentials:"include"} : undefined, label);
     }
   } catch (error) {
@@ -11639,8 +11645,13 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
         ("head", " method:HEAD, length:10001"), ("ranged", ", length:1000-1010"), ("exempt", ", length:10"),
         ("empty", ""), ("overlap", ""), ("overlap", ", length:10"), ("conflict", ", length:10"),
         ("conflict", ", length:11"), ("credentials", ", length:10"),
+        ("throttled", ", , , throttle, 40"), ("throttle-exempt", ", , , throttle, 40"),
+        ("throttle-fast", ", , , throttle, 40"), ("throttle-fast", ""),
+        ("throttle-conflict", ", , , throttle, 40"), ("throttle-conflict", ", , , throttle, 80"),
+        ("throttle-unsupported", ", , , throttle, 1001"),
     ))
     rules += make_rule.format("#@#", "prevent-fetch", "exempt", ", length:10")
+    rules += make_rule.format("#@#", "prevent-fetch", "throttle-exempt", ", , , throttle, 40")
     row["rules"] = rules
     (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
     warm, run = stand.new_run("fetch-response-length-warm"), stand.new_run("fetch-response-length")
@@ -11658,7 +11669,8 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             hits = row["traffic"] = [item for item in case["requests"] if item["path"].startswith(paths)]
         if page.get("error"):
             raise RuntimeError(page["error"])
-        expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials")}
+        expected_wire = {("GET", name) for name in ("page", "head", "exempt", "conflict", "credentials",
+                         "throttle-exempt", "throttle-conflict", "throttle-unsupported")}
         expected_wire.add(("HEAD", "head"))
         if Counter((item["method"], item["path"].removeprefix(paths)) for item in hits) != Counter(expected_wire):
             raise RuntimeError(f"Unexpected original Fetch traffic: {hits!r}")
@@ -11666,13 +11678,19 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             if sample["status"] != 200 or not all(sample[field] for field in ("same", "rightUrl", "promise", "response")):
                 raise RuntimeError(f"Native Fetch shape differs for {label}: {sample!r}")
         for label, span in (("head", range(10001, 10002)), ("ranged", range(1000, 1010)),
-                            ("empty", range(1)), ("overlap", range(1))):
+                            ("empty", range(1)), ("overlap", range(1)), ("throttled", range(1)),
+                            ("throttle-fast", range(1))):
             sample = page[label]
             if sample["size"] not in span or not sample["ascii"] or sample["length"] != str(sample["size"]):
                 raise RuntimeError(f"Unexpected generated Fetch body for {label}: {sample!r}")
         if page["nativeHead"]["size"] or page["nativeHead"]["length"] != "13":
             raise RuntimeError(f"Unexpected native HEAD semantics: {page['nativeHead']!r}")
-        for label in ("nativeGet", "exempt", "conflict", "credentials"):
+        if page["throttled"]["first"] != "timer" or page["throttled"]["elapsed"] < 30:
+            raise RuntimeError(f"The 40 ms empty response resolved early: {page['throttled']!r}")
+        if page["throttle-fast"]["first"] != "response":
+            raise RuntimeError(f"The existing immediate response was delayed: {page['throttle-fast']!r}")
+        for label in ("nativeGet", "exempt", "conflict", "credentials", "throttle-exempt", "throttle-conflict",
+                      "throttle-unsupported"):
             if not page[label]["original"]:
                 raise RuntimeError(f"Expected a native Fetch body for {label}: {page[label]!r}")
     except (OSError, RuntimeError, KeyError) as error:

@@ -67,6 +67,7 @@ const STACK_WITHOUT_SCRIPT_FILE = "/(?=^(?!.*\\.js))/";
 const STACK_HTML_INSERT_TARGET = "HTMLElement.prototype.insertBefore";
 const STACK_HTML_INSERT_NEEDLE = "/[A-Z] .+chunks\\/\\d{4}\\./";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
+const MAX_FETCH_THROTTLE_MS = 1000;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
 const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
@@ -1267,6 +1268,12 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       key: "remove-class:" + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "prevent-fetch" || token === "no-fetch-if") {
+    if (args.length === 6 && args[2] === "" && args[3] === "" && args[4] === "throttle" &&
+        /^[1-9][0-9]{0,3}$/.test(args[5])) {
+      const delay = Number(args[5]);
+      const request = delay <= MAX_FETCH_THROTTLE_MS && parseFetch(args.slice(0, 2), true);
+      return request ? Object.assign(request, {delay, key: "fetch-throttle:" + JSON.stringify([args[1], delay])}) : null;
+    }
     if (args.length !== 2 && args.length !== 3) return null;
     const body = args.length === 3 ? XHRScriptlets.parseResponseLength(args[2]) : null;
     if (args.length === 3 && !body) return null;
@@ -2435,13 +2442,14 @@ function fetchMatches(rule, url, method, mode) {
   return matched;
 }
 
-function preventFetch(page, rules, mayUseTrusted) {
+function preventFetch(page, window, rules, mayUseTrusted) {
   const { Request, Response, Promise, Object: PageObject } = page;
   if (typeof Request !== "function" || typeof Response !== "function" || !Promise || !PageObject) {
     return null;
   }
   const objectPrototype = Cu.waiveXrays(PageObject.prototype);
   const resolve = Promise.resolve;
+  const schedule = rules.some(rule => rule.delay !== undefined) ? window.setTimeout.bind(window) : null;
   const generation = fetchGeneration;
   const headers = Cu.waiveXrays(Cu.cloneInto({ "content-length": "0" }, page));
   Object.setPrototypeOf(headers, null);
@@ -2456,12 +2464,17 @@ function preventFetch(page, rules, mayUseTrusted) {
       try {
         const ownCall = receiver === undefined || Cu.waiveXrays(receiver) === page;
         const details = ownCall ? fetchMethod(options, objectPrototype) : null;
-        let selected = null, conflict = false;
+        let selected = null, delayed = null, conflict = false, conflictingDelay = false;
         if (details) {
           for (const rule of rules) {
             if (rule.requiresTrust && !mayUseTrusted()) continue;
             if ((details.mode !== undefined && !rule.predicates.has("mode")) ||
                 !fetchMatches(rule, url, details.method, details.mode)) continue;
+            if (rule.delay !== undefined) {
+              if (!delayed) delayed = rule;
+              else if (delayed.delay !== rule.delay) conflictingDelay = true;
+              continue;
+            }
             // Previously supported empty substitutions retain precedence over explicit bodies.
             if (!rule.body) { selected = rule; conflict = false; break; }
             if (!selected) selected = rule;
@@ -2470,6 +2483,7 @@ function preventFetch(page, rules, mayUseTrusted) {
             }
           }
         }
+        if (!selected && !conflictingDelay) selected = delayed;
         if (selected && !conflict) {
           // Validate the same literal method and mode before substituting the response.
           if (details.method === undefined && details.mode === undefined) {
@@ -2500,6 +2514,13 @@ function preventFetch(page, rules, mayUseTrusted) {
             url: { value: url },
             statusText: { value: "OK" },
           });
+          if (selected.delay !== undefined) {
+            // Finish an already classified call in its own window, without retaining or replaying request arguments.
+            const executor = Cu.exportFunction(resolveResponse => {
+              schedule(Cu.exportFunction(() => resolveResponse(response), page), selected.delay);
+            }, page);
+            return new Promise(executor);
+          }
           return Reflect.apply(resolve, Promise, [response]);
         }
       } catch (error) {
@@ -4070,7 +4091,7 @@ const observer = {
       }
       const fetchRules = applicable.filter(rule => rule.family === "fetch");
       if (fetchRules.length) {
-        const fetch = preventFetch(page, fetchRules, mayUseTrustedScriptlet);
+        const fetch = preventFetch(page, window, fetchRules, mayUseTrustedScriptlet);
         if (fetch) {
           records.push(fetch);
         }
