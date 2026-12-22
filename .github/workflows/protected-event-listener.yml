@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-644 Native trusted Fetch literal response
+name: DRYQ-647 Protected native event listener
 on:
   push:
     branches:
-      - feature/DRYQ-644-CORE-replace-bounded-trusted-fetch-text
+      - feature/DRYQ-647-CORE-protect-native-listener-filters
 permissions:
   contents: read
 jobs:
@@ -60,7 +60,7 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
-          python3 tests/palemoon.py --help | grep -- --trusted-fetch-literal-response-only
+          python3 tests/palemoon.py --help | grep -- --protected-event-listener-only
           xvfb-run -a bash -euo pipefail -c '
             openbox --sm-disable >/dev/null 2>&1 &
             manager=$!
@@ -75,7 +75,7 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --trusted-fetch-literal-response-only --timeout 45
+              --protected-event-listener-only --timeout 45
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
