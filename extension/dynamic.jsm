@@ -15,7 +15,7 @@ const WRITE_TRUNCATE_CREATE = 0x02 | 0x08 | 0x20;
 const TYPES = new Set(["*", "image", "inline-script", "1p-script", "3p", "3p-script", "3p-frame"]);
 const URL_TYPES = new Set([
   "*", "script", "inline-script", "image", "sub_frame", "stylesheet", "xmlhttprequest", "media", "font",
-  "websocket", "popup"
+  "csp", "websocket", "popup"
 ]);
 const ACTIONS = new Set(["block", "allow", "noop"]);
 const COSMETIC_SWITCH = "no-cosmetic-filtering:";
@@ -364,6 +364,14 @@ function matchPopup(index, sourceHost, targetHost, thirdParty, reqURL) {
   return matchHostname(index.hosts, sources, target, "popup", thirdParty) === "allow" ? "allow" : null;
 }
 
+function bypassesExtensionCsp(index, topHost, documentURL) {
+  const top = hostname(topHost || "");
+  if (!top || top === "*" || !documentURL) return false;
+  const sources = [...hostsFromMostSpecific(top), "*"];
+  return matchURL(index.urls, sources, documentURL, "csp") === "allow" ||
+    matchHostname(index.hosts, sources, top, "*", false) === "allow";
+}
+
 function switchEnabled(switches, sourceHost) {
   if (!switches.size) {
     return false;
@@ -418,7 +426,8 @@ function largeMediaThresholdKiB() {
 }
 
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts, bypassesStrictBlocking,
+  DynamicRuleError, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts, bypassesExtensionCsp,
+  bypassesStrictBlocking,
   disablesCosmetics, disablesScripting, largeMediaThresholdKiB, load, match, matchPopup, rulesFile,
   createEditor, edit, isDirty, snapshot, maxCommandLength: MAX_COMMAND_LENGTH
 });

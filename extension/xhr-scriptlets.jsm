@@ -27,14 +27,27 @@ function parseResponseLength(value) {
   return maximum <= MAX_RESPONSE_TEXT_LENGTH ? Object.freeze({minimum, maximum}) : null;
 }
 
+function parseLiteralResponse(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_RESPONSE_TEXT_LENGTH || /[^ -~]/.test(value) ||
+      /^(?:length:|war:|join:)/.test(value) || ["true", "emptyObj", "emptyArr", "emptyStr"].includes(value)) {
+    return null;
+  }
+  return Object.freeze({ literal: value });
+}
+
 function responseText(body) {
   if (!body) return "";
+  if (body.literal !== undefined) return body.literal;
   const length = body.minimum + Math.floor((body.maximum - body.minimum) * Math.random());
   const characters = new Array(length);
   for (let index = 0; index < length; ++index) {
     characters[index] = RESPONSE_ALPHABET[Math.floor(Math.random() * RESPONSE_ALPHABET.length)];
   }
   return characters.join("");
+}
+
+function sameResponseBody(left, right) {
+  return left.literal === right.literal && left.minimum === right.minimum && left.maximum === right.maximum;
 }
 
 function sameDescriptor(actual, expected) {
@@ -107,7 +120,7 @@ function responseDescriptors(url, phase, text = "") {
   return descriptors;
 }
 
-function install(window, page, rules, wrap, matches, capture) {
+function install(window, page, rules, wrap, matches, capture, mayUseTrusted) {
   if (typeof Cu.getGlobalForObject !== "function" || !capture) {
     return [];
   }
@@ -405,15 +418,16 @@ function install(window, page, rules, wrap, matches, capture) {
     if (uri.scheme !== "http" && uri.scheme !== "https") return null;
     let selected = null, conflict = false;
     for (const rule of rules) {
+      if (rule.requiresTrust && !mayUseTrusted()) continue;
       if (!matches(rule, args[1], args[0])) continue;
-      // Previously supported rules keep their empty response regardless of new length-rule order.
+      // Previously supported empty responses retain priority over explicitly generated bodies.
       if (!rule.body) return rule;
       if (!selected) selected = rule;
-      else if (selected.body.minimum !== rule.body.minimum || selected.body.maximum !== rule.body.maximum) {
+      else if (!sameResponseBody(selected.body, rule.body)) {
         conflict = true;
       }
     }
-    // Distinct numeric responses have no qualified precedence; leave the original native route intact.
+    // Conflicting explicit bodies keep the original native route intact.
     return conflict ? null : selected;
   }
 
@@ -465,7 +479,7 @@ function install(window, page, rules, wrap, matches, capture) {
         if (tracked.size < MAX_INSTANCES) {
           try {
             state = { weak: Cu.getWeakReference(xhr), strong: null, url: args[1], sent: false,
-              body: candidate.body || null, text: "",
+              body: candidate.body || null, requiresTrust: candidate.requiresTrust, text: "",
               synthetic: false, quarantined: false, backingFailed: false, retired: false,
               descriptors: null, pending: null };
             // Register before native OPENED events, whose handlers may immediately call send or reopen.
@@ -496,7 +510,7 @@ function install(window, page, rules, wrap, matches, capture) {
         return Reflect.apply(original, new NativeXHR(), []);
       }
       let supported = false;
-      if (enabled() && emptyBody(args)) {
+      if (enabled() && (!state.requiresTrust || mayUseTrusted()) && emptyBody(args)) {
         try {
           supported = Reflect.apply(native.readyState, xhr, []) === 1 &&
             ["", "text"].includes(Reflect.apply(native.responseType, xhr, [])) &&
@@ -576,5 +590,5 @@ function clear() {
   generation++;
 }
 
-var XHRScriptlets = { captureEventNatives, sameEventNatives, parseResponseLength,
-  generateResponseText: responseText, install, clear };
+var XHRScriptlets = { captureEventNatives, sameEventNatives, parseResponseLength, parseLiteralResponse,
+  generateResponseText: responseText, sameResponseBody, install, clear };

@@ -240,6 +240,13 @@ including a single terminal `*` on a path. A typed catch-all rule such as
 hostname and its subdomains. Negative entities and destination entities are
 reported as skipped.
 
+With `1p` and a positive source entity, `key=$script,1p,from=shop.*` matches
+the literal fragment anywhere in the full escaped URL. A first-party frame
+pattern can use one wildcard between two literals, as in
+`@@player*.html$frame,1p,domain=shop.*`. The wildcard can span path separators,
+and the suffix can occur before more URL characters. Exact exceptions and
+`badfilter` use the same source scope and resource type.
+
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
@@ -566,6 +573,12 @@ cancellation. Callback or delay objects requiring custom conversion use the
 original browser path. Additional arguments are reported as skipped.
 Timer rules have a separate 128-line capacity.
 
+An unflagged callback expression can use fixed literals and `[a-z]` classes.
+A single class can repeat with `+` after a fixed delimiter outside that
+class. For example, `/\{[a-z]+\(\)\}/` matches a block containing a
+single lowercase function call. This restricted form also accepts literal
+braces in a fixed callback pattern.
+
 ### Adjusting scripted timer delays
 
 `adjust-setTimeout` (`nano-stb`) and `adjust-setInterval` (`nano-sib`)
@@ -586,7 +599,9 @@ matching scriptlet exceptions apply.
 `prevent-addEventListener` (`aeld`, `addEventListener-defuser`)
 can suppress registration of a function listener by exact event type and a
 case-sensitive substring of its source. Either field can also use a supported
-regular expression. Omit either argument to match any value in that field.
+regular expression. Function-source expressions can also contain `[a-z]`
+as a fixed single-character class in each alternative. Omit either argument
+to match any value in that field.
 A rule with neither argument leaves registration unchanged. Host and entity
 scopes and scriptlet exceptions apply. Element selectors and method protection
 are reported as skipped. Listeners
@@ -678,6 +693,14 @@ matched `method:HEAD` rule. Numeric ranges and bounds follow the same rules as
 XHR response lengths. Exact exceptions and conflicting lengths use the original
 fetch. An overlapping empty-response rule keeps its existing behavior.
 
+An explicitly trusted list can use `trusted-prevent-fetch` to return a
+nonempty printable ASCII literal, for example
+`example.test##+js(trusted-prevent-fetch, ad-probe, inert response)`.
+The browser Response exposes the literal body and its `Content-Length`.
+An exact exception or revoked trust restores the original request. Rules
+with different explicit bodies use the native route, and an existing empty
+response keeps its priority.
+
 Request objects and complex options use the browser's native fetch. The import
 report lists unsupported rule forms, including other response overrides and
 property conditions with additional colons.
@@ -745,6 +768,14 @@ matched in the status window. Any byte change requires a
 matching new digest. Clearing the preference revokes trust for actions in
 new documents, including while the previous list remains loaded.
 
+A trusted list can define a JSON object at a three-part page property with
+`trusted-set-constant` or `trusted-set`. For example,
+`example.test##+js(trusted-set-constant, Settings.player.ads, 'json:{"enabled":false}')`.
+DromYuq applies it to writable own data slots on page-owned objects. The JSON
+can contain up to 256 values through depth eight and excludes prototype-related
+keys. An exact exception prevents the override. Revoking trust restores ordinary
+property reads in the active document.
+
 `trusted-set-local-storage-item` and `trusted-set-session-storage-item`
 accept value templates up to 128 UTF-16 code units within the storage
 scope above. The template can contain one or more <code>$now$</code>
@@ -775,6 +806,11 @@ Use complete or idle to run once after loading. The stay option removes
 the selected attributes when matching elements are added or when page changes
 make the selector apply again. Hostname or entity scope, matching exceptions
 and the existing per-document work budget apply.
+
+Use `asap, quitAfter, 1` after the selector to start immediately and observe
+changes for one second after the rule starts watching. This explicit form
+accepts 1 to 1,000 seconds and includes the timing arguments in exact exceptions.
+Attributes removed before expiry stay removed until the page restores them.
 
 ### Removing selected classes
 
@@ -904,11 +940,19 @@ to 16,384. An exception matches the same written length argument. If more than
 one rule applies, an existing empty response takes precedence. Conflicting
 explicit lengths leave the request on its native path.
 
+An explicitly trusted list can use `trusted-prevent-xhr` with a nonempty
+printable ASCII literal body, for example
+`example.test##+js(trusted-prevent-xhr, ad-probe, thistextshouldbethere)`.
+The response contains exactly those characters. An exact exception can cancel
+the action. Trust must still be active when the request opens and sends.
+An existing empty response has priority, and conflicting explicit bodies use
+the original request. Other trusted response directives are reported as skipped.
+
 Synthetic DOM events are untrusted and run in timer tasks. Ordering relative
 to page microtasks can differ from uBlock Origin. The response preserves the
 original URL string. This subset covers asynchronous text requests without a
-body, explicit credentials, or timeout. Custom response strings, synthetic
-headers and abort events remain outside the supported subset.
+body, explicit credentials, or timeout. Synthetic headers and abort events
+remain outside the supported subset.
 
 ### Pruning parsed JSON fields
 
@@ -942,8 +986,11 @@ own fields from eligible Fetch and XHR responses, respectively.
 example.test##+js(json-prune-fetch-response, data.ads, , propsToMatch, /api/config)
 ~~~
 
-Separate literal dotted paths with spaces. The optional second argument lists
-paths that must all exist before any field is removed. An empty second
+Separate dotted paths with spaces. A standalone `*` matches own enumerable
+fields at that level, so `*.*` removes the fields inside each top-level object
+or array. Removed array entries serialize as `null`. The optional second argument lists
+paths that must all exist before any field is removed. Its terminal `*` matches
+an own key literally named `*`. An empty second
 argument leaves that check disabled. `propsToMatch` accepts a literal
 substring of the resolved request URL. Use a matching scriptlet exception
 to cancel the rule for an eligible document.
@@ -1222,6 +1269,12 @@ The matcher supports literals, character classes, anchors, groups,
 alternation, greedy quantifiers, and ASCII word and non-word boundaries.
 Word characters are ASCII letters, digits and underscores. Lookaround,
 backreferences, Unicode classes and lazy quantifiers are skipped.
+
+A `script,1p` expression can include one `domain=` or `from=` condition
+with a positive source entity such as `source.*`. That condition can include
+ordinary hostname alternatives and exclusions. The loading document supplies
+the source entity using the browser's public suffix data.
+
 An explicit `doc` or `document` option can scope a regular expression to
 strict top-level document filtering. This form accepts blocking rules,
 URL-pattern exceptions, and exact `badfilter` cancellation. Its document
@@ -1521,8 +1574,11 @@ depth and scanning limits as other procedural selectors.
 
 The guard matches the escaped path and query without the fragment. It
 supports literal text and the finite regular-expression subset described
-above. Each rule needs a hostname scope and an explicit CSS target. The
-filter reevaluates when the document loads, when a relevant DOM mutation
+above. Each rule needs a hostname scope and an explicit CSS target. The bare
+uAssets selector `:not(:matches-path(/fanza/))` targets the document itself in
+the uBlock Origin 1.77.4 reference. Its hide action requires an element.
+DromYuq reports this form as skipped. The filter reevaluates when the document
+loads, when a relevant DOM mutation
 is observed, and after `popstate`. History changes that emit none of
 these signals are reflected on the next reevaluation.
 
@@ -1784,7 +1840,7 @@ This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media
 
 An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, `xmlhttprequest`, `media`, `font`, or `inline-script` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, or `csp` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.
@@ -1811,6 +1867,15 @@ static rules. An inline block adds a document CSP, so changes apply to new
 document loads. External script requests keep their own rules. The site's
 existing CSP, the `no-scripting` switch, and other imported CSP directives
 still apply.
+
+### Allowing documents under extension-generated policies
+
+Use `news.example https://static.example/widget/ csp allow` to omit DromYuq's CSP
+additions for the matching frame response. A matching URL `* allow` can also
+select this action. For a hostname rule, the source and destination of the
+decision are both the top-level site, including when the response is for a
+frame. A `csp` URL rule with `block` or `noop` participates in URL selection
+but adds no policy by itself. The response retains the site's CSP headers.
 
 ### Cosmetic filtering by site
 

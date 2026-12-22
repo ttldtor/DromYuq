@@ -261,6 +261,50 @@
       ]
     },
     {
+      "name": "first-party-script-with-dns-or-source-entity",
+      "rules": [
+        "/\\/[0-9a-f]{12}\\.js$/$script,1p,domain=camvideos.org|camwhores.*"
+      ],
+      "requests": [
+        {
+          "originURL": "https://camvideos.org/",
+          "url": "https://camvideos.org/0123456789ab.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://www.camwhores.test/",
+          "url": "https://www.camwhores.test/0123456789ab.js",
+          "type": "script",
+          "expected": 1
+        },
+        {
+          "originURL": "https://notcamwhores.test/",
+          "url": "https://notcamwhores.test/0123456789ab.js",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://www.camwhores.test/",
+          "url": "https://assets.other.test/0123456789ab.js",
+          "type": "script",
+          "expected": 0
+        },
+        {
+          "originURL": "https://camvideos.org/",
+          "url": "https://camvideos.org/0123456789ab.js",
+          "type": "image",
+          "expected": 0
+        },
+        {
+          "originURL": "https://camvideos.org/",
+          "url": "https://camvideos.org/0123456789ab.js?version=1",
+          "type": "script",
+          "expected": 0
+        }
+      ]
+    },
+    {
       "name": "match-case-on-literal-pattern-is-unsupported",
       "rules": [
         "/case-literal.js$script,match-case"
