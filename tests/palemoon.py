@@ -260,6 +260,48 @@ function inspectXHR() {
 </script>"""
 
 
+PROTECTED_EVENT_LISTENER_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const owner = EventTarget.prototype;
+const initial = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+const target = document.createElement("button");
+function count(type, method) {
+  let fired = 0;
+  function atobHandler() { fired++; }
+  method.call(target, type, atobHandler);
+  target.dispatchEvent(new Event(type));
+  target.removeEventListener(type, atobHandler);
+  return fired;
+}
+const result = {accessor: !!initial.get, before: count("click", target.addEventListener),
+  unrelated: count("ordinary", target.addEventListener)};
+function replacement() { return "page replacement"; }
+if (initial.get) {
+  owner.addEventListener = replacement;
+  target.addEventListener = replacement;
+  result.unchanged = owner.addEventListener !== replacement && target.addEventListener !== replacement;
+  result.own = Object.prototype.hasOwnProperty.call(target, "addEventListener");
+  result.afterWrite = count("click", target.addEventListener);
+}
+</script><script>
+try { result.inline = typeof target.addEventListener; } catch(error) { result.inline = error.name; }
+/* window.open */
+</script><script>
+(async function () {
+  if (mode === "reload" || mode === "composed") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.restored = typeof Object.getOwnPropertyDescriptor(owner, "addEventListener").value === "function";
+    result.retainedGetter = count("click", initial.get.call(owner));
+    result.afterReload = count("click", target.addEventListener);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>"""
+
+
 EVENT_TARGET_CURRENT_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><body><script>
 const query = new URLSearchParams(location.search);
@@ -3199,6 +3241,8 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
                 return
             body = response
 
+        elif path == "/protected-listener/page":
+            body, mime = PROTECTED_EVENT_LISTENER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/event-target-current/page":
             body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-remove/page":
@@ -10029,6 +10073,68 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_protected_event_listener(args, stand, profile_root, probe, report):
+    row = report["protected_event_listener"] = {"scenarios": [], "errors": []}
+    for label in ("protected", "excepted", "unprotected", "reload", "composed"):
+        profile = create_profile(profile_root, "protected-event-listener-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        base = "aeld, click, atob"
+        protected = base + ", protect, 1"
+        rules = "127.0.0.1##+js(" + (base if label == "unprotected" else protected) + ")\n"
+        if label == "excepted":
+            rules += "127.0.0.1#@#+js(prevent-addEventListener.js, click, atob, protect, 1)\n"
+        if label == "composed":
+            rules += "127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, window.open)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("protected-listener-warm"), stand.new_run("protected-listener")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/protected-listener/page?run={run}&mode={label}"
+            if label in ("reload", "composed"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: protected listener checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: protected listener reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no protected listener result")
+            item["page"] = case["result"]
+            has_protection = label not in ("excepted", "unprotected")
+            expected = {"accessor": has_protection, "before": 1 if label == "excepted" else 0,
+                        "unrelated": 1, "inline": "ReferenceError" if label == "composed" else "function"}
+            if has_protection:
+                expected.update({"unchanged": True, "own": False, "afterWrite": 0})
+            if label in ("reload", "composed"):
+                expected.update({"restored": True, "retainedGetter": 1, "afterReload": 1})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 
 
 def check_event_target_current_script(args, stand, profile_root, probe, report):
@@ -19717,6 +19823,8 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--html-insert-stack-only", action="store_true",
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--protected-event-listener-only", action="store_true",
+                         help="check native protected event listeners, replacement and reload")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20171,6 +20279,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.protected_event_listener_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_protected_event_listener(args, stand, profiles, probe, report)
+            check_event_target_current_script(args, stand, profiles, probe, report)
+            check_listener_source_classes(args, stand, profiles, report)
         elif args.event_target_current_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -20642,6 +20759,8 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "protected_event_listener" in report:
+        checks.append(report["protected_event_listener"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:

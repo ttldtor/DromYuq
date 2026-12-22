@@ -1489,10 +1489,11 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (LISTENER_ALIASES.has(token)) {
     const eventType = parseFinitePattern(args[1] || "");
     const handler = parseFinitePattern(args[2] || "", "asciiClass");
-    if (args.length > 3 || !eventType || !handler) {
+    const protect = args.length === 5 && args[3] === "protect" && args[4] === "1";
+    if ((args.length > 3 && !protect) || !eventType || !handler) {
       return null;
     }
-    return { family: "listener", eventType, handler, key: "listener:" + JSON.stringify(args.slice(1)) };
+    return { family: "listener", eventType, handler, protect, key: "listener:" + JSON.stringify(args.slice(1)) };
   }
   if (STORAGE_METHODS.has(token)) {
     return parseStorage(args, STORAGE_METHODS.get(token), false);
@@ -2660,14 +2661,38 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
-function preventEventListeners(page, rules) {
-  const active = rules.filter(rule => hasPattern(rule.eventType) || hasPattern(rule.handler));
+function protectEventListenerRecord(page, record, generation) {
+  const {target, name, previous, installed} = record;
+  const get = Cu.exportFunction(() => generation === currentScriptGeneration ? installed.value : previous.value, page);
+  const set = Cu.exportFunction(() => {}, page);
+  Object.defineProperty(target, name, {configurable: installed.configurable, enumerable: installed.enumerable, get, set});
+  const accessor = stackDescriptor(target, name);
+  return {target, name, previous, installed: accessor, protectedListener: true, listenerValue: installed.value,
+    stop() {
+      if (accessor && sameStackDescriptor(target, name, accessor)) Object.defineProperty(target, name, previous);
+    }};
+}
+
+function preventEventListeners(page, document, window, rules) {
+  const generation = currentScriptGeneration;
+  const name = "addEventListener";
   const eventTarget = page.EventTarget && page.EventTarget.prototype;
+  let protect = false;
+  if (rules.some(rule => rule.protect && (hasPattern(rule.eventType) || hasPattern(rule.handler)))) {
+    const snapshot = verifiedDocumentSnapshot(document, window);
+    const capture = snapshot && snapshot.currentStaticTargets.get(CURRENT_EVENT_TARGET);
+    protect = Boolean(capture && capture.eventTarget.owner === eventTarget &&
+      sameStackDescriptor(page, "EventTarget", capture.eventTarget.slot) &&
+      sameStackDescriptor(capture.eventTarget.value, "prototype", capture.eventTarget.prototype) &&
+      sameStackDescriptor(eventTarget, name, capture.method));
+  }
+  const active = rules.filter(rule => (!rule.protect || protect) && (hasPattern(rule.eventType) || hasPattern(rule.handler)));
   const nativeRemove = eventTarget && Object.getOwnPropertyDescriptor(eventTarget, "removeEventListener");
   if (!active.length || !nativeRemove || typeof nativeRemove.value !== "function") {
     return [];
   }
   const block = (original, receiver, args) => {
+    if (generation !== currentScriptGeneration) return Reflect.apply(original, receiver, args);
     const [type, handler] = args;
     if (typeof type === "string" && typeof handler === "function") {
       const matching = active.filter(({ eventType }) => !hasPattern(eventType) ||
@@ -2690,10 +2715,12 @@ function preventEventListeners(page, rules) {
     return Reflect.apply(original, receiver, args);
   };
 
-  const name = "addEventListener";
   const owners = [eventTarget, page.document, page];
   return owners.filter(owner => owner && Object.prototype.hasOwnProperty.call(owner, name))
-    .map(owner => wrapPageMethod(page, name, block, owner)).filter(Boolean);
+    .map(owner => {
+      const record = wrapPageMethod(page, name, block, owner);
+      return record && protect && owner === eventTarget ? protectEventListenerRecord(page, record, generation) : record;
+    }).filter(Boolean);
 }
 
 function fetchMethod(options, objectPrototype) {
@@ -4204,11 +4231,13 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   const dataFields = ["value", "configurable", "enumerable", "writable"];
   const sameData = (left, right) => left && right && dataFields.every(field =>
     left[field] === (field === "value" ? Cu.waiveXrays(right.value) : right[field]));
-  // Accept a listener wrapper only when its owned data slot and its saved native method both match.
-  if (wrapper ? !sameData(method, wrapper.previous) || !sameData(current, wrapper.installed) :
-      !sameStackDescriptor(owner, name, method)) return;
+  // Accept an existing listener filter only when both its installed slot and its saved native method match.
+  const protectedListener = wrapper && wrapper.protectedListener;
+  const wrapperOwned = wrapper && sameData(method, wrapper.previous) && (protectedListener ?
+    sameStackDescriptor(owner, name, wrapper.installed) : sameData(current, wrapper.installed));
+  if (wrapper ? !wrapperOwned : !sameStackDescriptor(owner, name, method)) return;
 
-  let value = current.value;
+  let value = protectedListener ? wrapper.listenerValue : current.value;
   let assigned = false;
   let installed = null;
   const generation = currentScriptGeneration;
@@ -4224,6 +4253,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   const set = Cu.exportFunction(function (next) {
     if (!owns()) return;
     validate();
+    if (protectedListener) return;
     try {
       if (!this || typeof this !== "object" || Cu.isProxy(this)) return;
       const receiver = Cu.waiveXrays(this);
@@ -4831,7 +4861,7 @@ const observer = {
       }
       const listenerRules = applicable.filter(rule => rule.family === "listener");
       if (listenerRules.length) {
-        records.push(...preventEventListeners(page, listenerRules));
+        records.push(...preventEventListeners(page, document, window, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
       const nestedAbortRules = abortRules.filter(rule => rule.root && !rule.nativeConsole);
