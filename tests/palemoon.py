@@ -19468,6 +19468,8 @@ def main():
             check_timer_source_classes(args, stand, profiles, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_json_argument_rename(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
