@@ -6918,10 +6918,14 @@ def check_native_updates(args, profile_root, report):
     with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
         for name in ("install.rdf", "bootstrap.js"):
             package.write(fixture / name, name)
-    for label in ("valid", "wrong-hash"):
-        old = args.native_update_fixtures / f"{label}.xpi"
+    for label in ("manual", "valid", "wrong-hash"):
+        old = args.xpi if label == "manual" else args.native_update_fixtures / f"{label}.xpi"
         profile = create_profile(profile_root, "native-update-" + label)
-        stage(profile, old)
+        if label == "manual":
+            shutil.copyfile(old, profile / "native-manual-install.xpi")
+            (profile / "native-manual-install").touch()
+        else:
+            stage(profile, old)
         stage(profile, probe, "dromyuq-status-probe")
         (profile / "native-update-probe").touch()
         manual = profile / "dromyuq-rules.txt"
@@ -6932,6 +6936,11 @@ def check_native_updates(args, profile_root, report):
         row["scenarios"].append(item)
         try:
             result = item["update"] = read_status_probe(browser, args.timeout, "native-update.json")
+            if label == "manual":
+                if result.get("kind") != "installed" or result.get("version") != "0.2.0" or not result.get("active"):
+                    raise RuntimeError(f"Add-ons Manager file install failed: {result!r}")
+                item["installed"] = installed_parts(profile, package_parts(args.xpi))
+                continue
             if (result.get("oldVersion") != "0.2.0pre1" or result.get("offered") != "0.2.0" or
                     not result.get("active") or sha(manual) != rule_digest):
                 raise RuntimeError(f"Unexpected native update result: {result!r}")

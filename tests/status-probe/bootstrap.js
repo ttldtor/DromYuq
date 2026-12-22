@@ -313,6 +313,20 @@ const ready = {
 async function observeNativeUpdate() {
   try {
     const installed = () => new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
+    if (profileFile("native-manual-install").exists()) {
+      const file = profileFile("native-manual-install.xpi");
+      const candidate = await new Promise(resolve => AddonManager.getInstallForFile(file, resolve));
+      const local = await new Promise(resolve => {
+        candidate.addListener({
+          onInstallFailed(install) { resolve({kind: "install-failed", errorCode: install.error}); },
+          onInstallEnded() { resolve({kind: "installed"}); },
+        });
+        candidate.install();
+      });
+      const after = await installed();
+      writeResult({...local, version: after && after.version, active: after && after.isActive}, "native-update.json");
+      return;
+    }
     const previous = await installed();
     const oldVersion = previous && previous.version;
     if (oldVersion !== "0.2.0pre1" || !previous.isActive) {
