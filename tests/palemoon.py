@@ -3331,6 +3331,8 @@ if (query.get("span") === "1") {
     multiple: decoder.decode(bytes(markup + "|" + markup)),
     empty: decoder.decode(bytes(prefix + suffix)),
     newline: decoder.decode(bytes(prefix + "\nmarker" + suffix)),
+    lineSeparators: ["\r", "\u2028", "\u2029"].map(separator => decoder.decode(bytes(prefix + separator + suffix))),
+    astral: decoder.decode(bytes(prefix + "\uD83D\uDE42" + suffix)),
     foreign: foreign.decode(bytes(markup)),
     oversize: decoder.decode(bytes(markup + "x".repeat(4096))).length,
   };
@@ -12040,6 +12042,9 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_sp
                 first = "" if label not in ("untrusted", "exception") else markup
                 expected["span"] = {"matching": f"before:{first}:after", "multiple": f"{first}|{markup}",
                                     "empty": prefix + suffix, "newline": prefix + "\nmarker" + suffix,
+                                    "lineSeparators": [prefix + separator + suffix
+                                                       for separator in ("\r", "\u2028", "\u2029")],
+                                    "astral": prefix + "\U0001f642" + suffix if first else "",
                                     "foreign": markup, "oversize": len(markup) + 4096}
             if label in ("revoked", "reload"):
                 expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
