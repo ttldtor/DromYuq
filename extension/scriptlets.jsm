@@ -47,6 +47,10 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_TRUSTED_CLICK_SELECTOR_LENGTH = 128;
+const MAX_TRUSTED_CLICK_QUERIES = 256;
+const TRUSTED_CLICK_RESCAN_DELAY_MS = 100;
+const TRUSTED_CLICK_LIFETIME_MS = 10000;
 const MAX_SCRIPT_REMOVAL_PATTERN_LENGTH = 512;
 const MAX_SCRIPT_REMOVAL_ALTERNATIVES = 32;
 const MAX_NODE_TEXT_FIXED_LETTERS = 32;
@@ -1343,6 +1347,15 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     const attribute = AttributeScriptlets.parse(args.slice(1));
     return attribute ? Object.assign(attribute, { family: "attribute",
       key: "attribute:" + JSON.stringify(args.slice(1)) }) : null;
+  }
+  if (token === "trusted-click-element") {
+    const selector = args[1];
+    if ((!trustedSource && !exception) || args.length !== 2 || !selector ||
+        selector.length > MAX_TRUSTED_CLICK_SELECTOR_LENGTH) return null;
+    const button = /^button\[aria-label\^?="[^"\\\x00-\x1f\x7f]+"\]$/.test(selector);
+    const anchor = /^section\.[A-Za-z_][-\w]* *> *a(?:\.[A-Za-z_][-\w]*){1,3}\[href="#"\]$/.test(selector);
+    return button || anchor ? {family: "trustedClick", selector, button, requiresTrust: true,
+      key: "trusted-click:" + selector} : null;
   }
   if (token === "trusted-set-attr") {
     const attribute = (trustedSource || exception) && AttributeScriptlets.parseTrusted(args.slice(1));
@@ -4421,6 +4434,16 @@ const observer = {
           records.push({ stop });
         }
       }
+      const trustedClicks = applicable.filter(rule => rule.family === "trustedClick");
+      if (trustedClicks.length) {
+        const generation = currentScriptGeneration;
+        const stillTrusted = () => generation === currentScriptGeneration && mayUseTrustedScriptlet();
+        try {
+          records.push(startTrustedClicks(document, window, trustedClicks, stillTrusted));
+        } catch (_) {
+          // Missing native DOM methods disable this action without disabling other scriptlets.
+        }
+      }
       const attributeRules = applicable.filter(rule => rule.family === "attribute");
       if (attributeRules.length) {
         const generation = currentScriptGeneration;
@@ -4576,6 +4599,66 @@ const observer = {
     }
   }
 };
+
+function startTrustedClicks(document, window, rules, mayUseTrusted) {
+  const click = window.HTMLElement.prototype.click;
+  const contains = window.Node.prototype.contains;
+  const pending = new Map(rules.map(rule => [rule.selector, rule]));
+  let stopped = false;
+  let remainingQueries = MAX_TRUSTED_CLICK_QUERIES;
+  let timer = null;
+  let deadline = null;
+  const observer = new window.MutationObserver(schedule);
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    observer.disconnect();
+    window.removeEventListener("pagehide", stop, true);
+    if (timer !== null) window.clearTimeout(timer);
+    if (deadline !== null) window.clearTimeout(deadline);
+    pending.clear();
+  }
+  function stillActive() {
+    return !stopped && mayUseTrusted() && window.document === document && !window.closed;
+  }
+  function canClick(element, button) {
+    if (!element || element.ownerDocument !== document || element.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+        !Reflect.apply(contains, document, [element])) return false;
+    if (button) return !element.disabled && (!element.form || element.type === "button");
+    return !element.hasAttribute("download") && (!element.target || element.target === "_self") &&
+      element.href.split("#")[0] === document.documentURI.split("#")[0];
+  }
+  function scan() {
+    timer = null;
+    try {
+      for (const [selector, rule] of pending) {
+        if (!stillActive() || remainingQueries === 0) { stop(); return; }
+        remainingQueries--;
+        const element = document.querySelector(selector);
+        if (!canClick(element, rule.button)) continue;
+        pending.delete(selector);
+        Reflect.apply(click, element, []);
+      }
+      if (!pending.size) stop();
+    } catch (_) {
+      stop();
+    }
+  }
+  function schedule() {
+    if (!stillActive()) { stop(); return; }
+    if (timer === null) timer = window.setTimeout(scan, TRUSTED_CLICK_RESCAN_DELAY_MS);
+  }
+  try {
+    observer.observe(document, {childList: true, subtree: true, attributes: true,
+      attributeFilter: ["aria-label", "class", "disabled", "download", "form", "href", "target", "type"]});
+    window.addEventListener("pagehide", stop, true);
+    deadline = window.setTimeout(stop, TRUSTED_CLICK_LIFETIME_MS);
+    schedule();
+  } catch (_) {
+    stop();
+  }
+  return {stop};
+}
 
 const globalCreationObserver = {
   observe(subject) {

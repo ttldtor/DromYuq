@@ -3418,7 +3418,8 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold"):
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold",
+                      "/trusted-click-control/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -3452,6 +3453,36 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   retained.call(selected.element);
   result.after = selected.count();
   await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-click-control/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async () => {
+  const clicks = {prefix:0, exact:0, link:0, submit:0, otherTarget:0, duplicate:0, trusted:0};
+  document.addEventListener("click", event => {
+    const key = event.target.id;
+    if (Object.prototype.hasOwnProperty.call(clicks, key)) {
+      ++clicks[key];
+      if (event.isTrusted) ++clicks.trusted;
+      event.preventDefault();
+    }
+  }, true);
+  await fetch("/trusted-click-control/hold" + location.search);
+  const mount = document.createElement("div");
+  mount.innerHTML = '<button id="prefix" aria-label="Watch an example"></button>' +
+    '<button id="exact" aria-label="Play an example"></button>' +
+    '<form><button id="submit" aria-label="Send an example"></button></form>' +
+    '<section class="stand"><a class="action play" id="link" href="#"></a></section>' +
+    '<section class="stand"><a class="forbidden" id="otherTarget" href="#" target="_blank"></a></section>';
+  document.body.appendChild(mount);
+  await new Promise(resolve => setTimeout(resolve, 550));
+  const duplicate = document.createElement("button");
+  duplicate.id = "duplicate";
+  duplicate.setAttribute("aria-label", "Watch an example again");
+  document.body.insertBefore(duplicate, mount);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(clicks)});
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -12565,6 +12596,67 @@ def check_trusted_link_click(args, stand, profile_root, probe, report, extended=
                 row["errors"].append(browser.close_message)
 
 
+def check_trusted_click_control(args, stand, profile_root, probe, report):
+    row = report["trusted_click_control"] = {"scenarios": [], "errors": []}
+    selectors = ('button[aria-label^="Watch an"]', 'button[aria-label="Play an example"]',
+                 'section.stand > a.action.play[href="#"]', 'button[aria-label="Send an example"]',
+                 'section.stand > a.forbidden[href="#"]')
+    for label in ("trusted", "untrusted", "exception", "revoked", "outside-scope"):
+        profile = create_profile(profile_root, "trusted-click-control-" + label)
+        domain = "outside.test" if label == "outside-scope" else "127.0.0.1"
+        rules = "".join(f"{domain}##+js(trusted-click-element, {selector})\n" for selector in selectors)
+        if label == "exception":
+            rules += f"{domain}#@#+js(trusted-click-element.js, {selectors[1]})\n"
+        data = rules.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            digest = hashlib.sha256(data).hexdigest()
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm = stand.new_run("trusted-click-control-warm")
+        run = stand.new_run("trusted-click-control-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-click-control/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout):
+                raise RuntimeError(f"No control click checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No control click result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = int(label in ("trusted", "exception"))
+            expected = {"prefix": active, "exact": int(label == "trusted"), "link": active,
+                        "submit": 0, "otherTarget": 0, "duplicate": 0, "trusted": 0}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected control activation for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_console_clear_reload(args, stand, profile_root, probe, report, page_override=False):
     name = "console_clear_override" if page_override else "console_clear_reload"
     row = report[name] = {"errors": []}
@@ -18874,6 +18966,7 @@ def main():
             check_trusted_inert_html(args, stand, profiles, probe, report)
             check_computed_style_scriptlets(args, stand, profiles, probe, report)
             check_trusted_link_click(args, stand, profiles, probe, report)
+            check_trusted_click_control(args, stand, profiles, probe, report)
             check_console_clear_reload(args, stand, profiles, probe, report)
             check_console_clear_reload(args, stand, profiles, probe, report, page_override=True)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -19662,6 +19755,8 @@ def main():
         checks.append(report["trusted_inert_html"])
     if "trusted_link_click" in report:
         checks.append(report["trusted_link_click"])
+    if "trusted_click_control" in report:
+        checks.append(report["trusted_click_control"])
     if "computed_style_scriptlets" in report:
         checks.append(report["computed_style_scriptlets"])
     if "console_clear_reload" in report:
