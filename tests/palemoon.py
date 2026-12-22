@@ -11999,8 +11999,10 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
             status = read_status_probe(browser, args.timeout)
             if "error" in status:
                 raise RuntimeError(status["error"])
-            if label == "admission" and (status["imported"] != "131 active rules" or status["skipped"] != "0"):
-                raise RuntimeError(f"native string rules consumed numeric admission capacity: {status!r}")
+            if label == "admission":
+                imported = item["status"] = status["snapshots"][0]
+                if imported["imported"] != "131 active rules" or imported["skipped"] != "0":
+                    raise RuntimeError(f"native string rules consumed numeric admission capacity: {imported!r}")
             with stand.lock:
                 stand.runs[warm]["next"] = (f"{origin}/numeric-argument/page?run={run}&mode={label}"
                                             f"&withNumber={int(with_number)}")
