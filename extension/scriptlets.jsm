@@ -3470,6 +3470,9 @@ function stackHTMLElementRemoveReceiver(page, receiver, captured) {
 function stackPrototypeIncludes(receiver, prototype) {
   for (let owner = receiver, depth = 0; owner && depth < MAX_CHAIN_PROTOTYPES; depth++) {
     if (typeof owner !== "object" || Cu.isProxy(owner)) return false;
+    // Content receivers passed to an exported getter can arrive with Xrays.
+    owner = Cu.waiveXrays(owner);
+    if (Cu.isProxy(owner)) return false;
     if (owner === prototype) return true;
     owner = Object.getPrototypeOf(owner);
   }
