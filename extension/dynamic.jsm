@@ -364,6 +364,17 @@ function matchPopup(index, sourceHost, targetHost, thirdParty, reqURL) {
   return matchHostname(index.hosts, sources, target, "popup", thirdParty) === "allow" ? "allow" : null;
 }
 
+function allowsPopunder(index, sourceHost, targetHost, thirdParty, reqURL) {
+  const source = hostname(sourceHost);
+  const target = hostname(targetHost);
+  if (!source || !target || source === "*" || target === "*") {
+    return false;
+  }
+  const sources = [...hostsFromMostSpecific(source), "*"];
+  return matchURL(index.urls, sources, reqURL, "popunder") === "allow" ||
+    matchHostname(index.hosts, sources, target, "popunder", thirdParty) === "allow";
+}
+
 function bypassesExtensionCsp(index, topHost, documentURL) {
   const top = hostname(topHost || "");
   if (!top || top === "*" || !documentURL) return false;
@@ -426,7 +437,8 @@ function largeMediaThresholdKiB() {
 }
 
 var DynamicRules = Object.freeze({
-  DynamicRuleError, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts, bypassesExtensionCsp,
+  DynamicRuleError, allowsPopunder, blocksCspReports, blocksLargeMedia, blocksPopups, blocksRemoteFonts,
+  bypassesExtensionCsp,
   bypassesStrictBlocking,
   disablesCosmetics, disablesScripting, largeMediaThresholdKiB, load, match, matchPopup, rulesFile,
   createEditor, edit, isDirty, snapshot, maxCommandLength: MAX_COMMAND_LENGTH

@@ -711,17 +711,17 @@ private:
     std::vector<ExplicitSummary> explicitSummaries;
   };
 
-  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 96);
+  static_assert(sizeof(FragmentIndex::ExplicitSummary) == 112);
 
   // At the 256 KiB literal-byte budget, retained nodes and edges use at most
   // 49 MiB plus 188 bytes per possible root, including both party indexes in
   // every scope. The two indexes share the same literal-byte budget.
   // Build adjacency and its queue add at most 4 MiB + 4
   // bytes, excluding input text and the separately owned parsed rules.
-  // Explicit payload reserves four bytes per state and 96 per explicit
+  // Explicit payload reserves four bytes per state and 112 per explicit
   // rule (terminal records may be shared or fewer than the reserved capacity).
   // At least three literal bytes per accepted rule and at most 898 roots give
-  // 4 * (262144 + 898) + 96 * floor(262144 / 3) = 9,440,744 payload bytes.
+  // 4 * (262144 + 898) + 112 * floor(262144 / 3) = 10,838,840 payload bytes.
   static_assert(sizeof(FragmentNode) <= 188);
   static_assert(sizeof(FragmentEdge) <= 8);
 
