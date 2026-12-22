@@ -1283,16 +1283,31 @@ function parseStringArgument(args) {
     key: "string-argument:" + JSON.stringify(args.slice(1))};
 }
 
+function parseDecodedSpan(pattern) {
+  if (!pattern.startsWith("/") || !pattern.endsWith("/")) return null;
+  const parts = pattern.slice(1, -1).split(".+?");
+  const regexLiteral = /^(?:[^\\^$.*+?()[\]{}|/]|\\[\\^$.*+?()[\]{}|/-])+$/;
+  if (parts.length !== 2 || !parts.every(part => regexLiteral.test(part))) return null;
+  const [prefix, suffix] = parts.map(part => part.replace(/\\([\\^$.*+?()[\]{}|/-])/g, "$1"));
+  return {prefix, suffix};
+}
+
 function parseOutboundText(args) {
-  const [, target, pattern, replacement] = args;
-  if (args.length !== 4 || !pattern || pattern.length > MAX_METHOD_PREDICATE_LENGTH ||
+  const [, target, pattern, replacement = ""] = args;
+  if ((args.length !== 3 && args.length !== 4) || !pattern || pattern.length > MAX_METHOD_PREDICATE_LENGTH ||
       replacement.length > MAX_METHOD_PREDICATE_LENGTH || /[^ -~]|\$/.test(replacement)) return null;
   if (target === TEXT_DECODER_TARGET) {
-    if (pattern.startsWith("/") || /[^ -~]/.test(pattern)) return null;
+    if (/[^ -~]/.test(pattern)) return null;
+    if (pattern.startsWith("/")) {
+      const span = replacement === "" && parseDecodedSpan(pattern);
+      return span ? {family: "outboundDecodedSpan", target, span, condition: {literal: span.prefix},
+        requiresTrust: true, key: "outbound-span:" + pattern} : null;
+    }
+    if (args.length !== 4) return null;
     return {family: "outboundDecodedText", target, replacement, condition: {literal: pattern}, requiresTrust: true,
       key: "outbound-decoded:" + JSON.stringify(args.slice(1))};
   }
-  if (target !== "atob") return null;
+  if (target !== "atob" || args.length !== 4) return null;
   const urlStart = "/^https:\\/\\/";
   const suffix = ".+/";
   if (!pattern.startsWith(urlStart) || !pattern.endsWith(suffix)) return null;
@@ -2604,6 +2619,23 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
+function removeDecodedSpan(text, {prefix, suffix}) {
+  let start = 0;
+  const lineEnd = /[\n\r\u2028\u2029]/g;
+  for (;;) {
+    const separator = lineEnd.exec(text);
+    const end = separator ? separator.index : text.length;
+    const line = text.slice(start, end);
+    const first = line.indexOf(prefix);
+    if (first >= 0) {
+      const last = line.indexOf(suffix, first + prefix.length + 1);
+      if (last >= 0) return text.slice(0, start + first) + text.slice(start + last + suffix.length);
+    }
+    if (!separator) return text;
+    start = end + 1;
+  }
+}
+
 function installNativeTransforms(page, window, document, rules, records, mayUseTrusted) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const generation = currentScriptGeneration;
@@ -2651,7 +2683,8 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
           if (!active()) return original;
           let result = original;
           for (const rule of applicable) {
-            result = result.replace(rule.condition.regex || rule.condition.literal, rule.replacement);
+            result = rule.span ? removeDecodedSpan(result, rule.span) :
+              result.replace(rule.condition.regex || rule.condition.literal, rule.replacement);
           }
           return result;
         } catch (_) {
@@ -5040,7 +5073,8 @@ const observer = {
         }
       }
       const nativeTransforms = applicable.filter(rule => rule.family === "numericArgument" ||
-        rule.family === "stringArgument" || rule.family === "outboundText" || rule.family === "outboundDecodedText");
+        rule.family === "stringArgument" || rule.family === "outboundText" || rule.family === "outboundDecodedText" ||
+        rule.family === "outboundDecodedSpan");
       if (nativeTransforms.length) {
         try {
           installNativeTransforms(page, window, document, nativeTransforms, records, mayUseTrustedScriptlet);

@@ -3322,6 +3322,19 @@ const result = {
   receiver: errorName(() => retained.call({}, encoded)), missing: decoder.decode(),
   shape: [retained.name, retained.length, slot.configurable, slot.enumerable, slot.writable],
 };
+if (query.get("span") === "1") {
+  const prefix = '<template data-assistant-ads-html=""><aside aria-label';
+  const suffix = "</aside></template>";
+  const markup = prefix + '="Ad">marker' + suffix;
+  result.span = {
+    matching: decoder.decode(bytes("before:" + markup + ":after")),
+    multiple: decoder.decode(bytes(markup + "|" + markup)),
+    empty: decoder.decode(bytes(prefix + suffix)),
+    newline: decoder.decode(bytes(prefix + "\nmarker" + suffix)),
+    foreign: foreign.decode(bytes(markup)),
+    oversize: decoder.decode(bytes(markup + "x".repeat(4096))).length,
+  };
+}
 (async () => {
   if (mode === "revoked" || mode === "reload") {
     await fetch("/stack-create/hold?run=" + run);
@@ -11958,16 +11971,21 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
-def check_trusted_decoder_text(args, stand, profile_root, probe, report):
+def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False):
     row = report["trusted_decoder_text"] = {"scenarios": [], "errors": []}
     original = '"type":"ads","visibility":{"status":"allowed"'
     replacement = '"type":"ads","visibility":{"status":"hidden"'
     tail = f"TextDecoder.prototype.decode, '{original}', '{replacement}')"
+    span = r'TextDecoder.prototype.decode, /<template data-assistant-ads-html=""><aside aria-label.+?<\/aside><\/template>/)'
     for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
         profile = create_profile(profile_root, "trusted-decoder-" + label)
         rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + tail + "\n"
+        if with_span:
+            rules += "127.0.0.1##+js(trusted-replace-outbound-text, " + span + "\n"
         if label == "exception":
             rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + tail + "\n"
+            if with_span:
+                rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + span + "\n"
         encoded = rules.encode("ascii")
         if label != "untrusted":
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -11990,7 +12008,8 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report):
             if "error" in status:
                 raise RuntimeError(status["error"])
             with stand.lock:
-                stand.runs[warm]["next"] = f"{origin}/trusted-decoder/page?run={run}&mode={label}"
+                stand.runs[warm]["next"] = (f"{origin}/trusted-decoder/page?run={run}&mode={label}"
+                                            f"&span={int(with_span)}")
             if label in ("revoked", "reload"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("decoder checkpoint was missed")
@@ -12014,6 +12033,14 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report):
                         "duplicate": f"{match} {original}", "long": original, "options": match, "reads": 1,
                         "chunks": original, "unicode": ["", "\u03c0", ""], "fatal": "TypeError",
                         "receiver": "TypeError", "missing": "", "shape": ["decode", 0, True, True, True]}
+            if with_span:
+                prefix = '<template data-assistant-ads-html=""><aside aria-label'
+                suffix = "</aside></template>"
+                markup = prefix + '="Ad">marker' + suffix
+                first = "" if label not in ("untrusted", "exception") else markup
+                expected["span"] = {"matching": f"before:{first}:after", "multiple": f"{first}|{markup}",
+                                    "empty": prefix + suffix, "newline": prefix + "\nmarker" + suffix,
+                                    "foreign": markup, "oversize": len(markup) + 4096}
             if label in ("revoked", "reload"):
                 expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
             if label == "descriptor":
@@ -20502,6 +20529,8 @@ def main():
                          help="check the trusted native atob text edit and unchanged decoder behavior")
     focused.add_argument("--trusted-decoder-text-only", action="store_true",
                          help="check trusted native TextDecoder literal edits and unchanged streaming behavior")
+    focused.add_argument("--trusted-decoder-span-only", action="store_true",
+                         help="check a trusted bounded TextDecoder text span and unchanged streaming behavior")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20956,15 +20985,15 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
-        elif args.trusted_atob_text_only or args.trusted_decoder_text_only:
+        elif args.trusted_atob_text_only or args.trusted_decoder_text_only or args.trusted_decoder_span_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_atob_text(args, stand, profiles, probe, report)
-            if args.trusted_decoder_text_only:
-                check_trusted_decoder_text(args, stand, profiles, probe, report)
+            if args.trusted_decoder_text_only or args.trusted_decoder_span_only:
+                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=args.trusted_decoder_span_only)
             check_trusted_string_argument(args, stand, profiles, probe, report)
             check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_string_argument_only:
