@@ -1433,7 +1433,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
-    const name = documentProperty ? target.slice("document.".length) : target;
+    const dateNow = target === "Date.now";
+    const name = dateNow ? "now" : documentProperty ? target.slice("document.".length) : target;
     const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
     if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
       return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
@@ -1444,7 +1445,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
         (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
-    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty,
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, dateNow,
+      root: dateNow ? "Date" : undefined,
       key: "current-script:" + JSON.stringify(args.slice(1)) });
   }
   if (PROPERTY_ABORTS.has(token)) {
@@ -3876,6 +3878,17 @@ function currentScriptMatcher(document, group, work) {
   };
 }
 
+function nativeDateNowTarget(page) {
+  const owner = Object.getOwnPropertyDescriptor(page, "Date");
+  const target = owner && owner.value;
+  if (typeof target !== "function" || Cu.isProxy(target) || Cu.waiveXrays(Cu.getGlobalForObject(target)) !== page ||
+      !/^function Date\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(target))) return null;
+  const method = Object.getOwnPropertyDescriptor(target, "now");
+  return method && typeof method.value === "function" && !Cu.isProxy(method.value) &&
+    /^function now\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(method.value)) ?
+    target : null;
+}
+
 function installCurrentScriptAborts(page, document, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
@@ -3886,12 +3899,10 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
     }
   }
   for (const group of grouped.values()) {
-    const { name, documentProperty } = group[0];
-    const target = documentProperty ? Cu.waiveXrays(document) : page;
-    if (records.some(record => (record.target || page) === target && record.name === name)) {
-      continue;
-    }
+    const { name, documentProperty, dateNow } = group[0];
     try {
+      const target = dateNow ? nativeDateNowTarget(page) : documentProperty ? Cu.waiveXrays(document) : page;
+      if (!target || records.some(record => (record.target || page) === target && record.name === name)) continue;
       const current = currentScriptProperty(target, name, documentProperty);
       if (!current) {
         continue;
@@ -3899,8 +3910,15 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       const { descriptor, inherited } = current;
       let value = descriptor ? descriptor.value : undefined;
       let assigned = false;
+      let installed = null;
       const matches = currentScriptMatcher(document, group, work);
       function validate() {
+        if (dateNow) {
+          const owner = Object.getOwnPropertyDescriptor(page, "Date");
+          const slot = Object.getOwnPropertyDescriptor(target, name);
+          if (!owner || owner.value !== target || !slot || !installed || slot.get !== installed.get ||
+              slot.set !== installed.set || !slot.configurable || slot.enumerable !== installed.enumerable) return;
+        }
         if (matches()) signal.throwError();
       }
       const get = Cu.exportFunction(() => {
@@ -3914,9 +3932,11 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       }, page);
       const enumerable = inherited ? false : !!(descriptor && descriptor.enumerable);
       Object.defineProperty(target, name, { configurable: true, enumerable, get, set });
+      installed = dateNow ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
       records.push({ target, name, stop() {
         const owned = Object.getOwnPropertyDescriptor(target, name);
-        if (!owned || !owned.configurable || owned.enumerable !== enumerable || owned.get !== get || owned.set !== set) {
+        if (!owned || !installed || !owned.configurable || owned.enumerable !== enumerable ||
+            owned.get !== installed.get || owned.set !== installed.set) {
           return;
         }
         if (descriptor && !inherited) {
