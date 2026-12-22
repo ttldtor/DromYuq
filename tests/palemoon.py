@@ -275,13 +275,19 @@ setTimeout(function () {
   var link = document.createElement("a");
   link.href = target("noopener"); link.target = "_blank"; link.rel = "noopener";
   document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(function () {
+  var deadline = performance.now() + 20000;
+  function waitForClosedPopups() {
+    var closed = {directClosed: !direct || direct.closed, blankClosed: !blank || blank.closed,
+      exceptionClosed: !except || except.closed, reusedClosed: !reused || reused.closed};
+    if (performance.now() < deadline && Object.keys(closed).some(function (name) { return !closed[name]; })) {
+      setTimeout(waitForClosedPopups, 50);
+      return;
+    }
     var request = new XMLHttpRequest(); request.open("POST", "/result?run=" + run);
     request.onload = function () { location.href = target("same-tab"); };
-    request.send(JSON.stringify({directClosed: !direct || direct.closed,
-      blankClosed: !blank || blank.closed, exceptionClosed: !except || except.closed,
-      reusedClosed: !reused || reused.closed}));
-  }, 3000);
+    request.send(JSON.stringify(closed));
+  }
+  waitForClosedPopups();
 }, 500);
 </script>"""
 
