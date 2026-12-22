@@ -6236,6 +6236,34 @@ void allResourceFilters() {
   expectContext(rules, Decision::BLOCK, 6, "https://target.test/common?q", Party::FIRST, "target.test", Resource::POPUP);
 }
 
+void leadingWildcardLiterals() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||*ontent.steamplay.*^$all\n"
+                                   "||*cancel.wildcard.*^$all\n"
+                                   "||*CANCEL.WILDCARD.*^$all,badfilter\n"
+                                   "||*except.wildcard.*^$all\n"
+                                   "@@||*except.wildcard.*^$script\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 7, 8, 1, 1}),
+        "Leading wildcard literals keep typed exceptions and badfilter identities");
+  for (const auto resource : dromyuq::SUPPORTED_RESOURCES) {
+    const bool hiding = resource == Resource::GENERICHIDE || resource == Resource::SPECIFICHIDE;
+    expectContext(rules, hiding ? Decision::NO_MATCH : Decision::BLOCK, hiding ? 0 : 1,
+                  "https://content.steamplay.example/x", Party::THIRD, "content.steamplay.example", resource);
+  }
+  expectContext(rules, Decision::BLOCK, 1, "https://other.test/content.steamplay.example/x", Party::THIRD,
+                "other.test");
+  expectContext(rules, Decision::BLOCK, 1, "https://other.test/?target=ontent.steamplay.example", Party::THIRD,
+                "other.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://content.steamplay-example.test/x", Party::THIRD,
+                "content.steamplay-example.test");
+  expectContext(rules, Decision::NO_MATCH, 0, "https://cancel.wildcard.test/x", Party::THIRD, "cancel.wildcard.test");
+  expectContext(rules, Decision::EXCEPTION, 5, "https://except.wildcard.test/x", Party::THIRD, "except.wildcard.test");
+  expectContext(rules, Decision::BLOCK, 4, "https://except.wildcard.test/x", Party::THIRD, "except.wildcard.test",
+                Resource::DOCUMENT);
+}
+
 void otherFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -7436,6 +7464,7 @@ int main() {
   pingWildcardFilters();
   otherFilters();
   allResourceFilters();
+  leadingWildcardLiterals();
   inlineScriptScopePriority();
   websocketFilters();
   scopedTypedEmptyFilters();
