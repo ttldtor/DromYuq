@@ -717,7 +717,7 @@ function patternMatches(pattern, value, exact = false) {
 }
 
 function parseTimer(args, method) {
-  const predicate = methodPredicate(args[1] || "");
+  const predicate = timerPredicate(args[1] || "");
   const delay = args[2] || "";
   if (args.length > 3 || !predicate) {
     return null;
@@ -836,6 +836,43 @@ function parseFinitePattern(pattern, singleDot = false) {
     return null;
   }
   return { regex: new RegExp(body, flags) };
+}
+
+function timerPredicate(pattern) {
+  const finite = methodPredicate(pattern);
+  if (finite) return finite;
+  const negated = pattern.startsWith("!"), value = negated ? pattern.slice(1) : pattern;
+  if (value[0] !== "/" || !value.endsWith("/") || value.length - 2 > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const body = value.slice(1, -1), punctuation = "\\^$.*+?()[]{}|/-", operators = "\\^$.*+?()[]|/";
+  let compiled = "", previous = null, classes = 0, repeated = false;
+  for (let index = 0; index < body.length;) {
+    const character = body[index];
+    if (character === "[") {
+      if (body.slice(index, index + 5) !== "[a-z]") return null;
+      index += 5;
+      const repeat = body[index] === "+";
+      if (repeat && (repeated || previous === null || (previous >= "a" && previous <= "z"))) return null;
+      compiled += "[a-z]" + (repeat ? "+" : "");
+      if (repeat) { repeated = true; ++index; }
+      ++classes;
+      previous = null;
+      continue;
+    }
+    let literal = character;
+    if (character === "\\") {
+      literal = body[++index];
+      if (literal === undefined || !punctuation.includes(literal)) return null;
+    } else if (character.charCodeAt(0) < 0x20 || character.charCodeAt(0) > 0x7e ||
+        operators.includes(character) || (character === "{" && /[0-9,]/.test(body[index + 1] || ""))) {
+      return null;
+    }
+    compiled += (punctuation.includes(literal) ? "\\" : "") + literal;
+    previous = literal;
+    ++index;
+  }
+  // A repeated run cannot contain its immediate left delimiter; all other tokens have fixed length.
+  // Each run is therefore scanned/backtracked only once, with at most a bounded fixed-length suffix.
+  return classes ? {regex: new RegExp(compiled), negated} : null;
 }
 
 function popupPredicate(pattern) {
