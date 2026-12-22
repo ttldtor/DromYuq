@@ -1121,6 +1121,14 @@ A text pattern can also trap the native `EventTarget.prototype.addEventListener`
 under its original prototype. It composes with `prevent-addEventListener` and
 retains native registration for scripts and receivers outside the rule.
 
+Use `example.test##+js(acs, onload)` to trap the verified native
+`window.onload` accessor during inline or external script execution in a
+matching top-level document. A rule can instead supply a supported
+script-text predicate. The original browser getter and setter retain the
+handler, native receiver checks and event delivery when the current
+script does not match. Rule reload or replacement of the accessor
+retires the trap.
+
 ### Aborting property access by call stack
 
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or

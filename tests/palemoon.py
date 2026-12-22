@@ -21490,6 +21490,7 @@ def main():
                 check_document_create_stack(args, stand, profiles, probe, report)
                 check_element_remove_stack(args, stand, profiles, probe, report)
                 check_event_target_current_script(args, stand, profiles, probe, report)
+                check_current_window_onload(args, stand, profiles, probe, report)
                 check_protected_event_listener(args, stand, profiles, probe, report)
                 check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
                 check_trusted_string_argument(args, stand, profiles, probe, report)
