@@ -3295,6 +3295,46 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
                 return
             body = response
 
+        elif path == "/string-argument/page":
+            body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const owner = String.prototype, starts = owner.startsWith, index = owner.indexOf;
+function values(start, find) {
+  return [start.call("prefix", "/ad-free-subscription"), start.call("/watch", "/contact-us/"),
+    start.call("xx/x", "/contact-us/", 2), start.call("xx/x", "/contact-us/", 1),
+    find.call("none: VAST content", "VAST"), find.call("none..none VAST", "VAST", 2),
+    start.call(new String("/watch"), "/contact-us/")];
+}
+function errorName(call) {
+  try { call(); return "no error"; } catch (error) { return error.name; }
+}
+let searchReads = 0, receiverReads = 0;
+const search = {toString() { searchReads++; return "/contact-us/"; }};
+const receiver = {toString() { receiverReads++; return "/watch"; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = frame.contentWindow.String.prototype;
+const result = {initial:values(starts, index), foreign:values(foreign.startsWith, foreign.indexOf),
+  native:[starts.call("/watch", search), starts.call(receiver, "/contact-us/"), searchReads, receiverReads,
+    errorName(() => starts.call("/watch", /x/)), errorName(() => starts.call(null, "/contact-us/")),
+    errorName(() => new starts("/contact-us/")), starts.call("undefined"), index.call("undefined"),
+    starts.name, index.name, starts.length, index.length]};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = values(owner.startsWith, owner.indexOf);
+    result.retained = values(starts, index);
+    result.sameSlots = starts === owner.startsWith && index === owner.indexOf;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    owner.startsWith = assigned;
+    result.assignment = owner.startsWith === assigned;
+    result.retained = values(starts, index);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/numeric-argument/page":
             body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><script>
 const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
@@ -11838,6 +11878,81 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
+def check_trusted_string_argument(args, stand, profile_root, probe, report):
+    row = report["trusted_string_argument"] = {"scenarios": [], "errors": []}
+    ordinary = [False, False, False, False, 6, 11, False]
+    filtered = [True, True, True, False, 0, 6, True]
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "string-argument-" + label)
+        head = "127.0.0.1##+js(trusted-replace-argument, String.prototype."
+        contact = r'startsWith, 0, json:"/", condition, /^\/contact-us\/$/)'
+        text = (head + "startsWith, 0, , condition, /ad-free-subscription)\n" + head + contact + "\n" +
+                head + 'indexOf, 0, json:"none", condition, VAST)\n')
+        if label == "exception":
+            text += "127.0.0.1#@#+js(trusted-replace-argument.js, String.prototype." + contact + "\n"
+        encoded = text.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("string-argument-warm"), stand.new_run("string-argument")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/string-argument/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("string query checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("string query reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no string query result")
+            page = item["page"] = case["result"]
+            initial = (ordinary if label == "untrusted" else
+                       [True, False, False, False, 0, 6, False] if label == "exception" else filtered)
+            expected = {"initial": initial, "foreign": ordinary,
+                        "native": [False, label not in ("untrusted", "exception"), 1, 1,
+                                   "TypeError", "TypeError", "TypeError", True, 0, "startsWith", "indexOf", 1, 1]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": ordinary, "retained": ordinary, "sameSlots": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": [False, False, False, False, 0, 6, False]})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_numeric_argument(args, stand, profile_root, probe, report, with_number=False):
     name = "trusted_number_argument" if with_number else "trusted_numeric_argument"
     row = report[name] = {"scenarios": [], "errors": []}
@@ -20143,6 +20258,8 @@ def main():
                          help="check trusted numeric argument replacements, native coercion, exceptions and revocation")
     focused.add_argument("--trusted-number-argument-only", action="store_true",
                          help="check trusted Number calls, native construction, exceptions and revocation")
+    focused.add_argument("--trusted-string-argument-only", action="store_true",
+                         help="check trusted native string arguments, receivers, scope, exceptions and revocation")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -20597,6 +20714,14 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.trusted_string_argument_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_string_argument(args, stand, profiles, probe, report)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_numeric_argument_only or args.trusted_number_argument_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21097,6 +21222,8 @@ def main():
         checks.append(report["trusted_numeric_argument"])
     if "trusted_number_argument" in report:
         checks.append(report["trusted_number_argument"])
+    if "trusted_string_argument" in report:
+        checks.append(report["trusted_string_argument"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
     if "element_remove_stack" in report:
