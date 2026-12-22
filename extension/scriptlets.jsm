@@ -3449,10 +3449,8 @@ function captureStackElementRemove(page) {
       Object.getPrototypeOf(html.owner) !== element.owner || Object.getPrototypeOf(element.owner) !== node.owner ||
       Object.getOwnPropertyDescriptor(html.owner, "remove")) return null;
   const method = stackDescriptor(element.owner, "remove");
-  const ownerDocument = stackDescriptor(node.owner, "ownerDocument");
-  if (!method || typeof method.value !== "function" || !method.configurable || !method.writable ||
-      !ownerDocument || typeof ownerDocument.get !== "function") return null;
-  return { element, html, node, method, ownerDocument };
+  if (!method || typeof method.value !== "function" || !method.configurable || !method.writable) return null;
+  return { element, html, method };
 }
 
 function stackElementRemoveOwner(page, captured) {
@@ -3466,20 +3464,22 @@ function stackHTMLElementRemoveReceiver(page, receiver, captured) {
   if (!sameStackDescriptor(page, "HTMLElement", html.slot) ||
       !sameStackDescriptor(html.value, "prototype", html.prototype) ||
       Object.getPrototypeOf(html.owner) !== element.owner) return false;
+  return stackPrototypeIncludes(receiver, html.owner);
+}
+
+function stackPrototypeIncludes(receiver, prototype) {
   for (let owner = receiver, depth = 0; owner && depth < MAX_CHAIN_PROTOTYPES; depth++) {
     if (typeof owner !== "object" || Cu.isProxy(owner)) return false;
-    if (owner === html.owner) return true;
-    if (owner === element.owner) return false;
+    if (owner === prototype) return true;
     owner = Object.getPrototypeOf(owner);
   }
   return false;
 }
 
-function stackElementRemoveAssignment(receiver, page, document, captured) {
-  if (receiver === captured.html.owner) return true;
-  if (!sameStackDescriptor(captured.node.owner, "ownerDocument", captured.ownerDocument)) return false;
-  return Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(page)) &&
-    Cu.waiveXrays(Reflect.apply(captured.ownerDocument.get, receiver, [])) === Cu.waiveXrays(document);
+function stackElementRemoveAssignment(receiver, page, captured) {
+  return typeof Cu.getGlobalForObject === "function" &&
+    Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(page)) &&
+    stackPrototypeIncludes(receiver, captured.element.owner);
 }
 
 const stackCreationObserver = {
@@ -3820,7 +3820,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
           if (Cu.isProxy(receiver)) return;
           if (receiver !== owner) {
             if (captured.htmlInsert ? !stackHTMLInsertReceiver(receiver, page, document, captured.htmlInsert) :
-                captured.elementRemove ? !stackElementRemoveAssignment(receiver, page, document, captured.elementRemove) :
+                captured.elementRemove ? !stackElementRemoveAssignment(receiver, page, captured.elementRemove) :
                 !samePageChainObject(receiver, page)) return;
             descriptor = Object.getOwnPropertyDescriptor(receiver, property);
             if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
