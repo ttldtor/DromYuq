@@ -5368,6 +5368,25 @@ for (const name of names) Object.defineProperty(own, name, {value:17, configurab
 const page = { initial:assign(object, 42), foreign:assign(other, 43), own:assign(own, 44),
   nullPrototype:assign(Object.create(null), 45),
   slots:saved.map(slot => slot ? [typeof slot.get, typeof slot.set, slot.configurable, slot.enumerable] : null) };
+const special = Object.getOwnPropertyDescriptor(owner, "special");
+const left = {}, right = {};
+const specialValue = target => target.special ?? null;
+const ownsSpecial = target => nativeObject.prototype.hasOwnProperty.call(target, "special");
+const boolean = page.boolean = { initial:specialValue(left), trapped:Boolean(special && special.set) };
+left.special = false;
+right.special = null;
+boolean.compatible = [specialValue(left), specialValue(right), ownsSpecial(left), ownsSpecial(right)];
+if (special && special.set) {
+  special.set.call(other, "foreign");
+  special.set.call(nativeObject.create(null), "detached");
+  let traps = 0;
+  special.set.call(new Proxy(left, {getPrototypeOf() { traps++; return owner; }}), "proxy");
+  boolean.borrowed = [specialValue(left), ownsSpecial(other), traps];
+}
+left.special = "mismatch";
+boolean.mismatch = [specialValue(left), specialValue(right), specialValue(owner), ownsSpecial(left)];
+right.special = false;
+boolean.afterMismatch = [specialValue(left), specialValue(right), specialValue(owner), ownsSpecial(right)];
 if (saved[0]) {
   saved[0].set.call(other, 77);
   page.borrowedForeign = other[names[0]];
@@ -5377,6 +5396,10 @@ if (saved[0]) {
     await fetch("/stack-create/hold?run=" + run);
     page.after = assign({}, 49);
     page.cleared = names.map(name => Object.getOwnPropertyDescriptor(owner, name) === undefined);
+    const slot = nativeObject.getOwnPropertyDescriptor(owner, "special");
+    const after = {};
+    after.special = "own";
+    boolean.reloaded = [slot.value, slot.writable, specialValue(after), ownsSpecial(after), specialValue(right)];
   } else if (mode === "descriptor") {
     Object.defineProperty(owner, names[0], {value:"page", configurable:true, writable:true});
     const successor = {};
@@ -5384,6 +5407,9 @@ if (saved[0]) {
     page.replaced = successor[names[0]];
     page.after = assign(successor, 49);
     page.pageValue = owner[names[0]];
+    nativeObject.defineProperty(owner, "special", {value:"kept", configurable:true, writable:true});
+    special.set.call(left, "stale");
+    boolean.replaced = specialValue(left);
   } else if (mode === "root") {
     window.Object = function ReplacementObject() {};
     page.after = assign({}, 49);
@@ -15605,10 +15631,12 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
         list_path = profile / "dromyuq-imported-filters.txt"
         rules = "".join(f"127.0.0.1##+js(set, Object.prototype.{name}, undefined)\n"
                         for name in ("adBlockerPop", "adblockPlugin"))
+        rules += "127.0.0.1##+js(set, Object.prototype.special, true)\n"
         if label == "stock":
             rules = ""
         if label == "exception":
             rules += "127.0.0.1#@#+js(set-constant.js, Object.prototype.adBlockerPop, undefined)\n"
+            rules += "127.0.0.1#@#+js(set-constant.js, Object.prototype.special, true)\n"
         list_path.write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("prototype-undefined-warm"), stand.new_run("prototype-undefined")
         case = stand.runs[run]
@@ -15639,6 +15667,16 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
             trap = [None, False]
             expected = {"initial": [trap, trap], "foreign": [[43, True]] * 2, "own": [[44, True]] * 2,
                         "nullPrototype": [[45, True]] * 2, "slots": [flags, flags], "borrowedForeign": 43}
+            boolean = expected["boolean"] = {
+                "initial": True, "trapped": True, "compatible": [True, True, False, False],
+                "borrowed": [True, False, 0], "mismatch": ["mismatch", "mismatch", "mismatch", False],
+                "afterMismatch": [False, False, False, False],
+            }
+            if label in ("stock", "exception"):
+                boolean.update({"initial": None, "trapped": False, "compatible": [False, None, True, True],
+                                "mismatch": ["mismatch", None, None, True],
+                                "afterMismatch": ["mismatch", False, None, True]})
+                boolean.pop("borrowed")
             if label == "stock":
                 expected.update({"initial": [[42, True]] * 2, "slots": [None, None]})
                 expected.pop("borrowedForeign")
@@ -15647,6 +15685,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected.pop("borrowedForeign")
             if label == "reload":
                 expected.update({"after": [[49, True]] * 2, "cleared": [True, True]})
+                boolean["reloaded"] = [False, True, "own", True, False]
             if label == "root":
                 expected["after"] = [[49, True]] * 2
                 expected["callable"] = [[51, True]] * 2
@@ -15655,6 +15694,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected["proxy"] = [0, True]
             if label == "descriptor":
                 expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
+                boolean["replaced"] = "kept"
             if page != expected:
                 raise RuntimeError(f"expected {expected!r}, observed {page!r}")
         except (OSError, RuntimeError, KeyError) as error:

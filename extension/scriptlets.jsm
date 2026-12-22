@@ -112,7 +112,7 @@ const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-i
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
 const CURRENT_WINDOW_ONLOAD = "onload";
-const PROTOTYPE_UNDEFINED_NAMES = new Set(["adBlockerPop", "adblockPlugin"]);
+const PROTOTYPE_CONSTANTS = new Map([["adBlockerPop", "undefined"], ["adblockPlugin", "undefined"], ["special", "true"]]);
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -1661,11 +1661,11 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "trusted-set-constant" || token === "trusted-set") {
     return trustedSource || exception ? parseTrustedObjectConstant(args) : null;
   }
-  if ((token === "set-constant" || token === "set") && args.length === 3 && args[2] === "undefined" &&
+  if ((token === "set-constant" || token === "set") && args.length === 3 &&
       args[1].startsWith("Object.prototype.")) {
     const name = args[1].slice("Object.prototype.".length);
-    return PROTOTYPE_UNDEFINED_NAMES.has(name) ? {family: "prototypeUndefined", name,
-      key: "set:" + args[1] + ":undefined"} : null;
+    return PROTOTYPE_CONSTANTS.get(name) === args[2] ? {family: "prototypeConstant", name,
+      value: args[2] === "true" ? true : undefined, key: "set:" + args[1] + ":" + args[2]} : null;
   }
   const segments = (args[1] || "").split(".");
   if (args.length < 2 || args.length > 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -3939,7 +3939,7 @@ const stackCreationObserver = {
       const prototypeNames = new Set();
       if (prototypeRoot && Object.getPrototypeOf(prototypeRoot.owner) === null &&
           pageNativeFunction(page, prototypeRoot.value, "Object")) {
-        for (const name of PROTOTYPE_UNDEFINED_NAMES) {
+        for (const name of PROTOTYPE_CONSTANTS.keys()) {
           if (!Object.getOwnPropertyDescriptor(prototypeRoot.owner, name)) prototypeNames.add(name);
         }
       }
@@ -4585,7 +4585,7 @@ function installCurrentWindowOnloadAbort(page, document, window, signal, group, 
   }});
 }
 
-function installPrototypeUndefined(page, document, window, rules, records) {
+function installPrototypeConstants(page, document, window, rules, records) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const root = snapshot && snapshot.prototypeRoot;
   if (!root || !snapshot.prototypeNames.size) return;
@@ -4594,14 +4594,30 @@ function installPrototypeUndefined(page, document, window, rules, records) {
   const sameRoot = () => sameStackDescriptor(page, "Object", root.slot) &&
     sameStackDescriptor(root.value, "prototype", root.prototype) && Object.getPrototypeOf(owner) === null;
   if (!sameRoot()) return;
-  for (const {name} of rules) {
+  for (const {name, value} of rules) {
     if (!snapshot.prototypeNames.has(name) || Object.getOwnPropertyDescriptor(owner, name)) continue;
     let installed = null;
+    let released = false;
+    let current = value;
     const owns = () => installed && sameStackDescriptor(owner, name, installed);
-    const get = Cu.exportFunction(() => undefined, page);
+    const get = Cu.exportFunction(() => current, page);
     const set = Cu.exportFunction(function (next) {
       if (!owns()) return;
-      if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) return;
+      if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) {
+        if (value === undefined || (!released && (next == null || typeof next === "boolean"))) return;
+        try {
+          if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
+          const receiver = Cu.waiveXrays(this);
+          if (receiver !== owner && (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) !== page ||
+              !ordinaryPrototypeIncludes(receiver, owner) || Object.getOwnPropertyDescriptor(receiver, name))) return;
+          // The reference setter shares an incompatible write across all inheriting objects.
+          released = true;
+          current = next;
+        } catch (_) {
+          // A borrowed setter must leave the shared value alone for a foreign receiver.
+        }
+        return;
+      }
       assignInheritedDataProperty(this, owner, name, next, value => {
         Object.defineProperty(owner, name, {configurable: true, enumerable: true, writable: true, value});
       }, true);
@@ -4609,7 +4625,12 @@ function installPrototypeUndefined(page, document, window, rules, records) {
     Object.defineProperty(owner, name, {configurable: true, enumerable: false, get, set});
     installed = stackDescriptor(owner, name);
     records.push({target: owner, name, stop() {
-      if (owns()) Reflect.deleteProperty(owner, name);
+      if (!owns()) return;
+      if (released) {
+        Object.defineProperty(owner, name, {configurable: true, enumerable: false, writable: true, value: current});
+      } else {
+        Reflect.deleteProperty(owner, name);
+      }
     }});
   }
 }
@@ -5242,10 +5263,10 @@ const observer = {
         }
       }
       const chains = new Map();
-      const prototypeConstants = applicable.filter(rule => rule.family === "prototypeUndefined");
+      const prototypeConstants = applicable.filter(rule => rule.family === "prototypeConstant");
       if (prototypeConstants.length) {
         try {
-          installPrototypeUndefined(page, document, window, prototypeConstants, records);
+          installPrototypeConstants(page, document, window, prototypeConstants, records);
         } catch (_) {
           // Missing early ownership leaves the page prototype unchanged.
         }
