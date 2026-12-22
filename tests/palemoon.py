@@ -21387,6 +21387,7 @@ def main():
             check_native_script_noop_reload(args, stand, profiles, probe, report)
             if not WINDOWS and not MACOS:
                 check_ancestor_scriptlets(args, stand, profiles, probe, report)
+                check_trusted_timer_delay(args, stand, profiles, report, boolean=True)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_trusted_node_text(args, stand, profiles, report)
             check_trusted_text_span(args, stand, profiles, report)

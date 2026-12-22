@@ -668,6 +668,18 @@ the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
 
+The trusted `rpnt` rule can also replace fixed boolean declarations in
+inline script text. The narrow regular expression lists ASCII declaration
+names, and the replacement keeps the captured name with value `false`.
+
+~~~text
+example.test##+js(rpnt, script, /const (showAds|allowAdLink) = true;/g, const $1 = false;)
+~~~
+
+The rule edits every matching declaration within the existing per-node
+work and size limits. Exact exceptions, list trust and page CSP keep their
+usual checks.
+
 Supported element names are <code>script</code>, <code>style</code> and
 <code>noscript</code>. Use <code>\#text</code> to clear an ordinary HTML
 text node. Text inside script, style and noscript elements uses the
