@@ -669,6 +669,7 @@ HTTP(S) document. A matching exception can use any of the four aliases.
 ~~~text
 example.test##+js(trusted-rpnt, script, notice-old, notice-new, sedCount, 1)
 example.test##+js(rpnt, script, /adSource.*\,/)
+example.test##+js(rpnt, script, /var adKey = '[a-zA-Z]{15}'/, var adKey = 'header')
 ~~~
 
 A nonempty literal replaces all its occurrences, up to 128 per script.
@@ -676,6 +677,8 @@ A supported finite regular expression replaces its first match. The
 replacement is literal text, and omitting it removes the match. The comma form
 starts at the first matching ASCII identifier on a qualifying line
 and deletes through that line's last comma. It accepts an empty replacement.
+For quoted script values, `[a-zA-Z]{N}` matches an exact run of 1 to 32 ASCII
+letters inside single quotes with literal text around it.
 The optional <code>includes</code> and <code>excludes</code> predicates restrict
 the script body. <code>condition</code> supplies the inclusion predicate when
 <code>includes</code> has no value. Use <code>sedCount</code> from 1 to 128
