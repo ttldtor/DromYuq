@@ -17448,6 +17448,9 @@ def check_reload(args, stand, profile_root, probe, report):
         rules = profile / "dromyuq-rules.txt"
         rules.write_text(initial, encoding="utf-8")
         (profile / "reload-probe").touch()
+        delayed_ack = args.rules_reload_only and name == "recover-rules"
+        if delayed_ack:
+            (profile / "reload-delay-done").touch()
 
         current = stand.new_run(name)
         browser = Browser(args.browser, profile, stand.url(current))
@@ -17487,10 +17490,14 @@ def check_reload(args, stand, profile_root, probe, report):
             row["errors"].append(str(error))
         finally:
             try:
+                shutdown_started = time.monotonic()
                 (profile / "reload-stop").touch()
-                result = read_status_probe(browser, 2, "reload-done.json")
+                result = read_status_probe(browser, args.timeout, "reload-done.json")
+                row["probe_shutdown_seconds"] = time.monotonic() - shutdown_started
                 if "error" in result:
                     row["errors"].append(result["error"])
+                if delayed_ack and row["probe_shutdown_seconds"] <= 2:
+                    row["errors"].append("The delayed reload shutdown acknowledgement was not exercised")
             except (OSError, RuntimeError) as error:
                 row["errors"].append(str(error))
             finally:
@@ -17822,6 +17829,8 @@ def main():
                          help="run webtracking checks after filling source scope capacity")
     focused.add_argument("--cookie-remover-only", action="store_true",
                          help="run isolated JS-visible cookie removal checks only")
+    focused.add_argument("--rules-reload-only", action="store_true",
+                         help="check rule reload and delayed status probe teardown")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
                          help="run isolated set-cookie and bounded reload checks only")
     focused.add_argument("--timed-remove-attr-only", action="store_true",
@@ -18013,6 +18022,13 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
         elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
+        elif args.rules_reload_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_reload(args, stand, profiles, probe, report)
         elif args.popup_switch_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
