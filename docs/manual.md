@@ -555,6 +555,20 @@ prototypes in other realms and unrelated names keep their behavior.
 Reloading rules removes the owned accessor, and an exact exception
 prevents its installation.
 
+The `Object.prototype.special` form accepts the `true` constant under the
+same prototype checks. Boolean and nullish assignments leave the constant
+active. The first incompatible assignment releases the mask and shares the
+assigned value through the inherited property. Reloading preserves that value
+as ordinary page data.
+
+### Opening the direct link of a form button
+
+The `multiup` scriptlet handles a primary user click on a button that is
+directly inside a form and has a nonempty `link` attribute. It follows a valid
+HTTP(S) destination in the same page without including credentials. Other
+clicks keep their ordinary form behavior. An exact exception or removal of the
+rule retires the listener.
+
 ### Aborting reads or writes to page properties
 
 `abort-on-property-read` (`aopr`) can stop a page script when it reads a
@@ -853,6 +867,11 @@ For removal, the decoder variant also accepts two literal delimiters
 separated by a single `.+?` in slash notation. This removes the first
 nonempty delimited span on one line. The 4,096-code-unit limit applies
 to each returned chunk, and exact exceptions and list trust still apply.
+
+Two fixed anchored forms from uAssets also remove matching shared HTML or
+body chunks that contain their respective ad markers. The body form preserves
+everything after the matching template and newline. Other input stays on the
+ordinary decoding path.
 
 ### Renaming a key in a trusted JSON argument
 

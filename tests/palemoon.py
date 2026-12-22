@@ -1769,6 +1769,38 @@ Promise.all(resources.map(name => new Promise(resolve => {
                 self.record("GET", path, run, case, 200, len(body))
             self.send(200, body, mime)
             return
+        if path.startswith("/multiup/"):
+            body = b""
+            mime = "text/plain"
+            if path == "/multiup/page":
+                body = b'''<!doctype html><link rel="icon" href="data:,">
+<form action="/multiup/default"><input name="run" type="hidden"><button>Continue</button></form>
+<script>
+const query = new URLSearchParams(location.search), mode = query.get("mode");
+const button = document.querySelector("button"), input = document.querySelector("input");
+input.value = query.get("run");
+let link = "/multiup/direct?run=" + input.value;
+if (mode === "invalid") link = "data:text/plain,invalid";
+if (mode === "credentials") link = "http://user:password@" + location.host + link;
+button.setAttribute("link", link);
+if (mode === "nested") {
+  const container = document.createElement("div");
+  button.parentNode.appendChild(container);
+  container.appendChild(button);
+}
+button.focus();
+fetch("/multiup/ready?run=" + input.value).then(() => {
+  if (mode === "synthetic") button.click();
+});
+</script>'''
+                mime = "text/html; charset=utf-8"
+            elif path not in ("/multiup/direct", "/multiup/default", "/multiup/ready"):
+                self.send(404)
+                return
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, mime)
+            return
         if path == "/adsbygoogle-fixture/page":
             config = case["adsbygoogle_fixture"]
             body = b'''<!doctype html><link rel="icon" href="data:,"><body>
@@ -3364,17 +3396,45 @@ if (query.get("span") === "1") {
     oversize: decoder.decode(bytes(markup + "x".repeat(4096))).length,
   };
 }
+const shared = query.get("shared") === "1";
+const htmlStart = '{"version":1,"type":"shared","html":"<template';
+const htmlEnd = '[{\\"adDataToken\\":\\"eyJAA';
+const html = htmlStart + " foo>assistant-adsx" + htmlEnd;
+const bodyStart = 'Q1==\\",\\"body\\"';
+const bodyEnd = '</template></span></template>"}\n';
+const adBody = bodyStart + "xhideThisAdy" + bodyEnd + "preserved";
+if (shared) {
+  const referenceHTML = /^\{"version":1\,"type":"shared"\,"html":"<template[ "<>=\\a-z-]+?assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/;
+  const referenceBody = /^[0-9A-Za-z]+==\\"\,\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/;
+  const samples = [html, htmlStart + " foo>assistant-ads\uD83D\uDE42" + htmlEnd, "x" + html,
+    htmlStart + "\tassistant-adsx" + htmlEnd, htmlStart + " foo>assistant-ads" + htmlEnd,
+    htmlStart + " foo>assistant-ads\nx" + htmlEnd, htmlStart + " foo>assistant-ads" + "x".repeat(4100) + htmlEnd,
+    adBody, bodyStart + "hideThisAdy" + bodyEnd, bodyStart + "xhideThisAd\ny" + bodyEnd,
+    "-" + adBody, bodyStart + "xhideThisAdy" + bodyEnd.trimEnd()];
+  const allowed = mode !== "untrusted" && mode !== "exception";
+  const expected = samples.map(input => input.length <= 4096 ? input.replace(referenceHTML, "").replace(referenceBody, "") : input);
+  result.shared = {
+    referenceMatches: expected.filter((value, index) => value !== samples[index]).length,
+    differences: samples.map((input, index) => decoder.decode(bytes(input)) === (allowed ? expected[index] : input) ? -1 : index)
+                        .filter(index => index >= 0),
+    foreign: foreign.decode(bytes(html)) === html && foreign.decode(bytes(adBody)) === adBody,
+  };
+}
 (async () => {
   if (mode === "revoked" || mode === "reload") {
     await fetch("/stack-create/hold?run=" + run);
     result.current = decoder.decode(encoded);
     result.retained = retained.call(decoder, encoded);
     result.sameSlot = decoder.decode === retained;
+    if (shared) result.sharedAfter = retained.call(decoder, bytes(html)) === html &&
+                                    retained.call(decoder, bytes(adBody)) === adBody;
   } else if (mode === "descriptor") {
     const assigned = () => "page";
     TextDecoder.prototype.decode = assigned;
     result.assignment = decoder.decode === assigned;
     result.retained = retained.call(decoder, encoded);
+    if (shared) result.sharedAfter = retained.call(decoder, bytes(html)) === html &&
+                                    retained.call(decoder, bytes(adBody)) === adBody;
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
 })().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
@@ -5395,6 +5455,25 @@ for (const name of names) Object.defineProperty(own, name, {value:17, configurab
 const page = { initial:assign(object, 42), foreign:assign(other, 43), own:assign(own, 44),
   nullPrototype:assign(Object.create(null), 45),
   slots:saved.map(slot => slot ? [typeof slot.get, typeof slot.set, slot.configurable, slot.enumerable] : null) };
+const special = Object.getOwnPropertyDescriptor(owner, "special");
+const left = {}, right = {};
+const specialValue = target => target.special ?? null;
+const ownsSpecial = target => nativeObject.prototype.hasOwnProperty.call(target, "special");
+const boolean = page.boolean = { initial:specialValue(left), trapped:Boolean(special && special.set) };
+left.special = false;
+right.special = null;
+boolean.compatible = [specialValue(left), specialValue(right), ownsSpecial(left), ownsSpecial(right)];
+if (special && special.set) {
+  special.set.call(other, "foreign");
+  special.set.call(nativeObject.create(null), "detached");
+  let traps = 0;
+  special.set.call(new Proxy(left, {getPrototypeOf() { traps++; return owner; }}), "proxy");
+  boolean.borrowed = [specialValue(left), ownsSpecial(other), traps];
+}
+left.special = "mismatch";
+boolean.mismatch = [specialValue(left), specialValue(right), specialValue(owner), ownsSpecial(left)];
+right.special = false;
+boolean.afterMismatch = [specialValue(left), specialValue(right), specialValue(owner), ownsSpecial(right)];
 if (saved[0]) {
   saved[0].set.call(other, 77);
   page.borrowedForeign = other[names[0]];
@@ -5404,6 +5483,10 @@ if (saved[0]) {
     await fetch("/stack-create/hold?run=" + run);
     page.after = assign({}, 49);
     page.cleared = names.map(name => Object.getOwnPropertyDescriptor(owner, name) === undefined);
+    const slot = nativeObject.getOwnPropertyDescriptor(owner, "special");
+    const after = {};
+    after.special = "own";
+    boolean.reloaded = [slot.value, slot.writable, specialValue(after), ownsSpecial(after), specialValue(right)];
   } else if (mode === "descriptor") {
     Object.defineProperty(owner, names[0], {value:"page", configurable:true, writable:true});
     const successor = {};
@@ -5411,6 +5494,9 @@ if (saved[0]) {
     page.replaced = successor[names[0]];
     page.after = assign(successor, 49);
     page.pageValue = owner[names[0]];
+    nativeObject.defineProperty(owner, "special", {value:"kept", configurable:true, writable:true});
+    special.set.call(left, "stale");
+    boolean.replaced = specialValue(left);
   } else if (mode === "root") {
     window.Object = function ReplacementObject() {};
     page.after = assign({}, 49);
@@ -12169,21 +12255,29 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
-def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False):
+def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False, with_shared=False):
     row = report["trusted_decoder_text"] = {"scenarios": [], "errors": []}
     original = '"type":"ads","visibility":{"status":"allowed"'
     replacement = '"type":"ads","visibility":{"status":"hidden"'
     tail = f"TextDecoder.prototype.decode, '{original}', '{replacement}')"
     span = r'TextDecoder.prototype.decode, /<template data-assistant-ads-html=""><aside aria-label.+?<\/aside><\/template>/)'
+    shared_filters = (
+        r'TextDecoder.prototype.decode, /^\{"version":1\,"type":"shared"\,"html":"<template[ "<>=\\a-z-]+?assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/)',
+        r'TextDecoder.prototype.decode, /^[0-9A-Za-z]+==\\"\,\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/)',
+    )
     for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
         profile = create_profile(profile_root, "trusted-decoder-" + label)
         rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + tail + "\n"
         if with_span:
             rules += "127.0.0.1##+js(trusted-replace-outbound-text, " + span + "\n"
+        if with_shared:
+            rules += "".join(f"127.0.0.1##+js(trusted-replace-outbound-text, {line}\n" for line in shared_filters)
         if label == "exception":
             rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + tail + "\n"
             if with_span:
                 rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + span + "\n"
+            if with_shared:
+                rules += "".join(f"127.0.0.1#@#+js(trusted-replace-outbound-text.js, {line}\n" for line in shared_filters)
         encoded = rules.encode("ascii")
         if label != "untrusted":
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -12207,7 +12301,7 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_sp
                 raise RuntimeError(status["error"])
             with stand.lock:
                 stand.runs[warm]["next"] = (f"{origin}/trusted-decoder/page?run={run}&mode={label}"
-                                            f"&span={int(with_span)}")
+                                            f"&span={int(with_span)}&shared={int(with_shared)}")
             if label in ("revoked", "reload"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("decoder checkpoint was missed")
@@ -12246,6 +12340,10 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_sp
                 expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
             if label == "descriptor":
                 expected.update({"assignment": True, "retained": original})
+            if with_shared:
+                expected["shared"] = {"referenceMatches": 3, "differences": [], "foreign": True}
+                if label in ("revoked", "reload", "descriptor"):
+                    expected["sharedAfter"] = True
             if page != expected:
                 raise RuntimeError(f"expected {expected!r}, observed {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -15736,6 +15834,76 @@ def check_filtering_activity(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_multiup(args, stand, profile_root, report):
+    row = report["multiup"] = {"scenarios": [], "errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "multiup-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    for mode in ("stock", "active", "excepted", "nested", "synthetic", "invalid", "credentials", "reload"):
+        profile = create_profile(profile_root, "multiup-" + mode)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        rules = "" if mode == "stock" else "127.0.0.1##+js(multiup)\n"
+        if mode == "excepted":
+            rules += "127.0.0.1#@#+js(multiup.js)\n"
+        path = profile / "dromyuq-imported-filters.txt"
+        path.write_text(rules, encoding="utf-8")
+        if mode == "reload":
+            (profile / "reload-probe").touch()
+        warm, run = stand.new_run("multiup-warm"), stand.new_run("multiup-fixture")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": mode}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            case = stand.runs[run]
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/multiup/page?run={run}&mode={mode}"
+
+            def wait_paths(paths):
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline and browser.process.poll() is None:
+                    with stand.lock:
+                        found = [event["path"] for event in case["requests"] if event["path"] in paths]
+                    if found:
+                        return found
+                    time.sleep(0.05)
+                raise RuntimeError(f"No requests for {paths!r}")
+
+            wait_paths({"/multiup/ready"})
+            if mode == "reload":
+                path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Reload did not finish: {item['reload']!r}")
+                (profile / "reload-stop").touch()
+                read_status_probe(browser, args.timeout, "reload-done.json")
+            if mode != "synthetic":
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+1"], check=True, timeout=5)
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True, timeout=5)
+            targets = {"/multiup/direct", "/multiup/default"}
+            wait_paths(targets)
+            time.sleep(0.25)
+            item["requests"] = wait_paths(targets)
+            expected = ["/multiup/direct" if mode == "active" else "/multiup/default"]
+            if item["requests"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, observed {item['requests']!r}")
+        except (OSError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            row["errors"].append(f"{mode}: {error}")
+        finally:
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{mode}: {browser.close_message}")
+
+
 def check_prototype_undefined(args, stand, profile_root, probe, report):
     row = report["prototype_undefined"] = {"scenarios": [], "errors": []}
     for label in ("stock", "active", "exception", "reload", "descriptor", "root"):
@@ -15746,10 +15914,12 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
         list_path = profile / "dromyuq-imported-filters.txt"
         rules = "".join(f"127.0.0.1##+js(set, Object.prototype.{name}, undefined)\n"
                         for name in ("adBlockerPop", "adblockPlugin"))
+        rules += "127.0.0.1##+js(set, Object.prototype.special, true)\n"
         if label == "stock":
             rules = ""
         if label == "exception":
             rules += "127.0.0.1#@#+js(set-constant.js, Object.prototype.adBlockerPop, undefined)\n"
+            rules += "127.0.0.1#@#+js(set-constant.js, Object.prototype.special, true)\n"
         list_path.write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("prototype-undefined-warm"), stand.new_run("prototype-undefined")
         case = stand.runs[run]
@@ -15780,6 +15950,16 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
             trap = [None, False]
             expected = {"initial": [trap, trap], "foreign": [[43, True]] * 2, "own": [[44, True]] * 2,
                         "nullPrototype": [[45, True]] * 2, "slots": [flags, flags], "borrowedForeign": 43}
+            boolean = expected["boolean"] = {
+                "initial": True, "trapped": True, "compatible": [True, True, False, False],
+                "borrowed": [True, False, 0], "mismatch": ["mismatch", "mismatch", "mismatch", False],
+                "afterMismatch": [False, False, False, False],
+            }
+            if label in ("stock", "exception"):
+                boolean.update({"initial": None, "trapped": False, "compatible": [False, None, True, True],
+                                "mismatch": ["mismatch", None, None, True],
+                                "afterMismatch": ["mismatch", False, None, True]})
+                boolean.pop("borrowed")
             if label == "stock":
                 expected.update({"initial": [[42, True]] * 2, "slots": [None, None]})
                 expected.pop("borrowedForeign")
@@ -15788,6 +15968,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected.pop("borrowedForeign")
             if label == "reload":
                 expected.update({"after": [[49, True]] * 2, "cleared": [True, True]})
+                boolean["reloaded"] = [False, True, "own", True, False]
             if label == "root":
                 expected["after"] = [[49, True]] * 2
                 expected["callable"] = [[51, True]] * 2
@@ -15796,6 +15977,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected["proxy"] = [0, True]
             if label == "descriptor":
                 expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
+                boolean["replaced"] = "kept"
             if page != expected:
                 raise RuntimeError(f"expected {expected!r}, observed {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -20954,6 +21136,8 @@ def main():
                          help="check scoped prototype constants, native assignments and teardown")
     focused.add_argument("--filtering-activity-only", action="store_true",
                          help="verify page counters, exact applied network rules and tab isolation")
+    focused.add_argument("--multiup-only", action="store_true",
+                         help="check native form-button navigation, exact exceptions and ordinary fallback in Linux")
     focused.add_argument("--dynamic-auxiliary-resources-only", action="store_true",
                          help="check dynamic URL precedence for objects, pings and other requests")
     focused.add_argument("--trusted-node-text-only", action="store_true",
@@ -20991,7 +21175,9 @@ def main():
     focused.add_argument("--trusted-decoder-text-only", action="store_true",
                          help="check trusted native TextDecoder literal edits and unchanged streaming behavior")
     focused.add_argument("--trusted-decoder-span-only", action="store_true",
-                         help="check a trusted bounded TextDecoder text span and unchanged streaming behavior")
+                         help="verify the bounded native TextDecoder span and literal text actions")
+    focused.add_argument("--trusted-decoder-shared-only", action="store_true",
+                         help="check the two anchored trusted TextDecoder rules against the pinned expressions")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -21446,15 +21632,18 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
-        elif args.trusted_atob_text_only or args.trusted_decoder_text_only or args.trusted_decoder_span_only:
+        elif (args.trusted_atob_text_only or args.trusted_decoder_text_only or
+              args.trusted_decoder_span_only or args.trusted_decoder_shared_only):
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_atob_text(args, stand, profiles, probe, report)
-            if args.trusted_decoder_text_only or args.trusted_decoder_span_only:
-                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=args.trusted_decoder_span_only)
+            if args.trusted_decoder_text_only or args.trusted_decoder_span_only or args.trusted_decoder_shared_only:
+                check_trusted_decoder_text(args, stand, profiles, probe, report,
+                                           with_span=args.trusted_decoder_span_only or args.trusted_decoder_shared_only,
+                                           with_shared=args.trusted_decoder_shared_only)
             check_trusted_string_argument(args, stand, profiles, probe, report)
             check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_string_argument_only:
@@ -21580,6 +21769,8 @@ def main():
             check_fingerprint2_redirect(args, stand, profiles, report)
         elif args.filtering_activity_only:
             check_filtering_activity(args, stand, profiles, report)
+        elif args.multiup_only:
+            check_multiup(args, stand, profiles, report)
         elif args.prototype_undefined_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21725,6 +21916,7 @@ def main():
             check_popup_attribution(args, stand, profiles, probe, report)
             if not WINDOWS and not MACOS:
                 check_popunder_attribution(args, stand, profiles, probe, report)
+                check_multiup(args, stand, profiles, report)
             check_navigation_owner(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report, regex=True, destination_scoped=True)
@@ -21849,7 +22041,7 @@ def main():
                 check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
                 check_trusted_string_argument(args, stand, profiles, probe, report)
                 check_trusted_atob_text(args, stand, profiles, probe, report)
-                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=True)
+                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=True, with_shared=True)
                 check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -22024,6 +22216,8 @@ def main():
         checks.append(report["prototype_undefined"])
     if "filtering_activity" in report:
         checks.append(report["filtering_activity"])
+    if "multiup" in report:
+        checks.append(report["multiup"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:
