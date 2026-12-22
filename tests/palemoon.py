@@ -19720,6 +19720,8 @@ def main():
             check_trusted_node_text(args, stand, profiles, report)
             check_trusted_text_span(args, stand, profiles, report)
             check_trusted_text_span(args, stand, profiles, report, fixed_letters=True)
+            if not WINDOWS and not MACOS:
+                check_trusted_timer_delay(args, stand, profiles, report)
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
