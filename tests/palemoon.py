@@ -3784,7 +3784,7 @@ const fixed = function(a){b(a)};
 const candidates = [
   ["fixed", "error", fixed], ["upper", "error", function(a){B(a)}],
   ["longName", "error", function(arg){b(arg)}],
-  ["alternative", "error", function(a){if(!1)b(a);}],
+  ["alternative", "error", function(a){b(a);return !1;}],
   ["otherEvent", "click", fixed], ["unsupported", "load", fixed],
   ["object", "error", {handleEvent() { ++calls; }}],
   ["bound", "error", fixed.bind(null)]
@@ -12006,7 +12006,7 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
-def check_trusted_object_constant(args, stand, profile_root, probe, report):
+def check_trusted_object_constant(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_object_constant"] = {"scenarios": [], "errors": []}
     source = "constants.dromyuq.test"
     literal = '{"pause":{"state":{}},"types":[true,2]}'
@@ -12021,7 +12021,8 @@ def check_trusted_object_constant(args, stand, profile_root, probe, report):
              f"{source}##+js(trusted-set, DryqTrusted.config.localFlag, 'json:{literal}')\n"
              f"{source}##+js(trusted-set, DryqTrusted.config.unsafe, 'json:{{\"__proto__\":{{\"x\":1}}}}')\n")
     encoded = rules.encode("utf-8")
-    for label, host in (("trusted", source), ("exception", f"except.{source}"), ("ordinary", source)):
+    cases = (("trusted", source), ("exception", f"except.{source}"), ("ordinary", source))
+    for label, host in (cases if extended else cases[:1]):
         profile = create_profile(profile_root, "trusted-object-constant-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -12080,7 +12081,7 @@ def check_trusted_object_constant(args, stand, profile_root, probe, report):
                 row["errors"].append(browser.close_message)
 
 
-def check_listener_source_classes(args, stand, profile_root, report):
+def check_listener_source_classes(args, stand, profile_root, report, extended=True):
     source = "listener.dromyuq.test"
     pattern = r"/^function\([a-z]\)\{[a-z]\([a-z]\)\}$|!1/"
     invalid = r"/^function\([a-z]+\)\{[a-z]\([a-z]\)\}$/"
@@ -12088,7 +12089,8 @@ def check_listener_source_classes(args, stand, profile_root, report):
              f"except.{source}#@#+js(prevent-addEventListener, error, {pattern})\n"
              f"{source}##+js(aeld, load, {invalid})\n")
     row = report["listener_source_classes"] = {"scenarios": [], "errors": []}
-    for host in (source, f"except.{source}", "outside.listener.test"):
+    hosts = (source, f"except.{source}", "outside.listener.test")
+    for host in (hosts if extended else hosts[:1]):
         profile = create_profile(profile_root, "listener-source-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -18328,6 +18330,8 @@ def main():
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
+            check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
+            check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
             check_native_script_noop_reload(args, stand, profiles, probe, report)
