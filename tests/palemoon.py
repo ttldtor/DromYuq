@@ -11847,14 +11847,15 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
     for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
         profile = create_profile(profile_root, name + "-" + label)
         tail = r', 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)'
+        number_tail = r', 0, json:"1800000000000", condition, /^179\d{10}$/)'
         rules = ''.join('127.0.0.1##+js(trusted-replace-argument, ' + method + tail + "\n"
                         for method in ("parseInt", "parseFloat"))
         if with_number:
-            rules += '127.0.0.1##+js(trusted-replace-argument, Number' + tail + "\n"
+            rules += '127.0.0.1##+js(trusted-replace-argument, Number' + number_tail + "\n"
         if label == "exception":
             rules += '127.0.0.1#@#+js(trusted-replace-argument.js, parseFloat' + tail + "\n"
             if with_number:
-                rules += '127.0.0.1#@#+js(trusted-replace-argument.js, Number' + tail + "\n"
+                rules += '127.0.0.1#@#+js(trusted-replace-argument.js, Number' + number_tail + "\n"
         encoded = rules.encode("ascii")
         if label != "untrusted":
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -11912,7 +11913,7 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
                                  "retained": [ordinary[i] if i % 2 == 0 else filtered[i] for i in range(7)]})
             if with_number:
                 native_number = [original, original, 0, 0, original, original, True, True, True]
-                filtered_number = [replacement] * 6 + [True, True, True]
+                filtered_number = [replacement, replacement, 0, 0, replacement, replacement, True, True, True]
                 number_active = label not in ("untrusted", "exception")
                 expected["numeric"] = filtered_number if number_active else native_number
                 if number_active:
@@ -20944,6 +20945,7 @@ def main():
                 check_event_target_current_script(args, stand, profiles, probe, report)
                 check_protected_event_listener(args, stand, profiles, probe, report)
                 check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
+                check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)

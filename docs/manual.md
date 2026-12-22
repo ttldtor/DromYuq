@@ -764,6 +764,24 @@ rules wrap the same method.
 
 [uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
 
+### Replacing an input to a trusted numeric parser
+
+A SHA-256–trusted list can replace argument zero of the top-level document's
+verified native `parseInt`, `parseFloat` or `Number`. The replacement is a
+JSON string containing an optional minus sign and up to 24 decimal digits.
+The required condition has the form of an anchored ASCII digit prefix and
+an exact count of following digits, with an optional alternative for `null`.
+
+~~~text
+example.test##+js(trusted-replace-argument, parseInt, 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)
+~~~
+
+The filter checks primitive strings, numbers and `null`. The browser
+handles other values and additional arguments through the original
+function. `Number` also uses native construction with the original
+`new.target`. Exact exceptions, trust revocation, rule reload and
+replacement of the verified binding end the corresponding rewrite.
+
 ### Renaming a key in a trusted JSON argument
 
 Use `trusted-replace-argument` on argument `0` of the page's native
@@ -1797,6 +1815,7 @@ is observed, and after `popstate`. History changes that emit none of
 these signals are reflected on the next reevaluation.
 
 [uBlock Origin path syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-patharg)
+· [Pinned subjectless rule replay](https://github.com/ttldtor/DromYuq/actions/runs/51017494726)
 
 ### Selecting an ancestor with upward
 

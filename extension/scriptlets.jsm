@@ -1250,7 +1250,8 @@ function parseNumericArgument(args) {
     return null;
   }
   const text = /^json:"(-?[0-9]{1,24})"$/.exec(replacement);
-  const bounded = /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
+  const bounded = /^\/\^([0-9]{1,12})\\d\{([1-9][0-9]?)\}\$\/$/.exec(pattern) ||
+    /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
   if (!text || !bounded || bounded[1].length + Number(bounded[2]) > MAX_NUMERIC_ARGUMENT_UNITS) return null;
   const condition = new RegExp(pattern.slice(1, -1));
   return {family: "numericArgument", method, replacement: text[1], condition, requiresTrust: true,
