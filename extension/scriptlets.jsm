@@ -76,6 +76,7 @@ const STACK_HTML_INSERT_NEEDLE = "/[A-Z] .+chunks\\/\\d{4}\\./";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_FETCH_THROTTLE_MS = 1000;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
+const MAX_JSON_ARGUMENT_RENAME_WORK = 4 * MAX_JSON_PARSE_TEXT_LENGTH;
 const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
@@ -240,7 +241,7 @@ function xhrCaptureMatches(window, document) {
 }
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
-let descendantJSONActive = false;
+let nativeJSONCaptureActive = false;
 let jsonParseSnapshots = new WeakMap();
 let fetchGeneration = 0;
 let currentScriptGeneration = 0;
@@ -1182,6 +1183,17 @@ function browserHasNoWebRTC() {
   } catch (_) { return false; }
 }
 
+function parseJSONArgumentRename(args) {
+  if (args.length !== 6 || args[2] !== "0" || args[4] !== "condition") return null;
+  const names = /^repl:\/"([A-Za-z_][A-Za-z0-9_]*)":\/"([A-Za-z_][A-Za-z0-9_]*)":\/$/.exec(args[3]);
+  if (!names || names[1] !== args[5] || names[1] === names[2] ||
+      names.slice(1).some(name => name.length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(name))) {
+    return null;
+  }
+  return {family: "jsonArgumentRename", from: '"' + names[1] + '":', to: '"' + names[2] + '":',
+    requiresTrust: true, key: "json-argument-rename:" + JSON.stringify(args.slice(1))};
+}
+
 function parseSelectorArgument(args) {
   const target = args[1];
   const method = SELECTOR_ARGUMENT_TARGETS.get(target);
@@ -1276,7 +1288,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (!args) return null;
   const token = (args[0] || "").replace(/\.js$/, "");
   if (token === "trusted-replace-argument") {
-    return trustedSource || exception ? parseSelectorArgument(args) : null;
+    if (!trustedSource && !exception) return null;
+    return args[1] === "JSON.parse" ? parseJSONArgumentRename(args) : parseSelectorArgument(args);
   }
   if (token === "trusted-create-html") {
     return trustedSource || exception ? parseInertHTML(args) : null;
@@ -2927,7 +2940,7 @@ function jsonInnerID(window) {
 
 const jsonParseGlobalObserver = {
   observe(subject) {
-    if (!descendantJSONActive) return;
+    if (!nativeJSONCaptureActive) return;
     try {
       const window = subject.QueryInterface(Ci.nsIDOMWindow);
       if (window.top !== window || !window.document) return;
@@ -3120,6 +3133,20 @@ function nativeJSONShape(value, work, depth = 0) {
   return shape;
 }
 
+function renameJSONArgument(text, rules) {
+  let remaining = MAX_JSON_ARGUMENT_RENAME_WORK;
+  // The reference applies the outermost, most recently installed wrapper first.
+  for (let index = rules.length - 1; index >= 0; --index) {
+    const {from, to} = rules[index];
+    remaining -= text.length;
+    if (remaining < 0) break;
+    const at = text.indexOf(from);
+    if (at < 0 || text.length - from.length + to.length > MAX_JSON_PARSE_TEXT_LENGTH) continue;
+    text = text.slice(0, at) + to + text.slice(at + from.length);
+  }
+  return text;
+}
+
 function pruneJSON(page, document, window, rules) {
   const owner = Object.getOwnPropertyDescriptor(page, "JSON");
   if (!owner || !Object.prototype.hasOwnProperty.call(owner, "value") || owner.value === null ||
@@ -3150,10 +3177,19 @@ function pruneJSON(page, document, window, rules) {
     const binding = jsonParseBinding(page);
     return binding && binding.owner === target && binding.parse === Cu.waiveXrays(installed.installed.value);
   };
+  const argumentRenames = rules.filter(rule => rule.family === "jsonArgumentRename");
+  const contentRules = rules.filter(rule => rule.family !== "jsonArgumentRename");
   installed = wrapPageMethod(page, "parse", (original, receiver, args) => {
+    if (argumentRenames.length && typeof args[0] === "string" && args[0].length <= MAX_JSON_PARSE_TEXT_LENGTH) {
+      try {
+        if (mayEdit() && capturedParseStillOwned(original)) args[0] = renameJSONArgument(args[0], argumentRenames);
+      } catch (_) {
+        // Unknown ownership leaves the original argument untouched.
+      }
+    }
     // The original call owns argument conversion, receiver handling, reviver calls and exceptions.
     const result = Reflect.apply(original, receiver, args);
-    if (generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
+    if (!contentRules.length || generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
         args[0].length > MAX_JSON_PARSE_TEXT_LENGTH || args.length > 2 || args[1] !== undefined ||
         result === null || typeof result !== "object") {
       return result;
@@ -3161,7 +3197,7 @@ function pruneJSON(page, document, window, rules) {
     try {
       const work = { remaining: MAX_JSON_DESCRIPTOR_STEPS };
       let shape, shapeReady = false, shapeFailed = false, shapeNeedsRefresh = false;
-      for (const rule of rules) {
+      for (const rule of contentRules) {
         // Reserve the entire rule before mutating, so the step budget cannot interrupt its deletions.
         if (rule.steps > work.remaining) {
           break;
@@ -4453,7 +4489,8 @@ const observer = {
         if (style) records.push(style);
       }
       const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit" ||
-        rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete");
+        rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete" ||
+        rule.family === "jsonArgumentRename");
       if (jsonRules.length) {
         try {
           const json = pruneJSON(page, document, window, jsonRules);
@@ -4608,8 +4645,9 @@ function replace(rules, sourceDigest = null) {
   active = next;
   nativeConsoleAbortActive = active.some(rule => !rule.exception && rule.nativeConsole);
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
-  descendantJSONActive = active.some(rule => !rule.exception &&
-    (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete"));
+  nativeJSONCaptureActive = active.some(rule => !rule.exception &&
+    (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete" ||
+     rule.family === "jsonArgumentRename"));
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
@@ -4626,7 +4664,7 @@ function stop() {
   cookieReloadKeys = 0;
   active = [];
   jsonResponsesActive = false;
-  descendantJSONActive = false;
+  nativeJSONCaptureActive = false;
   revokeTrust();
   hasEntityScopes = false;
   try {

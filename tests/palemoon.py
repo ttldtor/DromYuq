@@ -3312,6 +3312,31 @@ setTimeout(next, 100);</script>'''
             body, mime = b"xhr abort control response", "text/plain; charset=utf-8"
         elif path in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control"):
             body, mime = b"xhr server response", "text/plain; charset=utf-8"
+        elif path == "/json-argument-rename/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  let coerced = 0;
+  const retained = JSON.parse;
+  const keys = [];
+  const report = {
+    first: JSON.parse('{"adCue":1,"adCue":2,"drop":3}'),
+    spaced: JSON.parse('{"adCue" :3}'),
+    nested: JSON.parse('{"outer":{"adCue":4},"keep":5}'),
+    directSecond: JSON.parse('{"renamedCue":10}'),
+    converted: JSON.parse({toString() { ++coerced; return '{"adCue":6}'; }}),
+    revived: JSON.parse('{"adCue":7}', (key, value) => {
+      keys.push(key);
+      return key ? value + 1 : value;
+    }),
+    coerced, keys
+  };
+  try { JSON.parse('{"adCue":}'); } catch (error) { report.invalid = error.name; }
+  await fetch("/json-argument-rename/hold" + location.search);
+  report.after = retained('{"adCue":9}');
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(report)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -3418,7 +3443,8 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold"):
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold",
+                      "/json-argument-rename/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -10554,6 +10580,71 @@ def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+
+def check_json_argument_rename(args, stand, profile_root, probe, report):
+    row = report["json_argument_rename"] = {"scenarios": [], "errors": []}
+    rule = 'trusted-replace-argument, JSON.parse, 0, repl:/"adCue":/"renamedCue":/, condition, adCue'
+    second = 'trusted-replace-argument, JSON.parse, 0, repl:/"renamedCue":/"finalCue":/, condition, renamedCue'
+    for label in ("trusted", "untrusted", "exception", "revoked"):
+        profile = create_profile(profile_root, "json-argument-rename-" + label)
+        rules = (f"127.0.0.1##+js({rule})\n127.0.0.1##+js({second})\n"
+                 "127.0.0.1##+js(json-prune, drop)\n")
+        if label == "exception":
+            rules += f"127.0.0.1#@#+js({rule})\n"
+        data = rules.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            digest = hashlib.sha256(data).hexdigest()
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm = stand.new_run("json-argument-rename-warm")
+        run = stand.new_run("json-argument-rename-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/json-argument-rename/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout):
+                raise RuntimeError(f"No JSON argument checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No JSON argument result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = label in ("trusted", "revoked")
+            key = "renamedCue" if active else "adCue"
+            expected = {"first": {"renamedCue": 1, "adCue": 2} if active else {"adCue": 2},
+                        "spaced": {"adCue": 3}, "nested": {"outer": {key: 4}, "keep": 5},
+                        "directSecond": {"renamedCue" if label == "untrusted" else "finalCue": 10},
+                        "converted": {"adCue": 6}, "revived": {key: 8}, "coerced": 1,
+                        "keys": [key, ""], "invalid": "SyntaxError",
+                        "after": {"renamedCue" if label == "trusted" else "adCue": 9}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON argument rename for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_json_scriptlet(args, stand, profile_root, report):
@@ -19031,6 +19122,7 @@ def main():
                     package.write(fixture / name, name)
             if args.json_descendant_delete_only:
                 check_json_descendant_delete(args, stand, profiles, probe, report)
+                check_json_argument_rename(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.navigator_gpc_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -19478,6 +19570,8 @@ def main():
         checks.append(report["trusted_comma_span"])
     if "trusted_fixed_letters" in report:
         checks.append(report["trusted_fixed_letters"])
+    if "json_argument_rename" in report:
+        checks.append(report["json_argument_rename"])
     if "trusted_node_text_hash_csp" in report:
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
