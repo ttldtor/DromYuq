@@ -4145,6 +4145,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   let value = current.value;
   let assigned = false;
   let installed = null;
+  const generation = currentScriptGeneration;
   const matches = currentScriptMatcher(document, group, work);
   const owns = () => installed && sameStackDescriptor(owner, name, installed);
   function validate() {
@@ -4152,7 +4153,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   }
   const get = Cu.exportFunction(() => {
     validate();
-    return value;
+    return wrapper && !assigned && generation !== currentScriptGeneration ? method.value : value;
   }, page);
   const set = Cu.exportFunction(function (next) {
     validate();

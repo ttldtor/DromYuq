@@ -246,7 +246,7 @@ result.ownAfterInline = Object.prototype.hasOwnProperty.call(target, "addEventLi
 delete target.addEventListener;
 </script><script>
 (async function () {
-  if (mode === "reload" || mode === "assigned") {
+  if (mode === "reload" || mode === "assigned" || mode === "composed-reload") {
     let seen = 0;
     if (mode === "assigned") {
       HTMLButtonElement.prototype.addEventListener = function() { seen++; };
@@ -259,8 +259,9 @@ delete target.addEventListener;
     const retained = initial.get.call(owner);
     let fired = 0;
     const node = document.createElement("button");
-    retained.call(node, "retained", () => { fired++; });
-    node.dispatchEvent(new Event("retained"));
+    const type = mode === "composed-reload" ? "quiet" : "retained";
+    retained.call(node, type, () => { fired++; });
+    node.dispatchEvent(new Event(type));
     result.retained = fired;
     if (mode === "assigned") {
       const own = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "addEventListener");
@@ -9963,7 +9964,7 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_event_target_current_script(args, stand, profile_root, probe, report):
     row = report["event_target_current_script"] = {"scenarios": [], "errors": []}
-    for label in ("open", "window-open", "exception", "composed", "reload", "assigned"):
+    for label in ("open", "window-open", "exception", "composed", "reload", "composed-reload", "assigned"):
         profile = create_profile(profile_root, "event-target-current-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -9972,7 +9973,7 @@ def check_event_target_current_script(args, stand, profile_root, probe, report):
         rules = f"127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, {needle})\n"
         if label == "exception":
             rules += (f"127.0.0.1#@#+js(abort-current-script.js, EventTarget.prototype.addEventListener, {needle})\n")
-        if label == "composed":
+        if label in ("composed", "composed-reload"):
             rules += "127.0.0.1##+js(aeld, quiet)\n"
         list_path = profile / "dromyuq-imported-filters.txt"
         list_path.write_text(rules, encoding="utf-8")
@@ -9989,7 +9990,7 @@ def check_event_target_current_script(args, stand, profile_root, probe, report):
                 raise RuntimeError(status["error"])
             with stand.lock:
                 stand.runs[warm]["next"] = f"{origin}/event-target-current/page?run={run}&mode={label}"
-            if label in ("reload", "assigned"):
+            if label in ("reload", "assigned", "composed-reload"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError(f"{label}: native listener reload checkpoint was missed")
                 list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
@@ -10002,10 +10003,11 @@ def check_event_target_current_script(args, stand, profile_root, probe, report):
                 raise RuntimeError(f"{label}: no native listener result")
             item["page"] = case["result"]
             excepted = label == "exception"
-            expected = {"trap": not excepted, "ordinary": 1, "quiet": 0 if label == "composed" else 1,
+            expected = {"trap": not excepted, "ordinary": 1,
+                        "quiet": 0 if label in ("composed", "composed-reload") else 1,
                         "read": "function" if excepted else "ReferenceError",
                         "write": "assigned" if excepted else "ReferenceError", "ownAfterInline": excepted}
-            if label in ("reload", "assigned"):
+            if label in ("reload", "assigned", "composed-reload"):
                 expected.update({"restored": True, "retained": 1})
             if label == "assigned":
                 expected.update({"beforeReload": 1, "assigned": 2, "flags": [True, True, True]})
