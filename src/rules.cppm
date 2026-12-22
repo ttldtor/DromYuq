@@ -2133,6 +2133,16 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   }
   auto pattern = text.substr(0, separator);
   std::string explicitHostBoundary;
+  bool hostnameLookingLiteral = false;
+
+  // In this form uBO ignores the left anchor before '*' and both trailing operators after the dot.
+  if (pattern.starts_with("||*") && pattern.ends_with(".*^") && pattern.size() > 6) {
+    const auto host = pattern.substr(3, pattern.size() - 6);
+    if (host.contains('.') && dnsScopeName(host)) {
+      pattern = pattern.substr(3, host.size() + 1);
+      hostnameLookingLiteral = true;
+    }
+  }
 
   // The reference fast path treats lowercase, optionless blockers as
   // literals. Full parsing classifies complete labels as a hostname.
@@ -2454,7 +2464,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         canonicalIPv6(pattern.substr(2, pattern.size() - 3), address)) {
       identity->key = std::string("ipv6:") + std::string(address.data(), address.size());
     } else {
-      identity->key = cancellationPattern(pattern, scopes.hasHostnameScope());
+      identity->key =
+        cancellationPattern(hostnameLookingLiteral ? text.substr(0, separator) : pattern, scopes.hasHostnameScope());
     }
     if (identity->key) {
       auto &key = *identity->key;
@@ -2528,7 +2539,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  const bool literal = validFragment(pattern);
+  const bool literal = hostnameLookingLiteral || validFragment(pattern);
   if (literal && pattern.starts_with('%') && priority && *priority == ImportPriority::BASE) {
     *priority = ImportPriority::EXTENDED_NETWORK;
   }

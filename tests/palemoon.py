@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -1139,6 +1140,21 @@ class Stand(ThreadingHTTPServer):
 class IPv6Stand(Stand):
     address_family = socket.AF_INET6
     bind_host = "::1"
+
+
+class CookieTLSStand(Stand):
+    def __init__(self, evidence, certificates, stand):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificates / "leaf.pem", certificates / "leaf.key")
+        evidence.mkdir()
+        super().__init__(evidence)
+        try:
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+        except BaseException:
+            self.server_close()
+            self.log.close()
+            raise
+        self.lock, self.runs = stand.lock, stand.runs
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2302,25 +2318,37 @@ document.body.appendChild(frame);
             mime = "text/html; charset=utf-8"
         elif path == "/set-cookie-proof/page":
             form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            desired = case.get("desired_cookie", "1")
+            secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const names = document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort();
-setTimeout(async () => { const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
-  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})}); }, 1000);
-</script>''').encode('utf-8')
+setTimeout(async () => {
+  const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
+  await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})});
+  const next = __PLAIN_PROBE__;
+  if (next) location.assign(next);
+}, 1000);
+</script>''').replace("__PLAIN_PROBE__", json.dumps(case.get("plain_cookie_probe"))).encode('utf-8')
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            if form == 'equal': self.send_header("Set-Cookie", "dryq_set331=1; Path=/")
+            if form == 'equal': self.send_header("Set-Cookie", f"dryq_set331={desired}; Path=/")
             if form == 'churn': self.send_header("Set-Cookie", "dryq_set331=; Max-Age=0; Path=/")
-            if form == 'httponly': self.send_header("Set-Cookie", "dryq_set331=secret; Path=/; HttpOnly")
+            if form == 'httponly': self.send_header("Set-Cookie", f"dryq_set331=secret; Path=/; HttpOnly{secure}")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        elif path == "/set-cookie-proof/inspect":
+        elif path in ("/set-cookie-proof/inspect", "/set-cookie-proof/plain"):
             cookies = {name: value for name, _, value in
                        (part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";")) if name}
             target = cookies.get("dryq_set331")
-            response = {"desired": target == "1", "httpOnlyUnchanged": target == "secret",
+            if path == "/set-cookie-proof/plain":
+                with self.server.lock:
+                    case["plain_cookie"] = target
+                    case["plain_arrived"].set()
+                self.send(204)
+                return
+            response = {"desired": target == case.get("desired_cookie", "1"), "httpOnlyUnchanged": target == "secret",
                         "targetPresent": target is not None}
             body, mime = json.dumps(response).encode("ascii"), "application/json"
         elif path == "/cookie-proof/seed":
@@ -3434,6 +3462,41 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
 })();
 </script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/computed-style-proof/page":
+            body = b'''<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<style>
+#sample, #control { display:none; visibility:hidden; position:absolute; top:7px; color:rgb(1, 2, 3) }
+</style>
+<div id="sample" class="selected"><div id="prefix-sample"></div></div><div id="control"></div>
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const target = document.getElementById("prefix-sample"), sample = document.getElementById("sample");
+const control = document.getElementById("control");
+target.style.cssText = "display:none; color:rgb(1, 2, 3)";
+const retainedRead = getComputedStyle;
+const retained = retainedRead(target);
+const method = retained.getPropertyValue;
+function read(style) {
+  return {display:style.display, visibility:style.visibility, top:style.top, color:style.color,
+    byMethod:style.getPropertyValue("display"), shape:style instanceof CSSStyleDeclaration};
+}
+const descriptor = Object.getOwnPropertyDescriptor(retained, "display");
+const other = retainedRead(control);
+let invalidReceiver = false;
+try { method.call({}, "display"); } catch (error) { invalidReceiver = error instanceof TypeError; }
+const result = {before:read(retained), pair:read(retainedRead(sample)), control:read(other),
+  width:target.getBoundingClientRect().width, inline:target.style.display, descriptor:descriptor && descriptor.value,
+  borrowed:method.call(other, "display"), invalidReceiver};
+fetch("/scriptlet-fetch-length/hold?run=" + run).then(() => {
+  result.retained = read(retained);
+  result.method = method.call(retained, "display");
+  result.current = read(getComputedStyle(target));
+  if (target.parentNode) target.parentNode.removeChild(target);
+  result.detachedSpoofed = retained.display === "block";
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/trusted-inert-html/page":
             body = b'''<!doctype html><html><head><link rel="icon" href="data:,"></head><body><script>
@@ -7968,13 +8031,16 @@ def check_scoped_image_suffix(args, stand, profile_root, report):
                 raise RuntimeError("No scoped image suffix result")
             with stand.lock:
                 item["page"], events = case["result"], list(case["requests"])
+            item["origin_gets"] = {}
             for request in requests:
                 name = request["name"]
                 url = urlsplit(request["url"])
                 passed = host != source or name not in blocked
                 hits = sum(event["method"] == "GET" and event["host"] == url.netloc and
                            event["path"] == url.path and event["query"] == url.query for event in events)
-                if hits != int(passed) or item["page"].get(name) != {"loaded": passed, "executed": passed}:
+                item["origin_gets"][name] = hits
+                # A successful image load can retry at the transport layer. A blocked image may not reach the origin.
+                if bool(hits) != passed or item["page"].get(name) != {"loaded": passed, "executed": passed}:
                     raise RuntimeError(f"{host} {name}: expected pass={passed}, got {item['page'].get(name)!r}, GETs={hits}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
@@ -9679,7 +9745,7 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
-def check_set_cookie_reload(args, stand, profile_root, report):
+def check_set_cookie_reload(args, stand, profile_root, report, tls=None):
     row = report["set_cookie_reload"] = {"scenarios": [], "errors": []}
     cases = (("alias", "site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 2, True),
              ("named", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1,,reload,1", False, 2, True),
@@ -9689,27 +9755,53 @@ def check_set_cookie_reload(args, stand, profile_root, report):
              ("out-of-scope", "other.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 1, False),
              ("churn", "site.dromyuq.test", "churn", "set-cookie-reload, dryq_set331, 1", False, 2, True),
              ("httponly", "site.dromyuq.test", "httponly", "set-cookie-reload, dryq_set331, 1", False, 1, False))
+    trusted_rule = "trusted-set-cookie-reload, dryq_set331, '180,,4,,a'"
+    if tls:
+        cases = tuple((label, "cookie.dromyuq.test", form, trusted_rule, label == "exception", count, visible)
+                      for label, form, count, visible in (
+                          ("trusted", "missing", 2, True), ("equal", "equal", 1, True), ("churn", "churn", 2, True),
+                          ("httponly", "httponly", 1, False), ("exception", "missing", 1, False),
+                          ("untrusted", "missing", 1, False), ("http", "missing", 1, False)))
     for label, host, form, args_text, excepted, count, visible in cases:
-        profile = create_profile(profile_root, "set-cookie-" + label)
+        prefix = "trusted-set-cookie-" if tls else "set-cookie-"
+        profile = create_profile(profile_root, prefix + label)
+        secure = tls is not None and label != "http"
+        rule_host = host if tls else "site.dromyuq.test"
+        rules = f"{rule_host}##+js({args_text})\n"
+        if excepted:
+            rules += (f"{rule_host}#@#+js({trusted_rule})\n" if tls else
+                      "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n")
+        encoded = rules.encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
+            if tls and label != "untrusted":
+                digest = hashlib.sha256(encoded).hexdigest()
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        if secure:
+            database = f"sql:{profile}"
+            subprocess.run(["certutil", "-N", "--empty-password", "-d", database], check=True, timeout=15)
+            subprocess.run(["certutil", "-A", "-d", database, "-n", "DromYuq CI cookie CA", "-t", "C,,",
+                            "-i", str(args.cookie_tls_certificates / "ca.pem")], check=True, timeout=15)
         stage(profile, args.xpi)
-        rules = f"site.dromyuq.test##+js({args_text})\n"
-        if excepted:
-            rules += "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n"
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         warm, run = stand.new_run("set-cookie-warm"), stand.new_run("set-cookie-" + label)
+        case = stand.runs[run]
+        if tls:
+            case["desired_cookie"] = "180,,4,,a"
+        if secure:
+            case["plain_arrived"] = threading.Event()
+            case["plain_cookie_probe"] = f"http://{host}:{stand.server_port}/set-cookie-proof/plain?run={run}"
         browser = Browser(args.browser, profile, stand.url(warm))
         item = {"scenario": label, "host": host, "rules": rules}
         row["scenarios"].append(item)
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                page = f"http://{host}:{stand.server_port}/set-cookie-proof/page"
+                origin = f"https://{host}:{tls.server_port}" if secure else f"http://{host}:{stand.server_port}"
+                page = origin + "/set-cookie-proof/page"
                 stand.runs[warm]["next"] = f"{page}?run={run}&form={form}"
-            case = stand.runs[run]
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No set-cookie result for {label}")
             with stand.lock:
@@ -9722,6 +9814,14 @@ def check_set_cookie_reload(args, stand, profile_root, report):
                                "targetPresent": visible or label == "httponly"}
             if item["page"]["server"] != expected_server:
                 raise RuntimeError(f"{label}: unexpected cookie received by server: {item['page']['server']!r}")
+            if secure:
+                if not case["plain_arrived"].wait(args.timeout):
+                    raise RuntimeError(f"{label}: no same-host plain HTTP cookie observation")
+                with stand.lock:
+                    item["plain_cookie"] = case["plain_cookie"]
+                # An equal value does not overwrite the site's existing cookie or its attributes.
+                if item["plain_cookie"] != (case["desired_cookie"] if label == "equal" else None):
+                    raise RuntimeError(f"{label}: unexpected cookie on same-host plain HTTP: {item['plain_cookie']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -12183,6 +12283,71 @@ def check_constant_handlers(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+
+def check_computed_style_scriptlets(args, stand, profile_root, probe, report, extended=True):
+    row = report["computed_style_scriptlets"] = {"scenarios": [], "errors": []}
+    display = 'spoof-css, div[id^="prefix-"], display, block'
+    rules = f"127.0.0.1##+js({display})\n127.0.0.1##+js(spoof-css, .selected, visibility, visible, top, 0px)\n"
+    for label in (("active", "exception", "reload") if extended else ("active",)):
+        profile = create_profile(profile_root, "computed-style-" + label)
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + (f"127.0.0.1#@#+js({display})\n" if label == "exception" else ""), encoding="utf-8")
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "reload" else "import-probe")).touch()
+        warm, run = stand.new_run("computed-style-warm"), stand.new_run("computed-style-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/computed-style-proof/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing computed style checkpoint for {label}")
+            if label == "reload":
+                # An empty import is rejected and retains the earlier scriptlets.
+                stored.write_text("||unused.dromyuq.test^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Unexpected style reload: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing computed style results for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+            before = "none" if label == "exception" else "block"
+            after = "none" if label == "reload" else before
+            if (page["before"]["display"], page["before"]["byMethod"], page.get("descriptor")) != (
+                    before, before, "block" if before == "block" else None):
+                raise RuntimeError(f"Unexpected computed display or descriptor for {label}: {page!r}")
+            if (page["retained"]["display"], page["method"], page["current"]["display"]) != (after, after, after):
+                raise RuntimeError(f"A retained style or a native method changed incorrectly for {label}: {page!r}")
+            if page["borrowed"] != "none" or not page["invalidReceiver"]:
+                raise RuntimeError(f"A style method did not preserve a foreign or invalid receiver: {page!r}")
+            if (page["pair"]["visibility"], page["pair"]["top"], page["control"]["visibility"],
+                page["control"]["top"], page["width"], page["inline"], page["detachedSpoofed"]) != (
+                    "visible", "0px", "hidden", "7px", 0, "none", False):
+                raise RuntimeError(f"Style override changed an unselected value or native layout: {page!r}")
+            for key in ("before", "retained", "current", "pair", "control"):
+                if not page[key]["shape"] or page[key]["color"] != "rgb(1, 2, 3)":
+                    raise RuntimeError(f"Style shape or native property changed for {label}: {page[key]!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / ("reload-stop" if label == "reload" else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
@@ -18093,6 +18258,8 @@ def main():
                          help="check rule reload and delayed status probe teardown")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
                          help="run isolated set-cookie and bounded reload checks only")
+    parser.add_argument("--cookie-tls-certificates", type=Path,
+                        help="add trusted cookie tests using an isolated NSS CA and loopback TLS certificate")
     focused.add_argument("--timed-remove-attr-only", action="store_true",
                          help="check expiration, exact exceptions, and the existing untimed removal lifecycle")
     focused.add_argument("--remove-attr-stay-only", action="store_true",
@@ -18206,6 +18373,10 @@ def main():
     focused.add_argument("--navigator-gpc-only", action="store_true",
                          help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
+    certificates = args.cookie_tls_certificates
+    if certificates and (not args.set_cookie_reload_only or not shutil.which("certutil") or not all(
+            (certificates / name).is_file() for name in ("ca.pem", "leaf.pem", "leaf.key"))):
+        parser.error("cookie TLS evidence requires --set-cookie-reload-only, certutil, ca.pem, leaf.pem, and leaf.key")
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
@@ -18312,6 +18483,7 @@ def main():
                     package.write(fixture / name, name)
             check_trusted_object_constant(args, stand, profiles, probe, report)
             check_trusted_inert_html(args, stand, profiles, probe, report)
+            check_computed_style_scriptlets(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18389,6 +18561,18 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+            if certificates:
+                ordinary_checks = report.pop("set_cookie_reload")
+                tls = CookieTLSStand(args.evidence / "cookie-tls", certificates, stand)
+                tls_worker = threading.Thread(target=tls.serve_forever)
+                tls_worker.start()
+                try:
+                    check_set_cookie_reload(args, stand, profiles, report, tls)
+                finally:
+                    tls.close()
+                    tls_worker.join()
+                report["set_cookie_reload"]["scenarios"][:0] = ordinary_checks["scenarios"]
+                report["set_cookie_reload"]["errors"][:0] = ordinary_checks["errors"]
         elif args.filtered_json_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -18834,6 +19018,7 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
             check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
+            check_computed_style_scriptlets(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -19071,6 +19256,8 @@ def main():
         checks.append(report["trusted_object_constant"])
     if "trusted_inert_html" in report:
         checks.append(report["trusted_inert_html"])
+    if "computed_style_scriptlets" in report:
+        checks.append(report["computed_style_scriptlets"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:

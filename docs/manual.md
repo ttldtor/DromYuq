@@ -374,6 +374,12 @@ before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. A late index can add up to
 32 rules and 1,024 states. Complete hostname labels use the reserve first.
 Any remaining capacity is available to rules with a mandatory label prefix.
+The form `||*ontent.example.*^` searches the full escaped URL for
+`ontent.example.`. The leading wildcard removes the hostname anchor in the
+uBlock Origin 1.77.4 reference. DromYuq supports this form when the text between
+the wildcards is a dotted DNS name. Type filters, exceptions, and `badfilter`
+apply as usual.
+
 Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
@@ -772,6 +778,19 @@ reload, 1 to set-cookie. DromYuq requests a reload after Pale Moon confirms
 the new value. The same browser tab, origin, name and path can trigger
 one reload while the add-on stays loaded. Scope exceptions apply to both
 spellings. The browser's cookie policy controls whether the write succeeds.
+
+With a digest-trusted list, `trusted-set-cookie-reload` also accepts a bounded
+nonempty literal made of ASCII letters, digits, periods, commas, hyphens, and
+underscores. Quote a value containing commas.
+
+    example.test##+js(trusted-set-cookie-reload, display, '180,,4,,a')
+
+On HTTPS, a new cookie uses `Secure; Path=/` and the current host. An equal
+visible value keeps the site's existing attributes and skips the reload.
+An exact scriptlet exception suppresses the assignment, and Pale Moon retains
+its normal cookie rules, including protection of `HttpOnly` cookies.
+
+[uBlock Origin 1.77.4 cookie scriptlets](https://github.com/gorhill/uBlock/blob/1.77.4/src/js/resources/cookie.js)
 
 ### Removing site cookies
 
@@ -1562,6 +1581,22 @@ Exact cosmetic exceptions apply. The shared style budget and DOM-triggered
 rescans follow the pseudo-element rules below.
 
 [uBlock Origin computed style syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-cssarg)
+
+### Substituting computed style readings
+
+The scoped `spoof-css` scriptlet can substitute one or two computed values on
+connected elements selected by a simple class or a `div[id^="prefix"]` selector.
+
+    example.test##+js(spoof-css, .banner, visibility, visible, top, 0px)
+    example.test##+js(spoof-css, div[id^="sponsor-"], display, block)
+
+The supported pairs are `display, block`, `visibility, visible`, and `top, 0px`.
+The current document's `getComputedStyle()` result and `getPropertyValue()`
+report those values. Layout, inline styles, and other properties keep their
+native values. Exact scriptlet exceptions apply, and retained results stop
+substituting values after the rules are replaced.
+
+[uBlock Origin 1.77.4 computed style scriptlet](https://github.com/gorhill/uBlock/blob/1.77.4/src/js/resources/spoof-css.js)
 
 ### Legacy ABP stylesheet properties
 
