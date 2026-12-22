@@ -74,6 +74,8 @@ const STACK_TARGETS = new Set(["Promise", "ResizeObserver", "Math.floor", "Promi
 const STACK_WITHOUT_SCRIPT_FILE = "/(?=^(?!.*\\.js))/";
 const STACK_HTML_INSERT_TARGET = "HTMLElement.prototype.insertBefore";
 const STACK_DOCUMENT_CREATE_TARGET = "document.createElement";
+const STACK_ELEMENT_REMOVE_TARGET = "Element.prototype.remove";
+const STACK_HTML_REMOVE_TARGET = "HTMLElement.prototype.remove";
 const STACK_HTML_INSERT_NEEDLE = "/[A-Z] .+chunks\\/\\d{4}\\./";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_FETCH_THROTTLE_MS = 1000;
@@ -1480,7 +1482,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     if (args.length === 3 && name === "decodeURI" && needle === STACK_WITHOUT_SCRIPT_FILE) {
       return {family: "stackAbort", name, withoutScriptFile: true, key: "stack-abort:" + JSON.stringify(args.slice(1))};
     }
-    if (args.length !== 3 || (!STACK_TARGETS.has(name) && name !== STACK_DOCUMENT_CREATE_TARGET) || !needle ||
+    const nativeDOM = name === STACK_DOCUMENT_CREATE_TARGET || name === STACK_ELEMENT_REMOVE_TARGET ||
+      name === STACK_HTML_REMOVE_TARGET;
+    if (args.length !== 3 || (!STACK_TARGETS.has(name) && !nativeDOM) || !needle ||
         needle.length > MAX_METHOD_PREDICATE_LENGTH || /^[!/]/.test(needle) || /[\r\n\0]/.test(needle)) {
       return null;
     }
@@ -3438,6 +3442,46 @@ function sameStackDocumentCreate(page, captured) {
     sameStackDescriptor(constructor.owner, "createElement", method);
 }
 
+function captureStackElementRemove(page) {
+  const element = stackConstructor(page, "Element"), html = stackConstructor(page, "HTMLElement");
+  const node = stackConstructor(page, "Node");
+  if (!element || !html || !node || [element, html, node].some(entry => Cu.isProxy(entry.owner)) ||
+      Object.getPrototypeOf(html.owner) !== element.owner || Object.getPrototypeOf(element.owner) !== node.owner ||
+      Object.getOwnPropertyDescriptor(html.owner, "remove")) return null;
+  const method = stackDescriptor(element.owner, "remove");
+  const ownerDocument = stackDescriptor(node.owner, "ownerDocument");
+  if (!method || typeof method.value !== "function" || !method.configurable || !method.writable ||
+      !ownerDocument || typeof ownerDocument.get !== "function") return null;
+  return { element, html, node, method, ownerDocument };
+}
+
+function stackElementRemoveOwner(page, captured) {
+  const { element } = captured;
+  return sameStackDescriptor(page, "Element", element.slot) &&
+    sameStackDescriptor(element.value, "prototype", element.prototype);
+}
+
+function stackHTMLElementRemoveReceiver(page, receiver, captured) {
+  const { html, element } = captured;
+  if (!sameStackDescriptor(page, "HTMLElement", html.slot) ||
+      !sameStackDescriptor(html.value, "prototype", html.prototype) ||
+      Object.getPrototypeOf(html.owner) !== element.owner) return false;
+  for (let owner = receiver, depth = 0; owner && depth < MAX_CHAIN_PROTOTYPES; depth++) {
+    if (typeof owner !== "object" || Cu.isProxy(owner)) return false;
+    if (owner === html.owner) return true;
+    if (owner === element.owner) return false;
+    owner = Object.getPrototypeOf(owner);
+  }
+  return false;
+}
+
+function stackElementRemoveAssignment(receiver, page, document, captured) {
+  if (receiver === captured.html.owner) return true;
+  if (!sameStackDescriptor(captured.node.owner, "ownerDocument", captured.ownerDocument)) return false;
+  return Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(page)) &&
+    Cu.waiveXrays(Reflect.apply(captured.ownerDocument.get, receiver, [])) === Cu.waiveXrays(document);
+}
+
 const stackCreationObserver = {
   observe(subject) {
     try {
@@ -3500,6 +3544,11 @@ const stackCreationObserver = {
       if (documentCreate) {
         targets.set(STACK_DOCUMENT_CREATE_TARGET, {owner: key, name: "createElement",
           descriptor: null, documentCreate, inheritedValue: documentCreate.method.value});
+      }
+      const elementRemove = captureStackElementRemove(page);
+      if (elementRemove) {
+        targets.set(STACK_ELEMENT_REMOVE_TARGET, {owner: elementRemove.element.owner, name: "remove",
+          descriptor: elementRemove.method, elementRemove, rootName: "Element"});
       }
       const currentStaticTargets = new Map();
       for (const [path, root] of CURRENT_STATIC_TARGETS) {
@@ -3624,10 +3673,12 @@ function installStackAborts(page, document, window, rules, currentRules, current
   const token = generator.generateUUID().toString();
   const grouped = new Map();
   for (const rule of rules) {
-    if (!grouped.has(rule.name)) {
-      grouped.set(rule.name, []);
+    // HTMLElement normally inherits the same native function. Install one owner and select by receiver.
+    const name = rule.name === STACK_HTML_REMOVE_TARGET ? STACK_ELEMENT_REMOVE_TARGET : rule.name;
+    if (!grouped.has(name)) {
+      grouped.set(name, []);
     }
-    grouped.get(rule.name).push(rule);
+    grouped.get(name).push(rule);
   }
   let hasActiveTrap = false;
   for (const [name, group] of grouped) {
@@ -3639,6 +3690,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
       const inherited = captured.htmlInsert || captured.documentCreate;
       const sameRoot = () => captured.htmlInsert ? sameStackHTMLInsert(page, captured.htmlInsert) :
         captured.documentCreate ? sameStackDocumentCreate(page, captured.documentCreate) :
+        captured.elementRemove ? stackElementRemoveOwner(page, captured.elementRemove) :
         !captured.rootName || sameStackDescriptor(page, captured.rootName, captured.rootSlot);
       const current = inherited ?
         (Object.getOwnPropertyDescriptor(owner, property) ? null : {descriptor: null}) :
@@ -3702,29 +3754,39 @@ function installStackAborts(page, document, window, rules, currentRules, current
         }
         return false;
       }
-      function matchesStack() {
+      const baseRemoveRules = captured.elementRemove ? group.filter(rule => rule.name === STACK_ELEMENT_REMOVE_TARGET) :
+        group;
+      function selectedRules(receiver) {
+        if (!captured.elementRemove || baseRemoveRules.length === group.length) return group;
+        try {
+          return stackHTMLElementRemoveReceiver(page, receiver, captured.elementRemove) ? group : baseRemoveRules;
+        } catch (_) {
+          return baseRemoveRules;
+        }
+      }
+      function matchesStack(selected) {
         if (work.checks === 0) return false;
         work.checks--;
         // The captured page-native getter renders content-principal frames only. Never throw this probe.
         const probe = new snapshot.error.value();
         const text = Reflect.apply(snapshot.getter.get, probe, []);
         if (typeof text !== "string" || text.length > MAX_STACK_TEXT_LENGTH) return false;
-        const cost = Math.max(1, text.length) * group.length;
+        const cost = Math.max(1, text.length) * selected.length;
         if (cost > work.patterns) return false;
         work.patterns -= cost;
-        return group.some(rule => rule.htmlInsertStack ? stackHTMLInsertFrames(text, document) :
+        return selected.some(rule => rule.htmlInsertStack ? stackHTMLInsertFrames(text, document) :
           rule.withoutScriptFile ? stackWithoutScriptFile(text, document) :
           text.includes(rule.needle));
       }
-      function validate() {
+      function validate(selected) {
         let failure = null;
         try {
-          if (!live || generation !== stackGeneration || !owns() || !sameRoot()) {
+          if (!selected.length || !live || generation !== stackGeneration || !owns() || !sameRoot()) {
             return;
           }
           const inline = (name === "decodeURI" && matchesDecodeScript && matchesDecodeScript()) ||
             (name === STACK_DOCUMENT_CREATE_TARGET && matchesCreateScript && matchesCreateScript());
-          if (!inline && (verifiedStackSnapshot(page, document, window) !== snapshot || !matchesStack())) return;
+          if (!inline && (verifiedStackSnapshot(page, document, window) !== snapshot || !matchesStack(selected))) return;
           // A separate page-native error never carries the probe object or a rendered privileged trace.
           failure = new snapshot.referenceError.value(token, "", 0);
           for (const [field, safe] of [["name", "ReferenceError"], ["message", token],
@@ -3739,14 +3801,14 @@ function installStackAborts(page, document, window, rules, currentRules, current
         }
         throw failure;
       }
-      get = Cu.exportFunction(() => {
+      get = Cu.exportFunction(function () {
         if (inherited && !currentInherited()) return inheritedValue();
-        validate();
+        validate(selectedRules(this));
         return value;
       }, page);
       set = Cu.exportFunction(function (next) {
         if (!captured.rootName && previous) {
-          validate();
+          validate(group);
           value = next;
           return;
         }
@@ -3758,6 +3820,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
           if (Cu.isProxy(receiver)) return;
           if (receiver !== owner) {
             if (captured.htmlInsert ? !stackHTMLInsertReceiver(receiver, page, document, captured.htmlInsert) :
+                captured.elementRemove ? !stackElementRemoveAssignment(receiver, page, document, captured.elementRemove) :
                 !samePageChainObject(receiver, page)) return;
             descriptor = Object.getOwnPropertyDescriptor(receiver, property);
             if (descriptor ? !Object.prototype.hasOwnProperty.call(descriptor, "value") || !descriptor.writable :
@@ -3770,7 +3833,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
         } catch (_) {
           return;
         }
-        validate();
+        validate(selectedRules(receiver));
         if (receiver === owner && (!inherited || activeInherited)) {
           value = next;
           assigned = true;
