@@ -217,6 +217,318 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+TRUSTED_FETCH_LITERAL_BODY = ' ' * 110 + '{"features":["existing"], "nested":{"features":["keep"]}, "n":9007199254740993}'
+TRUSTED_FETCH_EMPTY_BODY = ' ' * 110 + '{"features":[],"note":"retain"}'
+TRUSTED_FETCH_COMPACT_BODY = '{"features":["existing"],"note":"no space"}'
+TRUSTED_FETCH_DOTTED_BODY = ' ' * 110 + '{"fea.tures":["existing"],"note":"raw wildcard is outside the literal subset"}'
+TRUSTED_FETCH_LITERAL_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const path = "/owa/startupdata.ashx";
+function url(resource, kind) { return resource + "?run=" + run + "&kind=" + kind; }
+async function inspect(resource) {
+  const response = await fetch(resource);
+  return {body:await response.text(), status:response.status, type:response.type,
+    url:response.url, mime:response.headers.get("Content-Type"), length:response.headers.get("Content-Length")};
+}
+function inspectXHR() {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", url(path, "xhr"));
+    request.onload = () => resolve(request.responseText);
+    request.onerror = reject;
+    request.send();
+  });
+}
+(async function () {
+  const result = {matching:await inspect(url(path, "matching")), compact:await inspect(url(path, "compact")),
+    empty:await inspect(url(path, "empty")), dotted:await inspect(url(path, "dotted")),
+    outside:await inspect(url("/owa/control", "outside")),
+    xhr:await inspectXHR()};
+  try {
+    await fetch("http://odd.dromyuq.test:" + location.port + url(path, "cors"));
+    result.cors = "resolved";
+  } catch (error) { result.cors = error.name; }
+  if (mode === "revoked") {
+    result.held = await inspect(url(path, "held"));
+    result.after = await inspect(url(path, "after"));
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>"""
+
+
+PROTECTED_EVENT_LISTENER_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const owner = EventTarget.prototype;
+const originalEventTarget = EventTarget;
+const initial = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+const target = document.createElement("button");
+function count(type, method) {
+  let fired = 0;
+  function atobHandler() { fired++; }
+  method.call(target, type, atobHandler);
+  target.dispatchEvent(new Event(type));
+  target.removeEventListener(type, atobHandler);
+  return fired;
+}
+const originalFunction = target.addEventListener;
+const result = {accessor: !!initial.get, before: count("click", originalFunction),
+  unrelated: count("ordinary", originalFunction)};
+function replacement() { return "page replacement"; }
+if (initial.get) {
+  owner.addEventListener = replacement;
+  target.addEventListener = replacement;
+  result.unchanged = owner.addEventListener !== replacement && target.addEventListener !== replacement;
+  result.own = Object.prototype.hasOwnProperty.call(target, "addEventListener");
+  result.afterWrite = count("click", target.addEventListener);
+}
+</script><script>
+try { result.inline = typeof target.addEventListener; } catch(error) { result.inline = error.name; }
+/* window.open */
+</script><script>
+function crossDocument() {
+  return new Promise((_, reject) => {
+    const child = window.open("/protected-listener/child?run=" + run, "_blank");
+    if (!child) { reject(new Error("protected child not opened")); return; }
+    const deadline = setTimeout(function () { child.close(); reject(new Error("protected child navigation timeout")); }, 8000);
+    function receive(event) {
+      if (event.origin !== location.origin || event.source !== child || !event.data || event.data.run !== run) return;
+      try {
+        const protectedMode = mode === "document";
+        if (protectedMode !== (typeof initial.get === "function") || result.before !== (protectedMode ? 0 : 1)) {
+          throw new Error("unexpected opener listener state");
+        }
+        child.verifyAfterNavigation(document, owner, initial.get, originalFunction, JSON.stringify(result));
+        removeEventListener("message", receive);
+        clearTimeout(deadline);
+        location.href = "/protected-listener/after?run=" + run;
+      } catch (error) {
+        removeEventListener("message", receive);
+        clearTimeout(deadline);
+        child.close();
+        reject(error);
+      }
+    }
+    addEventListener("message", receive);
+  });
+}
+(async function () {
+  if (mode === "descriptor") {
+    Object.defineProperty(owner, "addEventListener", {value: replacement, configurable: true, writable: true});
+    result.retired = [count("click", initial.get.call(owner)), count("click", originalFunction)];
+    result.pageSlot = owner.addEventListener === replacement;
+  }
+  if (mode === "root" || mode === "composed-root") {
+    window.EventTarget = function ReplacementEventTarget() {};
+    result.retired = [count("click", initial.get.call(owner)), count("click", originalFunction)];
+    target.addEventListener = replacement;
+    const assigned = Object.getOwnPropertyDescriptor(target, "addEventListener");
+    result.ordinaryWrite = Boolean(assigned && assigned.value === replacement &&
+      assigned.configurable && assigned.enumerable && assigned.writable);
+    owner.addEventListener = replacement;
+    const written = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+    result.prototypeWrite = Boolean(written && written.value === replacement &&
+      written.configurable && written.enumerable === initial.enumerable && written.writable);
+    window.EventTarget = originalEventTarget;
+    result.retiredAfterRestore = count("click", originalFunction);
+  }
+  if (mode === "document" || mode === "document-stock") await crossDocument();
+  if (mode === "reload" || mode === "composed") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.restored = typeof Object.getOwnPropertyDescriptor(owner, "addEventListener").value === "function";
+    result.retainedGetter = count("click", initial.get.call(owner));
+    result.afterReload = count("click", target.addEventListener);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>"""
+
+
+EVENT_TARGET_CURRENT_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const owner = EventTarget.prototype;
+const initial = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+const target = document.createElement("button");
+function outcome(operation) {
+  try { return operation(); } catch (error) { return error.name; }
+}
+function registration(type) {
+  let called = 0;
+  function listener() { called++; }
+  target.addEventListener(type, listener);
+  target.dispatchEvent(new Event(type));
+  target.removeEventListener(type, listener);
+  target.dispatchEvent(new Event(type));
+  return called;
+}
+const result = {trap: typeof initial.get === "function", ordinary: outcome(() => registration("control")),
+  quiet: outcome(() => registration("quiet"))};
+</script><script>
+result.read = outcome(() => typeof target.addEventListener); /* window.open */
+result.write = outcome(() => { target.addEventListener = function() {}; return "assigned"; });
+result.ownAfterInline = Object.prototype.hasOwnProperty.call(target, "addEventListener");
+delete target.addEventListener;
+</script><script>
+(async function () {
+  if (mode === "reload" || mode === "assigned" || mode === "composed-reload") {
+    let seen = 0;
+    if (mode === "assigned") {
+      HTMLButtonElement.prototype.addEventListener = function() { seen++; };
+      target.addEventListener("saved", () => {});
+      result.beforeReload = seen;
+    }
+    await fetch("/stack-create/hold?run=" + run);
+    const restored = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+    result.restored = typeof restored.value === "function";
+    if (mode === "composed-reload") {
+      initial.set.call(owner, () => { throw new Error("retired listener setter"); });
+    }
+    const retained = initial.get.call(owner);
+    let fired = 0;
+    const node = document.createElement("button");
+    const type = mode === "composed-reload" ? "quiet" : "retained";
+    retained.call(node, type, () => { fired++; });
+    node.dispatchEvent(new Event(type));
+    result.retained = fired;
+    if (mode === "assigned") {
+      const own = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, "addEventListener");
+      target.addEventListener("saved", () => {});
+      result.assigned = seen;
+      result.flags = own ? [own.configurable, own.enumerable, own.writable] : [];
+    }
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
+ELEMENT_REMOVE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const original = Object.getOwnPropertyDescriptor(Element.prototype, "remove");
+function outcome(operation) {
+  try { return operation(); } catch (error) {
+    return error.name === "ReferenceError" && error.fileName === "" &&
+      error.stack.indexOf("ReferenceError: ") === 0 && error.stack.indexOf("\\n") < 0
+        ? "ReferenceError" : String(error);
+  }
+}
+const makeHTML = () => document.createElement("span");
+const makeSVG = () => document.createElementNS("http://www.w3.org/2000/svg", "g");
+function normalRemove(node) {
+  document.body.appendChild(node);
+  node.remove();
+  return !node.parentNode;
+}
+function probeRemoveCue(node) {
+  return outcome(() => normalRemove(node));
+}
+(async function () {
+  const result = {trap: typeof original.get === "function",
+    htmlOwn: Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "remove"),
+    ordinary: [outcome(() => normalRemove(makeHTML())), outcome(() => normalRemove(makeSVG()))],
+    matching: [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())]};
+  if (mode === "reload" || mode === "assigned" || mode === "html-assigned") {
+    const native = Element.prototype.remove;
+    if (mode !== "reload") {
+      HTMLDivElement.prototype.remove = function() { native.call(this); this.dataset.removed = "div"; };
+      SVGElement.prototype.remove = function() { native.call(this); this.setAttribute("data-removed", "svg"); };
+      HTMLElement.prototype.remove = function() { native.call(this); this.dataset.removed = "html"; };
+    }
+    await fetch("/stack-create/hold?run=" + run);
+    result.after = [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())];
+    const restored = Object.getOwnPropertyDescriptor(Element.prototype, "remove");
+    result.restored = restored.value === native && restored.configurable && restored.enumerable && restored.writable;
+    const node = makeHTML();
+    document.body.appendChild(node);
+    original.get.call(node).call(node);
+    result.retained = !node.parentNode;
+    if (mode !== "reload") {
+      const assigned = [[HTMLElement.prototype, makeHTML(), "html"],
+                        [HTMLDivElement.prototype, document.createElement("div"), "div"],
+                        [SVGElement.prototype, makeSVG(), "svg"]];
+      result.assignment = assigned.map(([prototype, node, marker]) => {
+        const own = Object.getOwnPropertyDescriptor(prototype, "remove");
+        normalRemove(node);
+        return !!own && own.configurable && own.enumerable && own.writable &&
+          node.getAttribute("data-removed") === marker;
+      });
+    }
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
+DOCUMENT_CREATE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+function outcome(operation) {
+  try { return operation(); } catch (error) {
+    return error.name === "ReferenceError" && error.fileName === "" &&
+      error.stack.indexOf("ReferenceError: ") === 0 && error.stack.indexOf("\\n") < 0
+        ? "ReferenceError" : String(error);
+  }
+}
+function startOrchestrator() {
+  return outcome(() => document.createElement("span").localName);
+}
+function openNewTab() {
+  return outcome(() => typeof document.createElement);
+}
+const initial = Object.getOwnPropertyDescriptor(document, "createElement");
+const native = Object.getOwnPropertyDescriptor(Document.prototype, "createElement").value;
+const ordinary = () => document.createElement("div").localName;
+let inlineValue;
+</script><script>
+inlineValue = outcome(() => document.createElement("b").localName); /* combined-create-inline-marker */
+</script><script>
+(async function () {
+  const result = { trap: !!initial, ordinary: outcome(ordinary), matching: startOrchestrator(),
+    reading: openNewTab(), inline: inlineValue };
+  if (mode === "overlap-global") {
+    result.globalTrap = typeof Object.getOwnPropertyDescriptor(window, "ReferenceError").get === "function";
+  }
+  if (mode === "replaced") {
+    Document.prototype.createElement = function(name) {
+      return native.call(this, name === "span" ? "section" : name);
+    };
+    result.after = startOrchestrator();
+    result.ownAfter = Object.prototype.hasOwnProperty.call(document, "createElement");
+  }
+  if (mode === "reload" || mode === "reload-assigned") {
+    if (mode === "reload-assigned") {
+      document.createElement = function(name) {
+        return native.call(this, name === "span" ? "aside" : name);
+      };
+    }
+    await fetch("/stack-create/hold?run=" + run);
+    result.after = startOrchestrator();
+    const descriptor = Object.getOwnPropertyDescriptor(document, "createElement");
+    result.ownAfter = !!descriptor;
+    result.retained = outcome(() => initial.get.call(document).call(document, "p").localName);
+    if (descriptor) {
+      result.flags = [descriptor.configurable, descriptor.enumerable, descriptor.writable];
+    }
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
 POPUP_FIXTURE_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 var run = new URLSearchParams(location.search).get("run");
@@ -2960,6 +3272,308 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-fetch-literal/page":
+            body, mime = TRUSTED_FETCH_LITERAL_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path in ("/owa/startupdata.ashx", "/owa/control"):
+            kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+            original = {"empty": TRUSTED_FETCH_EMPTY_BODY, "compact": TRUSTED_FETCH_COMPACT_BODY,
+                        "dotted": TRUSTED_FETCH_DOTTED_BODY}
+            response = original.get(kind, TRUSTED_FETCH_LITERAL_BODY).encode("utf-8")
+            mime = "application/json; charset=utf-8"
+            if kind == "held":
+                with self.server.lock:
+                    self.record("GET", path, run, case, 200, len(response))
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(response)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.flush()
+                case["hold_headers"].set()
+                case["hold_release"].wait(30)
+                self.wfile.write(response)
+                return
+            body = response
+
+        elif path == "/trusted-decoder/page":
+            body = br'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const original = '"type":"ads","visibility":{"status":"allowed"';
+const encoder = new TextEncoder(), decoder = new TextDecoder(), retained = TextDecoder.prototype.decode;
+const bytes = text => encoder.encode(text), slot = Object.getOwnPropertyDescriptor(TextDecoder.prototype, "decode");
+function errorName(invoke) {
+  try { invoke(); return "no error"; } catch (error) { return error.name; }
+}
+let reads = 0;
+const options = {get stream() { reads++; return false; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = new frame.contentWindow.TextDecoder();
+const stream = new TextDecoder(), unicode = bytes("\u03c0");
+const cut = 13, encoded = bytes(original);
+const result = {
+  matching: decoder.decode(encoded), unmatched: decoder.decode(bytes('{"status":"allowed"}')),
+  foreign: foreign.decode(encoded), duplicate: decoder.decode(bytes(original + " " + original)),
+  long: decoder.decode(bytes(original + "x".repeat(4096))).slice(0, original.length),
+  options: decoder.decode(encoded, options), reads,
+  chunks: stream.decode(encoded.subarray(0, cut), {stream:true}) + stream.decode(encoded.subarray(cut)),
+  unicode: [stream.decode(unicode.subarray(0, 1), {stream:true}), stream.decode(unicode.subarray(1)), stream.decode()],
+  fatal: errorName(() => new TextDecoder("utf-8", {fatal:true}).decode(new Uint8Array([255]))),
+  receiver: errorName(() => retained.call({}, encoded)), missing: decoder.decode(),
+  shape: [retained.name, retained.length, slot.configurable, slot.enumerable, slot.writable],
+};
+if (query.get("span") === "1") {
+  const prefix = '<template data-assistant-ads-html=""><aside aria-label';
+  const suffix = "</aside></template>";
+  const markup = prefix + '="Ad">marker' + suffix;
+  result.span = {
+    matching: decoder.decode(bytes("before:" + markup + ":after")),
+    multiple: decoder.decode(bytes(markup + "|" + markup)),
+    empty: decoder.decode(bytes(prefix + suffix)),
+    newline: decoder.decode(bytes(prefix + "\nmarker" + suffix)),
+    lineSeparators: ["\r", "\u2028", "\u2029"].map(separator => decoder.decode(bytes(prefix + separator + suffix))),
+    astral: decoder.decode(bytes(prefix + "\uD83D\uDE42" + suffix)),
+    foreign: foreign.decode(bytes(markup)),
+    oversize: decoder.decode(bytes(markup + "x".repeat(4096))).length,
+  };
+}
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = decoder.decode(encoded);
+    result.retained = retained.call(decoder, encoded);
+    result.sameSlot = decoder.decode === retained;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    TextDecoder.prototype.decode = assigned;
+    result.assignment = decoder.decode === assigned;
+    result.retained = retained.call(decoder, encoded);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-atob/page":
+            body = br'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const original = "https://asset.dromyuq.test/ads", other = "https://other.dromyuq.test/ads";
+const kept = btoa(original), retained = atob;
+function errorName(invoke) {
+  try { invoke(); return "no error"; } catch (error) { return error.name; }
+}
+let coercions = 0;
+const encodedObject = {toString() { coercions++; return kept; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = frame.contentWindow;
+const slot = Object.getOwnPropertyDescriptor(window, "atob");
+const result = {
+  matching: atob(kept), unmatched: atob(btoa(other)), foreign: foreign.atob(kept),
+  newline: atob(btoa(original + "\nnext line")), long: atob(btoa(original + "a".repeat(4096))).length,
+  object: atob(encodedObject), coercions,
+  invalid: errorName(() => atob("%")), missing: errorName(() => atob()),
+  shape: [atob.name, atob.length, slot.configurable, slot.enumerable, slot.writable],
+};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = atob(kept);
+    result.retained = retained(kept);
+    result.sameSlot = atob === retained;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    window.atob = assigned;
+    result.assignment = atob === assigned;
+    result.retained = retained(kept);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/string-argument/page":
+            body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const owner = String.prototype, starts = owner.startsWith, index = owner.indexOf;
+function values(start, find) {
+  return [start.call("prefix", "/ad-free-subscription"), start.call("/watch", "/contact-us/"),
+    start.call("xx/x", "/contact-us/", 2), start.call("xx/x", "/contact-us/", 1),
+    find.call("none: VAST content", "VAST"), find.call("none..none VAST", "VAST", 2),
+    start.call(new String("/watch"), "/contact-us/")];
+}
+function errorName(call) {
+  try { call(); return "no error"; } catch (error) { return error.name; }
+}
+let searchReads = 0, receiverReads = 0;
+const search = {toString() { searchReads++; return "/contact-us/"; }};
+const receiver = {toString() { receiverReads++; return "/watch"; }};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+const foreign = frame.contentWindow.String.prototype;
+const result = {initial:values(starts, index), foreign:values(foreign.startsWith, foreign.indexOf),
+  native:[starts.call("/watch", search), starts.call(receiver, "/contact-us/"), searchReads, receiverReads,
+    errorName(() => starts.call("/watch", /x/)), errorName(() => starts.call(null, "/contact-us/")),
+    errorName(() => new starts("/contact-us/")), starts.call("undefined"), index.call("undefined"),
+    starts.name, index.name, starts.length, index.length]};
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = values(owner.startsWith, owner.indexOf);
+    result.retained = values(starts, index);
+    result.sameSlots = starts === owner.startsWith && index === owner.indexOf;
+  } else if (mode === "descriptor") {
+    const assigned = () => "page";
+    owner.startsWith = assigned;
+    result.assignment = owner.startsWith === assigned;
+    result.retained = values(starts, index);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/numeric-argument/page":
+            body = b'''<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const retainedInt = parseInt, retainedFloat = parseFloat, retainedNumber = Number, sample = "1790000000000";
+const withNumber = query.get("withNumber") === "1";
+const isNaN = Number.isNaN;
+const normalized = number => isNaN(number) ? "NaN" : number;
+function values(integer, fractional) {
+  return [integer(sample), fractional(sample), integer(+sample), fractional(+sample),
+    normalized(integer(null)), normalized(fractional(null)), integer(sample, 16)];
+}
+function constructorResult(callable) {
+  try { new callable(sample); return "constructed"; } catch (error) { return error.name; }
+}
+let coercions = 0;
+const object = {toString() { coercions++; return sample; }};
+const flags = method => {
+  const slot = Object.getOwnPropertyDescriptor(window, method);
+  return [slot.configurable, slot.enumerable, slot.writable];
+};
+function emptyCalls() {
+  let reads = 0, integer, fractional, numeric, boxed;
+  Object.defineProperty(Array.prototype, "0", {configurable:true, get() { reads++; throw new Error("array index"); }});
+  try {
+    integer = normalized(parseInt());
+    fractional = normalized(parseFloat());
+    numeric = Number();
+    boxed = new Number().valueOf();
+  } finally {
+    delete Array.prototype[0];
+  }
+  return withNumber ? [integer, fractional, numeric, boxed, reads] : [integer, fractional, reads];
+}
+function numberValues(callable) {
+  const boxed = new callable(sample);
+  class Derived extends callable {}
+  const derived = new Derived(sample);
+  function Alternate() {}
+  Alternate.prototype = Object.create(callable.prototype);
+  const alternate = Reflect.construct(callable, [sample], Alternate);
+  return [callable(sample), boxed.valueOf(), callable(null), new callable(null).valueOf(),
+    derived.valueOf(), alternate.valueOf(), Object.getPrototypeOf(boxed) === callable.prototype,
+    derived instanceof Derived, Object.getPrototypeOf(alternate) === Alternate.prototype];
+}
+const result = {
+  initial: values(parseInt, parseFloat),
+  objects: [parseInt(object), parseFloat(object), coercions],
+  controls: [parseInt("42", 16), parseFloat("17.75junk"), Number(sample), new Number(sample).valueOf(),
+    normalized(parseInt()), normalized(parseFloat()), normalized(parseInt(undefined))],
+  shape: [parseInt.name, parseInt.length, parseFloat.name, parseFloat.length,
+    constructorResult(parseInt), constructorResult(parseFloat), flags("parseInt"), flags("parseFloat")],
+  empty: emptyCalls(),
+};
+if (withNumber) {
+  let symbol;
+  try { Number(Symbol("test")); } catch (error) { symbol = error.name; }
+  result.numeric = numberValues(Number);
+  result.numericShape = [Number.name, Number.length, Number.MAX_SAFE_INTEGER, Number.isNaN === isNaN, flags("Number")];
+  result.numericControls = [Number("42"), normalized(Number(undefined)), symbol, Number(object), coercions];
+}
+(async () => {
+  if (mode === "revoked" || mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    result.current = values(parseInt, parseFloat);
+    result.retained = values(retainedInt, retainedFloat);
+    result.sameSlots = parseInt === retainedInt && parseFloat === retainedFloat;
+    if (withNumber) {
+      result.numericCurrent = numberValues(Number);
+      result.numericRetained = numberValues(retainedNumber);
+      result.sameNumber = Number === retainedNumber;
+    }
+  } else if (mode === "descriptor") {
+    const sentinel = () => 18;
+    window.parseInt = sentinel;
+    result.replacement = parseInt === sentinel;
+    result.retained = values(retainedInt, retainedFloat);
+    if (withNumber) {
+      window.Number = sentinel;
+      result.numberReplacement = Number === sentinel;
+      result.numericRetained = numberValues(retainedNumber);
+    }
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/protected-listener/page":
+            body, mime = PROTECTED_EVENT_LISTENER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/protected-listener/child":
+            body = b'''<!doctype html><meta charset=utf-8><script>
+const run = new URLSearchParams(location.search).get("run");
+function count(method) {
+  const target = document.createElement("button");
+  let fired = 0;
+  function atobHandler() { fired++; }
+  Reflect.apply(method, target, ["click", atobHandler]);
+  target.dispatchEvent(new Event("click"));
+  return fired;
+}
+function invoke(method) {
+  try {
+    return count(method());
+  } catch (error) {
+    try {
+      const detail = String(error);
+      return detail.includes("Permission denied") ? "permission-denied" : detail;
+    } catch (accessError) {
+      const detail = String(accessError);
+      return detail.includes("Permission denied") ? "permission-denied" : detail;
+    }
+  }
+}
+function verifyAfterNavigation(previous, prototype, getter, retained, json) {
+  const expiry = Date.now() + 5000;
+  async function verify() {
+    let result;
+    try {
+      if (opener.document === previous || opener.location.pathname !== "/protected-listener/after") {
+        if (Date.now() >= expiry) throw new Error("opener did not replace its document");
+        setTimeout(verify, 25);
+        return;
+      }
+      result = JSON.parse(json);
+      result.retired = [invoke(() => getter ? Reflect.apply(getter, prototype, []) : retained), invoke(() => retained)];
+    } catch (error) {
+      result = {error:String(error)};
+    }
+    await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
+    close();
+  }
+  setTimeout(verify, 25);
+}
+if (opener) opener.postMessage({run}, location.origin);
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/protected-listener/after":
+            body = b"<!doctype html><meta charset=utf-8><title>Replacement document</title>"
+            mime = "text/html; charset=utf-8"
+        elif path == "/event-target-current/page":
+            body, mime = EVENT_TARGET_CURRENT_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/stack-remove/page":
+            body, mime = ELEMENT_REMOVE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/stack-create/page":
+            body, mime = DOCUMENT_CREATE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-insert/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const results = {}, run = new URLSearchParams(location.search).get("run");
@@ -3014,7 +3628,7 @@ if ("KEY" === "ordinary") window.insertionFrame = Q;
 Q("KEY");
 })();'''.replace("KEY", key)).encode("ascii")
             mime = "application/javascript"
-        elif path == "/stack-insert/hold":
+        elif path in ("/stack-insert/hold", "/stack-create/hold"):
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain")
@@ -4732,6 +5346,56 @@ fetch("/result?run=" + run, {method: "POST",
             mime = "text/html; charset=utf-8"
         elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
             body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
+        elif path == "/scoped-window-onload/page":
+            body = br'''<!doctype html><link rel="icon" href="data:,"><body>
+<script>
+const run = new URLSearchParams(location.search).get("run"), mode = new URLSearchParams(location.search).get("mode");
+const saved = Object.getOwnPropertyDescriptor(window, "onload");
+let loadCalls = 0;
+function actual() { loadCalls++; }
+function observe(action) {
+  try { return action(); } catch (error) { return error.name; }
+}
+function probe() {
+  return {read:observe(() => typeof window.onload), write:observe(() => {
+    window.onload = actual;
+    return "assigned";
+  })};
+}
+const page = {inline:probe(), shape:[saved.configurable, saved.enumerable, typeof saved.get, typeof saved.set],
+  badReceiver:observe(() => saved.get.call({})), badSetter:observe(() => saved.set.call({}, null))};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+frame.contentWindow.onload = actual;
+page.frame = frame.contentWindow.onload === actual;
+frame.contentWindow.onload = null;
+document.write('<script src="/scoped-window-onload/external.js?run=' + run + '"><\/script>');
+document.addEventListener("DOMContentLoaded", () => {
+  window.onload = actual;
+  page.delayed = window.onload === actual;
+});
+window.addEventListener("load", () => setTimeout(async () => {
+  page.loads = loadCalls;
+  if (mode === "reload" || mode === "descriptor") {
+    if (mode === "reload") {
+      await fetch("/stack-create/hold?run=" + run);
+      page.restored = Object.getOwnPropertyDescriptor(window, "onload").get !== saved.get;
+    } else {
+      Object.defineProperty(window, "onload", {value:"page slot", configurable:true, writable:true});
+      page.replaced = window.onload === "page slot";
+    }
+    const script = document.createElement("script");
+    script.textContent = 'page.retained = observe(() => saved.get.call(window) === actual);'
+      + 'page.retainedSet = observe(() => { saved.set.call(window, null); return saved.get.call(window) === null; });';
+    document.body.appendChild(script);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
+}, 0));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scoped-window-onload/external.js":
+            body = b"page.external = probe();"
+            mime = "application/javascript"
         elif path == "/trusted-node-text/revoke":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.revokeOrder343=[];</script>
@@ -4775,8 +5439,17 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
             self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        elif path == "/trusted-node-text/timer-delay":
-            subject = b'''window.timerDelays = (() => {
+        elif path in ("/trusted-node-text/timer-delay", "/trusted-node-text/boolean-declarations"):
+            if path.endswith("/boolean-declarations"):
+                subject = b'''window.qualifying = (() => {
+  const showAds = true; const allowAdLink = true;
+  const other = true; const showAdsNear = true;
+  return [showAds, allowAdLink, other, showAdsNear, (() => {const showAds = true; return showAds;})()];
+})();'''
+                observe = b'''fetch("/result" + location.search, {method:"POST",
+  body:JSON.stringify({flags:window.qualifying})});'''
+            else:
+                subject = b'''window.timerDelays = (() => {
   const values = [];
   function setTimeout(callback, delay) { values.push(delay); }
   setTimeout(() => { document.createElement('a'); }, 12345);
@@ -4785,7 +5458,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
   setTimeout(() => { document.createElement('a'); }, 4321);
   return values;
 })();'''
-            observe = b'''fetch("/result" + location.search, {method:"POST",
+                observe = b'''fetch("/result" + location.search, {method:"POST",
   body:JSON.stringify({delays:window.timerDelays})});'''
             body = (b"<!doctype html><link rel='icon' href='data:,'><script>" + subject +
                     b"</script><script>" + observe + b"</script>")
@@ -9786,6 +10459,290 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_protected_event_listener(args, stand, profile_root, probe, report):
+    row = report["protected_event_listener"] = {"scenarios": [], "errors": []}
+    stock_retired = None
+    for label in ("protected", "excepted", "unprotected", "reload", "composed", "descriptor",
+                  "root", "composed-root", "document-stock", "document"):
+        profile = create_profile(profile_root, "protected-event-listener-" + label)
+        if label in ("document-stock", "document"):
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                preferences.write('\nuser_pref("dom.disable_open_during_load", false);\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        base = "aeld, click, atob"
+        protected = base + ", protect, 1"
+        rules = "127.0.0.1##+js(" + (base if label == "unprotected" else protected) + ")\n"
+        if label == "excepted":
+            rules += "127.0.0.1#@#+js(prevent-addEventListener.js, click, atob, protect, 1)\n"
+        if label in ("composed", "composed-root"):
+            rules += "127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, window.open)\n"
+        if label == "document-stock":
+            rules = "127.0.0.1##.unused-rule\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("protected-listener-warm"), stand.new_run("protected-listener")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/protected-listener/page?run={run}&mode={label}"
+            if label in ("reload", "composed"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: protected listener checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: protected listener reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no protected listener result")
+            item["page"] = case["result"]
+            has_protection = label not in ("excepted", "unprotected", "document-stock")
+            expected = {"accessor": has_protection, "before": 1 if label in ("excepted", "document-stock") else 0,
+                        "unrelated": 1, "inline": "ReferenceError" if label in ("composed", "composed-root") else "function"}
+            if has_protection:
+                expected.update({"unchanged": True, "own": False, "afterWrite": 0})
+            if label in ("reload", "composed"):
+                expected.update({"restored": True, "retainedGetter": 1, "afterReload": 1})
+            if label in ("descriptor", "root", "composed-root"):
+                expected["retired"] = [1, 1]
+            if label == "descriptor":
+                expected["pageSlot"] = True
+            if label in ("root", "composed-root"):
+                expected.update({"ordinaryWrite": True, "prototypeWrite": True, "retiredAfterRestore": 1})
+            if label in ("document-stock", "document"):
+                retired = item["page"].get("retired")
+                if (not isinstance(retired, list) or len(retired) != 2 or
+                        any(value not in (1, "permission-denied") for value in retired)):
+                    raise RuntimeError(f"{label}: retained reference filtered or failed unexpectedly: {retired!r}")
+                if label == "document-stock":
+                    stock_retired = retired
+                elif stock_retired is None or any(old == "permission-denied" and new != old
+                                                  for old, new in zip(stock_retired, retired)):
+                    raise RuntimeError(f"{label}: access exceeded the stock browser boundary: {retired!r}")
+                expected["retired"] = retired
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_event_target_current_script(args, stand, profile_root, probe, report):
+    row = report["event_target_current_script"] = {"scenarios": [], "errors": []}
+    for label in ("open", "window-open", "exception", "composed", "reload", "composed-reload", "assigned"):
+        profile = create_profile(profile_root, "event-target-current-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        needle = "open" if label == "open" else "window.open"
+        rules = f"127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, {needle})\n"
+        if label == "exception":
+            rules += (f"127.0.0.1#@#+js(abort-current-script.js, EventTarget.prototype.addEventListener, {needle})\n")
+        if label in ("composed", "composed-reload"):
+            rules += "127.0.0.1##+js(aeld, quiet)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("event-target-warm"), stand.new_run("event-target-current")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/event-target-current/page?run={run}&mode={label}"
+            if label in ("reload", "assigned", "composed-reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: native listener reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: native listener reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native listener result")
+            item["page"] = case["result"]
+            excepted = label == "exception"
+            expected = {"trap": not excepted, "ordinary": 1,
+                        "quiet": 0 if label in ("composed", "composed-reload") else 1,
+                        "read": "function" if excepted else "ReferenceError",
+                        "write": "assigned" if excepted else "ReferenceError", "ownAfterInline": excepted}
+            if label in ("reload", "assigned", "composed-reload"):
+                expected.update({"restored": True, "retained": 1})
+            if label == "assigned":
+                expected.update({"beforeReload": 1, "assigned": 2, "flags": [True, True, True]})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_element_remove_stack(args, stand, profile_root, probe, report):
+    row = report["element_remove_stack"] = {"scenarios": [], "errors": []}
+    for label in ("both", "element", "html", "exception", "reload", "assigned", "html-assigned"):
+        profile = create_profile(profile_root, "element-remove-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        element = "127.0.0.1##+js(aost, Element.prototype.remove, probeRemoveCue)\n"
+        html = "127.0.0.1##+js(aost, HTMLElement.prototype.remove, probeRemoveCue)\n"
+        if label == "element":
+            rules = element
+        elif label in ("html", "html-assigned"):
+            rules = html
+        else:
+            rules = element + html
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(abort-on-stack-trace.js, Element.prototype.remove, probeRemoveCue)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("element-remove-warm"), stand.new_run("element-remove-stack")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-remove/page?run={run}&mode={label}"
+            if label in ("reload", "assigned", "html-assigned"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: native remove reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: native remove reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native remove stack result")
+            item["page"] = case["result"]
+            svg_match = True if label in ("html", "exception", "html-assigned") else "ReferenceError"
+            expected = {"trap": True, "htmlOwn": False, "ordinary": [True, True],
+                        "matching": ["ReferenceError", svg_match]}
+            if label in ("reload", "assigned", "html-assigned"):
+                expected.update({"after": [True, True], "restored": True, "retained": True})
+            if label in ("assigned", "html-assigned"):
+                expected["assignment"] = [True, True, True]
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
+def check_document_create_stack(args, stand, profile_root, probe, report):
+    row = report["document_create_stack"] = {"scenarios": [], "errors": []}
+    for label in ("active", "exception", "overlap", "overlap-global", "replaced", "reload", "reload-assigned"):
+        profile = create_profile(profile_root, "document-create-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        rules = ("127.0.0.1##+js(aost, document.createElement, startOrchestrator)\n"
+                 "127.0.0.1##+js(aost, document.createElement, openNewTab)\n")
+        if label == "exception":
+            rules += ("127.0.0.1#@#+js(abort-on-stack-trace.js, document.createElement, startOrchestrator)\n"
+                      "127.0.0.1#@#+js(aost, document.createElement, openNewTab)\n")
+        if label in ("overlap", "overlap-global"):
+            rules += "127.0.0.1##+js(acs, document.createElement, combined-create-inline-marker)\n"
+        if label == "overlap-global":
+            rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("document-create-warm"), stand.new_run("document-create-stack")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-create/page?run={run}&mode={label}"
+            if label in ("reload", "reload-assigned"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Native document stack reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError("Native document stack reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native document stack result")
+            item["page"] = case["result"]
+            stack_inactive = label in ("exception", "overlap-global")
+            expected = {"trap": label != "exception", "ordinary": "div",
+                        "matching": "span" if stack_inactive else "ReferenceError",
+                        "reading": "function" if stack_inactive else "ReferenceError",
+                        "inline": "ReferenceError" if label in ("overlap", "overlap-global") else "b"}
+            if label == "overlap-global":
+                expected["globalTrap"] = True
+            if label == "replaced":
+                expected.update({"after": "section", "ownAfter": False})
+            elif label == "reload":
+                expected.update({"after": "span", "ownAfter": False, "retained": "p"})
+            elif label == "reload-assigned":
+                expected.update({"after": "aside", "ownAfter": True, "retained": "p", "flags": [True, True, True]})
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+
 def check_decode_stack_abort(args, stand, profile_root, probe, report):
     row = report["decode_stack_abort"] = {"scenarios": [], "errors": []}
     pattern = r"/(?=^(?!.*\.js))/"
@@ -11074,6 +12031,433 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
+
+def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False):
+    row = report["trusted_decoder_text"] = {"scenarios": [], "errors": []}
+    original = '"type":"ads","visibility":{"status":"allowed"'
+    replacement = '"type":"ads","visibility":{"status":"hidden"'
+    tail = f"TextDecoder.prototype.decode, '{original}', '{replacement}')"
+    span = r'TextDecoder.prototype.decode, /<template data-assistant-ads-html=""><aside aria-label.+?<\/aside><\/template>/)'
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "trusted-decoder-" + label)
+        rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + tail + "\n"
+        if with_span:
+            rules += "127.0.0.1##+js(trusted-replace-outbound-text, " + span + "\n"
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + tail + "\n"
+            if with_span:
+                rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + span + "\n"
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("trusted-decoder-warm"), stand.new_run("trusted-decoder")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = (f"{origin}/trusted-decoder/page?run={run}&mode={label}"
+                                            f"&span={int(with_span)}")
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("decoder checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("decoder reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no decoder text result")
+            page = item["page"] = case["result"]
+            match = original if label in ("untrusted", "exception") else replacement
+            expected = {"matching": match, "unmatched": '{"status":"allowed"}', "foreign": original,
+                        "duplicate": f"{match} {original}", "long": original, "options": match, "reads": 1,
+                        "chunks": original, "unicode": ["", "\u03c0", ""], "fatal": "TypeError",
+                        "receiver": "TypeError", "missing": "", "shape": ["decode", 0, True, True, True]}
+            if with_span:
+                prefix = '<template data-assistant-ads-html=""><aside aria-label'
+                suffix = "</aside></template>"
+                markup = prefix + '="Ad">marker' + suffix
+                first = "" if label not in ("untrusted", "exception") else markup
+                expected["span"] = {"matching": f"before:{first}:after", "multiple": f"{first}|{markup}",
+                                    "empty": prefix + suffix, "newline": prefix + "\nmarker" + suffix,
+                                    "lineSeparators": [prefix + separator + suffix
+                                                       for separator in ("\r", "\u2028", "\u2029")],
+                                    "astral": prefix + "\U0001f642" + suffix if first else "",
+                                    "foreign": markup, "oversize": len(markup) + 4096}
+            if label in ("revoked", "reload"):
+                expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": original})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_atob_text(args, stand, profile_root, probe, report):
+    row = report["trusted_atob_text"] = {"scenarios": [], "errors": []}
+    original, replacement = "https://asset.dromyuq.test/ads", "window.location.href"
+    arguments = r"atob, /^https:\/\/asset\.dromyuq\.test.+/, 'window.location.href')"
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "trusted-atob-" + label)
+        rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + arguments + "\n"
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + arguments + "\n"
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("trusted-atob-warm"), stand.new_run("trusted-atob")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-atob/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("outbound text checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("outbound text reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no outbound text result")
+            page = item["page"] = case["result"]
+            match = original if label in ("untrusted", "exception") else replacement
+            expected = {"matching": match, "unmatched": "https://other.dromyuq.test/ads", "foreign": original,
+                        "newline": match + "\nnext line", "long": len(original) + 4096,
+                        "object": match, "coercions": 1, "invalid": "InvalidCharacterError",
+                        "missing": "TypeError", "shape": ["atob", 1, True, True, True]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": original})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_string_argument(args, stand, profile_root, probe, report):
+    row = report["trusted_string_argument"] = {"scenarios": [], "errors": []}
+    ordinary = [False, False, False, False, 6, 11, False]
+    filtered = [True, True, True, False, 0, 6, True]
+    for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
+        profile = create_profile(profile_root, "string-argument-" + label)
+        head = "127.0.0.1##+js(trusted-replace-argument, String.prototype."
+        contact = r'startsWith, 0, json:"/", condition, /^\/contact-us\/$/)'
+        text = (head + "startsWith, 0, , condition, /ad-free-subscription)\n" + head + contact + "\n" +
+                head + 'indexOf, 0, json:"none", condition, VAST)\n')
+        if label == "exception":
+            text += "127.0.0.1#@#+js(trusted-replace-argument.js, String.prototype." + contact + "\n"
+        encoded = text.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("string-argument-warm"), stand.new_run("string-argument")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/string-argument/page?run={run}&mode={label}"
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("string query checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("string query reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no string query result")
+            page = item["page"] = case["result"]
+            initial = (ordinary if label == "untrusted" else
+                       [True, False, False, False, 0, 6, False] if label == "exception" else filtered)
+            expected = {"initial": initial, "foreign": ordinary,
+                        "native": [False, label not in ("untrusted", "exception"), 1, 1,
+                                   "TypeError", "TypeError", "TypeError", True, 0, "startsWith", "indexOf", 1, 1]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": ordinary, "retained": ordinary, "sameSlots": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"assignment": True, "retained": [False, False, False, False, 0, 6, False]})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_numeric_argument(args, stand, profile_root, probe, report, with_number=False):
+    name = "trusted_number_argument" if with_number else "trusted_numeric_argument"
+    row = report[name] = {"scenarios": [], "errors": []}
+    original, replacement = 1790000000000, 1800000000000
+    ordinary = [original] * 4 + ["NaN", "NaN", int(str(original), 16)]
+    filtered = [replacement] * 6 + [int(str(replacement), 16)]
+    labels = ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor")
+    for label in labels + (("admission",) if with_number else ()):
+        profile = create_profile(profile_root, name + "-" + label)
+        tail = r', 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)'
+        number_tail = r', 0, json:"1800000000000", condition, /^179\d{10}$/)'
+        rules = ''.join('127.0.0.1##+js(trusted-replace-argument, ' + method + tail + "\n"
+                        for method in ("parseInt", "parseFloat"))
+        if with_number:
+            rules += '127.0.0.1##+js(trusted-replace-argument, Number' + number_tail + "\n"
+        if label == "exception":
+            rules += '127.0.0.1#@#+js(trusted-replace-argument.js, parseFloat' + tail + "\n"
+            if with_number:
+                rules += '127.0.0.1#@#+js(trusted-replace-argument.js, Number' + number_tail + "\n"
+        if label == "admission":
+            string_rules = "".join(
+                f'bank{index}.unused.test##+js(trusted-replace-argument, String.prototype.indexOf, '
+                f'0, json:"none", condition, token-{index})\n' for index in range(128)
+            )
+            rules = string_rules + rules
+        encoded = rules.encode("ascii")
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as preferences:
+                digest = hashlib.sha256(encoded).hexdigest()
+                preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        probe_mode = "import" if label == "admission" else "reload"
+        (profile / f"{probe_mode}-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_bytes(encoded)
+        warm, run = stand.new_run("numeric-argument-warm"), stand.new_run("numeric-argument")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            if label == "admission":
+                imported = item["status"] = status["import"]
+                if imported["imported"] != "131 active rules" or imported["skipped"] != "0":
+                    raise RuntimeError(f"native string rules consumed numeric admission capacity: {imported!r}")
+            with stand.lock:
+                stand.runs[warm]["next"] = (f"{origin}/numeric-argument/page?run={run}&mode={label}"
+                                            f"&withNumber={int(with_number)}")
+            if label in ("revoked", "reload"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("numeric parser checkpoint was missed")
+                if label == "revoked":
+                    (profile / "revoke-trust-only.go").touch()
+                    item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                    if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                        raise RuntimeError(f"unexpected revocation: {item['revocation']!r}")
+                else:
+                    list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                    (profile / "reload-1.go").touch()
+                    item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                    if item["reload"].get("detail") != "Rules reloaded.":
+                        raise RuntimeError("numeric parser reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no numeric parser result")
+            page = item["page"] = case["result"]
+            initial = (ordinary if label == "untrusted" else
+                       [filtered[i] if i % 2 == 0 else ordinary[i] for i in range(7)]
+                       if label == "exception" else filtered)
+            expected = {"initial": initial, "objects": [original, original, 2],
+                        "controls": [66, 17.75, original, original, "NaN", "NaN", "NaN"],
+                        "shape": ["parseInt", 2, "parseFloat", 1, "TypeError", "TypeError",
+                                  [True, False, True], [True, False, True]],
+                        "empty": ["NaN", "NaN", 0]}
+            if label in ("revoked", "reload"):
+                expected.update({"current": ordinary, "retained": ordinary, "sameSlots": label == "revoked"})
+            if label == "descriptor":
+                expected.update({"replacement": True,
+                                 "retained": [ordinary[i] if i % 2 == 0 else filtered[i] for i in range(7)]})
+            if with_number:
+                native_number = [original, original, 0, 0, original, original, True, True, True]
+                filtered_number = [replacement, replacement, 0, 0, replacement, replacement, True, True, True]
+                number_active = label not in ("untrusted", "exception")
+                expected["numeric"] = filtered_number if number_active else native_number
+                if number_active:
+                    expected["controls"][2:4] = [replacement, replacement]
+                expected["numericShape"] = ["Number", 1, 9007199254740991, True, [True, False, True]]
+                expected["numericControls"] = [42, "NaN", "TypeError", original, 3]
+                expected["empty"] = ["NaN", "NaN", 0, 0, 0]
+                if label in ("revoked", "reload"):
+                    expected.update({"numericCurrent": native_number, "numericRetained": native_number,
+                                     "sameNumber": label == "revoked"})
+                if label == "descriptor":
+                    expected.update({"numberReplacement": True, "numericRetained": native_number})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / f"{probe_mode}-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_fetch_literal_response(args, stand, profile_root, probe, report):
+    row = report["trusted_fetch_literal_response"] = {"scenarios": [], "errors": []}
+    host = "site.dromyuq.test"
+    filter_tail = r'/"features":\[/, "features":["ads-shutdown-nativeAds"\,"ads-shutdown-displayAds"\,, /\/owa\/startupdata\.ashx/'
+    for label in ("trusted", "untrusted", "exception", "revoked"):
+        profile = create_profile(profile_root, "trusted-fetch-literal-" + label)
+        dotted = r'/"fea.tures":\[/, "fea.tures":["wrong"\,, /\/owa\/startupdata\.ashx/'
+        source = (f"{host}##+js(trusted-rpfr, {filter_tail})\n"
+                  f"{host}##+js(trusted-rpfr, {dotted})\n")
+        if label == "exception":
+            source += f"{host}#@#+js(trusted-replace-fetch-response.js, {filter_tail})\n"
+        encoded = source.encode("utf-8")
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},odd.dromyuq.test");\n')
+            if label != "untrusted":
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        warm, run = stand.new_run("fetch-literal-warm"), stand.new_run("fetch-literal")
+        case = stand.runs[run]
+        case["hold_headers"], case["hold_release"] = threading.Event(), threading.Event()
+        port = stand.server_port
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/trusted-fetch-literal/page?run={run}&mode={label}"
+            if label == "revoked":
+                if not case["hold_headers"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("Missing held response before revocation")
+                (profile / "revoke-trust-only.go").touch()
+                item["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revocation"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Unexpected trust revocation: {item['revocation']!r}")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no Fetch literal response result")
+            page = item["page"] = case["result"]
+            with stand.lock:
+                item["http"] = list(case["requests"])
+            original = TRUSTED_FETCH_LITERAL_BODY
+            edited = ('{"features":["ads-shutdown-nativeAds","ads-shutdown-displayAds","existing"],'
+                      '"nested":{"features":["keep"]},"n":9007199254740993}').ljust(len(original))
+            cases = {"matching": edited if label in ("trusted", "revoked") else original,
+                     "compact": TRUSTED_FETCH_COMPACT_BODY, "empty": TRUSTED_FETCH_EMPTY_BODY,
+                     "dotted": TRUSTED_FETCH_DOTTED_BODY, "outside": original}
+            if label == "revoked":
+                cases.update(held=original, after=original)
+            for name, body in cases.items():
+                path = "/owa/control" if name == "outside" else "/owa/startupdata.ashx"
+                expected = {"body": body, "status": 200, "type": "basic",
+                            "url": f"http://{host}:{port}{path}?run={run}&kind={name}",
+                            "mime": "application/json; charset=utf-8", "length": str(len(body))}
+                if page.get(name) != expected:
+                    raise RuntimeError(f"{label}/{name}: expected {expected!r}, got {page.get(name)!r}")
+            if page.get("xhr") != original or page.get("cors") != "TypeError":
+                raise RuntimeError(f"{label}: XHR or native CORS behavior changed")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not exit normally")
+
+
 
 def check_json_response_reload(args, stand, profile_root, probe, report):
     row = report["json_response_reload"] = {"errors": []}
@@ -14152,12 +15536,75 @@ def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=Fal
                 row["errors"].append(browser.close_message)
 
 
-def check_trusted_timer_delay(args, stand, profile_root, report):
-    row = report["trusted_timer_delay"] = {"scenarios": [], "errors": []}
+def check_current_window_onload(args, stand, profile_root, probe, report):
+    row = report["current_window_onload"] = {"scenarios": [], "errors": []}
+    for label in ("active", "exception", "reload", "descriptor"):
+        profile = create_profile(profile_root, "current-window-onload-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        rules = "127.0.0.1##+js(acs, onload)\n"
+        if label == "exception":
+            rules += '127.0.0.1#@#+js(abort-current-script.js, onload, "")\n'
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("current-onload-warm"), stand.new_run("current-onload")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/scoped-window-onload/page?run={run}&mode={label}"
+            if label == "reload":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("window.onload reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError("window.onload reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no window.onload result")
+            page = item["page"] = case["result"]
+            on_scope = {"read": "ReferenceError", "write": "ReferenceError"}
+            expected = {"inline": on_scope, "external": on_scope, "shape": [True, True, "function", "function"],
+                        "badReceiver": "TypeError", "badSetter": "TypeError", "frame": True,
+                        "delayed": True, "loads": 1}
+            if label == "exception":
+                expected.update({"inline": {"read": "object", "write": "assigned"},
+                                 "external": {"read": "function", "write": "assigned"}})
+            if label == "reload":
+                expected.update({"restored": True, "retained": True, "retainedSet": True})
+            if label == "descriptor":
+                expected.update({"replaced": True, "retained": True, "retainedSet": True})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_timer_delay(args, stand, profile_root, report, boolean=False):
+    name = "boolean-declarations" if boolean else "timer-delay"
+    row = report["trusted_" + name.replace("-", "_")] = {"scenarios": [], "errors": []}
     pattern = r"/(setTimeout\([\s\S]*?createElement\('a'\)[\s\S]*?\}\,)\s*\d{4}(\);)/"
-    rule = f"rpnt, script, {pattern}, $1 0$2"
+    rule = ("rpnt, script, /const (showAds|allowAdLink) = true;/g, const $1 = false;" if boolean else
+            f"rpnt, script, {pattern}, $1 0$2")
     for label in ("trusted", "untrusted", "exception", "csp"):
-        profile = create_profile(profile_root, "trusted-timer-delay-" + label)
+        profile = create_profile(profile_root, f"trusted-{name}-{label}")
         text = f"127.0.0.1##+js({rule})\n"
         if label == "exception":
             text += f"127.0.0.1#@#+js({rule})\n"
@@ -14168,8 +15615,8 @@ def check_trusted_timer_delay(args, stand, profile_root, report):
             with (profile / "user.js").open("a", encoding="utf-8") as prefs:
                 prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
         stage(profile, args.xpi)
-        warm = stand.new_run("trusted-timer-delay-warm")
-        run = stand.new_run("trusted-timer-delay-" + label)
+        warm = stand.new_run(f"trusted-{name}-warm")
+        run = stand.new_run(f"trusted-{name}-{label}")
         case = stand.runs[run]
         case["timer_delay_csp"] = label == "csp"
         origin = f"http://127.0.0.1:{stand.server_port}"
@@ -14179,14 +15626,17 @@ def check_trusted_timer_delay(args, stand, profile_root, report):
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/timer-delay?run={run}"
+                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/{name}?run={run}"
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
-                raise RuntimeError(f"No trusted timer delay result for {label}")
+                raise RuntimeError(f"No trusted {name} result for {label}")
             with stand.lock:
                 item["page"] = case["result"]
             expected = {"delays": [12345, 0 if label == "trusted" else 9876, 4321]}
+            if boolean:
+                changed = label != "trusted"
+                expected = {"flags": [changed, changed, True, True, changed]}
             if item["page"] != expected:
-                raise RuntimeError(f"Unexpected timer delay for {label}: {item['page']!r}")
+                raise RuntimeError(f"Unexpected {name} for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -19175,6 +20625,8 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--current-window-onload-only", action="store_true",
+                         help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--trusted-node-text-only", action="store_true",
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
@@ -19197,6 +20649,26 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--html-insert-stack-only", action="store_true",
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--protected-event-listener-only", action="store_true",
+                         help="check native protected event listeners, replacement and reload")
+    focused.add_argument("--trusted-numeric-argument-only", action="store_true",
+                         help="check trusted numeric argument replacements, native coercion, exceptions and revocation")
+    focused.add_argument("--trusted-number-argument-only", action="store_true",
+                         help="check trusted Number calls, native construction, exceptions and revocation")
+    focused.add_argument("--trusted-string-argument-only", action="store_true",
+                         help="check trusted native string arguments, receivers, scope, exceptions and revocation")
+    focused.add_argument("--trusted-atob-text-only", action="store_true",
+                         help="check the trusted native atob text edit and unchanged decoder behavior")
+    focused.add_argument("--trusted-decoder-text-only", action="store_true",
+                         help="check trusted native TextDecoder literal edits and unchanged streaming behavior")
+    focused.add_argument("--trusted-decoder-span-only", action="store_true",
+                         help="check a trusted bounded TextDecoder text span and unchanged streaming behavior")
+    focused.add_argument("--event-target-current-only", action="store_true",
+                         help="check native EventTarget current-script traps and listener coexistence")
+    focused.add_argument("--element-remove-stack-only", action="store_true",
+                         help="check scoped native Element and HTMLElement removal stacks")
+    focused.add_argument("--document-create-stack-only", action="store_true",
+                         help="check native document createElement stack and current-script guards")
     focused.add_argument("--decode-stack-only", action="store_true",
                          help="verify the scoped negative decodeURI stack pattern")
     focused.add_argument("--admiral-stack-only", action="store_true",
@@ -19247,6 +20719,8 @@ def main():
                          help="run scoped native innerHTML prevention and reload controls")
     focused.add_argument("--json-response-reload-only", action="store_true",
                          help="run in-flight JSON response rule reload checks")
+    focused.add_argument("--trusted-fetch-literal-response-only", action="store_true",
+                         help="check trusted literal Fetch JSON edits, native limits and revocation")
     focused.add_argument("--json-response-text-only", action="store_true",
                          help="run private JSON response text comparisons for native Fetch and XHR")
     focused.add_argument("--filtered-json-response-only", action="store_true",
@@ -19522,6 +20996,15 @@ def main():
                     package.write(fixture / name, name)
             check_composed_json_response(args, stand, profiles, probe, report)
             check_composed_json_boundaries(args, stand, profiles, probe, report)
+        elif args.trusted_fetch_literal_response_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
+            check_json_response_prune(args, stand, profiles, probe, report)
+            check_composed_json_response(args, stand, profiles, probe, report)
         elif args.json_response_text_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -19634,6 +21117,69 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.trusted_atob_text_only or args.trusted_decoder_text_only or args.trusted_decoder_span_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_atob_text(args, stand, profiles, probe, report)
+            if args.trusted_decoder_text_only or args.trusted_decoder_span_only:
+                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=args.trusted_decoder_span_only)
+            check_trusted_string_argument(args, stand, profiles, probe, report)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
+        elif args.trusted_string_argument_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_string_argument(args, stand, profiles, probe, report)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
+        elif args.trusted_numeric_argument_only or args.trusted_number_argument_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_numeric_argument(args, stand, profiles, probe, report,
+                                           with_number=args.trusted_number_argument_only)
+        elif args.protected_event_listener_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_protected_event_listener(args, stand, profiles, probe, report)
+            check_event_target_current_script(args, stand, profiles, probe, report)
+            check_listener_source_classes(args, stand, profiles, report)
+        elif args.event_target_current_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_event_target_current_script(args, stand, profiles, probe, report)
+            check_listener_source_classes(args, stand, profiles, report)
+            check_current_document_without_needle(args, stand, profiles, report)
+        elif args.element_remove_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_element_remove_stack(args, stand, profiles, probe, report)
+            check_document_create_stack(args, stand, profiles, probe, report)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.document_create_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_document_create_stack(args, stand, profiles, probe, report)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
+            check_decode_stack_abort(args, stand, profiles, probe, report)
         elif args.decode_stack_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -19696,6 +21242,14 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
+        elif args.current_window_onload_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_current_window_onload(args, stand, profiles, probe, report)
+            check_event_target_current_script(args, stand, profiles, probe, report)
         elif args.trusted_node_text_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -19708,6 +21262,7 @@ def main():
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_trusted_timer_delay(args, stand, profiles, report)
+            check_trusted_timer_delay(args, stand, profiles, report, boolean=True)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_ancestor_scriptlets(args, stand, profiles, probe, report)
         elif args.ima_resource_only:
@@ -19931,6 +21486,17 @@ def main():
             check_admiral_stack_abort(args, stand, profiles, probe, report)
             check_decode_stack_abort(args, stand, profiles, probe, report)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_document_create_stack(args, stand, profiles, probe, report)
+                check_element_remove_stack(args, stand, profiles, probe, report)
+                check_event_target_current_script(args, stand, profiles, probe, report)
+                check_current_window_onload(args, stand, profiles, probe, report)
+                check_protected_event_listener(args, stand, profiles, probe, report)
+                check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
+                check_trusted_string_argument(args, stand, profiles, probe, report)
+                check_trusted_atob_text(args, stand, profiles, probe, report)
+                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=True)
+                check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
@@ -19943,6 +21509,7 @@ def main():
             check_native_script_noop_reload(args, stand, profiles, probe, report)
             if not WINDOWS and not MACOS:
                 check_ancestor_scriptlets(args, stand, profiles, probe, report)
+                check_trusted_timer_delay(args, stand, profiles, report, boolean=True)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_trusted_node_text(args, stand, profiles, report)
             check_trusted_text_span(args, stand, profiles, report)
@@ -20002,6 +21569,8 @@ def main():
         checks.append(report["trusted_comma_span"])
     if "trusted_fixed_letters" in report:
         checks.append(report["trusted_fixed_letters"])
+    if "trusted_boolean_declarations" in report:
+        checks.append(report["trusted_boolean_declarations"])
     if "trusted_timer_delay" in report:
         checks.append(report["trusted_timer_delay"])
     if "ancestor_scriptlets" in report:
@@ -20034,6 +21603,8 @@ def main():
         checks.append(report["json_response_prune"])
     if "prevent_innerhtml" in report:
         checks.append(report["prevent_innerhtml"])
+    if "trusted_fetch_literal_response" in report:
+        checks.append(report["trusted_fetch_literal_response"])
     if "json_response_reload" in report:
         checks.append(report["json_response_reload"])
     if "json_descendants" in report:
@@ -20076,6 +21647,26 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "protected_event_listener" in report:
+        checks.append(report["protected_event_listener"])
+    if "trusted_numeric_argument" in report:
+        checks.append(report["trusted_numeric_argument"])
+    if "trusted_number_argument" in report:
+        checks.append(report["trusted_number_argument"])
+    if "trusted_string_argument" in report:
+        checks.append(report["trusted_string_argument"])
+    if "trusted_atob_text" in report:
+        checks.append(report["trusted_atob_text"])
+    if "trusted_decoder_text" in report:
+        checks.append(report["trusted_decoder_text"])
+    if "event_target_current_script" in report:
+        checks.append(report["event_target_current_script"])
+    if "current_window_onload" in report:
+        checks.append(report["current_window_onload"])
+    if "element_remove_stack" in report:
+        checks.append(report["element_remove_stack"])
+    if "document_create_stack" in report:
+        checks.append(report["document_create_stack"])
     if "html_insert_stack_abort" in report:
         checks.append(report["html_insert_stack_abort"])
     if "stack_abort" in report:

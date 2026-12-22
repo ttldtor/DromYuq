@@ -646,9 +646,19 @@ regular expression. Function-source expressions can also contain `[a-z]`
 as a fixed single-character class in each alternative. Omit either argument
 to match any value in that field.
 A rule with neither argument leaves registration unchanged. Host and entity
-scopes and scriptlet exceptions apply. Element selectors and method protection
-are reported as skipped. Listeners
-provided as objects use the browser's regular registration path.
+scopes and scriptlet exceptions apply. Listeners provided as objects use the
+browser's regular registration path.
+
+Append `protect, 1` to keep the listener filter installed when page code
+assigns to the native method or inherits it on an event target. This works on
+top-level HTTP(S) documents where DromYuq verified the native
+`EventTarget.prototype.addEventListener` before content ran. It composes with
+the current-script abort for that method. Protection ends when rules are reloaded,
+replacement of the verified descriptor, or navigation. The browser controls
+whether references retained from a previous document remain callable. Pale Moon
+35.1.0 denies access to the exported listener references retained by another
+window after that navigation.
+Element selectors and other protection options are reported as skipped.
 
 ### Removing matching text while a page loads
 
@@ -657,6 +667,18 @@ a case-sensitive literal substring. On supported top-level HTTP(S) documents,
 the filter can also stop matching inline scripts inserted by the HTML parser.
 Dynamically inserted inline scripts can execute before their text is cleared.
 Hostname and entity scopes and scriptlet exceptions apply.
+
+The trusted `rpnt` rule can also replace fixed boolean declarations in
+inline script text. The narrow regular expression lists ASCII declaration
+names, and the replacement keeps the captured name with value `false`.
+
+~~~text
+example.test##+js(rpnt, script, /const (showAds|allowAdLink) = true;/g, const $1 = false;)
+~~~
+
+The rule edits every matching declaration within the existing per-node
+work and size limits. Exact exceptions, list trust and page CSP keep their
+usual checks.
 
 Supported element names are <code>script</code>, <code>style</code> and
 <code>noscript</code>. Use <code>\#text</code> to clear an ordinary HTML
@@ -753,6 +775,70 @@ original DOM method. A later rule sees the call first when several
 rules wrap the same method.
 
 [uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
+
+### Replacing an input to a trusted numeric parser
+
+A SHA-256–trusted list can replace argument zero of the top-level document's
+verified native `parseInt`, `parseFloat` or `Number`. The replacement is a
+JSON string containing an optional minus sign and up to 24 decimal digits.
+The required condition has the form of an anchored ASCII digit prefix and
+an exact count of following digits, with an optional alternative for `null`.
+
+~~~text
+example.test##+js(trusted-replace-argument, parseInt, 0, json:"1800000000000", condition, /^(179\d{10}|null)$/)
+~~~
+
+The filter checks primitive strings, numbers and `null`. The browser
+handles other values and additional arguments through the original
+function. `Number` also uses native construction with the original
+`new.target`. Exact exceptions, trust revocation, rule reload and
+replacement of the verified binding end the corresponding rewrite.
+
+### Replacing the search argument of a native string method
+
+A SHA-256–trusted rule can replace the first primitive string argument to
+`String.prototype.startsWith` or `String.prototype.indexOf` in a top-level
+document with verified native bindings. Use position `0`, an empty
+replacement or a printable ASCII JSON string after `json:`, followed by
+`condition` and a nonempty substring or finite regular expression.
+
+~~~text
+example.test##+js(trusted-replace-argument, String.prototype.indexOf, 0, json:"none", condition, VAST)
+~~~
+
+The native method still handles its receiver, subsequent arguments and
+search values requiring conversion. Exact exceptions and list trust use
+the same lifecycle as the numeric argument rules.
+
+### Editing decoded text returned by native atob
+
+`trusted-replace-outbound-text` can replace a leading HTTPS URL in the
+string returned by verified native `atob` on a scoped top-level document.
+The SHA-256–trusted rule uses an anchored literal host, escaped dots, and
+a trailing `.+`. The replacement is printable ASCII literal text.
+
+~~~text
+example.test##+js(trusted-replace-outbound-text, atob, /^https:\/\/asset\.example\.test.+/, 'filtered')
+~~~
+
+The native decoder runs first with the original receiver and input. Its
+input conversion and errors remain intact. DromYuq only considers decoded
+results up to 4,096 code units. An exact exception, loss of trust, rule
+reload or replacement of the native binding stops the edit.
+
+For a verified `TextDecoder.prototype.decode` the same scriptlet also
+accepts a nonempty printable ASCII substring and a literal replacement.
+It changes only the first match in each returned chunk. The browser
+retains control of streaming input, partial characters and decoding errors.
+
+~~~text
+example.test##+js(trusted-replace-outbound-text, TextDecoder.prototype.decode, ad-placeholder, filtered)
+~~~
+
+For removal, the decoder variant also accepts two literal delimiters
+separated by a single `.+?` in slash notation. This removes the first
+nonempty delimited span on one line. The 4,096-code-unit limit applies
+to each returned chunk, and exact exceptions and list trust still apply.
 
 ### Renaming a key in a trusted JSON argument
 
@@ -1031,6 +1117,18 @@ installation. Calls from scripts that do not match and callbacks without a
 current script keep the current method. Reloading the rules restores the
 captured descriptor when the filter still owns it.
 
+A text pattern can also trap the native `EventTarget.prototype.addEventListener`
+under its original prototype. It composes with `prevent-addEventListener` and
+retains native registration for scripts and receivers outside the rule.
+
+Use `example.test##+js(acs, onload)` to trap the verified native
+`window.onload` accessor during inline or external script execution in a
+matching top-level document. A rule can instead supply a supported
+script-text predicate. The original browser getter and setter retain the
+handler, native receiver checks and event delivery when the current
+script does not match. Rule reload or replacement of the accessor
+retires the trap.
+
 ### Aborting property access by call stack
 
 <code>abort-on-stack-trace</code> (alias <code>aost</code>) can stop reads or
@@ -1063,6 +1161,14 @@ for the pinned EasyPrivacy chunk-script shape. The filter uses the native
 method inherited from `Node.prototype` and applies to HTML elements in the
 matching document. It preserves the native method for other calls and
 removes its own property when reloaded without a matching rule.
+Literal stack matches also cover `document.createElement`, `Element.prototype.remove`,
+and `HTMLElement.prototype.remove`. Document creation uses its captured
+inherited method on the owning document and composes with an inline rule for
+that method. The HTMLElement form applies only through the native HTML
+prototype chain. The Element form applies to both HTML and SVG elements.
+Reloading the rules restores the captured bindings and keeps ordinary page
+assignments.
+
 Separate positive host scopes can admit both a global and a static method
 rule. Where both apply and the global is already trapped, its rule takes
 precedence over the static method rule.
@@ -1192,6 +1298,19 @@ the same limits as JSON pruning. Trust is checked when the response is
 transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change
 is prepared, or if the transformed JSON exceeds the original byte length.
+
+`trusted-replace-fetch-response` (`trusted-rpfr`) also supports a literal
+insertion at the beginning of an existing property array. The source may
+spell the literal JSON property and opening bracket as a regex-escaped fixed
+string. The replacement repeats that prefix, followed by a comma-separated
+list of JSON strings and a trailing comma. Escape commas for the scriptlet
+argument parser. The optional URL predicate follows the insertion.
+
+This form applies to bounded UTF-8 JSON returned by a same-origin,
+uncompressed GET Fetch response with `Cache-Control: no-store` and a known
+`Content-Length`. It preserves that byte length using insignificant JSON
+whitespace and keeps existing numeric spellings. If the insertion does not
+fit, the response stays unchanged. XHR is outside this form's scope.
 
 ### Removing JSON descendants
 
@@ -1762,6 +1881,7 @@ is observed, and after `popstate`. History changes that emit none of
 these signals are reflected on the next reevaluation.
 
 [uBlock Origin path syntax](https://github.com/gorhill/uBlock/wiki/Procedural-cosmetic-filters#subjectmatches-patharg)
+· [Pinned subjectless rule replay](https://github.com/ttldtor/DromYuq/actions/runs/51017494726)
 
 ### Selecting an ancestor with upward
 
