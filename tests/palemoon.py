@@ -21203,6 +21203,7 @@ def main():
                 check_protected_event_listener(args, stand, profiles, probe, report)
                 check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
                 check_trusted_string_argument(args, stand, profiles, probe, report)
+                check_trusted_atob_text(args, stand, profiles, probe, report)
                 check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)

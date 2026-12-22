@@ -798,6 +798,22 @@ The native method still handles its receiver, subsequent arguments and
 search values requiring conversion. Exact exceptions and list trust use
 the same lifecycle as the numeric argument rules.
 
+### Editing decoded text returned by native atob
+
+`trusted-replace-outbound-text` can replace a leading HTTPS URL in the
+string returned by verified native `atob` on a scoped top-level document.
+The SHA-256–trusted rule uses an anchored literal host, escaped dots, and
+a trailing `.+`. The replacement is printable ASCII literal text.
+
+~~~text
+example.test##+js(trusted-replace-outbound-text, atob, /^https:\/\/asset\.example\.test.+/, 'filtered')
+~~~
+
+The native decoder runs first with the original receiver and input. Its
+input conversion and errors remain intact. DromYuq only considers decoded
+results up to 4,096 code units. An exact exception, loss of trust, rule
+reload or replacement of the native binding stops the edit.
+
 ### Renaming a key in a trusted JSON argument
 
 Use `trusted-replace-argument` on argument `0` of the page's native
