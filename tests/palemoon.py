@@ -5387,6 +5387,7 @@ if (saved[0]) {
   } else if (mode === "root") {
     window.Object = function ReplacementObject() {};
     page.after = assign({}, 49);
+    page.callable = assign(function sample() {}, 51);
     window.Object = nativeObject;
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
@@ -15637,6 +15638,7 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
                 expected.update({"after": [[49, True]] * 2, "cleared": [True, True]})
             if label == "root":
                 expected["after"] = [[49, True]] * 2
+                expected["callable"] = [[51, True]] * 2
             if label == "descriptor":
                 expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
             if page != expected:

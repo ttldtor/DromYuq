@@ -2852,14 +2852,15 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
-function assignInheritedDataProperty(receiver, owner, name, value, assignOwner) {
+function assignInheritedDataProperty(receiver, owner, name, value, assignOwner, acceptsFunction = false) {
   try {
-    if (!receiver || typeof receiver !== "object" || Cu.isProxy(receiver)) return;
+    const callable = acceptsFunction && typeof receiver === "function";
+    if (!receiver || (typeof receiver !== "object" && !callable) || Cu.isProxy(receiver)) return;
     receiver = Cu.waiveXrays(receiver);
     if (receiver === owner) {
       assignOwner(value);
     } else if (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(owner)) &&
-               stackPrototypeIncludes(receiver, owner)) {
+               stackPrototypeIncludes(callable ? Object.getPrototypeOf(receiver) : receiver, owner)) {
       const slot = Object.getOwnPropertyDescriptor(receiver, name);
       if (slot ? slot.writable === true : Object.isExtensible(receiver)) {
         Object.defineProperty(receiver, name, slot ? {value} : {value, configurable: true, enumerable: true, writable: true});
@@ -4593,7 +4594,7 @@ function installPrototypeUndefined(page, document, window, rules, records) {
       if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) return;
       assignInheritedDataProperty(this, owner, name, next, value => {
         Object.defineProperty(owner, name, {configurable: true, enumerable: true, writable: true, value});
-      });
+      }, true);
     }, page);
     Object.defineProperty(owner, name, {configurable: true, enumerable: false, get, set});
     installed = stackDescriptor(owner, name);
