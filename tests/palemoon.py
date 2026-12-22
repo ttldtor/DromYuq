@@ -1804,6 +1804,47 @@ window.addEventListener('load', () => setTimeout(() => fetch('/result' + locatio
             body, mime = b"window.slow203 = true;", "application/javascript"
         elif path == "/scriptlet-storage/control.png":
             body, mime = pixel(), "image/png"
+        elif path == "/timed-remove-attr/page":
+            body = b"""<!doctype html><link rel="icon" href="data:,">
+<script type="application/json" data-timed id="early" onerror="void 0">{}</script>
+<script type="application/json" data-timed id="attribute-only">{}</script>
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+function script(marker) {
+  const node = document.createElement("script");
+  node.type = "application/json";
+  node.setAttribute(marker, "");
+  node.setAttribute("onerror", "void 0");
+  node.textContent = "{}";
+  document.body.appendChild(node);
+  return node;
+}
+window.addEventListener("load", async () => {
+  const present = node => node.hasAttribute("onerror");
+  const result = {early:present(document.getElementById("early"))};
+  const during = script("data-timed"), firstStay = script("data-untimed");
+  await delay(220);
+  result.during = present(during);
+  result.firstStay = present(firstStay);
+  const attributeOnly = document.getElementById("attribute-only");
+  attributeOnly.setAttribute("onerror", "void 0");
+  await delay(120);
+  result.attributeOnly = present(attributeOnly);
+  await delay(1500);
+  const after = script("data-timed"), lastStay = script("data-untimed");
+  await delay(300);
+  result.after = present(after);
+  result.lastStay = present(lastStay);
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+}, {once:true});
+</script>"""
+            if parse_qs(urlsplit(self.path).query).get("slow") == ["1"]:
+                body += f'<img src="/timed-remove-attr/slow?run={run}" alt="">'.encode("ascii")
+            mime = "text/html; charset=utf-8"
+        elif path == "/timed-remove-attr/slow":
+            time.sleep(1.6)
+            body, mime = pixel(), "image/png"
         elif path == "/remove-attr-stay/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <div id="stay" data-stay class="initial" style="color:red" title="kept"></div>
@@ -8320,6 +8361,47 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
+def check_timed_remove_attr(args, stand, profile_root, report):
+    row = report["timed_remove_attr"] = {"scenarios": [], "errors": []}
+    source = "timed.dromyuq.test"
+    rules = (f"{source}##+js(ra, onerror, script[data-timed], asap, quitAfter, 1)\n"
+             f"{source}##+js(ra, onerror, script[data-untimed], stay)\n"
+             f"except.{source}#@#+js(remove-attr, onerror, script[data-timed], asap, quitAfter, 1)\n")
+    for host, timed, stay, slow in ((source, True, True, False), (f"except.{source}", False, True, False),
+                                     ("other.dromyuq.test", False, False, False), (source, True, True, True)):
+        label = host + ("-slow" if slow else "")
+        profile = create_profile(profile_root, "timed-remove-attr-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("timed-remove-attr-warm"), stand.new_run("timed-remove-attr")
+        origin = f"http://{host}:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"source": host, "slow": slow}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"/timed-remove-attr/page?run={run}&slow={int(slow)}"
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No timed attribute removal result")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"early": not timed, "during": not timed or slow, "firstStay": not stay,
+                        "attributeOnly": True, "after": True, "lastStay": not stay}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_remove_attr_stay(args, stand, profile_root, report, probe=None, extended=True):
     rules = ("site.dromyuq.test##+js(ra, class|style, [data-stay], stay)\n"
              "site.dromyuq.test##+js(ra, class|style, [data-once], complete)\n"
@@ -11405,7 +11487,7 @@ def check_popup_class_scriptlet(args, stand, profile_root, report, extended=True
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
-                row["errors"].append(f"{host}: {browser.close_message}")
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_constant_scriptlet(args, stand, profile_root, report):
@@ -16736,6 +16818,8 @@ def main():
                          help="run isolated JS-visible cookie removal checks only")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
                          help="run isolated set-cookie and bounded reload checks only")
+    focused.add_argument("--timed-remove-attr-only", action="store_true",
+                         help="check expiration, exact exceptions, and the existing untimed removal lifecycle")
     focused.add_argument("--remove-attr-stay-only", action="store_true",
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
@@ -17204,6 +17288,9 @@ def main():
             check_dddata_popup_filter(args, stand, profiles, report)
         elif args.chartbeat_resource_only:
             check_chartbeat_resource(args, stand, profiles, report)
+        elif args.timed_remove_attr_only:
+            check_timed_remove_attr(args, stand, profiles, report)
+            check_remove_attr_stay(args, stand, profiles, report)
         elif args.remove_attr_stay_only:
             check_remove_attr_stay(args, stand, profiles, report)
         elif args.cookie_remover_only:
@@ -17474,6 +17561,8 @@ def main():
         checks.append(report["cookie_remover"])
     if "set_cookie_reload" in report:
         checks.append(report["set_cookie_reload"])
+    if "timed_remove_attr" in report:
+        checks.append(report["timed_remove_attr"])
     if "remove_attr_stay" in report:
         checks.append(report["remove_attr_stay"])
     if "raf_scriptlet" in report:
