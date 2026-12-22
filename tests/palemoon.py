@@ -252,11 +252,20 @@ inlineValue = outcome(() => document.createElement("b").localName); /* combined-
     result.after = startOrchestrator();
     result.ownAfter = Object.prototype.hasOwnProperty.call(document, "createElement");
   }
-  if (mode === "reload") {
+  if (mode === "reload" || mode === "reload-assigned") {
+    if (mode === "reload-assigned") {
+      document.createElement = function(name) {
+        return native.call(this, name === "span" ? "aside" : name);
+      };
+    }
     await fetch("/stack-create/hold?run=" + run);
     result.after = startOrchestrator();
-    result.ownAfter = Object.prototype.hasOwnProperty.call(document, "createElement");
+    const descriptor = Object.getOwnPropertyDescriptor(document, "createElement");
+    result.ownAfter = !!descriptor;
     result.retained = outcome(() => initial.get.call(document).call(document, "p").localName);
+    if (descriptor) {
+      result.flags = [descriptor.configurable, descriptor.enumerable, descriptor.writable];
+    }
   }
   await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
 })();
@@ -9830,7 +9839,7 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_document_create_stack(args, stand, profile_root, probe, report):
     row = report["document_create_stack"] = {"scenarios": [], "errors": []}
-    for label in ("active", "exception", "overlap", "replaced", "reload"):
+    for label in ("active", "exception", "overlap", "replaced", "reload", "reload-assigned"):
         profile = create_profile(profile_root, "document-create-stack-" + label)
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
@@ -9857,7 +9866,7 @@ def check_document_create_stack(args, stand, profile_root, probe, report):
                 raise RuntimeError(status["error"])
             with stand.lock:
                 stand.runs[warm]["next"] = f"{origin}/stack-create/page?run={run}&mode={label}"
-            if label == "reload":
+            if label in ("reload", "reload-assigned"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("Native document stack reload checkpoint was missed")
                 list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
@@ -9877,6 +9886,8 @@ def check_document_create_stack(args, stand, profile_root, probe, report):
                 expected.update({"after": "section", "ownAfter": False})
             elif label == "reload":
                 expected.update({"after": "span", "ownAfter": False, "retained": "p"})
+            elif label == "reload-assigned":
+                expected.update({"after": "aside", "ownAfter": True, "retained": "p", "flags": [True, True, True]})
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
