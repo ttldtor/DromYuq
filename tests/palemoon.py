@@ -1426,6 +1426,57 @@ function read(target) {
                 self.record("GET", path, run, case, 200, len(body))
             self.send(200, body, "text/html; charset=utf-8")
             return
+        if path == "/silent-mp3/page":
+            config = case["silent_mp3"]
+            body = b"""<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<body><script>
+const {source, mode} = __CONFIG__;
+(async () => {
+  let result;
+  if (mode === "fetch") {
+    const response = await fetch(source);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    result = {state:response.ok && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" ? "original" : "error"};
+  } else {
+    const player = document.createElement(mode === "video" ? "video" : "audio");
+    player.preload = "auto";
+    const state = await new Promise(resolve => {
+      player.addEventListener("loadeddata", () => resolve("loaded"), {once:true});
+      player.addEventListener("error", () => resolve("error"), {once:true});
+      player.src = source;
+      document.body.appendChild(player);
+    });
+    result = {state, duration:Number.isFinite(player.duration) ? player.duration : null,
+      width:typeof player.videoWidth === "number" ? player.videoWidth : null};
+  }
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})().catch(error => fetch("/result" + location.search, {method:"POST",
+  body:JSON.stringify({state:"exception", error:String(error)})}));
+</script></body>""".replace(b"__CONFIG__", json.dumps(config).encode("ascii"))
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            if config["csp"]:
+                asset = urlsplit(config["source"])
+                self.send_header("Content-Security-Policy", f"media-src {asset.scheme}://{asset.netloc}")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/silent-mp3/source.mp4":
+            body = audio_wave()
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/html-entity-script-text/document":
             mode = case["html_entity_script_text"]
             extra_markup = "<section>outside the supported grammar</section>" if mode == "unknown-body" else ""
@@ -12453,6 +12504,81 @@ def check_adsbygoogle_replacement(args, stand, profile_root, report, extended=Tr
                 row["errors"].append(f"{label}: browser failed to exit normally")
 
 
+def check_silent_mp3_replacement(args, stand, profile_root, report, extended=True):
+    row = report["silent_mp3_replacement"] = {"scenarios": [], "errors": []}
+    site, asset = "site.dromyuq.test", "asset.other.test"
+    port = stand.server_port
+    path = "/silent-mp3/source.mp4"
+    source = f"http://{asset}:{port}{path}"
+    pattern = f"|{source}?"
+    alias, canonical = "redirect=noopmp3-0.1s", "redirect=noop-0.1s.mp3"
+    active = f"{pattern}$media,{alias},domain={site}\n"
+    only_mp4 = f"{pattern}$media,redirect=noopmp4-1s,domain={site}\n"
+    priority_mp3 = f"{pattern}$media,{alias}:2,domain={site}\n"
+    priority_mp4 = f"{pattern}$media,redirect=noopmp4-1s:3,domain={site}\n"
+    cases = (
+        ("audio-alias", site, "audio", active, "mp3"),
+        ("video-canonical", site, "video", active.replace(alias, canonical), "mp3"),
+        ("audio-csp", site, "audio", active, "error"),
+        ("native-fetch", site, "fetch", active, "original"),
+        ("outside-scope", "other.dromyuq.test", "audio", active, "original"),
+        ("network-allow", site, "audio", active + f"@@{pattern}$media\n", "original"),
+        ("exact-redirect-exception", site, "audio", active + f"@@{pattern}${alias}\n", "error"),
+        ("broad-redirect-exception", site, "audio", active + f"@@{pattern}$redirect-rule\n", "error"),
+        ("mixed-type", site, "audio", active.replace("$media,", "$media,xmlhttprequest,"), "original"),
+        ("untyped", site, "audio", active.replace("$media,", "$"), "original"),
+        ("mp3-priority", site, "video", only_mp4 + priority_mp3, "mp3"),
+        ("mp4-priority", site, "video", priority_mp3 + priority_mp4, "mp4"),
+    )
+    for label, host, mode, rules, expected in cases:
+        if not extended and label not in ("audio-alias", "video-canonical", "audio-csp"):
+            continue
+        profile = create_profile(profile_root, "silent-mp3-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("silent-mp3-" + label)
+        case = stand.runs[run]
+        with stand.lock:
+            case["silent_mp3"] = {"mode": mode, "csp": label == "audio-csp", "source": f"{source}?run={run}"}
+        url = f"http://{host}:{port}/silent-mp3/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No native media result")
+            with stand.lock:
+                page = item["page"] = case["result"]
+                gets = sum(event["method"] == "GET" and event["path"] == path for event in case["requests"])
+            item["source_gets"] = gets
+            if bool(gets) != (expected == "original"):
+                raise RuntimeError(f"Unexpected source request count {gets}: {page!r}")
+            duration = page.get("duration")
+            state = page.get("state")
+            if expected == "mp3":
+                if state != "loaded" or duration is None or not 0.075 <= duration < 0.225:
+                    raise RuntimeError(f"Unexpected native MP3 duration or state: {page!r}")
+                if mode == "video" and page.get("width") != 0:
+                    raise RuntimeError(f"The silent audio decoded as a video track: {page!r}")
+            elif expected == "mp4":
+                if state != "loaded" or duration is None or duration < 0.7 or not page.get("width"):
+                    raise RuntimeError(f"Unexpected native MP4 priority result: {page!r}")
+            elif expected == "original" and mode != "fetch":
+                if state != "loaded" or duration is None or not 0.48 <= duration <= 0.52:
+                    raise RuntimeError(f"Unexpected original WAV result: {page!r}")
+            elif state != expected:
+                raise RuntimeError(f"Unexpected media result, expected {expected}: {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_local_replacements(args, stand, profile_root, probe, report):
     row = report["local_replacements"] = {"errors": []}
     profile = create_profile(profile_root, "local-replacements")
@@ -16545,6 +16671,8 @@ def main():
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--html-head-attributes-only", action="store_true",
                          help="verify supported HTML head selectors, header controls and actual preload requests")
+    focused.add_argument("--silent-mp3-only", action="store_true",
+                         help="check native short MP3 playback, scope, priority, and earlier local replacements")
     focused.add_argument("--adsbygoogle-replacement-only", action="store_true",
                          help="verify the local adsbygoogle façade and placeholders with native CSP controls")
     focused.add_argument("--html-entity-script-text-only", action="store_true",
@@ -17080,6 +17208,14 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+        elif args.silent_mp3_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_silent_mp3_replacement(args, stand, profiles, report)
+            check_local_replacements(args, stand, profiles, probe, report)
         elif args.adsbygoogle_replacement_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -17164,6 +17300,7 @@ def main():
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
             check_adsbygoogle_replacement(args, stand, profiles, report, extended=False)
+            check_silent_mp3_replacement(args, stand, profiles, report, extended=False)
             check_opaque_popup_filter(args, stand, profiles, report)
             check_csp_report_switch(args, stand, profiles, report)
             check_query_prune(args, stand, profiles, report)
@@ -17447,6 +17584,8 @@ def main():
         checks.append(report["query_prune"])
     if "local_replacements" in report:
         checks.append(report["local_replacements"])
+    if "silent_mp3_replacement" in report:
+        checks.append(report["silent_mp3_replacement"])
     if "adsbygoogle_replacement" in report:
         checks.append(report["adsbygoogle_replacement"])
     if "scoped_request_types" in report:

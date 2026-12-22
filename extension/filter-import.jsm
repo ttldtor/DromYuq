@@ -893,6 +893,8 @@ const REDIRECT_RESOURCES = new Map([
   ["redirect=googlesyndication_adsbygoogle.js", "script"],
   ["redirect=noopmp4-1s", "media"],
   ["redirect=noop-1s.mp4", "media"],
+  ["redirect=noop-0.1s.mp3", "media"],
+  ["redirect=noopmp3-0.1s", "media"],
   ["redirect=1x1.gif", "image"],
   ["redirect=2x2.png", "image"],
   ["redirect=3x2.png", "image"],
@@ -930,6 +932,7 @@ function parseRedirect(source) {
       priority = match[2] === undefined ? 0 : Number(match[2]);
       if (!Number.isSafeInteger(priority) || Math.abs(priority) > MAX_REDIRECT_PRIORITY) return null;
       token = resource === "image" ? match[1] :
+        resource === "media" && (match[1] === "noop-0.1s.mp3" || match[1] === "noopmp3-0.1s") ? "noop-0.1s.mp3" :
         resource === "script" && (match[1] === "chartbeat.js" ||
           match[1] === "static.chartbeat.com/chartbeat.js") ? "chartbeat.js" :
         resource === "script" && ["fingerprint2.js", "google-ima.js", "googlesyndication_adsbygoogle.js"]
@@ -943,6 +946,7 @@ function parseRedirect(source) {
   const types = conditions.filter(option => ["script", "media", "image"].includes(option));
   if (token === "googlesyndication_adsbygoogle.js" && !exception &&
       (types.length !== 1 || types[0] !== "script")) return null;
+  if (token === "noop-0.1s.mp3" && !exception && (types.length !== 1 || types[0] !== "media")) return null;
   const staged = token === "nooptext" || token === "noop.txt";
   if (staged && (types.length !== 1 || types[0] !== "image")) return null;
   if (types.length > 1 || conditions.some(option => !["script", "media", "image"].includes(option) &&
