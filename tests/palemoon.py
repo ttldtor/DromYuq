@@ -1486,7 +1486,7 @@ const {source, mode} = __CONFIG__;
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/silent-mp3/source.mp4":
+        if path in ("/silent-mp3/source.mp4", "/silent-mp3/PRE-ROLL/source.mp4"):
             body = audio_wave()
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -13447,14 +13447,16 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
     row = report["silent_mp3_replacement"] = {"scenarios": [], "errors": []}
     site, asset = "site.dromyuq.test", "asset.other.test"
     port = stand.server_port
-    path = "/silent-mp3/source.mp4"
-    source = f"http://{asset}:{port}{path}"
-    pattern = f"|{source}?"
+    ordinary_path = "/silent-mp3/source.mp4"
+    keyword_path = "/silent-mp3/PRE-ROLL/source.mp4"
+    asset_origin = f"http://{asset}:{port}"
+    pattern = f"|{asset_origin}{ordinary_path}?"
     alias, canonical = "redirect=noopmp3-0.1s", "redirect=noop-0.1s.mp3"
     active = f"{pattern}$media,{alias},domain={site}\n"
     only_mp4 = f"{pattern}$media,redirect=noopmp4-1s,domain={site}\n"
     priority_mp3 = f"{pattern}$media,{alias}:2,domain={site}\n"
     priority_mp4 = f"{pattern}$media,redirect=noopmp4-1s:3,domain={site}\n"
+    keyword = f"*pre-roll$media,redirect=noopmp4-1s,domain={site},important\n"
     cases = (
         ("audio-alias", site, "audio", active, "mp3"),
         ("video-canonical", site, "video", active.replace(alias, canonical), "mp3"),
@@ -13468,10 +13470,16 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
         ("untyped", site, "audio", active.replace("$media,", "$"), "original"),
         ("mp3-priority", site, "video", only_mp4 + priority_mp3, "mp3"),
         ("mp4-priority", site, "video", priority_mp3 + priority_mp4, "mp4"),
+        ("keyword", site, "video", keyword, "mp4"),
+        ("keyword-outside", "other.dromyuq.test", "video", keyword, "original"),
+        ("keyword-fetch", site, "fetch", keyword, "original"),
+        ("keyword-csp", site, "video", keyword, "error"),
     )
     for label, host, mode, rules, expected in cases:
-        if not extended and label not in ("audio-alias", "video-canonical", "audio-csp"):
+        if not extended and label not in ("audio-alias", "video-canonical", "audio-csp", "keyword"):
             continue
+        path = keyword_path if label.startswith("keyword") else ordinary_path
+        source = f"{asset_origin}{path}"
         profile = create_profile(profile_root, "silent-mp3-" + label)
         with (profile / "user.js").open("a", encoding="utf-8") as prefs:
             prefs.write(f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
@@ -13480,7 +13488,7 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
         run = stand.new_run("silent-mp3-" + label)
         case = stand.runs[run]
         with stand.lock:
-            case["silent_mp3"] = {"mode": mode, "csp": label == "audio-csp", "source": f"{source}?run={run}"}
+            case["silent_mp3"] = {"mode": mode, "csp": label.endswith("-csp"), "source": f"{source}?run={run}"}
         url = f"http://{host}:{port}/silent-mp3/page?run={run}"
         browser = Browser(args.browser, profile, url)
         item = {"scenario": label}
