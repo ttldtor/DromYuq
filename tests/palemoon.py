@@ -3388,7 +3388,7 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold"):
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -3422,6 +3422,33 @@ try { ACTION } catch (error) { report({error: String(error)}); }
   retained.call(selected.element);
   result.after = selected.count();
   await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/console-clear-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(console, "clear");
+  const retained = descriptor && descriptor.get;
+  function read(get) {
+    try { return typeof get(); }
+    catch (error) { return error instanceof ReferenceError ? "ReferenceError" : error.name; }
+  }
+  const nativeLog = console.log;
+  const observed = {before: read(() => console.clear), accessor: typeof retained === "function"};
+  const override = new URLSearchParams(location.search).get("override") === "1";
+  if (override) {
+    Object.defineProperty(console, "clear", {configurable: true, value: () => "fixture-clear"});
+    observed.formerGetter = read(() => retained.call(console));
+  }
+  await fetch("/console-clear-proof/hold" + location.search);
+  observed.after = read(() => console.clear);
+  const original = retained ? retained.call(console) : descriptor.value;
+  observed.sameFunction = original === console.clear;
+  observed.descriptorRestored = Object.getOwnPropertyDescriptor(console, "clear").value === console.clear;
+  observed.sameLog = console.log === nativeLog;
+  if (override) observed.override = console.clear();
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(observed)});
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -4191,6 +4218,7 @@ setTimeout(() => {
     write: propertyResult(() => { window.__dryqAbortWrite = "written"; return window.__dryqAbortWrite; }),
     control: propertyResult(() => { window.__dryqAbortControl = "kept"; return window.__dryqAbortControl; }),
   };
+  const consoleAbort = {clear: propertyResult(() => typeof console.clear), log: typeof console.log};
   const scriptletLimits = {
     widePositive: "__dryqLimitPositive" in window,
     wideException: "__dryqLimitExempt" in window,
@@ -4227,7 +4255,7 @@ setTimeout(() => {
                           strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts})});
+                          listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts, consoleAbort})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -12437,6 +12465,56 @@ def check_trusted_link_click(args, stand, profile_root, probe, report, extended=
                 row["errors"].append(browser.close_message)
 
 
+def check_console_clear_reload(args, stand, profile_root, probe, report, page_override=False):
+    name = "console_clear_override" if page_override else "console_clear_reload"
+    row = report[name] = {"errors": []}
+    profile = create_profile(profile_root, name)
+    stored = profile / "dromyuq-imported-filters.txt"
+    stored.write_text("127.0.0.1##+js(aopr, console.clear)\n", encoding="utf-8")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    warm, run = stand.new_run("console-clear-warm"), stand.new_run("console-clear-reload")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        with stand.lock:
+            override = "&override=1" if page_override else ""
+            stand.runs[warm]["next"] = f"{origin}/console-clear-proof/page?run={run}{override}"
+        if not case["hold_arrived"].wait(args.timeout):
+            raise RuntimeError("Missing console.clear reload checkpoint")
+        stored.write_text("||unused.dromyuq.test^\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"Unexpected console.clear reload: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout):
+            raise RuntimeError("Missing console.clear read result")
+        with stand.lock:
+            row["page"] = case["result"]
+        expected = {"before": "ReferenceError", "accessor": True, "after": "function",
+                    "sameFunction": not page_override, "descriptorRestored": True, "sameLog": True}
+        if page_override:
+            expected["formerGetter"] = "function"
+            expected["override"] = "fixture-clear"
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected console.clear read or restored binding: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
     selector = "#slot > div[data-hook] > div"
@@ -12813,6 +12891,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqSelfConstant.branch.flag, true)\n"
              "site.dromyuq.test##+js(aopr, __dryqAbortRead)\n"
              "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
+             "site.dromyuq.test##+js(aopr, console.clear)\n"
+             "site.dromyuq.test##+js(aopr, console.log)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, console.clear)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-write, __dryqAbortWrite)\n")
     wide_scope = ",".join(f"wide-{index}.test" for index in range(128))
@@ -12881,6 +12962,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                             "read": {"value": "ReferenceError" if constant else "readable", "native": constant},
                             "write": {"value": "ReferenceError" if constant else "written", "native": constant},
                             "control": {"value": "kept", "native": False}},
+                        "consoleAbort": {"clear": {"value": "ReferenceError" if constant else "function",
+                                                   "native": constant}, "log": "function"},
                         "deepConstant": {
                             "first": {"flag": constant, "level": additional, "other": "first"},
                             "branch": {"flag": False, "level": False, "other": "branch"},
@@ -18572,6 +18655,8 @@ def main():
             check_trusted_inert_html(args, stand, profiles, probe, report)
             check_computed_style_scriptlets(args, stand, profiles, probe, report)
             check_trusted_link_click(args, stand, profiles, probe, report)
+            check_console_clear_reload(args, stand, profiles, probe, report)
+            check_console_clear_reload(args, stand, profiles, probe, report, page_override=True)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -19349,6 +19434,10 @@ def main():
         checks.append(report["trusted_link_click"])
     if "computed_style_scriptlets" in report:
         checks.append(report["computed_style_scriptlets"])
+    if "console_clear_reload" in report:
+        checks.append(report["console_clear_reload"])
+    if "console_clear_override" in report:
+        checks.append(report["console_clear_override"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:

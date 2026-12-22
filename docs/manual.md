@@ -544,8 +544,13 @@ previous definition while the installed descriptor is still in place.
 A scoped read filter can address two or three segments, such as aopr with
 pageState.adReady. Each ancestor must be an ordinary object from the same
 page. The trap keeps writes to the final property and releases it after a
-page-owned ancestor replacement or a rules reload. Functions, native console
-properties, and nested write filters fall outside this scope.
+page-owned ancestor replacement or a rules reload. Functions and nested write
+filters fall outside this scope.
+
+`example.test##+js(aopr, console.clear)` can also trap reads of the captured
+native `console.clear` method. Other console methods retain their native
+behavior. Exact exceptions apply. DromYuq restores the original method after
+the rules are replaced if the installed descriptor is still present.
 
 ### WebRTC rules on Pale Moon
 

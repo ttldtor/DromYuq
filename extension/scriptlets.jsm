@@ -157,6 +157,8 @@ let documents = new Set();
 let owned = new WeakMap();
 let xhrCaptured = new WeakMap();
 let xhrCapturedPrototypes = new WeakMap();
+let consoleClearSnapshots = new WeakMap();
+let nativeConsoleAbortActive = false;
 
 function xhrRealmView(window) {
   const document = window.document;
@@ -1437,11 +1439,12 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     const name = args[1];
     const operation = PROPERTY_ABORTS.get(token);
     const segments = (name || "").split(".");
+    const nativeConsole = name === "console.clear" && operation === "read";
     if (args.length !== 2 || !segments.every(validPropertyName) || segments.length > 3 ||
-        (segments.length > 1 && (operation !== "read" || segments[0] === "console"))) {
+        (segments.length > 1 && (operation !== "read" || (segments[0] === "console" && !nativeConsole)))) {
       return null;
     }
-    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name,
+    return { family: "propertyAbort", name, operation, nativeConsole, key: "abort:" + operation + ":" + name,
       root: segments.length > 1 ? segments[0] : null,
       leaf: segments.length > 1 ? segments[segments.length - 1] : null,
       intermediate: segments.length === 3 ? segments[1] : null };
@@ -3746,6 +3749,53 @@ function installNestedReadAborts(page, signal, rules, records, conflictingRoots)
   }
 }
 
+function captureConsoleClear(subject) {
+  if (!nativeConsoleAbortActive) return;
+  try {
+    const window = subject.QueryInterface(Ci.nsIDOMWindow);
+    const document = Cu.waiveXrays(window.document);
+    const target = Cu.waiveXrays(window.console);
+    if (!document || !target || Cu.isProxy(target) || consoleClearSnapshots.has(document)) return;
+    const descriptor = Object.getOwnPropertyDescriptor(target, "clear");
+    if (!descriptor || !descriptor.configurable || typeof descriptor.value !== "function" ||
+        Cu.isProxy(descriptor.value) || !/^function clear\(\)\s*\{\s*\[native code\]\s*\}$/.test(
+          Function.prototype.toString.call(descriptor.value))) return;
+    consoleClearSnapshots.set(document, {target, descriptor});
+  } catch (_) {
+    // An unavailable native method leaves this document's console alone.
+  }
+}
+
+function installConsoleClearAbort(page, window, document, signal, records) {
+  try {
+    const captured = consoleClearSnapshots.get(Cu.waiveXrays(document));
+    if (!captured) return;
+    const target = Cu.waiveXrays(window.console);
+    if (target !== captured.target) return;
+    const name = "clear";
+    const previous = Object.getOwnPropertyDescriptor(target, name);
+    const original = captured.descriptor;
+    if (!previous || !previous.configurable || previous.value !== original.value ||
+        previous.writable !== original.writable || previous.enumerable !== original.enumerable) return;
+    const generation = currentScriptGeneration;
+    let installed = null;
+    const get = Cu.exportFunction(() => {
+      if (generation === currentScriptGeneration && installed) {
+        const current = Object.getOwnPropertyDescriptor(target, name);
+        if (current && current.get === installed.get && current.set === installed.set && current.configurable &&
+            current.enumerable === installed.enumerable) signal.throwError();
+      }
+      return previous.value;
+    }, page);
+    const set = Cu.exportFunction(() => undefined, page);
+    Object.defineProperty(target, name, {configurable: true, enumerable: previous.enumerable, get, set});
+    installed = Object.getOwnPropertyDescriptor(target, name);
+    records.push({target, name, previous, installed});
+  } catch (_) {
+    // Only a configurable native console method is eligible for this trap.
+  }
+}
+
 function currentScriptText(script, work) {
   if (script.hasAttribute("src")) {
     return null;
@@ -4339,7 +4389,7 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
-      const nestedAbortRules = abortRules.filter(rule => rule.root);
+      const nestedAbortRules = abortRules.filter(rule => rule.root && !rule.nativeConsole);
       let nestedAbortSignal = null;
       let hasAbortListener = false;
       const stackRules = applicable.filter(rule => rule.family === "stackAbort");
@@ -4355,6 +4405,9 @@ const observer = {
           const before = records.length;
           if (abortRules.length) {
             installPropertyAborts(page, signal, abortRules.filter(rule => !rule.root), records);
+            if (abortRules.some(rule => rule.nativeConsole)) {
+              installConsoleClearAbort(page, window, document, signal, records);
+            }
           }
           if (currentScriptRules.length) {
             installCurrentScriptAborts(page, document, signal, currentScriptRules, currentScriptWork, records);
@@ -4452,6 +4505,7 @@ const globalCreationObserver = {
     innerHTMLGlobalObserver.observe(subject);
     gpcGlobalObserver.observe(subject);
     jsonParseGlobalObserver.observe(subject);
+    captureConsoleClear(subject);
   }
 };
 function start() {
@@ -4472,6 +4526,7 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
+  nativeConsoleAbortActive = active.some(rule => !rule.exception && rule.nativeConsole);
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
   descendantJSONActive = active.some(rule => !rule.exception &&
     (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete"));
@@ -4512,6 +4567,7 @@ function stop() {
     stackDocuments.clear();
     xhrCaptured = new WeakMap();
     xhrCapturedPrototypes = new WeakMap();
+    consoleClearSnapshots = new WeakMap();
     jsonParseSnapshots = new WeakMap();
     handlerSnapshots = new WeakMap();
     handlerBaseSnapshots = new WeakMap();
