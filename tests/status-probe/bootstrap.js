@@ -9,6 +9,21 @@ const { AddonManager } = Cu.import("resource://gre/modules/AddonManager.jsm", {}
 const BROWSER_READY = "browser-delayed-startup-finished";
 const ADDON = "dromyuq@ttldtor";
 let waiting = false;
+let watchingFrameReplacement = false;
+
+const frameReplacementProbe = { observe(subject) {
+  try {
+    const document = subject.QueryInterface(Ci.nsIDOMDocument);
+    const window = document.defaultView;
+    if (!window || window === window.top || !window.top.document.documentURI.includes("/frame-replacement/page")) return;
+    const uri = document.documentURI;
+    if (!uri.startsWith("data:text/html;charset=utf-8,") && !uri.includes("/frame-replacement/target")) return;
+    const principal = document.nodePrincipal;
+    writeResult({uri, principal: principal && principal.origin}, "frame-replacement-probe.json");
+  } catch (error) {
+    writeResult({error: String(error)}, "frame-replacement-observer-error.json");
+  }
+} };
 
 function profileFile(name) {
   const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
@@ -282,7 +297,7 @@ async function probe(parent) {
 
 const ready = {
   observe(subject) {
-    shutdown();
+    stopReadyObserver();
     if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
     } else if (profileFile("popup-probe").exists()) {
@@ -402,12 +417,24 @@ function observePopupFixture(parent) {
 function startup() {
   Services.obs.addObserver(ready, BROWSER_READY, false);
   waiting = true;
+  if (profileFile("frame-replacement-probe").exists()) {
+    Services.obs.addObserver(frameReplacementProbe, "document-element-inserted", false);
+    watchingFrameReplacement = true;
+  }
 }
 
-function shutdown() {
+function stopReadyObserver() {
   if (waiting) {
     waiting = false;
     Services.obs.removeObserver(ready, BROWSER_READY);
+  }
+}
+
+function shutdown() {
+  stopReadyObserver();
+  if (watchingFrameReplacement) {
+    watchingFrameReplacement = false;
+    Services.obs.removeObserver(frameReplacementProbe, "document-element-inserted");
   }
 }
 

@@ -544,8 +544,13 @@ previous definition while the installed descriptor is still in place.
 A scoped read filter can address two or three segments, such as aopr with
 pageState.adReady. Each ancestor must be an ordinary object from the same
 page. The trap keeps writes to the final property and releases it after a
-page-owned ancestor replacement or a rules reload. Functions, native console
-properties, and nested write filters fall outside this scope.
+page-owned ancestor replacement or a rules reload. Functions and nested write
+filters fall outside this scope.
+
+`example.test##+js(aopr, console.clear)` can also trap reads of the captured
+native `console.clear` method. Other console methods retain their native
+behavior. Exact exceptions apply. DromYuq restores the original method after
+the rules are replaced if the installed descriptor is still present.
 
 ### WebRTC rules on Pale Moon
 
@@ -663,12 +668,18 @@ HTTP(S) document. A matching exception can use any of the four aliases.
 
 ~~~text
 example.test##+js(trusted-rpnt, script, notice-old, notice-new, sedCount, 1)
+example.test##+js(rpnt, script, /adSource.*\,/)
+example.test##+js(rpnt, script, /var adKey = '[a-zA-Z]{15}'/, var adKey = 'header')
 ~~~
 
 A nonempty literal replaces all its occurrences, up to 128 per script.
 A supported finite regular expression replaces its first match. The
-replacement is literal text, and omitting it removes the match. The
-optional <code>includes</code> and <code>excludes</code> predicates restrict
+replacement is literal text, and omitting it removes the match. The comma form
+starts at the first matching ASCII identifier on a qualifying line
+and deletes through that line's last comma. It accepts an empty replacement.
+For quoted script values, `[a-zA-Z]{N}` matches an exact run of 1 to 32 ASCII
+letters inside single quotes with literal text around it.
+The optional <code>includes</code> and <code>excludes</code> predicates restrict
 the script body. <code>condition</code> supplies the inclusion predicate when
 <code>includes</code> has no value. Use <code>sedCount</code> from 1 to 128
 to limit how many scripts a rule changes. The default is 128.
@@ -714,6 +725,19 @@ presence joined by child combinators. A late parent can be discovered within
 20 seconds and the bounded lookup budget. Exact exceptions and revoking list
 trust prevent future insertion. Markup with content, resource URLs, or event
 handlers is reported as unsupported.
+
+### Preventing trusted matching programmatic link clicks
+
+An explicitly trusted list can suppress a script call to `HTMLElement.click()`
+on a connected link in the scoped document. Supply an exact `[href^="…"]`
+selector with a literal HTTPS hostname and an optional path prefix.
+
+    example.test##+js(trusted-override-element-method, HTMLElement.prototype.click, [href^="https://ads.example.net/"])
+
+The prefix applies to the link's raw `href` attribute. Including the slash after
+the hostname keeps that example scoped to the named host. User interaction,
+unmatched links, and links owned by another document retain normal behavior.
+An exact scriptlet exception or revoking list trust restores native calls.
 
 ### Preventing matching fetch calls
 
@@ -939,6 +963,12 @@ For the listed document methods, omit the text argument to match any active
 HTML script in the owning document, including an external script. An empty text
 argument behaves the same. The filter leaves callbacks without a current
 script and accesses in other documents alone. URL-context arguments are skipped.
+
+`Date.now` is also supported when the rule supplies a text pattern. The filter
+requires the native Date constructor and Date.now method in the page. Calls
+from scripts that do not match and callbacks without a current script keep
+the native clock. Reloading the rules restores the native descriptor when
+the filter still owns it.
 
 ### Aborting property access by call stack
 
@@ -1206,6 +1236,13 @@ from this resource token.
 With explicit `$image`, `redirect=nooptext` and `redirect=noop.txt` substitute
 a local one-byte `text/plain` response containing a line feed. Image decoders
 reject that payload. Both tokens require the image type in this subset.
+
+For a directly loaded first-party frame, `redirect=noopframe` and
+`redirect=noop.html` provide an inert local HTML document with an opaque
+origin. Use `$frame` or `$subdocument`, an explicit first-party condition,
+and an included source domain. Pale Moon applies the frame CSP to
+the replacement. A matching redirect exception leaves the request blocked.
+These rules apply only to direct GET requests.
 
 With explicit `$script`, `redirect=googlesyndication_adsbygoogle.js` supplies a
 local inert queue façade and empty iframe placeholders for up to 64

@@ -2150,9 +2150,14 @@ dryqScriptResult.active = [
   dryqCheck(() => document.createElement("span").tagName),
 ];
 </script><script>
+/* dryq-clock609 */
+dryqScriptResult.clock = {inline: dryqCheck(() => typeof Date.now())};
+setTimeout(() => { dryqScriptResult.clock.callback = dryqCheck(() => typeof Date.now()); }, 0);
+</script><script>
 dryqScriptResult.control = [
   dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
 ];
+dryqScriptResult.clock.control = dryqCheck(() => typeof Date.now());
 window.__dryqAcs237 = 9;
 </script><script>
 setTimeout(() => {
@@ -3388,12 +3393,70 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path == "/fetch-mode-finite/hold":
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/trusted-link-click/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
+(async () => {
+  const makeLink = (doc, href, attach = true) => {
+    const a = doc.createElement("a");
+    a.href = href;
+    if (attach) doc.body.appendChild(a);
+    let clicked = 0;
+    a.addEventListener("click", e => { e.preventDefault(); clicked++; });
+    return {element: a, count: () => clicked};
+  };
+  const href = "https://ad-target.invalid/creative";
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  const selected = makeLink(document, href);
+  const control = makeLink(document, "https://other.invalid/creative");
+  const detached = makeLink(document, href, false);
+  const foreign = makeLink(frame.contentDocument, href);
+  const retained = HTMLElement.prototype.click;
+  for (const entry of [selected, control, detached, foreign]) retained.call(entry.element);
+  let invalid = false;
+  try { retained.call({}); } catch (error) { invalid = error instanceof TypeError; }
+  const result = {selected: selected.count(), control: control.count(), detached: detached.count(),
+    foreign: foreign.count(), invalid};
+  await fetch("/trusted-link-click/hold" + location.search);
+  retained.call(selected.element);
+  result.after = selected.count();
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/console-clear-proof/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(console, "clear");
+  const retained = descriptor && descriptor.get;
+  function read(get) {
+    try { return typeof get(); }
+    catch (error) { return error instanceof ReferenceError ? "ReferenceError" : error.name; }
+  }
+  const nativeLog = console.log;
+  const observed = {before: read(() => console.clear), accessor: typeof retained === "function"};
+  const override = new URLSearchParams(location.search).get("override") === "1";
+  if (override) {
+    Object.defineProperty(console, "clear", {configurable: true, value: () => "fixture-clear"});
+    observed.formerGetter = read(() => retained.call(console));
+  }
+  await fetch("/console-clear-proof/hold" + location.search);
+  observed.after = read(() => console.clear);
+  const original = retained ? retained.call(console) : descriptor.value;
+  observed.sameFunction = original === console.clear;
+  observed.descriptorRestored = Object.getOwnPropertyDescriptor(console, "clear").value === console.clear;
+  observed.sameLog = console.log === nativeLog;
+  if (override) observed.override = console.clear();
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(observed)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path.startswith("/fetch-mode-finite/"):
             body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch-length/page":
@@ -4160,6 +4223,7 @@ setTimeout(() => {
     write: propertyResult(() => { window.__dryqAbortWrite = "written"; return window.__dryqAbortWrite; }),
     control: propertyResult(() => { window.__dryqAbortControl = "kept"; return window.__dryqAbortControl; }),
   };
+  const consoleAbort = {clear: propertyResult(() => typeof console.clear), log: typeof console.log};
   const scriptletLimits = {
     widePositive: "__dryqLimitPositive" in window,
     wideException: "__dryqLimitExempt" in window,
@@ -4196,7 +4260,7 @@ setTimeout(() => {
                           strictError,
                           lower, upper, rejectedInteger, containers, referenceStays, callableResult, entity,
                           entityException, windowOpen, globalConstant, globalActivation, timers, listeners,
-                          listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts})});
+                          listenerReceiver, constantChain, deepConstant, scriptletLimits, propertyAborts, consoleAbort})});
 })();''').encode("ascii")
             mime = "application/javascript"
         elif path == "/header-filter-test":
@@ -4521,6 +4585,55 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
             self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
+        elif path == "/trusted-node-text/fixed-letters":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+var adKey = 'short'; window.shortValue = adKey;
+var adKey = 'aBcDeFgHiJkLmNo'; window.firstValue = adKey;
+var adKey = 'AbCdEfGhIjKlMnO'; window.lastValue = adKey;
+</script>
+<script>
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify({
+  short:window.shortValue, first:window.firstValue, last:window.lastValue
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/trusted-node-text/comma-span":
+            body = b'''<!doctype html><link rel="icon" href="data:,">
+<script>
+window.crossLine = {dryqRemove:1
+};
+window.config = {head:1, dryqRemove:1, tailDrop:2, tailKeep:3};
+window.laterLine = {dryqRemove:4, other:5};
+</script>
+<script>
+fetch("/result" + location.search, {method:"POST", body:JSON.stringify({
+  crossLine:Object.keys(window.crossLine || {}), config:Object.keys(window.config || {}),
+  laterLine:Object.keys(window.laterLine || {})
+})});
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/frame-replacement/page":
+            target = json.dumps(case["frame_replacement_target"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+let originMessage = false;
+addEventListener("message", event => { if (event.data === "original-frame") originMessage = true; });
+const frame = document.createElement("iframe");
+frame.src = __TARGET__;
+document.body.appendChild(frame);
+setTimeout(() => fetch("/result" + location.search, {method:"POST", body:JSON.stringify({originMessage})}), 700);
+</script>''').replace("__TARGET__", target).encode("utf-8")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            if case["frame_replacement_csp"]:
+                self.send_header("Content-Security-Policy", "frame-src 'self'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        elif path == "/frame-replacement/target":
+            body = b'''<!doctype html><script>parent.postMessage("original-frame", "*");</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-node-text/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.order343=[];</script>
@@ -10106,7 +10219,8 @@ def check_current_document_without_needle(args, stand, profile_root, report, ext
 def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
-                   "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n")
+                   "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n"
+                   "127.0.0.1##+js(acs, Date.now, dryq-clock609)\n")
     for label in ("active", "excepted", "overlapping-traps"):
         excepted = label == "excepted"
         profile = create_profile(profile_root, "current-script-abort-" + label)
@@ -10114,6 +10228,7 @@ def check_current_script_abort(args, stand, profile_root, report):
         rules = filter_text
         if excepted:
             rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
+            rules += "127.0.0.1#@#+js(abort-current-inline-script, Date.now, dryq-clock609)\n"
         if label == "overlapping-traps":
             rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
@@ -10132,7 +10247,9 @@ def check_current_script_abort(args, stand, profile_root, report):
                 item["page"] = case["result"]
             active = [7, "written"] if excepted else ["ReferenceError", "ReferenceError"]
             expected = {"active": [*active, "ReferenceError"],
-                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": []}
+                        "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": [],
+                        "clock": {"inline": "number" if excepted else "ReferenceError", "control": "number",
+                                  "callback": "number"}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
@@ -12350,6 +12467,112 @@ def check_computed_style_scriptlets(args, stand, profile_root, probe, report, ex
                 row["errors"].append(browser.close_message)
 
 
+def check_trusted_link_click(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_link_click"] = {"scenarios": [], "errors": []}
+    rule = 'trusted-override-element-method, HTMLElement.prototype.click, [href^="https://ad-target.invalid"]'
+    for label in (("trusted", "untrusted", "exception", "revoked") if extended else ("trusted", "revoked")):
+        profile = create_profile(profile_root, "trusted-link-click-" + label)
+        text = f"127.0.0.1##+js({rule})\n"
+        if label == "exception":
+            text += f"127.0.0.1#@#+js({rule})\n"
+        data = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(data).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm, run = stand.new_run("trusted-link-click-warm"), stand.new_run("trusted-link-click-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-link-click/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout):
+                raise RuntimeError(f"No programmatic click checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No programmatic click result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            selected = int(label in ("untrusted", "exception"))
+            after = selected + int(label != "trusted")
+            if item["page"] != {"selected": selected, "control": 1, "detached": 1, "foreign": 1,
+                                "invalid": True, "after": after}:
+                raise RuntimeError(f"Unexpected programmatic click behavior for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
+def check_console_clear_reload(args, stand, profile_root, probe, report, page_override=False):
+    name = "console_clear_override" if page_override else "console_clear_reload"
+    row = report[name] = {"errors": []}
+    profile = create_profile(profile_root, name)
+    stored = profile / "dromyuq-imported-filters.txt"
+    stored.write_text("127.0.0.1##+js(aopr, console.clear)\n", encoding="utf-8")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    warm, run = stand.new_run("console-clear-warm"), stand.new_run("console-clear-reload")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        with stand.lock:
+            override = "&override=1" if page_override else ""
+            stand.runs[warm]["next"] = f"{origin}/console-clear-proof/page?run={run}{override}"
+        if not case["hold_arrived"].wait(args.timeout):
+            raise RuntimeError("Missing console.clear reload checkpoint")
+        stored.write_text("||unused.dromyuq.test^\n", encoding="utf-8")
+        (profile / "reload-1.go").touch()
+        row["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+        if row["reload"].get("detail") != "Rules reloaded.":
+            raise RuntimeError(f"Unexpected console.clear reload: {row['reload']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout):
+            raise RuntimeError("Missing console.clear read result")
+        with stand.lock:
+            row["page"] = case["result"]
+        expected = {"before": "ReferenceError", "accessor": True, "after": "function",
+                    "sameFunction": not page_override, "descriptorRestored": True, "sameLog": True}
+        if page_override:
+            expected["formerGetter"] = "function"
+            expected["override"] = "fixture-clear"
+        if row["page"] != expected:
+            raise RuntimeError(f"Unexpected console.clear read or restored binding: {row['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
     selector = "#slot > div[data-hook] > div"
@@ -12726,6 +12949,9 @@ def check_constant_scriptlet(args, stand, profile_root, report):
              "site.dromyuq.test##+js(set, __dryqSelfConstant.branch.flag, true)\n"
              "site.dromyuq.test##+js(aopr, __dryqAbortRead)\n"
              "site.dromyuq.test##+js(aopw, __dryqAbortWrite)\n"
+             "site.dromyuq.test##+js(aopr, console.clear)\n"
+             "site.dromyuq.test##+js(aopr, console.log)\n"
+             "except.site.dromyuq.test#@#+js(abort-on-property-read, console.clear)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-read, __dryqAbortRead)\n"
              "except.site.dromyuq.test#@#+js(abort-on-property-write, __dryqAbortWrite)\n")
     wide_scope = ",".join(f"wide-{index}.test" for index in range(128))
@@ -12794,6 +13020,8 @@ def check_constant_scriptlet(args, stand, profile_root, report):
                             "read": {"value": "ReferenceError" if constant else "readable", "native": constant},
                             "write": {"value": "ReferenceError" if constant else "written", "native": constant},
                             "control": {"value": "kept", "native": False}},
+                        "consoleAbort": {"clear": {"value": "ReferenceError" if constant else "function",
+                                                   "native": constant}, "log": "function"},
                         "deepConstant": {
                             "first": {"flag": constant, "level": additional, "other": "first"},
                             "branch": {"flag": False, "level": False, "other": "branch"},
@@ -13491,6 +13719,52 @@ def check_trusted_node_text(args, stand, profile_root, report):
             item["native_log"] = diagnostic_lines(profile)
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=False):
+    name = "fixed-letters" if fixed_letters else "comma-span"
+    row = report["trusted_" + name.replace("-", "_")] = {"scenarios": [], "errors": []}
+    rule = (r"rpnt, script, /var adKey = \'[a-zA-Z]{15}\'/, var adKey = 'replacement'" if fixed_letters else
+            r"rpnt, script, /dryqRemove.*\,/")
+    for label in ("trusted", "untrusted", "exception"):
+        profile = create_profile(profile_root, f"trusted-{name}-{label}")
+        text = f"127.0.0.1##+js({rule})\n"
+        if label == "exception":
+            empty = "" if fixed_letters else ", ''"
+            text += f"127.0.0.1#@#+js({rule}{empty})\n"
+        data = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(data).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        warm, run = stand.new_run(f"trusted-{name}-warm"), stand.new_run(f"trusted-{name}-{label}")
+        case = stand.runs[run]
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/{name}?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing {name} result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            config = ["head", "tailKeep"] if label == "trusted" else ["head", "dryqRemove", "tailDrop", "tailKeep"]
+            expected = {"crossLine": ["dryqRemove"], "config": config, "laterLine": ["dryqRemove", "other"]}
+            if fixed_letters:
+                expected = {"short": "short", "first": "replacement" if label == "trusted" else "aBcDeFgHiJkLmNo",
+                            "last": "AbCdEfGhIjKlMnO"}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected {name} behavior for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_trusted_node_text_revocation(args, stand, profile_root, probe, report):
@@ -16642,6 +16916,79 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
 
+def check_scoped_frame_replacement(args, stand, profile_root, probe, report):
+    row = report["scoped_frame_replacement"] = {"scenarios": [], "errors": []}
+    host = "script.dromyuq.test"
+    port = stand.server_port
+    # The literal path follows the authority, which has a nondefault port in this test.
+    rule = f"||{host}:{port}/frame-replacement/target"
+    cases = {
+        "replace": "", "csp": "", "third-party": "", "allow": f"@@{rule}$subdocument\n",
+        "exact-exception": f"@@{rule}$frame,redirect-rule=noop.html\n",
+        "broad-exception": f"@@{rule}$redirect-rule\n",
+    }
+    for name, exception in cases.items():
+        source = "outside.test" if name == "third-party" else host
+        profile = create_profile(profile_root, "scoped-frame-replacement-" + name)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},outside.test");\n')
+        (profile / "dromyuq-imported-filters.txt").write_text(
+            f"{rule}$frame,1p,domain={host},redirect=noopframe\n" + exception, encoding="utf-8")
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "frame-replacement-probe").touch()
+        (profile / "import-probe").touch()
+        warm, run = stand.new_run("frame-replacement-warm"), stand.new_run("frame-replacement-" + name)
+        case = stand.runs[run]
+        with stand.lock:
+            case["frame_replacement_target"] = f"http://{host}:{port}/frame-replacement/target?run={run}"
+            case["frame_replacement_csp"] = name == "csp"
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"name": name}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{source}:{port}/frame-replacement/page?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing scoped frame result for {name}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["origin_gets"] = sum(e["method"] == "GET" and e["path"] == "/frame-replacement/target"
+                                          for e in case["requests"])
+            item["log"] = [line for line in diagnostic_lines(profile) if "/frame-replacement/" in line or
+                           "replacement redirect" in line or
+                           line.startswith("channel error")]
+            item["redirected"] = any("replacement redirect resource=subdocument" in line for line in item["log"])
+            proof = profile / "frame-replacement-probe.json"
+            item["commit"] = json.loads(proof.read_text(encoding="utf-8")) if proof.is_file() else None
+            error = profile / "frame-replacement-observer-error.json"
+            if error.is_file():
+                item["observer_error"] = json.loads(error.read_text(encoding="utf-8"))
+            passed = name in ("allow", "third-party")
+            if (bool(item["origin_gets"]) != passed or item["page"] != {"originMessage": passed} or
+                    item["redirected"] != (name in ("replace", "csp"))):
+                raise RuntimeError(f"Unexpected scoped frame wire behavior for {name}")
+            commit = item["commit"] or {}
+            local = commit.get("uri", "").startswith("data:text/html;charset=utf-8,")
+            if local != (name == "replace"):
+                raise RuntimeError(f"Unexpected native frame commit for {name}: {commit!r}")
+            principal = commit.get("principal") or ""
+            if local and principal != "null" and not principal.startswith("moz-nullprincipal:"):
+                raise RuntimeError(f"Local frame acquired a non-opaque principal: {principal!r}")
+        except (OSError, RuntimeError, KeyError, ValueError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / "import-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_frame_uri_transform(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_frame_uri_transform"] = {"scenarios": [], "errors": []}
     port = stand.server_port
@@ -18484,6 +18831,9 @@ def main():
             check_trusted_object_constant(args, stand, profiles, probe, report)
             check_trusted_inert_html(args, stand, profiles, probe, report)
             check_computed_style_scriptlets(args, stand, profiles, probe, report)
+            check_trusted_link_click(args, stand, profiles, probe, report)
+            check_console_clear_reload(args, stand, profiles, probe, report)
+            check_console_clear_reload(args, stand, profiles, probe, report, page_override=True)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18669,6 +19019,7 @@ def main():
             if args.trusted_uri_transform_only:
                 check_trusted_uri_transform(args, stand, profiles, probe, report)
                 check_trusted_frame_uri_transform(args, stand, profiles, probe, report)
+                check_scoped_frame_replacement(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -18796,6 +19147,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_text_span(args, stand, profiles, report)
+            check_trusted_text_span(args, stand, profiles, report, fixed_letters=True)
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
@@ -18974,6 +19327,8 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_trusted_frame_uri_transform(args, stand, profiles, probe, report, extended=False)
+            if not WINDOWS and not MACOS:
+                check_scoped_frame_replacement(args, stand, profiles, probe, report)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_timer_source_classes(args, stand, profiles, report, extended=False)
@@ -19019,12 +19374,15 @@ def main():
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
             check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
             check_computed_style_scriptlets(args, stand, profiles, probe, report, extended=False)
+            check_trusted_link_click(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
             check_native_script_noop_reload(args, stand, profiles, probe, report)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_trusted_node_text(args, stand, profiles, report)
+            check_trusted_text_span(args, stand, profiles, report)
+            check_trusted_text_span(args, stand, profiles, report, fixed_letters=True)
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
@@ -19074,6 +19432,10 @@ def main():
         checks.append(report["fingerprint2_redirect"])
     if "trusted_node_text" in report:
         checks.append(report["trusted_node_text"])
+    if "trusted_comma_span" in report:
+        checks.append(report["trusted_comma_span"])
+    if "trusted_fixed_letters" in report:
+        checks.append(report["trusted_fixed_letters"])
     if "trusted_node_text_hash_csp" in report:
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
@@ -19256,8 +19618,14 @@ def main():
         checks.append(report["trusted_object_constant"])
     if "trusted_inert_html" in report:
         checks.append(report["trusted_inert_html"])
+    if "trusted_link_click" in report:
+        checks.append(report["trusted_link_click"])
     if "computed_style_scriptlets" in report:
         checks.append(report["computed_style_scriptlets"])
+    if "console_clear_reload" in report:
+        checks.append(report["console_clear_reload"])
+    if "console_clear_override" in report:
+        checks.append(report["console_clear_override"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
@@ -19342,6 +19710,8 @@ def main():
         checks.append(report["trusted_uri_transform"])
     if "trusted_frame_uri_transform" in report:
         checks.append(report["trusted_frame_uri_transform"])
+    if "scoped_frame_replacement" in report:
+        checks.append(report["scoped_frame_replacement"])
     if "urlskip" in report:
         checks.append(report["urlskip"])
     if "document_filter" in report:

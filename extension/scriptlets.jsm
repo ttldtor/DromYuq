@@ -47,6 +47,7 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_NODE_TEXT_FIXED_LETTERS = 32;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
 const MAX_INERT_HTML_WAIT_MS = 20000;
@@ -157,6 +158,8 @@ let documents = new Set();
 let owned = new WeakMap();
 let xhrCaptured = new WeakMap();
 let xhrCapturedPrototypes = new WeakMap();
+let consoleClearSnapshots = new WeakMap();
+let nativeConsoleAbortActive = false;
 
 function xhrRealmView(window) {
   const document = window.document;
@@ -769,11 +772,21 @@ function parseNodeText(args) {
     key: "text:" + JSON.stringify(args.slice(1)) });
 }
 
+function parseNodeTextFixedLetters(value) {
+  if (value.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const match = /^\/([a-zA-Z0-9_ =;]+)\\?'\[a-zA-Z\]\{([1-9][0-9]?)\}\\?'([a-zA-Z0-9_ =;]*)\/$/.exec(value);
+  if (!match || Number(match[2]) > MAX_NODE_TEXT_FIXED_LETTERS) return null;
+  // Literal context and one fixed-width class introduce no captures or variable-length search.
+  return {regex: new RegExp(`${match[1]}'[a-zA-Z]{${match[2]}}'${match[3]}`)};
+}
+
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
-  const pattern = parseFinitePattern(args[2]);
   const replacement = args.length >= 4 ? args[3] : "";
-  if (!pattern || !hasPattern(pattern) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
+  const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
+  const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
+  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
+  if (!pattern || (!prefix && !hasPattern(pattern)) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
       replacement.includes("$")) return null;
   const optionCount = Math.max(0, args.length - 4);
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
@@ -795,7 +808,8 @@ function parseReplaceNodeText(args) {
   const count = options.has("sedCount") ? options.get("sedCount") : String(MAX_NODE_TEXT_CHANGES);
   if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > MAX_NODE_TEXT_CHANGES) return null;
   return { family: "textReplace", nodeName: "SCRIPT", pattern, replacement, ...predicates,
-    sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
+    sedCount: Number(count), requiresTrust: true, key: prefix ?
+      "delete-comma-span:" + JSON.stringify([prefix, ...args.slice(4)]) : "replace-text:" + JSON.stringify(args.slice(1)) };
 }
 
 function parseFetch(args, fetchOptions = false) {
@@ -1221,6 +1235,18 @@ function parseComputedStyle(args) {
   return {family: "computedStyle", selector, values, key: "computed-style:" + JSON.stringify(args.slice(1))};
 }
 
+function parseLinkClickOverride(args) {
+  if (args.length !== 3 || args[1] !== "HTMLElement.prototype.click" ||
+      !args[2] || args[2].length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const match = /^\[href\^="(https:\/\/[a-z0-9.-]+(?:\/[a-z0-9._/~-]*)?)"\]$/.exec(args[2]);
+  if (!match) return null;
+  const host = match[1].slice("https://".length).split("/", 1)[0];
+  if (!host.includes(".") || !host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return null;
+  }
+  return {family: "linkClickOverride", prefix: match[1], requiresTrust: true, key: "link-click:" + match[1]};
+}
+
 function parseAction(body, exception, trustedSource, mustQuote) {
   if (exception && !mustQuote && !body.trim()) {
     return { family: "all", broad: true };
@@ -1235,6 +1261,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return trustedSource || exception ? parseInertHTML(args) : null;
   }
   if (token === "spoof-css") return parseComputedStyle(args);
+  if (token === "trusted-override-element-method") {
+    return trustedSource || exception ? parseLinkClickOverride(args) : null;
+  }
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
   }
@@ -1404,7 +1433,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
-    const name = documentProperty ? target.slice("document.".length) : target;
+    const dateNow = target === "Date.now";
+    const name = dateNow ? "now" : documentProperty ? target.slice("document.".length) : target;
     const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
     if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
       return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
@@ -1415,18 +1445,20 @@ function parseAction(body, exception, trustedSource, mustQuote) {
         (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
-    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty,
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, dateNow,
+      root: dateNow ? "Date" : undefined,
       key: "current-script:" + JSON.stringify(args.slice(1)) });
   }
   if (PROPERTY_ABORTS.has(token)) {
     const name = args[1];
     const operation = PROPERTY_ABORTS.get(token);
     const segments = (name || "").split(".");
+    const nativeConsole = name === "console.clear" && operation === "read";
     if (args.length !== 2 || !segments.every(validPropertyName) || segments.length > 3 ||
-        (segments.length > 1 && (operation !== "read" || segments[0] === "console"))) {
+        (segments.length > 1 && (operation !== "read" || (segments[0] === "console" && !nativeConsole)))) {
       return null;
     }
-    return { family: "propertyAbort", name, operation, key: "abort:" + operation + ":" + name,
+    return { family: "propertyAbort", name, operation, nativeConsole, key: "abort:" + operation + ":" + name,
       root: segments.length > 1 ? segments[0] : null,
       leaf: segments.length > 1 ? segments[segments.length - 1] : null,
       intermediate: segments.length === 3 ? segments[1] : null };
@@ -2369,6 +2401,36 @@ function installSelectorArguments(page, window, document, rules, records) {
     } catch (_) {
       // A locked method leaves that binding unchanged.
     }
+  }
+}
+
+function installLinkClickOverride(page, window, document, rules, mayUseTrusted) {
+  try {
+    const target = Cu.waiveXrays(window.HTMLElement.prototype);
+    const descriptor = Object.getOwnPropertyDescriptor(target, "click");
+    if (!descriptor || typeof descriptor.value !== "function" || Cu.isProxy(descriptor.value) ||
+        !/^function click\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(descriptor.value))) {
+      return null;
+    }
+    const generation = currentScriptGeneration;
+    return wrapPageMethod(page, "click", (original, receiver, args) => {
+      if (generation === currentScriptGeneration && mayUseTrusted() && receiver && typeof receiver === "object") {
+        try {
+          const element = !Cu.isProxy(receiver) && Cu.unwaiveXrays(receiver);
+          if (element && Cu.getClassName(element, true) === "HTMLAnchorElement" &&
+              window.document === document && element.ownerDocument === document &&
+              document.documentElement && document.documentElement.contains(element)) {
+            const href = element.getAttribute("href");
+            if (href && rules.some(rule => href.startsWith(rule.prefix))) return undefined;
+          }
+        } catch (_) {
+          // A receiver outside the owned document keeps the browser's original call path.
+        }
+      }
+      return Reflect.apply(original, receiver, args);
+    }, target);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -3701,6 +3763,53 @@ function installNestedReadAborts(page, signal, rules, records, conflictingRoots)
   }
 }
 
+function captureConsoleClear(subject) {
+  if (!nativeConsoleAbortActive) return;
+  try {
+    const window = subject.QueryInterface(Ci.nsIDOMWindow);
+    const document = Cu.waiveXrays(window.document);
+    const target = Cu.waiveXrays(window.console);
+    if (!document || !target || Cu.isProxy(target) || consoleClearSnapshots.has(document)) return;
+    const descriptor = Object.getOwnPropertyDescriptor(target, "clear");
+    if (!descriptor || !descriptor.configurable || typeof descriptor.value !== "function" ||
+        Cu.isProxy(descriptor.value) || !/^function clear\(\)\s*\{\s*\[native code\]\s*\}$/.test(
+          Function.prototype.toString.call(descriptor.value))) return;
+    consoleClearSnapshots.set(document, {target, descriptor});
+  } catch (_) {
+    // An unavailable native method leaves this document's console alone.
+  }
+}
+
+function installConsoleClearAbort(page, window, document, signal, records) {
+  try {
+    const captured = consoleClearSnapshots.get(Cu.waiveXrays(document));
+    if (!captured) return;
+    const target = Cu.waiveXrays(window.console);
+    if (target !== captured.target) return;
+    const name = "clear";
+    const previous = Object.getOwnPropertyDescriptor(target, name);
+    const original = captured.descriptor;
+    if (!previous || !previous.configurable || previous.value !== original.value ||
+        previous.writable !== original.writable || previous.enumerable !== original.enumerable) return;
+    const generation = currentScriptGeneration;
+    let installed = null;
+    const get = Cu.exportFunction(() => {
+      if (generation === currentScriptGeneration && installed) {
+        const current = Object.getOwnPropertyDescriptor(target, name);
+        if (current && current.get === installed.get && current.set === installed.set && current.configurable &&
+            current.enumerable === installed.enumerable) signal.throwError();
+      }
+      return previous.value;
+    }, page);
+    const set = Cu.exportFunction(() => undefined, page);
+    Object.defineProperty(target, name, {configurable: true, enumerable: previous.enumerable, get, set});
+    installed = Object.getOwnPropertyDescriptor(target, name);
+    records.push({target, name, previous, installed});
+  } catch (_) {
+    // Only a configurable native console method is eligible for this trap.
+  }
+}
+
 function currentScriptText(script, work) {
   if (script.hasAttribute("src")) {
     return null;
@@ -3769,6 +3878,17 @@ function currentScriptMatcher(document, group, work) {
   };
 }
 
+function nativeDateNowTarget(page) {
+  const owner = Object.getOwnPropertyDescriptor(page, "Date");
+  const target = owner && owner.value;
+  if (typeof target !== "function" || Cu.isProxy(target) || Cu.waiveXrays(Cu.getGlobalForObject(target)) !== page ||
+      !/^function Date\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(target))) return null;
+  const method = Object.getOwnPropertyDescriptor(target, "now");
+  return method && typeof method.value === "function" && !Cu.isProxy(method.value) &&
+    /^function now\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(method.value)) ?
+    target : null;
+}
+
 function installCurrentScriptAborts(page, document, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
@@ -3779,12 +3899,10 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
     }
   }
   for (const group of grouped.values()) {
-    const { name, documentProperty } = group[0];
-    const target = documentProperty ? Cu.waiveXrays(document) : page;
-    if (records.some(record => (record.target || page) === target && record.name === name)) {
-      continue;
-    }
+    const { name, documentProperty, dateNow } = group[0];
     try {
+      const target = dateNow ? nativeDateNowTarget(page) : documentProperty ? Cu.waiveXrays(document) : page;
+      if (!target || records.some(record => (record.target || page) === target && record.name === name)) continue;
       const current = currentScriptProperty(target, name, documentProperty);
       if (!current) {
         continue;
@@ -3792,8 +3910,15 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       const { descriptor, inherited } = current;
       let value = descriptor ? descriptor.value : undefined;
       let assigned = false;
+      let installed = null;
       const matches = currentScriptMatcher(document, group, work);
       function validate() {
+        if (dateNow) {
+          const owner = Object.getOwnPropertyDescriptor(page, "Date");
+          const slot = Object.getOwnPropertyDescriptor(target, name);
+          if (!owner || owner.value !== target || !slot || !installed || slot.get !== installed.get ||
+              slot.set !== installed.set || !slot.configurable || slot.enumerable !== installed.enumerable) return;
+        }
         if (matches()) signal.throwError();
       }
       const get = Cu.exportFunction(() => {
@@ -3807,9 +3932,11 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       }, page);
       const enumerable = inherited ? false : !!(descriptor && descriptor.enumerable);
       Object.defineProperty(target, name, { configurable: true, enumerable, get, set });
+      installed = dateNow ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
       records.push({ target, name, stop() {
         const owned = Object.getOwnPropertyDescriptor(target, name);
-        if (!owned || !owned.configurable || owned.enumerable !== enumerable || owned.get !== get || owned.set !== set) {
+        if (!owned || !installed || !owned.configurable || owned.enumerable !== enumerable ||
+            owned.get !== installed.get || owned.set !== installed.set) {
           return;
         }
         if (descriptor && !inherited) {
@@ -4206,6 +4333,11 @@ const observer = {
         const stillTrusted = () => generation === currentScriptGeneration && mayUseTrustedScriptlet();
         records.push({stop: startInertHTML(document, window, inertHTMLRules, stillTrusted)});
       }
+      const linkClickRules = applicable.filter(rule => rule.family === "linkClickOverride");
+      if (linkClickRules.length) {
+        const click = installLinkClickOverride(page, window, document, linkClickRules, mayUseTrustedScriptlet);
+        if (click) records.push(click);
+      }
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
@@ -4289,7 +4421,7 @@ const observer = {
         records.push(...preventEventListeners(page, listenerRules));
       }
       const abortRules = applicable.filter(rule => rule.family === "propertyAbort");
-      const nestedAbortRules = abortRules.filter(rule => rule.root);
+      const nestedAbortRules = abortRules.filter(rule => rule.root && !rule.nativeConsole);
       let nestedAbortSignal = null;
       let hasAbortListener = false;
       const stackRules = applicable.filter(rule => rule.family === "stackAbort");
@@ -4305,6 +4437,9 @@ const observer = {
           const before = records.length;
           if (abortRules.length) {
             installPropertyAborts(page, signal, abortRules.filter(rule => !rule.root), records);
+            if (abortRules.some(rule => rule.nativeConsole)) {
+              installConsoleClearAbort(page, window, document, signal, records);
+            }
           }
           if (currentScriptRules.length) {
             installCurrentScriptAborts(page, document, signal, currentScriptRules, currentScriptWork, records);
@@ -4402,6 +4537,7 @@ const globalCreationObserver = {
     innerHTMLGlobalObserver.observe(subject);
     gpcGlobalObserver.observe(subject);
     jsonParseGlobalObserver.observe(subject);
+    captureConsoleClear(subject);
   }
 };
 function start() {
@@ -4422,6 +4558,7 @@ function replace(rules, sourceDigest = null) {
   const next = (rules || []).filter(rule => rule.family !== "browserSatisfied");
   if (active.length || next.length) clear();
   active = next;
+  nativeConsoleAbortActive = active.some(rule => !rule.exception && rule.nativeConsole);
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
   descendantJSONActive = active.some(rule => !rule.exception &&
     (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete"));
@@ -4462,6 +4599,7 @@ function stop() {
     stackDocuments.clear();
     xhrCaptured = new WeakMap();
     xhrCapturedPrototypes = new WeakMap();
+    consoleClearSnapshots = new WeakMap();
     jsonParseSnapshots = new WeakMap();
     handlerSnapshots = new WeakMap();
     handlerBaseSnapshots = new WeakMap();
