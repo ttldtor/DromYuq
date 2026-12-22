@@ -3435,6 +3435,32 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-inert-html/page":
+            body = b'''<!doctype html><html><head><link rel="icon" href="data:,"></head><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run");
+const expired = query.has("expire");
+if (expired) {
+  for (let id = 1; id <= 128; id++) clearTimeout(id);
+}
+fetch("/scriptlet-fetch-length/hold?run=" + run).then(() => setTimeout(() => {
+  const slot = document.createElement("div");
+  slot.id = "slot";
+  const record = document.createElement("div");
+  const first = document.createElement("div"), second = document.createElement("div");
+  record.append(first, second);
+  slot.appendChild(record);
+  document.body.appendChild(slot);
+  setTimeout(() => record.setAttribute("data-hook", ""), 25);
+  setTimeout(() => {
+    const div = document.head.querySelector("#created-id");
+    const frame = first.querySelector("iframe");
+    const shape = node => node ? {kind:node.localName, names:node.getAttributeNames(), empty:!node.childNodes.length} : null;
+    fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({head:shape(div), first:shape(frame),
+      children:record.querySelectorAll("iframe").length, rejected:!!document.getElementById("dangerous")})});
+  }, 120);
+}, expired ? 20500 : 0));
+</script></body></html>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-fetch-length/hold":
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
@@ -12159,6 +12185,67 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
+    selector = "#slot > div[data-hook] > div"
+    frame = f"trusted-create-html, {selector}, <iframe></iframe>"
+    rules = ('127.0.0.1##+js(trusted-create-html, head, <div id="created-id"></div>)\n'
+             f"127.0.0.1##+js({frame})\n"
+             '127.0.0.1##+js(trusted-create-html, head, <iframe id="dangerous" src="/unexpected"></iframe>)\n'
+             '127.0.0.1##+js(trusted-create-html, body, <div id="dangerous" onclick="void 0"></div>)\n')
+    for label in (("trusted", "untrusted", "exception", "revoked", "expired") if extended else ("trusted", "revoked")):
+        profile = create_profile(profile_root, "trusted-inert-html-" + label)
+        text = rules + (f"127.0.0.1#@#+js({frame})\n" if label == "exception" else "")
+        encoded = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "revoked" else "import-probe")).touch()
+        warm, run = stand.new_run("trusted-inert-html-warm"), stand.new_run("trusted-inert-html-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                delay_case = "&expire=1" if label == "expired" else ""
+                stand.runs[warm]["next"] = f"{origin}/trusted-inert-html/page?run={run}{delay_case}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing inert HTML checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing inert HTML result for {label}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            head = None if label == "untrusted" else {"kind": "div", "names": ["id"], "empty": True}
+            child = {"kind": "iframe", "names": [], "empty": True} if label == "trusted" else None
+            expected = {"head": head, "first": child, "children": int(child is not None), "rejected": False}
+            if item["page"] != expected or any(event["path"] == "/unexpected" for event in item["http"]):
+                raise RuntimeError(f"Unexpected inert HTML result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / ("reload-stop" if label == "revoked" else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_object_constant(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_object_constant"] = {"scenarios": [], "errors": []}
     source = "constants.dromyuq.test"
@@ -18224,6 +18311,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_object_constant(args, stand, profiles, probe, report)
+            check_trusted_inert_html(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18745,6 +18833,7 @@ def main():
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
+            check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -18980,6 +19069,8 @@ def main():
         checks.append(report["listener_source_classes"])
     if "trusted_object_constant" in report:
         checks.append(report["trusted_object_constant"])
+    if "trusted_inert_html" in report:
+        checks.append(report["trusted_inert_html"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
