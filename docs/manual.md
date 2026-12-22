@@ -374,6 +374,12 @@ before `@` is excluded from hostname anchoring. These patterns share a separate
 list-wide limit of 48 automata and 1,280 states. A late index can add up to
 32 rules and 1,024 states. Complete hostname labels use the reserve first.
 Any remaining capacity is available to rules with a mandatory label prefix.
+The form `||*ontent.example.*^` searches the full escaped URL for
+`ontent.example.`. The leading wildcard removes the hostname anchor in the
+uBlock Origin 1.77.4 reference. DromYuq supports this form when the text between
+the wildcards is a dotted DNS name. Type filters, exceptions, and `badfilter`
+apply as usual.
+
 Unkeyed automata retain the 192-pattern and 4,096-state limits.
 Wildcard patterns such as `://ads.*/creative^` search the full escaped URL,
 including the query. They require a contiguous literal of at least six bytes
