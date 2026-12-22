@@ -717,6 +717,23 @@ rules wrap the same method.
 
 [uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
 
+### Renaming a key in a trusted JSON argument
+
+Use `trusted-replace-argument` on argument `0` of the page's native
+`JSON.parse`. A SHA-256–trusted rule can change the first exact spelling
+of a quoted key followed immediately by a colon.
+
+~~~text
+example.test##+js(trusted-replace-argument, JSON.parse, 0, repl:/"adCue":/"inactiveCue":/, condition, adCue)
+~~~
+
+Keys use ASCII letters, digits and underscores, with a letter or
+underscore first. The condition names the original key. The resulting
+string and the original reviver go to the native parser. Arguments that
+require coercion follow the native path. Later rules
+see the argument first. An exact exception or trust revocation stops
+the corresponding replacement.
+
 ### Creating inert elements from a trusted list
 
 `trusted-create-html` can append one empty element to the first matching
