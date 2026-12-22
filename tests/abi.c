@@ -623,6 +623,49 @@ static int mediaContract(void) {
   return EXIT_SUCCESS;
 }
 
+static int popunderContract(void) {
+  const char source[] = "*$popunder,3p,domain=source.test|mirror.test\n"
+                        "@@/allowed$popunder,3p,domain=source.test\n"
+                        "*$popunder,3p\n"
+                        "*$popunder,1p,domain=source.test\n"
+                        "*$popunder,3p,domain=source.test,script\n";
+  DromYuqRules *rules = NULL;
+  uint8_t dispositions[5] = {99};
+  uint32_t lines = 99;
+  uint32_t line = 99;
+  int32_t decision = -1;
+
+  CHECK(DROMYUQ_POPUNDER == 18 && dromyuqAbiVersion() == 1);
+  CHECK(dromyuqImportFilters(source, sizeof(source) - 1, dispositions, 5, &rules, &lines) == DROMYUQ_OK);
+  CHECK(rules && lines == 5);
+  CHECK(dispositions[0] == DROMYUQ_IMPORT_IMPORTED && dispositions[1] == DROMYUQ_IMPORT_IMPORTED);
+  for (uint32_t index = 2; index < 5; ++index) {
+    CHECK(dispositions[index] == DROMYUQ_IMPORT_UNSUPPORTED);
+  }
+
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
+                  "sub.source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_BLOCK && line == 1);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/allowed", DROMYUQ_PARTY_THIRD,
+                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_EXCEPTION && line == 2);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_FIRST,
+                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_POPUNDER, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
+                  "unrelated.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_POPUP, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
+                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  CHECK(matchSite(rules, DROMYUQ_DOCUMENT, "http://127.0.0.1/ad", DROMYUQ_PARTY_THIRD,
+                  "source.test", &decision, &line) == DROMYUQ_OK);
+  CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
+  dromyuqRelease(rules);
+
+  return EXIT_SUCCESS;
+}
+
 static int popupContract(void) {
   const char source[] = "! popup source\n"
                         "/popup$popup\n@@/popup?allowed$popup\n"
@@ -691,7 +734,7 @@ static int popupContract(void) {
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   CHECK(match(rules, DROMYUQ_POPUP, "/popup", &decision, &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
-  CHECK(matchContext(rules, DROMYUQ_INLINE_FONT + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision,
+  CHECK(matchContext(rules, DROMYUQ_POPUNDER + 1, "http://127.0.0.1/popup", DROMYUQ_PARTY_UNKNOWN, &decision,
                      &line) == DROMYUQ_OK);
   CHECK(decision == DROMYUQ_NO_MATCH && line == 0);
   dromyuqRelease(rules);
@@ -1578,6 +1621,7 @@ int main(void) {
   CHECK(textRegexInvalidContract() == EXIT_SUCCESS);
   CHECK(textRegexLimitsContract() == EXIT_SUCCESS);
   CHECK(popupContract() == EXIT_SUCCESS);
+  CHECK(popunderContract() == EXIT_SUCCESS);
   CHECK(mediaContract() == EXIT_SUCCESS);
   CHECK(documentContract() == EXIT_SUCCESS);
   CHECK(fontContract() == EXIT_SUCCESS);
