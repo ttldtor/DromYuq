@@ -543,6 +543,11 @@ the joined call arguments, or use a supported regular expression. A leading `!`
 inverts the match.
 Ordinary hostname and entity scopes and scriptlet exceptions apply.
 
+An anchored expression can end in a single repeated ASCII alphanumeric
+class, as in `!/^about:blank#[0-9a-z]+$/`. The class accepts ASCII
+letters, digits, and the complete `0-9`, `a-z`, and `A-Z` ranges.
+This form uses a literal prefix and takes no flags.
+
 Predicate matching accepts up to 16 arguments and 4,096 characters per string.
 For rules with a predicate, calls with object arguments use the browser's original
 conversion and behavior. Timed decoys and debug forms are reported as skipped.
@@ -1075,6 +1080,12 @@ With explicit `$image`, `redirect=nooptext` and `redirect=noop.txt` substitute
 a local one-byte `text/plain` response containing a line feed. Image decoders
 reject that payload. Both tokens require the image type in this subset.
 
+With explicit `$script`, `redirect=googlesyndication_adsbygoogle.js` supplies a
+local inert queue façade and empty iframe placeholders for up to 64
+`ins.adsbygoogle` elements. It preserves an existing object or array,
+observes the original document for up to 20 seconds, and lets the browser
+apply the page's script and frame CSP.
+
 The tokens <code>noop.js</code> and <code>noopjs</code> provide an inert
 script. <code>noop-1s.mp4</code> and <code>noopmp4-1s</code> provide a short
 local MP4. The EasyList <code>rewrite=abp-resource:blank-js</code> and
@@ -1185,11 +1196,23 @@ Write an internal slash as `\/`. HTTP resource types, party conditions,
 `domain=` and `@@` use the same rules as other imported network filters.
 
 The matcher supports literals, character classes, anchors, groups,
-alternation and greedy quantifiers. Lookaround, backreferences, Unicode
-classes, word boundaries and lazy quantifiers are skipped.
-Navigation types, cosmetic exceptions and `$badfilter` are also unsupported
-on regular-expression rules. Patterns are ASCII case-insensitive by default. Add `$match-case` to a
-regular expression to match the original spelling of the escaped URL.
+alternation, greedy quantifiers, and ASCII word and non-word boundaries.
+Word characters are ASCII letters, digits and underscores. Lookaround,
+backreferences, Unicode classes and lazy quantifiers are skipped.
+An explicit `doc` or `document` option can scope a regular expression to
+strict top-level document filtering. This form accepts blocking rules,
+URL-pattern exceptions, and exact `badfilter` cancellation. Its document
+option can be combined with `match-case` and destination hostname conditions
+in `to=`. For example, `/watch[0-9]+/$doc,match-case,to=~edu|~gov` excludes
+destinations under either DNS suffix. Exact cancellation includes the case
+mode and the normalized destination condition. A document exception that
+exceeds a matcher limit or uses unsupported syntax in the expression can
+leave the blocking decision unresolved so the navigation proceeds.
+Additional types, source conditions, and other modifiers are skipped in this
+subset. Popup-only expressions keep their existing scope.
+Cosmetic exceptions remain outside the regex subset. Patterns are ASCII
+case-insensitive by default. Add `$match-case`
+to a supported regular expression to match the spelling of the escaped URL.
 A `$match-case` modifier on a literal or hostname-anchored rule is skipped.
 
 An import can use up to 64 expressions, 4,096 total compiled states and

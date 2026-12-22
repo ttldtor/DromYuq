@@ -101,7 +101,16 @@ public:
 private:
   using Index = std::uint16_t;
   static constexpr Index NONE = std::numeric_limits<Index>::max();
-  enum class Op : std::uint8_t { CHARACTER, SPLIT, EMPTY, BEGIN, END, ACCEPT };
+  enum class Op : std::uint8_t {
+    CHARACTER,
+    SPLIT,
+    EMPTY,
+    BEGIN,
+    END,
+    WORD_BOUNDARY,
+    NON_WORD_BOUNDARY,
+    ACCEPT
+  };
 
   struct State {
     std::array<std::uint64_t, 2> characters{};
@@ -125,6 +134,12 @@ bool digit(char value) noexcept { return value >= '0' && value <= '9'; }
 
 unsigned char folded(unsigned char value) noexcept {
   return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+}
+
+bool wordCharacter(unsigned char value) noexcept {
+  const auto lower = folded(value);
+
+  return (value >= '0' && value <= '9') || (lower >= 'a' && lower <= 'z') || value == '_';
 }
 
 struct Failure {
@@ -273,9 +288,12 @@ private:
 
     // Lazy/capture behavior has no observable effect on Boolean matching, but
     // rejecting lazy/possessive forms keeps this initial grammar explicit.
-    if (nodes[child].kind == Kind::ATOM && (nodes[child].atom.op == Op::BEGIN ||
-                                            nodes[child].atom.op == Op::END)) {
-      throw Failure{CompileError::INVALID};
+    if (nodes[child].kind == Kind::ATOM) {
+      const auto op = nodes[child].atom.op;
+
+      if (op == Op::BEGIN || op == Op::END || op == Op::WORD_BOUNDARY || op == Op::NON_WORD_BOUNDARY) {
+        throw Failure{CompileError::INVALID};
+      }
     }
 
     if (position < body.size() && std::string_view("*+?{").find(
@@ -323,9 +341,7 @@ private:
     if (std::string_view("dDwWsS").find(escape) != std::string_view::npos) {
       for (unsigned byte = 0; byte < 128; ++byte) {
         const bool decimal = byte >= '0' && byte <= '9';
-        const bool word = decimal ||
-                          (folded(byte) >= 'a' && folded(byte) <= 'z') ||
-                          byte == '_';
+        const bool word = wordCharacter(static_cast<unsigned char>(byte));
         const bool space = byte == ' ' || (byte >= '\t' && byte <= '\r');
         const char lower = static_cast<char>(folded(escape));
         const bool selected = lower == 'd'   ? decimal
@@ -421,6 +437,12 @@ private:
       node.atom.op = Op::BEGIN;
     } else if (take('$')) {
       node.atom.op = Op::END;
+    } else if (body.substr(position).starts_with("\\b")) {
+      position += 2;
+      node.atom.op = Op::WORD_BOUNDARY;
+    } else if (body.substr(position).starts_with("\\B")) {
+      position += 2;
+      node.atom.op = Op::NON_WORD_BOUNDARY;
     } else if (take('.')) {
       node.atom.op = Op::CHARACTER;
       node.atom.characters = {~std::uint64_t{0}, ~std::uint64_t{0}};
@@ -609,6 +631,18 @@ Result Program::match(std::string_view input,
           enqueue(state.next);
         }
         break;
+      case Op::WORD_BOUNDARY:
+      case Op::NON_WORD_BOUNDARY: {
+        const bool left = position > 0 && wordCharacter(static_cast<unsigned char>(input[position - 1]));
+        const bool right = position < input.size() && wordCharacter(static_cast<unsigned char>(input[position]));
+        const bool boundary = left != right;
+
+        if (boundary == (state.op == Op::WORD_BOUNDARY)) {
+          enqueue(state.next);
+        }
+
+        break;
+      }
       case Op::CHARACTER:
       case Op::ACCEPT:
         destination[count++] = index;

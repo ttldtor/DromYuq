@@ -1308,6 +1308,124 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
         if case is None:
             self.send(404)
             return
+        if path == "/adsbygoogle-fixture/page":
+            config = case["adsbygoogle_fixture"]
+            body = b'''<!doctype html><link rel="icon" href="data:,"><body>
+<ins class="adsbygoogle" id="initial"></ins>
+<ins class="adsbygoogle" id="existing" data-ad-status="unchanged" data-adsbygoogle-status="unchanged"></ins>
+<ins id="changed"></ins>
+<script>
+const {mode, source} = __CONFIG__;
+const inserted = document.createElement("ins");
+inserted.id = "inserted";
+inserted.className = "adsbygoogle";
+const initial = document.getElementById("initial");
+const ownership = {adopted:false, deselected:false};
+if (mode === "ownership") {
+  const host = document.createElement("iframe");
+  document.body.appendChild(host);
+  const foreign = host.contentDocument;
+  initial.addEventListener("DOMAttrModified", event => {
+    if (event.attrName !== "data-adsbygoogle-status" || event.newValue !== "loading") return;
+    foreign.body.appendChild(foreign.adoptNode(initial));
+    ownership.adopted = initial.ownerDocument === foreign && initial.isConnected;
+  });
+  inserted.addEventListener("DOMAttrModified", event => {
+    if (event.attrName !== "data-adsbygoogle-status" || event.newValue !== "done") return;
+    inserted.classList.remove("adsbygoogle");
+    ownership.deselected = !inserted.classList.contains("adsbygoogle");
+  });
+}
+const previous = ["existing queue entry"];
+if (mode === "array") window.adsbygoogle = previous;
+const violations = [];
+document.addEventListener("securitypolicyviolation", event => {
+  violations.push({directive:event.effectiveDirective || event.violatedDirective});
+});
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+function read(target) {
+  const node = typeof target === "string" ? document.getElementById(target) : target;
+  const frame = node && node.querySelector("iframe");
+  return {ad:node.getAttribute("data-ad-status"), ads:node.getAttribute("data-adsbygoogle-status"),
+    frame:frame ? {id:frame.id, name:frame.name, local:frame.getAttribute("src").startsWith("data:"),
+      loaded:frame.getAttribute("data-load-complete")} : null};
+}
+(async function() {
+  if (mode === "replace" || mode === "frame-csp") {
+    const control = document.createElement("iframe");
+    control.src = "/adsbygoogle-fixture/frame-control" + location.search;
+    document.body.appendChild(control);
+  }
+  let script;
+  if (mode === "wrong-type") {
+    const response = await fetch(source);
+    script = response.ok && (await response.text()).includes("adsbygoogleFixtureOriginal") ? "fetched" : "failed";
+  } else {
+    script = await new Promise(resolve => {
+      const tag = document.createElement("script");
+      tag.onload = () => resolve("load");
+      tag.onerror = () => resolve("error");
+      tag.src = source;
+      document.body.appendChild(tag);
+    });
+  }
+  document.body.appendChild(inserted);
+  document.getElementById("changed").className = "adsbygoogle";
+  await delay(450);
+  let expired = null;
+  if (mode === "expiry") {
+    await delay(20500);
+    const late = document.createElement("ins");
+    late.className = "adsbygoogle";
+    late.id = "expired";
+    document.body.appendChild(late);
+    await delay(150);
+    expired = read("expired");
+  }
+  const value = window.adsbygoogle;
+  const api = value && value !== previous
+    ? {loaded:value.loaded === true, push:typeof value.push === "function",
+       undefinedResult:typeof value.push === "function" && value.push({}) === undefined} : null;
+  const result = {script, api, original:window.adsbygoogleFixtureOriginal === true,
+    existingPreserved:value === previous && previous.length === 1 && previous[0] === "existing queue entry",
+    nodes:{initial:read(initial), inserted:read(inserted), changed:read("changed"), existing:read("existing")},
+    expired, violations, ownership};
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+})();
+</script></body>'''.replace(b"__CONFIG__", json.dumps(config).encode("ascii"))
+            asset = urlsplit(config["source"])
+            asset_origin = f"{asset.scheme}://{asset.netloc}"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if config["mode"] == "script-csp":
+                self.send_header("Content-Security-Policy",
+                                 f"script-src 'self' 'unsafe-inline' {asset_origin}; frame-src data:")
+            if config["mode"] == "frame-csp":
+                self.send_header("Content-Security-Policy",
+                                 f"script-src 'self' 'unsafe-inline' {asset_origin} data:; frame-src 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/adsbygoogle-fixture/script.js":
+            body = b"window.adsbygoogleFixtureOriginal = true;"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/adsbygoogle-fixture/frame-control":
+            body = b"<!doctype html><title>Native frame CSP control</title>"
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, "text/html; charset=utf-8")
+            return
         if path == "/html-entity-script-text/document":
             mode = case["html_entity_script_text"]
             extra_markup = "<section>outside the supported grammar</section>" if mode == "unknown-body" else ""
@@ -3303,6 +3421,28 @@ try { window.__dryqWideGuard319 = 'page'; result.guardWrite = window.__dryqWideG
 catch (error) { result.guardWrite = false; }
 fetch('/result' + location.search, {method:'POST', body:JSON.stringify(result)});
 </script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-popup-class":
+            body = b"""<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><script>
+const run = new URLSearchParams(location.search).get("run");
+let coercions = 0;
+function opened(...args) {
+  const handle = window.open(...args);
+  if (handle) handle.close();
+  return Boolean(handle);
+}
+const result = {
+  matching: opened("about:blank#a7z"),
+  uppercase: opened("about:blank#A7z"),
+  empty: opened("about:blank#"),
+  whitespace: opened("about:blank#a7z "),
+  named: opened("about:blank#a7z", "second-argument"),
+  object: opened({toString() { ++coercions; return "about:blank#A7z"; }}),
+  coercions,
+};
+fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+</script>"""
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-constant-test":
             body = (f'<!doctype html><link rel="icon" href="data:,">'
@@ -10802,6 +10942,45 @@ def check_scriptlet_wide_scope(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_popup_class_scriptlet(args, stand, profile_root, report, extended=True):
+    row = report["popup_class_scriptlet"] = {"scenarios": [], "errors": []}
+    scope = "popup.dromyuq.test"
+    allowed = "!/^about:blank#[0-9a-z]+$/"
+    rules = (f"{scope}##+js(nowoif, {allowed})\n"
+             f"except.{scope}#@#+js(prevent-window-open, {allowed})\n")
+    for host, active in ((scope, True), (f"except.{scope}", False), ("other.dromyuq.test", False)):
+        if not extended and not active:
+            continue
+        profile = create_profile(profile_root, "popup-class-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('user_pref("dom.disable_open_during_load", false);\n'
+                        f'user_pref("network.dns.localDomains", "{host}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("popup-class-" + host)
+        url = f"http://{host}:{stand.server_port}/scriptlet-popup-class?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"host": host}
+        row["scenarios"].append(item)
+        try:
+            case = stand.runs[run]
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No popup scriptlet result")
+            with stand.lock:
+                item["page"] = case["result"]
+            expected = {"matching": True, "uppercase": not active, "empty": not active,
+                        "whitespace": not active, "named": not active, "object": True, "coercions": 1}
+            if item["page"] != expected:
+                raise RuntimeError(f"Expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{host}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{host}: {browser.close_message}")
+
+
 def check_constant_scriptlet(args, stand, profile_root, report):
     row = report["constant_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("site.dromyuq.test##+js(set, __dryqConstant, true)\n"
@@ -11820,6 +11999,108 @@ def check_chartbeat_resource(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append("Chartbeat resource browser did not quit gracefully")
+
+
+def check_adsbygoogle_replacement(args, stand, profile_root, report, extended=True):
+    row = report["adsbygoogle_replacement"] = {"scenarios": [], "errors": []}
+    port = stand.server_port
+    site, asset = "site.dromyuq.test", "asset.other.test"
+    source_path = "/adsbygoogle-fixture/script.js"
+    source = f"http://{asset}:{port}{source_path}"
+    pattern = f"|{source}?"
+    redirect = "redirect=googlesyndication_adsbygoogle.js"
+    active = f"{pattern}$script,{redirect},domain={site}\n"
+    cases = {
+        "replace": (site, active),
+        "array": (site, active),
+        "expiry": (site, active),
+        "ownership": (site, active),
+        "wrong-scope": ("other.dromyuq.test", active),
+        "ordinary-allow": (site, active + f"@@{pattern}$script\n"),
+        "exact-exception": (site, active + f"@@{pattern}$" + redirect + "\n"),
+        "broad-exception": (site, active + f"@@{pattern}$redirect-rule\n"),
+        "untyped": (site, f"{pattern}$" + redirect + f",domain={site}\n"),
+        "wrong-type": (site, active),
+        "script-csp": (site, active),
+        "frame-csp": (site, active),
+    }
+    unchanged = {"ad": None, "ads": None, "frame": None}
+    for label, (host, rules) in cases.items():
+        if not extended and label not in ("replace", "ordinary-allow", "script-csp"):
+            continue
+        profile = create_profile(profile_root, "adsbygoogle-replacement-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write(f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        run = stand.new_run("adsbygoogle-replacement-" + label)
+        case = stand.runs[run]
+        with stand.lock:
+            case["adsbygoogle_fixture"] = {"mode": label, "source": f"{source}?run={run}"}
+        url = f"http://{host}:{port}/adsbygoogle-fixture/page?run={run}"
+        browser = Browser(args.browser, profile, url)
+        item = {"scenario": label, "host": host}
+        row["scenarios"].append(item)
+        active_shim = label in ("replace", "array", "expiry", "ownership", "frame-csp")
+        blocks_script = label in ("exact-exception", "broad-exception", "script-csp")
+        loads_original = not active_shim and not blocks_script
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No script replacement fixture result")
+            with stand.lock:
+                page = case["result"]
+                item["page"] = page
+                hits = [event for event in case["requests"]
+                        if event["method"] == "GET" and event["path"] == source_path]
+                frame_control = any(event["method"] == "GET" and event["path"] == "/adsbygoogle-fixture/frame-control"
+                                    for event in case["requests"])
+            item["original_gets"] = len(hits)
+            item["frame_control_get"] = frame_control
+            if len(hits) != int(loads_original) or page.get("original") is not (loads_original and label != "wrong-type"):
+                raise RuntimeError(f"Unexpected original request or execution count: {len(hits)}, {page!r}")
+            result = "fetched" if label == "wrong-type" else "error" if blocks_script else "load"
+            if page.get("script") != result:
+                raise RuntimeError(f"Unexpected native script event: {page!r}")
+            expected_api = ({"loaded": True, "push": True, "undefinedResult": True}
+                            if active_shim and label != "array" else None)
+            if page.get("api") != expected_api or page.get("existingPreserved") is not (label == "array"):
+                raise RuntimeError(f"Unexpected adsbygoogle global: {page!r}")
+            nodes = page["nodes"]
+            if nodes["existing"] != {"ad": "unchanged", "ads": "unchanged", "frame": None}:
+                raise RuntimeError("An existing completed placeholder was modified")
+            if label != "frame-csp":
+                for name in ("initial", "inserted", "changed"):
+                    node = nodes[name]
+                    if label == "ownership" and name == "initial":
+                        if node != {"ad": None, "ads": "loading", "frame": None}:
+                            raise RuntimeError(f"Replacement continued after document adoption: {node!r}")
+                        continue
+                    if label == "ownership" and name == "inserted":
+                        frame = node.get("frame") or {}
+                        if node.get("ads") != "done" or node.get("ad") != "loading" or not frame or frame["loaded"]:
+                            raise RuntimeError(f"Replacement continued after selector loss: {node!r}")
+                        continue
+                    if active_shim:
+                        frame = node.get("frame") or {}
+                        if (node.get("ad") != "filled" or node.get("ads") != "done" or frame.get("loaded") != "true" or
+                                not re.fullmatch(r"aswift_[1-9]\d?", frame.get("id", "")) or
+                                frame.get("name") != frame.get("id") or frame.get("local") is not True):
+                            raise RuntimeError(f"Unexpected {name} placeholder: {node!r}")
+                    elif node != unchanged:
+                        raise RuntimeError(f"Unexpected placeholder after pass-through: {name}: {node!r}")
+            if label in ("replace", "frame-csp") and frame_control is not (label == "replace"):
+                raise RuntimeError(f"Unexpected native frame request with CSP mode {label}: {page!r}")
+            if label == "expiry" and page.get("expired") != unchanged:
+                raise RuntimeError("The observer still updates placeholders after its timeout")
+            if label == "ownership" and page.get("ownership") != {"adopted": True, "deselected": True}:
+                raise RuntimeError("Synchronous placeholder ownership changes were not exercised")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser failed to exit normally")
 
 
 def check_local_replacements(args, stand, profile_root, probe, report):
@@ -13512,6 +13793,8 @@ def check_regex_import(args, stand, profile_root, probe, report):
              r"/\/rx\/invalid(?=\.js)/$script" "\n"
              r"/\/rx\/Case[0-9]\.js(?:\?|$)/$script,match-case" "\n"
              r"@@/\/rx\/Case7\.js(?:\?|$)/$match-case,script" "\n"
+             r"/\/rx\/word\/banner\.js\b/$script" "\n"
+             r"/\/rx\/inside\/ad\B/$script" "\n"
              "/rx/plain-case.js$script,match-case\n")
     (profile / "dromyuq-imported-filters.txt").write_bytes(rules.encode("ascii"))
     (profile / "import-probe").touch()
@@ -13530,6 +13813,10 @@ def check_regex_import(args, stand, profile_root, probe, report):
         ("case-near", "/rx/case8.js", False, False),
         ("case-excepted", "/rx/Case7.js", False, False),
         ("literal-case", "/rx/plain-case.js", False, False),
+        ("word-boundary", "/rx/word/banner.js", False, True),
+        ("word-continuation", "/rx/word/banner.js_1", False, False),
+        ("non-word-boundary", "/rx/inside/ad_tail.js", False, True),
+        ("non-word-boundary-near", "/rx/inside/ad.js", False, False),
     )
     requests = [{"name": name, "url": f"http://127.0.0.1:{stand.server_port}{path}?run={run}&pattern={name}",
                  "image": image, "blocked": blocked}
@@ -13544,7 +13831,7 @@ def check_regex_import(args, stand, profile_root, probe, report):
         if "error" in status:
             raise RuntimeError(status["error"])
         row["status"] = status["import"]
-        if row["status"]["imported"] != "6 active rules" or row["status"]["skipped"] != "2":
+        if row["status"]["imported"] != "8 active rules" or row["status"]["skipped"] != "2":
             raise RuntimeError(f"Unexpected regex import status: {row['status']!r}")
         case = stand.runs[run]
         deadline = time.monotonic() + args.timeout
@@ -14717,38 +15004,61 @@ def check_document_query_prune(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
-def check_document_filter(args, stand, profile_root, report):
+def check_document_filter(args, stand, profile_root, report, regex=False, destination_scoped=False):
     fixture = Path(__file__).with_name("blocked-document-probe")
-    package_path = args.evidence / "blocked-document-probe.xpi"
+    label = "document-regex-filter" if regex else "document-filter"
+    if destination_scoped:
+        label = "destination-document-regex-filter"
+    package_name = f"{label}-probe.xpi" if regex else "blocked-document-probe.xpi"
+    package_path = args.evidence / package_name
     with zipfile.ZipFile(package_path, "x", compression=zipfile.ZIP_DEFLATED) as package:
         for name in ("install.rdf", "bootstrap.js"):
             package.write(fixture / name, name)
-    profile = create_profile(profile_root, "document-filter")
+    profile = create_profile(profile_root, label)
     stage(profile, args.xpi)
     stage(profile, package_path, "blocked-document-probe")
     port = stand.server_port
+    host = "document.dromyuq.test" if destination_scoped else "127.0.0.1"
+    if destination_scoped:
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('user_pref("network.dns.localDomains", "document.dromyuq.test,document.dromyuq.edu,'
+                        'document.dromyuq.gov,document.dromyuq.govx");\n')
     rule_base = f"||127.0.0.1:{port}/document34-target"
     rules = rule_base + "^$document\n@@" + rule_base + "?case=allowed^$document\n"
+    if regex:
+        rules = (r"/\/document34-target\?case=(?:blocked|allowed)&phase=[a-z]+&run=[a-f0-9]{32}$/$doc" "\n"
+                 r"@@/\/document34-target\?case=allowed&/$document" "\n"
+                 r"/\/document34-target\?case=cancelled&/$document" "\n"
+                 r"/\/document34-target\?case=cancelled&/$doc,badfilter" "\n")
+    if destination_scoped:
+        scope = ",match-case,to=~edu|~gov\n"
+        rules = (r"/\/document34-target\?case=(?:blocked|allowed)&phase=[a-z]+&run=[a-f0-9]{32}$/$doc" + scope +
+                 r"@@/\/document34-target\?case=allowed&/$document" + scope +
+                 r"/\/document34-target\?case=cancelled&/$document" + scope +
+                 r"/\/document34-target\?case=cancelled&/$doc,badfilter,match-case,to=~GOV|~EDU" "\n")
     (profile / "document-filter.txt").write_text(rules, encoding="utf-8")
-    run = stand.new_run("document-filter")
-    base = f"http://127.0.0.1:{port}/document34-target"
+    run = stand.new_run(label)
+    base = f"http://{host}:{port}/document34-target"
     baseline = f"{base}?case=blocked&phase=baseline&run={run}"
     allowed = f"{base}?case=allowed&phase=exception&run={run}"
     blocked = f"{base}?case=blocked&phase=blocked&run={run}"
     blocked_back = f"{base}?case=blocked&phase=back&run={run}"
-    frame = f"http://127.0.0.1:{port}/document34-frame?run={run}"
-    row = {"scenario": "document-filter", "steps": [], "errors": []}
-    report["document_filter"] = row
+    cancelled = f"{base}?case=cancelled&phase=cancelled&run={run}"
+    frame = f"http://{host}:{port}/document34-frame?run={run}"
+    row = {"scenario": label, "steps": [], "errors": []}
+    report[label.replace("-", "_")] = row
     browser = Browser(args.browser, profile, "about:blank")
     row["pid"] = browser.process.pid
     step = 0
 
-    def command(action, url=None):
+    def command(action, url=None, expected_target=None):
         nonlocal step
         step += 1
         data = {"action": action}
         if url is not None:
             data["url"] = url
+        if expected_target is not None:
+            data["expectedTarget"] = expected_target
         publish_document_command(profile, step, data)
         result = read_status_probe(browser, args.timeout, f"document-result-{step}.json")
         row["steps"].append({"action": action, "result": result})
@@ -14779,7 +15089,24 @@ def check_document_filter(args, stand, profile_root, report):
         if not command("import").get("snapshotExists"):
             raise RuntimeError("Document rules did not produce an imported snapshot")
         command("navigate", allowed)
-        expect({"baseline": 1, "exception": 1})
+        expected_before = {"baseline": 1, "exception": 1}
+        expect(expected_before)
+        if regex:
+            command("navigate", cancelled)
+            expected_before["cancelled"] = 1
+            expect(expected_before)
+        if destination_scoped:
+            command("navigate", f"{base}?case=BLOCKED&phase=uppercase&run={run}")
+            expected_before["uppercase"] = 1
+            for suffix in ("edu", "gov"):
+                excluded = f"http://document.dromyuq.{suffix}:{port}/document34-target"
+                command("navigate", f"{excluded}?case=blocked&phase={suffix}&run={run}")
+                expected_before[suffix] = 1
+            adjacent = f"http://document.dromyuq.govx:{port}/document34-target"
+            adjacent_target = f"{adjacent}?case=blocked&phase=adjacent&run={run}"
+            command("block", adjacent_target, adjacent_target)
+            expect(expected_before)
+
         command("navigate", frame)
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline and browser.process.poll() is None:
@@ -14788,9 +15115,9 @@ def check_document_filter(args, stand, profile_root, report):
             time.sleep(0.1)
         else:
             raise RuntimeError("The matching iframe did not reach the server")
-        expected_before = {"baseline": 1, "exception": 1, "iframe": 1}
+        expected_before["iframe"] = 1
         expect(expected_before)
-        command("block", blocked)
+        command("block", blocked, blocked if regex else None)
         expect(expected_before)
         copy = command("copy")
         if not copy.get("disabled") or not copy.get("selectedIsMain"):
@@ -14807,16 +15134,16 @@ def check_document_filter(args, stand, profile_root, report):
         command("block", blocked)
         expect({**expected_before, "blocked": 1})
         command("navigate", allowed)
-        expect({"baseline": 1, "exception": 2, "iframe": 1, "blocked": 1})
+        expected_final = {**expected_before, "exception": 2, "blocked": 1}
+        expect(expected_final)
         command("block", blocked_back)
-        expect({"baseline": 1, "exception": 2, "iframe": 1, "blocked": 1})
+        expect(expected_final)
         back = command("back", allowed)
         if not back.get("pressed") or back.get("url") != allowed:
             raise RuntimeError(f"Go back did not restore the previous allowed document: {back!r}")
         final_counts, _ = counts()
-        if (final_counts["back"] != 0 or final_counts["baseline"] != 1 or
-                final_counts["iframe"] != 1 or final_counts["blocked"] != 1 or
-                final_counts["exception"] < 2 or set(final_counts) - {"baseline", "exception", "iframe", "blocked"}):
+        if (any(final_counts[phase] != count for phase, count in expected_final.items() if phase != "exception") or
+                final_counts["exception"] < 2 or set(final_counts) - expected_final.keys()):
             raise RuntimeError(f"Unexpected document requests after Go back: {dict(final_counts)!r}")
         row["http"] = counts()[1]
         row["native_log"] = diagnostic_lines(profile)
@@ -15869,6 +16196,8 @@ def main():
                         help="run the isolated imported HTML rule and pass-through checks only")
     focused.add_argument("--html-head-attributes-only", action="store_true",
                          help="verify supported HTML head selectors, header controls and actual preload requests")
+    focused.add_argument("--adsbygoogle-replacement-only", action="store_true",
+                         help="verify the local adsbygoogle façade and placeholders with native CSP controls")
     focused.add_argument("--html-entity-script-text-only", action="store_true",
                          help="verify scoped literal equality text and HTML pass-through controls")
     focused.add_argument("--dynamic-editor-only", action="store_true",
@@ -15881,6 +16210,8 @@ def main():
                          help="run the IPv6 loopback hostname filtering checks only")
     focused.add_argument("--hostname-underscore-only", action="store_true",
                         help="run the loopback underscore hostname filtering check only")
+    focused.add_argument("--popup-class-only", action="store_true",
+                         help="check anchored popup predicates alongside existing scriptlet coverage")
     focused.add_argument("--scriptlet-wide-scope-only", action="store_true",
                          help="run the scoped scriptlet membership boundary check only")
     focused.add_argument("--query-brackets-only", action="store_true",
@@ -15899,6 +16230,8 @@ def main():
                          help="run the persistent remove-attr browser check only")
     focused.add_argument("--procedural-regex-only", action="store_true",
                          help="run the procedural regex fixture and observation diagnostics only")
+    focused.add_argument("--network-regex-only", action="store_true",
+                         help="verify bounded imported network regexes against local wire traffic")
     focused.add_argument("--matches-pseudo-only", action="store_true",
                          help="verify bounded computed pseudo-content matching")
     focused.add_argument("--matches-path-only", action="store_true",
@@ -15987,6 +16320,8 @@ def main():
                          help="run implicit query pruning and typed request controls")
     focused.add_argument("--document-query-prune-only", action="store_true",
                          help="run top-level document query pruning and navigation controls")
+    focused.add_argument("--document-regex-only", action="store_true",
+                         help="verify explicit document regexes, strict blocking, exceptions and cancellation")
     focused.add_argument("--trusted-uri-transform-only", action="store_true",
                          help="verify literal URI transforms, native redirects, trust and document controls")
     focused.add_argument("--urlskip-only", action="store_true",
@@ -16054,6 +16389,13 @@ def main():
             check_watch_attr_class(args, stand, profiles, report)
         elif args.matches_pseudo_only:
             check_matches_pseudo(args, stand, profiles, report)
+        elif args.network_regex_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_regex_import(args, stand, profiles, probe, report)
         elif args.procedural_regex_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -16063,6 +16405,9 @@ def main():
             check_procedural_regex(args, stand, profiles, probe, report)
         elif args.hostname_underscore_only:
             check_hostname_underscore(args, stand, profiles, report)
+        elif args.popup_class_only:
+            check_popup_class_scriptlet(args, stand, profiles, report)
+            check_constant_scriptlet(args, stand, profiles, report)
         elif args.scriptlet_wide_scope_only:
             check_scriptlet_wide_scope(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -16190,6 +16535,10 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_navigator_gpc(args, stand, profiles, probe, report)
+        elif args.document_regex_only:
+            check_document_filter(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report, regex=True)
+            check_document_filter(args, stand, profiles, report, regex=True, destination_scoped=True)
         elif args.urlskip_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -16360,6 +16709,14 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+        elif args.adsbygoogle_replacement_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_adsbygoogle_replacement(args, stand, profiles, report)
+            check_local_replacements(args, stand, profiles, probe, report)
         elif args.html_entity_script_text_only:
             check_html_entity_script_text(args, stand, profiles, report)
             check_html_head_attributes(args, stand, profiles, report, extended=False)
@@ -16377,6 +16734,7 @@ def main():
             check_popup_attribution(args, stand, profiles, probe, report)
             check_navigation_owner(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report)
+            check_document_filter(args, stand, profiles, report, regex=True, destination_scoped=True)
             check_strict_site_switch(args, stand, profiles, report)
             check_dynamic_rules(args, stand, profiles, probe, report)
             check_dynamic_editor(args, stand, profiles, report)
@@ -16429,6 +16787,7 @@ def main():
             check_large_media_switch(args, stand, profiles, report)
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
+            check_adsbygoogle_replacement(args, stand, profiles, report, extended=False)
             check_opaque_popup_filter(args, stand, profiles, report)
             check_csp_report_switch(args, stand, profiles, report)
             check_query_prune(args, stand, profiles, report)
@@ -16436,6 +16795,7 @@ def main():
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
+            check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
@@ -16672,6 +17032,8 @@ def main():
         checks.append(report["imported_csp"])
     if "import_bundle" in report:
         checks.append(report["import_bundle"])
+    if "popup_class_scriptlet" in report:
+        checks.append(report["popup_class_scriptlet"])
     if "constant_scriptlet" in report:
         checks.append(report["constant_scriptlet"])
     if "scriptlet_wide_scope" in report:
@@ -16696,6 +17058,8 @@ def main():
         checks.append(report["query_prune"])
     if "local_replacements" in report:
         checks.append(report["local_replacements"])
+    if "adsbygoogle_replacement" in report:
+        checks.append(report["adsbygoogle_replacement"])
     if "scoped_request_types" in report:
         checks.append(report["scoped_request_types"])
     if "resource_type_filter" in report:
@@ -16750,6 +17114,10 @@ def main():
         checks.append(report["urlskip"])
     if "document_filter" in report:
         checks.append(report["document_filter"])
+    if "document_regex_filter" in report:
+        checks.append(report["document_regex_filter"])
+    if "destination_document_regex_filter" in report:
+        checks.append(report["destination_document_regex_filter"])
     if "regex_import" in report:
         checks.append(report["regex_import"])
     if "badfilter_import" in report:

@@ -838,6 +838,27 @@ function parseFinitePattern(pattern, singleDot = false) {
   return { regex: new RegExp(body, flags) };
 }
 
+function popupPredicate(pattern) {
+  const finite = methodPredicate(pattern);
+  if (finite) return finite;
+  const negated = pattern.startsWith("!"), value = negated ? pattern.slice(1) : pattern;
+  if (value.length - 2 > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const expression = /^\/\^(.+)\[([A-Za-z0-9-]+)\]\+\$\/$/.exec(value);
+  if (!expression) return null;
+  const [, prefix, characters] = expression;
+  const literal = /^(?:(?![\\^$.*+?()\[\]{}|\/])[ -~]|\\[\\^$.*+?()\[\]{}|\/-])+$/;
+  if (!literal.test(prefix)) return null;
+  for (let index = 0; index < characters.length;) {
+    const range = characters.slice(index, index + 3);
+    if (range === "0-9" || range === "a-z" || range === "A-Z") index += 3;
+    else if (/^[A-Za-z0-9]$/.test(characters[index])) ++index;
+    else return null;
+  }
+  // A fixed prefix and one terminal class quantifier have only linear backtracking.
+  // Without m, neither native anchor can skip a leading or trailing line terminator.
+  return {regex: new RegExp(value.slice(1, -1)), negated};
+}
+
 function parseCurrentScriptPattern(pattern) {
   const finite = parseFinitePattern(pattern);
   if (finite) return finite;
@@ -1136,7 +1157,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       key: "cookie-set:" + JSON.stringify([name, value, "/", reload]) };
   }
   if (WINDOW_OPEN_ALIASES.has(token)) {
-    const predicate = methodPredicate(args[1] || "");
+    const predicate = popupPredicate(args[1] || "");
     if (args.length > 2 || !predicate || predicate.literal === "debug") {
       return null;
     }

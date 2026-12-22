@@ -69,6 +69,152 @@ const FINGERPRINT2_REPLACEMENT = "data:application/javascript," + encodeURICompo
   window.Fingerprint2 = FingerprintFacade;
   window.Fingerprint = FingerprintFacade;
 })();`);
+// Original bounded placeholder facade. Its only frame destination is an authored empty local document.
+const ADSBYGOOGLE_REPLACEMENT = "data:application/javascript," + encodeURIComponent(`
+(() => {
+  "use strict";
+  try {
+    const slot = Object.getOwnPropertyDescriptor(window, "adsbygoogle");
+    if (slot && !Object.prototype.hasOwnProperty.call(slot, "value")) return;
+    if (!slot && "adsbygoogle" in window) return;
+    if (slot && slot.value) {
+      if (typeof slot.value !== "object") return;
+    } else {
+      if (slot && !slot.writable) return;
+      const value = {loaded: true, push: function () {}};
+      Object.defineProperty(window, "adsbygoogle", slot ? {value} :
+        {value, writable: true, enumerable: true, configurable: true});
+    }
+  } catch (_) { return; }
+
+  const originalDocument = document;
+  const MAX_PLACEHOLDERS = 64, MAX_PASS_ELEMENTS = 4096, MAX_TOTAL_ELEMENTS = 16384;
+  const MAX_PASSES = 128, MAX_OBSERVATIONS = 4096, LIFETIME_MS = 20000;
+  // Authored source: <!doctype html><meta charset=utf-8><title></title>.
+  const EMPTY_FRAME = "data:text/html;charset=utf-8,%3C!doctype%20html%3E" +
+    "%3Cmeta%20charset%3Dutf-8%3E%3Ctitle%3E%3C%2Ftitle%3E";
+  const STATUS = "data-adsbygoogle-status", AD_STATUS = "data-ad-status";
+  const pending = new Set();
+  let observer = null, frameTask = null, deadlineTask = null;
+  let alive = true, watching = true, sequence = 0, passes = 0;
+  let remaining = MAX_TOTAL_ELEMENTS, observations = MAX_OBSERVATIONS;
+  let requestFrame, cancelFrame, later, cancelLater, listen, unlisten;
+
+  function stopWatching() {
+    if (!watching) return;
+    watching = false;
+    if (observer) { try { observer.disconnect(); } catch (_) {} }
+    observer = null;
+    if (frameTask !== null) { try { cancelFrame(frameTask); } catch (_) {} }
+    frameTask = null;
+  }
+  function forget(entry) {
+    pending.delete(entry);
+    try { entry.frame.removeEventListener("load", entry.loaded); } catch (_) {}
+  }
+  function stop() {
+    if (!alive) return;
+    alive = false;
+    stopWatching();
+    if (deadlineTask !== null) { try { cancelLater(deadlineTask); } catch (_) {} }
+    deadlineTask = null;
+    for (const entry of pending) forget(entry);
+    pending.clear();
+    try { unlisten("pagehide", stop); } catch (_) {}
+  }
+  function liveTarget(node) {
+    const root = originalDocument.documentElement;
+    return node.ownerDocument === originalDocument && root && root.contains(node) &&
+      node.namespaceURI === "http://www.w3.org/1999/xhtml" && node.localName === "ins" &&
+      node.classList.contains("adsbygoogle");
+  }
+  function eligible(node) {
+    // Loading/completed attributes do not replace the live selector/owner guard during later effects.
+    return liveTarget(node) && !(node.hasAttribute(STATUS) && node.hasAttribute(AD_STATUS));
+  }
+  function setup(placeholder) {
+    if (!alive || sequence >= MAX_PLACEHOLDERS || !eligible(placeholder)) return;
+    const frame = originalDocument.createElement("iframe"), id = "aswift_" + (++sequence);
+    frame.setAttribute("id", id);
+    frame.setAttribute("name", id);
+    frame.setAttribute("src", EMPTY_FRAME);
+    const entry = {frame, loaded: null};
+    entry.loaded = event => {
+      if (!alive || !event.isTrusted || event.target !== frame) return;
+      forget(entry);
+      const owned = () => alive && liveTarget(placeholder) && frame.parentNode === placeholder &&
+        frame.getAttribute("id") === id && frame.getAttribute("name") === id &&
+        frame.getAttribute("src") === EMPTY_FRAME;
+      if (!owned() || placeholder.getAttribute(STATUS) !== "loading" ||
+          placeholder.getAttribute(AD_STATUS) !== "loading" || frame.hasAttribute("data-load-complete")) return;
+      placeholder.setAttribute(STATUS, "done");
+      if (!owned() || placeholder.getAttribute(STATUS) !== "done" ||
+          placeholder.getAttribute(AD_STATUS) !== "loading") return;
+      placeholder.setAttribute(AD_STATUS, "filled");
+      if (!owned() || placeholder.getAttribute(STATUS) !== "done" ||
+          placeholder.getAttribute(AD_STATUS) !== "filled") return;
+      frame.setAttribute("data-load-complete", "true");
+    };
+    const previousAdStatus = placeholder.getAttribute(AD_STATUS);
+    pending.add(entry);
+    frame.addEventListener("load", entry.loaded);
+    placeholder.setAttribute(STATUS, "loading");
+    if (!alive || !liveTarget(placeholder) || placeholder.getAttribute(STATUS) !== "loading" ||
+        placeholder.getAttribute(AD_STATUS) !== previousAdStatus) { forget(entry); return; }
+    placeholder.setAttribute(AD_STATUS, "loading");
+    if (!alive || !liveTarget(placeholder) || placeholder.getAttribute(STATUS) !== "loading" ||
+        placeholder.getAttribute(AD_STATUS) !== "loading") { forget(entry); return; }
+    placeholder.appendChild(frame);
+  }
+  function scan() {
+    if (!alive || !watching) return;
+    if (++passes > MAX_PASSES) { stopWatching(); return; }
+    try {
+      const targets = [], walker = originalDocument.createTreeWalker(originalDocument, 1, null, false);
+      let node = walker.nextNode(), visited = 0;
+      while (node && visited < MAX_PASS_ELEMENTS && remaining > 0) {
+        ++visited;
+        --remaining;
+        if (eligible(node)) targets.push(node);
+        if (targets.length >= MAX_PLACEHOLDERS - sequence) break;
+        node = walker.nextNode();
+      }
+      if (node && (visited === MAX_PASS_ELEMENTS || remaining === 0)) stopWatching();
+      for (const target of targets) {
+        if (!alive || sequence >= MAX_PLACEHOLDERS) break;
+        setup(target);
+      }
+      if (sequence >= MAX_PLACEHOLDERS || passes >= MAX_PASSES || remaining === 0) stopWatching();
+    } catch (_) { stop(); }
+  }
+  function schedule() {
+    if (!alive || !watching || frameTask !== null) return;
+    frameTask = requestFrame(() => { frameTask = null; scan(); });
+  }
+  try {
+    requestFrame = window.requestAnimationFrame.bind(window);
+    cancelFrame = window.cancelAnimationFrame.bind(window);
+    later = window.setTimeout.bind(window);
+    cancelLater = window.clearTimeout.bind(window);
+    listen = window.addEventListener.bind(window);
+    unlisten = window.removeEventListener.bind(window);
+    observer = new MutationObserver(records => {
+      if (!alive || !watching) return;
+      for (const record of records) {
+        if (--observations < 0) { stopWatching(); return; }
+        if (record.type === "attributes") { schedule(); return; }
+        for (const node of record.addedNodes) {
+          if (--observations < 0) { stopWatching(); return; }
+          if (node.nodeType === 1) { schedule(); return; }
+        }
+      }
+    });
+    observer.observe(originalDocument, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+    listen("pagehide", stop);
+    deadlineTask = later(stop, LIFETIME_MS);
+    scan();
+  } catch (_) { stop(); }
+})();`);
 // Original IMA compatibility events for pages that must resume content without an ad request.
 const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURIComponent(`
 (() => {
@@ -312,7 +458,7 @@ const GOOGLE_IMA_REPLACEMENT = "data:application/javascript," + encodeURICompone
 })();`);
 const SCRIPT_REPLACEMENTS = new Map([
   ["", SCRIPT_REPLACEMENT], ["chartbeat.js", CHARTBEAT_REPLACEMENT], ["fingerprint2.js", FINGERPRINT2_REPLACEMENT],
-  ["google-ima.js", GOOGLE_IMA_REPLACEMENT]
+  ["google-ima.js", GOOGLE_IMA_REPLACEMENT], ["googlesyndication_adsbygoogle.js", ADSBYGOOGLE_REPLACEMENT]
 ]);
 // Fixed generated MP4 payload. An empty value falls back to request blocking.
 const MEDIA_REPLACEMENT = "data:video/mp4;base64," +

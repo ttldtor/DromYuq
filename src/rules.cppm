@@ -422,6 +422,10 @@ public:
    * pre-dedup source-domain identity. Cancellation excludes scoped just-origin
    * HTTP(S) prefixes and normalized patterns over 1024 bytes. No cancellation
    * metadata is retained by the matcher.
+   * Document-only regexes also accept match-case and destination scopes.
+   * Their cancellation identity retains the case mode and destination entries.
+   * An unrepresented qualified exception makes ordinary document blocks
+   * indeterminate; proven exceptions and important blocks remain effective.
    */
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
@@ -923,7 +927,9 @@ private:
     OPAQUE_GLOB,
     INLINE_POLICY,
     ALL_TYPES,
-    PING_WILDCARD
+    PING_WILDCARD,
+    DOCUMENT_REGEX,
+    QUALIFIED_DOCUMENT_REGEX
   };
 
   static std::expected<Rule, std::uint32_t> parseRule(std::string_view text,
@@ -1016,6 +1022,8 @@ private:
   std::vector<Ruleset> entityMatchers;
   ScopeIndex sourceIndex;
   ScopeIndex destinationIndex;
+  /// A discarded qualified document exception can protect any ordinary document block.
+  bool uncertainDocumentRegexException = false;
   std::optional<StrictScopeMasks> strictScopes;
   std::uint32_t cosmeticExceptionKinds = 0;
   std::uint32_t inlinePolicies = 0;
@@ -2066,6 +2074,7 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
   bool caseSensitive = false;
   bool important = false;
   bool allTypes = false;
+  bool regexBadfilter = false;
   std::size_t scopeEntries = 0;
   std::string sourceIdentity;
   std::string destinationIdentity;
@@ -2103,9 +2112,9 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
         caseSensitive = true;
       } else if (option == "important" && !exception && !important) {
         important = true;
-      } else if (option == "badfilter" && !regexPattern && identity &&
-                 !identity->badfilter) {
-        identity->badfilter = true;
+      } else if (option == "badfilter" && identity && !identity->badfilter && !regexBadfilter) {
+        regexBadfilter = regexPattern;
+        identity->badfilter = !regexPattern;
       } else if (option.starts_with("method=") && !scopes.methodPresent) {
         scopes.methodPresent = true;
         auto values = option.substr(7);
@@ -2207,6 +2216,19 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
+  const auto documentResource = resourceBit(Resource::DOCUMENT);
+  const bool documentRegex = regexPattern && included == documentResource && excluded == 0 && !allTypes &&
+                             !scopes.active() && !parentSourceScoped && !denyallow && partyTokens == 0 &&
+                             strictSides == 0 && !caseSensitive && !important;
+  const bool qualifiedDocumentRegex = regexPattern && included == documentResource && excluded == 0 && !allTypes &&
+                                      !scopes.source && !scopes.methodPresent && !parentSourceScoped && !denyallow &&
+                                      partyTokens == 0 && strictSides == 0 && !important &&
+                                      (scopes.destination || caseSensitive);
+
+  if (regexBadfilter && !documentRegex && !qualifiedDocumentRegex) {
+    return std::unexpected(line);
+  }
+
   const auto typedEmptyResources = resourceBit(Resource::XMLHTTPREQUEST) | resourceBit(Resource::POPUP) |
                                    resourceBit(Resource::GENERICHIDE) | INLINE_RESOURCE_MASK;
   const bool typedEmpty = pattern.empty() && scopes.source && !scopes.destination && included != 0 &&
@@ -2216,6 +2238,10 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     const auto explicitTypes = included | excluded;
     if (allTypes) {
       *priority = ImportPriority::ALL_TYPES;
+    } else if (documentRegex) {
+      *priority = ImportPriority::DOCUMENT_REGEX;
+    } else if (qualifiedDocumentRegex) {
+      *priority = ImportPriority::QUALIFIED_DOCUMENT_REGEX;
     } else if (regexPattern && included == resourceBit(Resource::POPUP) && excluded == 0) {
       *priority = ImportPriority::POPUP_REGEX;
     } else if ((explicitTypes & INLINE_RESOURCE_MASK) != 0) {
@@ -2292,7 +2318,20 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  if (identity && !regexPattern) {
+  if (identity && (documentRegex || qualifiedDocumentRegex)) {
+    identity->badfilter = regexBadfilter;
+    identity->atoms = documentResource;
+    auto &key = identity->key.emplace(qualifiedDocumentRegex ? "qualified-document-regex:" : "document-regex:");
+
+    key.append(pattern);
+    key.push_back('\0');
+    if (qualifiedDocumentRegex) {
+      key.push_back(static_cast<char>(caseSensitive));
+      key += destinationIdentity;
+      key.push_back('\0');
+    }
+    key.push_back(static_cast<char>(action));
+  } else if (identity && !regexPattern) {
     // uBO emits one typeless atom for the ordinary network group and one per explicit type.
     identity->atoms = allTypes        ? TYPELESS_ATOM | (resources & ~ALL_HTTP_RESOURCE_MASK)
                       : included != 0 ? included
@@ -2679,8 +2718,13 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   auto dddataCancellationLimit = ImportLimitReason::NONE;
   auto lateLiteralCancellationLimit = ImportLimitReason::NONE;
   auto pingControlLimit = ImportLimitReason::NONE;
+  auto documentRegexCancellationLimit = ImportLimitReason::NONE;
+  auto qualifiedDocumentRegexCancellationLimit = ImportLimitReason::NONE;
   constexpr auto PRIOR_TO_PING_WILDCARD = static_cast<std::size_t>(ImportPriority::ALL_TYPES);
-  using DeferredImports = std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::PING_WILDCARD)>;
+  constexpr auto PING_WILDCARD_INDEX = static_cast<std::size_t>(ImportPriority::PING_WILDCARD) - 1;
+  constexpr auto DOCUMENT_REGEX_INDEX = static_cast<std::size_t>(ImportPriority::DOCUMENT_REGEX) - 1;
+  using DeferredImports =
+    std::array<std::vector<ImportLine>, static_cast<std::size_t>(ImportPriority::QUALIFIED_DOCUMENT_REGEX)>;
 
   if (extended) {
     DeferredImports deferredCancellations;
@@ -2722,8 +2766,8 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
         deferredNegativeDocumentCancellations.push_back(line);
         return;
       }
-      const bool dotSuffix =
-        rule && !scope.active() && !rule->startAnchor && !rule->endAnchor && dotSeparatorLiteral(rule->pattern);
+      const bool dotSuffix = rule && !rule->regex && !scope.active() && !rule->startAnchor && !rule->endAnchor &&
+                             dotSeparatorLiteral(rule->pattern);
       if (dotSuffix && !dotCancellationPhase) {
         deferredDotCancellations.push_back(line);
         return;
@@ -2801,6 +2845,14 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       if (priority == ImportPriority::PING_WILDCARD && disposition == ImportDisposition::LIMIT) {
         pingControlLimit = limitReason;
       }
+      if (priority == ImportPriority::DOCUMENT_REGEX &&
+          (limitReason == ImportLimitReason::BADFILTER_KEYS || limitReason == ImportLimitReason::BADFILTER_KEY_BYTES)) {
+        documentRegexCancellationLimit = limitReason;
+      }
+      if (priority == ImportPriority::QUALIFIED_DOCUMENT_REGEX && disposition == ImportDisposition::LIMIT) {
+        qualifiedDocumentRegexCancellationLimit = limitReason;
+      }
+
       dispositions[line.number - 1] = static_cast<std::uint8_t>(disposition);
       if (!limitReasons.empty()) {
         limitReasons[line.number - 1] = limitReason;
@@ -2838,7 +2890,7 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
     for (const auto &line : deferredSlashCancellations) {
       cancel(line, false, false);
     }
-    for (const auto &line : deferredCancellations.back()) {
+    for (const auto &line : deferredCancellations[PING_WILDCARD_INDEX]) {
       cancel(line, false, false);
     }
     dotCancellationPhase = true;
@@ -2855,6 +2907,12 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
     }
     lateLiteralCancellationPhase = true;
     for (const auto &line : deferredLateLiteralCancellations) cancel(line, false, false);
+    for (const auto &line : deferredCancellations[DOCUMENT_REGEX_INDEX]) {
+      cancel(line, false, false);
+    }
+    for (const auto &line : deferredCancellations.back()) {
+      cancel(line, false, false);
+    }
   }
 
   struct ScopeBuilder {
@@ -2918,6 +2976,10 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   std::size_t regexCount = 0;
   std::size_t regexStates = 0;
   std::size_t regexBytes = 0;
+  auto documentRegexExceptionLimit = ImportLimitReason::NONE;
+  bool uncompiledDocumentRegexException = false;
+  auto qualifiedDocumentRegexExceptionLimit = ImportLimitReason::NONE;
+  bool uncompiledQualifiedDocumentRegexException = false;
   DeferredImports deferredRules;
   std::vector<ImportLine> deferredScopedWebsocketRules;
 
@@ -3014,6 +3076,61 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       auto rule = extended ? parseFilterRule(line, number, scope, identify ? &identity : nullptr, &matchCase, &priority,
                                              MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped)
                            : parseRule(line, number);
+      const bool documentRegex = rule && priority == ImportPriority::DOCUMENT_REGEX;
+      const bool qualifiedDocumentRegex = rule && priority == ImportPriority::QUALIFIED_DOCUMENT_REGEX;
+      const bool documentException = (documentRegex || qualifiedDocumentRegex) && rule->action == RuleAction::EXCEPTION;
+      const bool qualifiedDocumentException = qualifiedDocumentRegex && documentException;
+      auto documentLimit = documentRegexCancellationLimit;
+
+      if (documentLimit == ImportLimitReason::NONE && !documentException) {
+        documentLimit = documentRegexExceptionLimit;
+      }
+
+      if (documentRegex && !identity.badfilter && documentLimit != ImportLimitReason::NONE) {
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+        if (!limitReasons.empty()) {
+          limitReasons[number - 1] = documentLimit;
+        }
+
+        return;
+      }
+
+      if (documentRegex && !documentException && !identity.badfilter && uncompiledDocumentRegexException) {
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED);
+        return;
+      }
+
+      if (qualifiedDocumentRegex && !identity.badfilter) {
+        auto qualifiedLimit = qualifiedDocumentRegexCancellationLimit;
+
+        if (!documentException) {
+          for (const auto reason : std::array{documentRegexCancellationLimit, documentRegexExceptionLimit,
+                                              qualifiedDocumentRegexExceptionLimit}) {
+            if (qualifiedLimit == ImportLimitReason::NONE) {
+              qualifiedLimit = reason;
+            }
+          }
+        }
+
+        if (qualifiedLimit != ImportLimitReason::NONE) {
+          dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
+          if (!limitReasons.empty()) {
+            limitReasons[number - 1] = qualifiedLimit;
+          }
+          if (documentException) {
+            output.uncertainDocumentRegexException = true;
+          }
+
+          return;
+        }
+
+        if (!documentException && (uncompiledDocumentRegexException || uncompiledQualifiedDocumentRegexException)) {
+          dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED);
+
+          return;
+        }
+      }
+
       if (rule && scope.lateLiteralSyntax && !identity.badfilter) {
         if (lateLiteralCancellationLimit != ImportLimitReason::NONE) {
           dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::LIMIT);
@@ -3091,13 +3208,31 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
         return;
       }
 
+      const auto applyCancellation = [&] {
+        if (rule && !identity.badfilter && identity.key && !scope.limited) {
+          const auto found = cancellations.find(*identity.key);
+
+          if (found != cancellations.end()) {
+            if ((identity.atoms & found->second & TYPELESS_ATOM) != 0) {
+              rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
+            }
+            rule->resources &= ~(identity.atoms & found->second & ~TYPELESS_ATOM);
+          }
+        }
+      };
+
+      if (documentRegex || qualifiedDocumentRegex) {
+        applyCancellation();
+      }
+
       std::optional<regex::Program> regexProgram;
       auto regexLimit = ImportLimitReason::NONE;
       const bool regexSyntax = rule && rule->regex;
-      if (regexSyntax) {
+      if (regexSyntax && !identity.badfilter && (!(documentRegex || qualifiedDocumentRegex) || rule->resources != 0)) {
         const bool inlineOnly = (rule->resources & ~INLINE_RESOURCE_MASK) == 0;
         if ((rule->resources & EXPLICIT_RESOURCE_MASK) != 0 && priority != ImportPriority::POPUP_REGEX && !inlineOnly &&
-            priority != ImportPriority::ALL_TYPES) {
+            priority != ImportPriority::ALL_TYPES && priority != ImportPriority::DOCUMENT_REGEX &&
+            priority != ImportPriority::QUALIFIED_DOCUMENT_REGEX) {
           rule = std::unexpected(number);
         } else {
           auto compiled = regex::Program::compile(rule->pattern, matchCase);
@@ -3115,19 +3250,22 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
           } else {
             if (compiled.error() == regex::CompileError::LIMIT) {
               regexLimit = ImportLimitReason::REGEX_COMPILE;
+            } else if (qualifiedDocumentException) {
+              uncompiledQualifiedDocumentRegexException = true;
+            } else if (documentException) {
+              uncompiledDocumentRegexException = true;
             }
             rule = std::unexpected(number);
           }
         }
       }
-      if (rule && !identity.badfilter && identity.key && !scope.limited) {
-        const auto found = cancellations.find(*identity.key);
-        if (found != cancellations.end()) {
-          if ((identity.atoms & found->second & TYPELESS_ATOM) != 0) {
-            rule->resources &= ~ALL_HTTP_RESOURCE_MASK;
-          }
-          rule->resources &= ~(identity.atoms & found->second & ~TYPELESS_ATOM);
-        }
+
+      if (documentException && regexLimit != ImportLimitReason::NONE) {
+        (qualifiedDocumentException ? qualifiedDocumentRegexExceptionLimit : documentRegexExceptionLimit) = regexLimit;
+      }
+
+      if (!documentRegex && !qualifiedDocumentRegex) {
+        applyCancellation();
       }
       const bool fixed = rule && isFixedHostRule(*rule);
       const bool labeled = rule && rule->isHostLabel();
@@ -3633,6 +3771,16 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
            limitReason == ImportLimitReason::LABEL_NETWORK_STATES)) {
         deferredScopedLabelExceptions.push_back(classified);
       }
+      if (qualifiedDocumentException && !identity.badfilter && disposition != ImportDisposition::IMPORTED &&
+          disposition != ImportDisposition::CANCELLED) {
+        // Scope allocation follows regex compilation. A lost qualified exception must not leave a broader block.
+        output.uncertainDocumentRegexException = true;
+        if (disposition == ImportDisposition::LIMIT) {
+          qualifiedDocumentRegexExceptionLimit = limitReason;
+        } else {
+          uncompiledQualifiedDocumentRegexException = true;
+        }
+      }
     }
     dispositions[number - 1] = static_cast<std::uint8_t>(disposition);
     if (!limitReasons.empty()) {
@@ -3906,7 +4054,7 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   for (const auto &line : deferredSlashSuffixRules) {
     admit(line, false, false, false);
   }
-  for (const auto &line : deferredRules.back()) {
+  for (const auto &line : deferredRules[PING_WILDCARD_INDEX]) {
     admit(line, false, false, false);
   }
   dotSuffixPhase = true;
@@ -3923,6 +4071,28 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   }
   lateLiteralPhase = true;
   for (const auto &line : deferredLateLiteralRules) admit(line, false, false, false);
+  // Reserve the remaining regex capacity for explicit document exceptions before admitting their blockers.
+  for (const auto &line : deferredRules[DOCUMENT_REGEX_INDEX]) {
+    if (line.text.starts_with("@@")) {
+      admit(line, false, false, false);
+    }
+  }
+  for (const auto &line : deferredRules[DOCUMENT_REGEX_INDEX]) {
+    if (!line.text.starts_with("@@")) {
+      admit(line, false, false, false);
+    }
+  }
+  // The qualified extension cannot reserve capacity ahead of the existing unscoped document family.
+  for (const auto &line : deferredRules.back()) {
+    if (line.text.starts_with("@@")) {
+      admit(line, false, false, false);
+    }
+  }
+  for (const auto &line : deferredRules.back()) {
+    if (!line.text.starts_with("@@")) {
+      admit(line, false, false, false);
+    }
+  }
 
   output.lateNegativePathIndex.finish();
 
@@ -5323,6 +5493,12 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
   auto result = matchContextImpl(request, normalized, party, wildcardCandidates);
   std::uint64_t budget = MAX_REGEX_OPERATIONS;
   bool exhausted = false;
+  const auto incompleteDecision = [&]() noexcept {
+    const bool uncertainDocumentBlock =
+      uncertainDocumentRegexException && request.resource == Resource::DOCUMENT && result.decision == Decision::BLOCK;
+
+    return (exhausted || uncertainDocumentBlock) && result.decision != Decision::EXCEPTION && !result.important;
+  };
   const auto matchRegex = [&](const Ruleset &ruleset) {
     for (const auto &item : ruleset.regexRules) {
       if (!item.rule.appliesTo(request.resource) ||
@@ -5402,8 +5578,7 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
   }
 
   if (scopedRules.empty()) {
-    return exhausted && result.decision != Decision::EXCEPTION && !result.important ? Match{Decision::INDETERMINATE, 0}
-                                                                                    : result;
+    return incompleteDecision() ? Match{Decision::INDETERMINATE, 0} : result;
   }
 
   auto selected = sourceIndex.select(sourceHost);
@@ -5452,7 +5627,7 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
     }
   }
 
-  if (exhausted && result.decision != Decision::EXCEPTION && !result.important) {
+  if (incompleteDecision()) {
     return {Decision::INDETERMINATE, 0};
   }
 

@@ -83,18 +83,27 @@ void semantics() {
   expect(R"(^[a-c\d_]+$)", "d", Result::NO_MATCH);
   expect(R"(^\x41\t\n$)", "a\t\n", Result::MATCH);
   expect(".", "\n", Result::NO_MATCH);
+
+  expect(R"(\bAd\b)", "ad", Result::MATCH);
+  expect(R"(\bAd\b)", "/ad?track", Result::MATCH);
+  expect(R"(\bAd\b)", "_Ad", Result::NO_MATCH);
+  expect(R"(\bAd\b)", "/Ad2", Result::NO_MATCH);
+  expect(R"(\bAd\b)", "/ad?track", Result::NO_MATCH, true);
+  expect(R"(\b)", "", Result::NO_MATCH);
+  expect(R"(\B)", "", Result::MATCH);
+  expect(R"(Ad\B)", "/Ad_2", Result::MATCH);
+  expect(R"(Ad\B)", "/Ad", Result::NO_MATCH);
+  expect(R"(^[\b]$)", "\b", Result::MATCH);
 }
 
 void failuresAndBounds() {
-  for (const auto pattern :
-       {"(", "[a", "[z-a]", "a{2,1}", "a{2", "*a", "a\\"}) {
+  for (const auto pattern : {"(", "[a", "[z-a]", "a{2,1}", "a{2", "*a", "a\\", R"(\b?)", R"(\B{2})"}) {
     const auto value = Program::compile(pattern);
     check(!value && value.error() == CompileError::INVALID,
           "Invalid regex must fail compilation");
   }
   for (const auto pattern :
-       {R"((a)\1)", "(?=a)", "(?<=a)", "(?i:a)", R"(\p{L})", R"(\u0041)",
-        R"(\b)", "a*?", "a++", R"(\q)"}) {
+       {R"((a)\1)", "(?=a)", "(?<=a)", "(?i:a)", R"(\p{L})", R"(\u0041)", R"([\B])", "a*?", "a++", R"(\q)"}) {
     const auto value = Program::compile(pattern);
     check(!value && value.error() == CompileError::UNSUPPORTED,
           "Unsupported regex must fail compilation");
