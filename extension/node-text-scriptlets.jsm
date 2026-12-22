@@ -113,6 +113,21 @@ function start(document, rules, isTrusted) {
   }
 
   function transform(text, rule) {
+    if (rule.pattern.commaSpan) {
+      const prefix = rule.pattern.commaSpan;
+      replacementWork -= text.length * prefix.length;
+      if (replacementWork < 0) return null;
+      // The first qualifying line takes the earliest literal prefix through its final comma.
+      const lines = /[^\r\n\u2028\u2029]+/g;
+      for (let line; (line = lines.exec(text));) {
+        const start = line[0].indexOf(prefix);
+        const end = line[0].lastIndexOf(",");
+        if (start >= 0 && start + prefix.length <= end) {
+          return {text: text.slice(0, line.index + start) + text.slice(line.index + end + 1), matched: true};
+        }
+      }
+      return {text, matched: false};
+    }
     if (rule.pattern.regex) {
       replacementWork -= text.length * Math.max(1, rule.pattern.regex.source.length);
       if (replacementWork < 0) return null;

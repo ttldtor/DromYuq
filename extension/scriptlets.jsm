@@ -773,9 +773,11 @@ function parseNodeText(args) {
 
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
-  const pattern = parseFinitePattern(args[2]);
   const replacement = args.length >= 4 ? args[3] : "";
-  if (!pattern || !hasPattern(pattern) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
+  const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
+  const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
+  const pattern = prefix ? {commaSpan: prefix} : parseFinitePattern(args[2]);
+  if (!pattern || (!prefix && !hasPattern(pattern)) || replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
       replacement.includes("$")) return null;
   const optionCount = Math.max(0, args.length - 4);
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
@@ -797,7 +799,8 @@ function parseReplaceNodeText(args) {
   const count = options.has("sedCount") ? options.get("sedCount") : String(MAX_NODE_TEXT_CHANGES);
   if (!/^\d+$/.test(count) || Number(count) < 1 || Number(count) > MAX_NODE_TEXT_CHANGES) return null;
   return { family: "textReplace", nodeName: "SCRIPT", pattern, replacement, ...predicates,
-    sedCount: Number(count), requiresTrust: true, key: "replace-text:" + JSON.stringify(args.slice(1)) };
+    sedCount: Number(count), requiresTrust: true, key: prefix ?
+      "delete-comma-span:" + JSON.stringify([prefix, ...args.slice(4)]) : "replace-text:" + JSON.stringify(args.slice(1)) };
 }
 
 function parseFetch(args, fetchOptions = false) {
