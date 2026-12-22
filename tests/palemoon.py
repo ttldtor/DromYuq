@@ -217,6 +217,60 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 else start();
 </script>"""
 
+ELEMENT_REMOVE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
+<link rel="icon" href="data:,"><body><script>
+const query = new URLSearchParams(location.search);
+const run = query.get("run");
+const mode = query.get("mode");
+const original = Object.getOwnPropertyDescriptor(Element.prototype, "remove");
+function outcome(operation) {
+  try { return operation(); } catch (error) {
+    return error.name === "ReferenceError" && error.fileName === "" &&
+      error.stack.indexOf("ReferenceError: ") === 0 && error.stack.indexOf("\\n") < 0
+        ? "ReferenceError" : String(error);
+  }
+}
+const makeHTML = () => document.createElement("span");
+const makeSVG = () => document.createElementNS("http://www.w3.org/2000/svg", "g");
+function normalRemove(node) {
+  document.body.appendChild(node);
+  node.remove();
+  return !node.parentNode;
+}
+function probeRemoveCue(node) {
+  return outcome(() => normalRemove(node));
+}
+(async function () {
+  const result = {trap: typeof original.get === "function",
+    htmlOwn: Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "remove"),
+    ordinary: [outcome(() => normalRemove(makeHTML())), outcome(() => normalRemove(makeSVG()))],
+    matching: [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())]};
+  if (mode === "reload" || mode === "assigned") {
+    const native = Element.prototype.remove;
+    if (mode === "assigned") {
+      HTMLElement.prototype.remove = function() { native.call(this); this.dataset.removed = "own"; };
+    }
+    await fetch("/stack-create/hold?run=" + run);
+    result.after = [probeRemoveCue(makeHTML()), probeRemoveCue(makeSVG())];
+    const restored = Object.getOwnPropertyDescriptor(Element.prototype, "remove");
+    result.restored = restored.value === native && restored.configurable && restored.enumerable && restored.writable;
+    const node = makeHTML();
+    document.body.appendChild(node);
+    original.get.call(node).call(node);
+    result.retained = !node.parentNode;
+    if (mode === "assigned") {
+      const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "remove");
+      const assigned = makeHTML();
+      normalRemove(assigned);
+      result.assignment = {flags: [own.configurable, own.enumerable, own.writable],
+        executed: assigned.dataset.removed === "own"};
+    }
+  }
+  await fetch("/result?run=" + run, {method: "POST", body: JSON.stringify(result)});
+})();
+</script>"""
+
+
 DOCUMENT_CREATE_STACK_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 const query = new URLSearchParams(location.search);
@@ -3018,6 +3072,8 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             case["hold_arrived"].set()
             case["hold_release"].wait(45)
             self.send(200, b"", "text/plain"); return
+        elif path == "/stack-remove/page":
+            body, mime = ELEMENT_REMOVE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-create/page":
             body, mime = DOCUMENT_CREATE_STACK_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/stack-insert/page":
@@ -9844,6 +9900,66 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_element_remove_stack(args, stand, profile_root, probe, report):
+    row = report["element_remove_stack"] = {"scenarios": [], "errors": []}
+    for label in ("both", "element", "html", "exception", "reload", "assigned"):
+        profile = create_profile(profile_root, "element-remove-stack-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        element = "127.0.0.1##+js(aost, Element.prototype.remove, probeRemoveCue)\n"
+        html = "127.0.0.1##+js(aost, HTMLElement.prototype.remove, probeRemoveCue)\n"
+        rules = element if label == "element" else html if label == "html" else element + html
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(abort-on-stack-trace.js, Element.prototype.remove, probeRemoveCue)\n"
+        list_path = profile / "dromyuq-imported-filters.txt"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("element-remove-warm"), stand.new_run("element-remove-stack")
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/stack-remove/page?run={run}&mode={label}"
+            if label in ("reload", "assigned"):
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"{label}: native remove reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"{label}: native remove reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"{label}: no native remove stack result")
+            item["page"] = case["result"]
+            svg_match = True if label in ("html", "exception") else "ReferenceError"
+            expected = {"trap": True, "htmlOwn": False, "ordinary": [True, True],
+                        "matching": ["ReferenceError", svg_match]}
+            if label in ("reload", "assigned"):
+                expected.update({"after": [True, True], "restored": True, "retained": True})
+            if label == "assigned":
+                expected["assignment"] = {"flags": [True, True, True], "executed": True}
+            if item["page"] != expected:
+                raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
 
 
 def check_document_create_stack(args, stand, profile_root, probe, report):
@@ -19327,6 +19443,8 @@ def main():
                          help="run five EasyPrivacy pattern and request controls")
     focused.add_argument("--html-insert-stack-only", action="store_true",
                          help="verify the native HTMLElement insertBefore stack selector and restoration")
+    focused.add_argument("--element-remove-stack-only", action="store_true",
+                         help="check scoped native Element and HTMLElement removal stacks")
     focused.add_argument("--document-create-stack-only", action="store_true",
                          help="check native document createElement stack and current-script guards")
     focused.add_argument("--decode-stack-only", action="store_true",
@@ -19765,6 +19883,15 @@ def main():
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
+            check_html_insert_stack_abort(args, stand, profiles, probe, report)
+        elif args.element_remove_stack_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_element_remove_stack(args, stand, profiles, probe, report)
+            check_document_create_stack(args, stand, profiles, probe, report)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
         elif args.document_create_stack_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -20217,6 +20344,8 @@ def main():
         checks.append(report["admiral_stack_abort"])
     if "decode_stack_abort" in report:
         checks.append(report["decode_stack_abort"])
+    if "element_remove_stack" in report:
+        checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:
         checks.append(report["document_create_stack"])
     if "html_insert_stack_abort" in report:

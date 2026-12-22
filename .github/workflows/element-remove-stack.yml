@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-637 Native document stack abort
+name: DRYQ-639 Native element remove stack abort
 on:
   push:
     branches:
-      - feature/DRYQ-637-CORE-trap-document-create-element-stack
+      - feature/DRYQ-639-CORE-trap-native-element-remove-stacks
 permissions:
   contents: read
 jobs:
@@ -60,7 +60,7 @@ jobs:
             | sha256sum --check
           mkdir "$RUNNER_TEMP/browser"
           tar -xf "$archive" -C "$RUNNER_TEMP/browser"
-          python3 tests/palemoon.py --help | grep -- --document-create-stack-only
+          python3 tests/palemoon.py --help | grep -- --element-remove-stack-only
           xvfb-run -a bash -euo pipefail -c '
             openbox --sm-disable >/dev/null 2>&1 &
             manager=$!
@@ -75,7 +75,7 @@ jobs:
             python3 tests/palemoon.py --browser "$1" --xpi "$2" \
               --profiles "$RUNNER_TEMP/palemoon-profiles" \
               --evidence "$RUNNER_TEMP/palemoon-evidence" --samples 1 --skip-ui \
-              --document-create-stack-only --timeout 45
+              --element-remove-stack-only --timeout 45
           ' bash "$RUNNER_TEMP/browser/palemoon/palemoon" dist/DromYuq-*-linux-x64.xpi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload_evidence
