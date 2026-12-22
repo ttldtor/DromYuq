@@ -3788,7 +3788,7 @@ function installStackAborts(page, document, window, rules, currentRules, current
         if (previous) {
           Object.defineProperty(owner, property, Object.assign({}, previous, { value }));
         } else if (assigned) {
-          Object.defineProperty(owner, property, { configurable: true, enumerable, writable: true, value });
+          Object.defineProperty(owner, property, { configurable: true, enumerable: true, writable: true, value });
         } else {
           Reflect.deleteProperty(owner, property);
         }
