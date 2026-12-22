@@ -86,6 +86,7 @@ const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
 const MAX_JSON_DESCRIPTOR_STEPS = 8192;
 const MAX_JSON_RESPONSE_TEXT_LENGTH = 16 * 1024;
+const MAX_JSON_LITERAL_INSERTIONS = 16;
 const MAX_JSON_RESPONSE_SERIALIZATION_WORK = 16 * MAX_JSON_RESPONSE_TEXT_LENGTH;
 const MAX_JSON_DESCENDANT_TEXT_LENGTH = 256 * 1024;
 const MAX_JSON_DESCENDANT_NODES = 1024;
@@ -1105,6 +1106,28 @@ function parseJSONResponse(args, transport) {
     key: "json-response:" + transport + ":" + JSON.stringify(args.slice(1)) };
 }
 
+function parseTrustedFetchLiteralResponse(args) {
+  if (args.length !== 4) return null;
+  const array = /^\/("([A-Za-z_][A-Za-z0-9_.-]*)":)\\\[\/$/.exec(args[1]);
+  const path = /^\/((?:[A-Za-z0-9_-]|\\[/.])+)\/$/.exec(args[3]);
+  if (!array || !path || array[2].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(array[2])) return null;
+  const prefix = array[1] + "[";
+  const replacement = args[2];
+  if (!replacement.startsWith(prefix) || !replacement.endsWith(",")) return null;
+  const urlNeedle = path[1].replace(/\\([/.])/g, "$1");
+  if (!urlNeedle.startsWith("/") || urlNeedle.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  try {
+    const values = JSON_SHAPE_PARSE("[" + replacement.slice(prefix.length, -1) + "]");
+    if (!values.length || values.length > MAX_JSON_LITERAL_INSERTIONS ||
+        values.some(value => typeof value !== "string" || value.length > MAX_JSON_PATH_SEGMENT_LENGTH ||
+          !/^[A-Za-z0-9_.-]+$/.test(value))) return null;
+    return {family: "jsonFetchLiteralResponse", prefix, replacement, urlNeedle, requiresTrust: true, steps: values.length,
+      key: "json-literal-response:" + JSON.stringify(args.slice(1))};
+  } catch (_) {
+    return null;
+  }
+}
+
 function parseJSONChildFilter(query, prefix, allowStringSearch = false) {
   const at = query.indexOf(".*[?.");
   if (!query.startsWith(prefix) || at <= prefix.length) return null;
@@ -1449,6 +1472,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "json-edit-fetch-response" || token === "json-edit-xhr-response") {
     return parseJSONFilterResponse(args, token === "json-edit-fetch-response" ? "fetch" : "xhr");
   }
+  if (token === "trusted-replace-fetch-response" || token === "trusted-rpfr") {
+    return trustedSource || exception ? parseTrustedFetchLiteralResponse(args) : null;
+  }
   if (token === "trusted-json-edit-fetch-response" || token === "trusted-json-edit-xhr-response") {
     return trustedSource || exception ?
       parseJSONEditResponse(args, token === "trusted-json-edit-fetch-response" ? "fetch" : "xhr") : null;
@@ -1765,7 +1791,7 @@ function compile(sources, trustedSource = false) {
 
 function isJSONResponse(rule) {
   return ["jsonFetchResponse", "jsonXHRResponse", "jsonFetchFilterResponse", "jsonXHRFilterResponse",
-    "jsonFetchEditResponse", "jsonXHREditResponse"].includes(rule.family);
+    "jsonFetchEditResponse", "jsonXHREditResponse", "jsonFetchLiteralResponse"].includes(rule.family);
 }
 
 function matchesJSONResponseProperty(value, condition) {
@@ -1891,6 +1917,25 @@ function jsonResponseDescendantEdits(root, rule, work) {
   return targets;
 }
 
+function compactJSONWhitespace(text) {
+  let output = "";
+  let quoted = false, escaped = false;
+  for (const character of text) {
+    if (quoted) {
+      output += character;
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') {
+      quoted = true;
+      output += character;
+    } else if (character !== " " && character !== "\t" && character !== "\n" && character !== "\r") {
+      output += character;
+    }
+  }
+  return output;
+}
+
 function selectJSONResponse(host, transport, url) {
   if (!jsonResponsesActive || (transport !== "fetch" && transport !== "xhr") || typeof host !== "string" ||
       !host || host.length > 253 || typeof url !== "string" || url.length > MAX_FETCH_URL_LENGTH) return null;
@@ -1904,8 +1949,8 @@ function selectJSONResponse(host, transport, url) {
   const keys = new Set(HostnameScopes.keys(normalized, hasEntityScopes));
   const selected = [], exceptions = new Set();
   for (const rule of snapshot) {
-    if (rule.family !== family && rule.family !== filterFamily && rule.family !== editFamily &&
-        rule.family !== "all") continue;
+    if (rule.family !== family && rule.family !== filterFamily && rule.family !== editFamily && rule.family !== "all" &&
+        (transport !== "fetch" || rule.family !== "jsonFetchLiteralResponse")) continue;
     const positive = rule.global || rule.positive.some(domain => keys.has(domain));
     if (rule.exception) {
       if (positive && rule.broad) return null;
@@ -1937,6 +1982,27 @@ function selectJSONResponse(host, transport, url) {
         // The entire response is private until serialization, so any later overflow rejects every edit.
         if (rule.steps > work.remaining) return null;
         work.remaining -= rule.steps;
+        if (rule.family === "jsonFetchLiteralResponse") {
+          if (work.changed >= MAX_JSON_DESCENDANT_TARGETS) return null;
+          const input = output === null ? text : output;
+          const start = input.indexOf(rule.prefix);
+          if (start < 0) continue;
+          let next = input.slice(0, start) + rule.replacement + input.slice(start + rule.prefix.length);
+          // The native response keeps its declared length. Only insignificant JSON whitespace can make room.
+          if (next.length > text.length) next = compactJSONWhitespace(next);
+          if (next.length > text.length) continue;
+          if (next.length > MAX_JSON_RESPONSE_SERIALIZATION_WORK - serialized) return null;
+          try {
+            result = JSON_SHAPE_PARSE(next);
+          } catch (_) {
+            continue;
+          }
+          output = next;
+          serialized += next.length;
+          work.changed++;
+          trustedWrites = true;
+          continue;
+        }
         const before = work.changed;
         if (rule.requiresTrust) {
           if (rule.descendant) {
