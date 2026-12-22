@@ -1195,11 +1195,12 @@ navigations covered by a strict-blocking bypass remain outside this subset.
 
 ### Trusted navigation path transforms
 
-A list trusted by its SHA-256 digest can replace the first exact occurrence in a
-direct top-level HTTP(S) GET path with a rule like this one.
+A list trusted by its SHA-256 digest can replace the first exact occurrence in
+the path of a direct HTTP(S) GET navigation. Use `doc` for a top-level document,
+`frame` for an attached iframe loading its `src`, or both for either resource.
 
 ```text
-||example.test/watch.php?$doc,uritransform=/watch\.php/video.php/
+||example.test/watch.php?$doc,frame,uritransform=/watch\.php/video.php/
 ```
 
 Use an empty replacement to delete the matched text. The pattern is a literal
@@ -1210,8 +1211,9 @@ the redirect and applies its normal policy to the new URL.
 Use a matching `@@` rule with the same full modifier to exempt that transform,
 or a bare `uritransform` exception to exempt all matching transforms. Strict
 document blocking takes precedence, and query removal is considered only
-when no URI transform is applied. Frame navigations and requests already
-redirected are outside this subset.
+when no URI transform is applied. Iframe requests require an attached element
+and a verified initiating document. Requests already redirected are outside
+this subset.
 
 [uBlock Origin URI transform syntax](https://github.com/gorhill/uBlock/wiki/Static-filter-syntax#uritransform)
 

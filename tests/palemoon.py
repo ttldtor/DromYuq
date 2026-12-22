@@ -4774,10 +4774,20 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
                 mime = "font/ttf"
         elif path == "/uri-transform/seed":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
-setInterval(async () => {
-  const next = await fetch('/next' + location.search);
-  if (next.ok) location.replace(await next.text());
-}, 100);
+async function poll() {
+  try {
+    const next = await fetch('/next' + location.search, {cache:'no-store'});
+    if (next.status === 200) {
+      const target = await next.text();
+      if (target) {
+        location.replace(target);
+        return;
+      }
+    }
+  } catch (_) {}
+  setTimeout(poll, 100);
+}
+poll();
 </script>'''
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
@@ -4797,6 +4807,30 @@ setInterval(async () => {
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        elif path == "/uri-transform/frame-server-hop":
+            with self.server.lock:
+                self.record("GET", path, run, case, 302, 0)
+            self.send_response(302)
+            self.send_header("Location", "/uri-transform/frame-redirected/watch.php?" + urlsplit(self.path).query)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif path == "/uri-transform/frame-owner":
+            with self.server.lock:
+                destination = json.dumps(case["uri_transform_frame_target"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const run = new URLSearchParams(location.search).get("run");
+const destination = new URL(TARGET);
+const frame = document.createElement("iframe");
+window.addEventListener("message", event => {
+  if (event.source !== frame.contentWindow || event.origin !== destination.origin ||
+      !event.data || event.data.kind !== "dryq479") return;
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:event.data.href})});
+});
+frame.src = destination.href;
+document.body.appendChild(frame);
+</script></body>'''.replace("TARGET", destination)).encode("utf-8")
+            mime = "text/html; charset=utf-8"
         elif path == "/uri-transform/frame":
             body = b'''<!doctype html><link rel="icon" href="data:,"><body><script>
 const run = new URLSearchParams(location.search).get("run");
@@ -4816,7 +4850,7 @@ document.body.appendChild(frame);
                     case["uri_transform_cookie"] = {"old": "dryq479=before" in cookie, "new": "dryq479=after" in cookie}
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 const run = new URLSearchParams(location.search).get("run");
-if (parent !== window) parent.postMessage({kind:"dryq479", href:location.href}, location.origin);
+if (parent !== window) parent.postMessage({kind:"dryq479", href:location.href}, "*");
 else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:location.href})});
 </script>'''
             mime = "text/html; charset=utf-8"
@@ -16137,8 +16171,7 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
               f"|{base}{routes['allowed']}?$removeparam=track\n"
               f"|{base}{routes['conflict']}?$doc,uritransform=/watch\\.php/other.php/\n"
               f"|{base}{routes['blocked']}?$doc\n"
-              f"|{base}target-blocked/video.php?$doc\n"
-              f"|{base}unsupported/watch.php?$doc,frame,uritransform={watch}\n")
+              f"|{base}target-blocked/video.php?$doc\n")
     encoded = rules.encode("utf-8")
     for label in (routes if extended else ("allowed", "blocked")):
         route = routes[label]
@@ -16224,6 +16257,98 @@ def check_trusted_uri_transform(args, stand, profile_root, probe, report, extend
         finally:
             stop = "document-stop" if blocked else "reload-stop" if label == "revoked" else "import-stop"
             (profile / stop).touch()
+            browser.close()
+            item["native_log"] = diagnostic_lines(profile)
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
+def check_trusted_frame_uri_transform(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_frame_uri_transform"] = {"scenarios": [], "errors": []}
+    port = stand.server_port
+    origin = f"http://127.0.0.1:{port}"
+    base = f"{origin}/uri-transform/"
+    watch = r"/watch\.php/video.php/"
+    cases = ("combined", "cross-origin", "doc-only", "frame-only-top", "exact-exception", "broad-exception",
+             "dynamic-allow", "untrusted", "revoked", "redirected", "blocked", "target-blocked")
+    for label in (cases if extended else ("combined", "redirected")):
+        with_frame = label != "frame-only-top"
+        route = f"frame-{label}/watch.php"
+        types = ("doc" if label == "doc-only" else "doc,frame" if label in ("combined", "cross-origin") else
+                 "subdocument")
+        if label == "cross-origin":
+            types += ",from=frame-owner.test,third-party"
+        rule = f"|{base}{route}?${types},uritransform={watch}\n"
+        if label == "exact-exception":
+            rule += f"@@|{base}{route}?$subdocument,uritransform={watch}\n"
+        elif label == "broad-exception":
+            rule += f"@@|{base}{route}?$uritransform\n"
+        elif label in ("dynamic-allow", "blocked", "target-blocked"):
+            block = route.replace("watch.php", "video.php") if label == "target-blocked" else route
+            rule += f"|{base}{block}?$frame\n"
+        encoded = rule.encode("utf-8")
+        profile = create_profile(profile_root, "uri-transform-frame-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            if label != "untrusted":
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+            if label == "cross-origin":
+                prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                            'user_pref("network.dns.disableIPv6", true);\n'
+                            'user_pref("network.dns.localDomains", "frame-owner.test");\n')
+        if label == "dynamic-allow":
+            dynamic = f"127.0.0.1 {base}{route} sub_frame allow\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "revoked" else "import-probe")).touch()
+        warm, run = stand.new_run("uri-frame-warm"), stand.new_run("uri-frame-" + label)
+        query = f"run={run}&track=old&p=%2f"
+        direct = f"{base}{route}?{query}#fragment"
+        transformed = label in ("combined", "cross-origin", "dynamic-allow")
+        expected_route = route.replace("watch.php", "video.php") if transformed else route
+        expected_url = f"{base}{expected_route}?{query}#fragment"
+        parent = f"http://frame-owner.test:{port}/uri-transform/" if label == "cross-origin" else base
+        browser = Browser(args.browser, profile, f"{base}seed?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(f"URI frame transform startup failed: {item['status']!r}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Frame transform trust was not revoked: {item['revoke']!r}")
+            case = stand.runs[run]
+            with stand.lock:
+                case["uri_transform_frame_target"] = (f"{base}frame-server-hop?{query}#fragment"
+                                                      if label == "redirected" else direct)
+                stand.runs[warm]["next"] = f"{parent}frame-owner?run={run}" if with_frame else direct
+            blocked = label in ("blocked", "target-blocked")
+            if blocked:
+                wait_diagnostic(browser, 0, "match type=7 status=0 decision=1", args.timeout)
+            else:
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError(f"No frame transform result for {label}")
+                item["page"] = case["result"]
+                if item["page"] != {"href": expected_url}:
+                    raise RuntimeError(f"Unexpected frame transform for {label}: {item['page']!r}")
+            with stand.lock:
+                item["http"] = list(case["requests"])
+            wire = [(event["path"], event["query"]) for event in item["http"] if event["method"] == "GET" and
+                    event["path"].startswith("/uri-transform/") and event["path"] != "/uri-transform/frame-owner"]
+            expected_wire = [] if blocked else [("/uri-transform/" + expected_route, query)]
+            if label == "redirected":
+                expected_wire.insert(0, ("/uri-transform/frame-server-hop", query))
+            if wire != expected_wire:
+                raise RuntimeError(f"Unexpected frame transform wire requests for {label}: {wire!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            (profile / ("reload-stop" if label == "revoked" else "import-stop")).touch()
             browser.close()
             item["native_log"] = diagnostic_lines(profile)
             item["graceful_exit"] = browser.graceful
@@ -18081,6 +18206,7 @@ def main():
                     package.write(fixture / name, name)
             if args.trusted_uri_transform_only:
                 check_trusted_uri_transform(args, stand, profiles, probe, report)
+                check_trusted_frame_uri_transform(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
         elif args.implicit_query_prune_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -18382,6 +18508,7 @@ def main():
             check_implicit_query_prune(args, stand, profiles, probe, report)
             check_document_query_prune(args, stand, profiles, probe, report)
             check_trusted_uri_transform(args, stand, profiles, probe, report, extended=False)
+            check_trusted_frame_uri_transform(args, stand, profiles, probe, report, extended=False)
             check_urlskip(args, stand, profiles, probe, report, extended=False)
             check_popup_class_scriptlet(args, stand, profiles, report, extended=False)
             check_timer_source_classes(args, stand, profiles, report, extended=False)
@@ -18740,6 +18867,8 @@ def main():
         checks.append(report["document_query_prune"])
     if "trusted_uri_transform" in report:
         checks.append(report["trusted_uri_transform"])
+    if "trusted_frame_uri_transform" in report:
+        checks.append(report["trusted_frame_uri_transform"])
     if "urlskip" in report:
         checks.append(report["urlskip"])
     if "document_filter" in report:

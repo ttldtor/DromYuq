@@ -1541,17 +1541,48 @@ function canPruneQuery(channel, resource, navigation) {
   return QUERY_PRUNE_RESOURCES.has(resource);
 }
 
+function uriTransformFrameOwner(channel, uri) {
+  const info = channel.loadInfo;
+  if (channel.requestMethod !== "GET" || channel.status !== Cr.NS_OK || channel.originalURI.spec !== uri.spec ||
+      !info || info.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_SUBDOCUMENT) return null;
+  const document = info.loadingDocument;
+  const principal = document && document.nodePrincipal;
+  if (!principal || !pageHost(principal.URI) || !info.loadingPrincipal || !info.loadingPrincipal.equals(principal) ||
+      !info.triggeringPrincipal || !info.triggeringPrincipal.equals(principal)) return null;
+  let owner = null;
+  for (const callbacks of [channel.notificationCallbacks, channel.loadGroup && channel.loadGroup.notificationCallbacks]) {
+    if (!callbacks) continue;
+    let context;
+    try { context = callbacks.getInterface(Ci.nsILoadContext); } catch (_) { continue; }
+    const window = context.associatedWindow, top = context.topWindow;
+    if (!window || !top || window === top || window.top !== top || window.closed || top.closed) return null;
+    const parent = window.parent, frame = window.frameElement;
+    if (!parent || parent === window || parent.closed || parent.document !== document || document.defaultView !== parent ||
+        !frame || frame.ownerDocument !== document || frame.contentWindow !== window ||
+        frame.namespaceURI !== "http://www.w3.org/1999/xhtml" || frame.localName !== "iframe" ||
+        !document.documentElement || !document.documentElement.contains(frame) || !frame.getAttribute("src") ||
+        frame.hasAttribute("srcdoc") || frame.src !== uri.spec || (owner && owner !== frame)) return null;
+    owner = frame;
+  }
+  return owner;
+}
+
 function transformNavigationURI(state, channel, request, spec, context, navigation) {
-  if (!state.uriTransforms.length || !spec || request[request.length - 1] !== RESOURCE_DOCUMENT ||
-      !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation)) return false;
+  const resource = request[request.length - 1];
+  const frame = resource === RESOURCE_SUBDOCUMENT;
+  if (!state.uriTransforms.length || !spec || (frame ? !state.uriTransforms.some(group => group.frame) :
+      resource !== RESOURCE_DOCUMENT || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation))) return false;
   const snapshot = state.uriTransforms, digest = state.trustedImportDigest;
-  let ownerDocument = null;
+  let ownerDocument = null, ownerFrame = null;
   const current = () => engine === state && state.uriTransforms === snapshot && digest !== null &&
     digest === state.trustedImportDigest && digest === scriptletTools.configuredTrustDigest() &&
-    ownerDocument !== null && ownerDocument === navigation.browser.contentDocument &&
-    navigation.previousURI === navigation.browser.currentURI.spec;
+    (frame ? ownerFrame !== null && ownerFrame === uriTransformFrameOwner(channel, channel.URI) :
+             ownerDocument !== null && ownerDocument === navigation.browser.contentDocument &&
+             navigation.previousURI === navigation.browser.currentURI.spec &&
+             canPruneQuery(channel, RESOURCE_DOCUMENT, navigation));
   try {
-    ownerDocument = navigation.previousDocument.deref();
+    if (frame) ownerFrame = uriTransformFrameOwner(channel, channel.URI);
+    else ownerDocument = navigation.previousDocument.deref();
     if (!current() || channel.QueryInterface(Ci.nsIUploadChannel).uploadStream) return false;
     const attempts = channel.QueryInterface(Ci.nsIWritablePropertyBag2);
     if (attempts.hasKey(URI_TRANSFORM_ATTEMPT_PROPERTY)) return true;
@@ -1564,6 +1595,7 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
     const decision = ctypes.int32_t(), line = ctypes.uint32_t();
     let selected = null;
     for (const group of snapshot) {
+      if (group.frame !== frame) continue;
       const result = matchImportedWithContext(state, group.handle, request, url, context,
         [decision.address(), line.address()]);
       if (result !== 0) return true;
@@ -1584,7 +1616,7 @@ function transformNavigationURI(state, channel, request, spec, context, navigati
         target.scheme !== uri.scheme || target.asciiHost !== uri.asciiHost || target.port !== uri.port ||
         target.userPass !== uri.userPass || target.prePath !== uri.prePath ||
         target.query !== source.query || target.ref !== uri.ref) return true;
-    if (!current() || !canPruneQuery(channel, RESOURCE_DOCUMENT, navigation) || channel.URI.asciiSpec !== original) {
+    if (!current() || channel.URI.asciiSpec !== original) {
       return true;
     }
     // Use only native redirect; never replay a body, rewrite headers or fall back to loadURI.
@@ -2218,7 +2250,8 @@ const observer = {
           dynamicBlocked = true;
         }
         if (action === "allow") {
-          if (!state.queryRules.length || !canPruneQuery(channel, resource)) {
+          const frameTransform = resource === RESOURCE_SUBDOCUMENT && state.uriTransforms.some(group => group.frame);
+          if (!frameTransform && (!state.queryRules.length || !canPruneQuery(channel, resource))) {
             return;
           }
           dynamicAllowed = true;
