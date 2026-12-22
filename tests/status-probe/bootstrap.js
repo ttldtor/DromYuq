@@ -253,6 +253,10 @@ async function probe(parent) {
       }
       writeResult(result);
       await runReloads(dialog);
+      if (profileFile("reload-delay-done").exists()) {
+        // Exercise a shutdown acknowledgement later than the former two-second deadline.
+        await new Promise(resolve => dialog.setTimeout(resolve, 2250));
+      }
     } else if (initial.rules === "Loaded") {
       await toggle(addon, true);
       result.snapshots.push(snapshot(dialog));
