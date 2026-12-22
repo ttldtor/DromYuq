@@ -299,7 +299,10 @@ function crossDocument() {
     function receive(event) {
       if (event.origin !== location.origin || event.source !== child || !event.data || event.data.run !== run) return;
       try {
-        if (typeof initial.get !== "function" || result.before !== 0) throw new Error("opener listener is not protected");
+        const protectedMode = mode === "document";
+        if (protectedMode !== (typeof initial.get === "function") || result.before !== (protectedMode ? 0 : 1)) {
+          throw new Error("unexpected opener listener state");
+        }
         child.verifyAfterNavigation(document, owner, initial.get, originalFunction, JSON.stringify(result));
         removeEventListener("message", receive);
         clearTimeout(deadline);
@@ -320,7 +323,17 @@ function crossDocument() {
     result.retired = [count("click", initial.get.call(owner)), count("click", originalFunction)];
     result.pageSlot = owner.addEventListener === replacement;
   }
-  if (mode === "document") result.retired = await crossDocument();
+  if (mode === "root" || mode === "composed-root") {
+    window.EventTarget = function ReplacementEventTarget() {};
+    result.retired = [count("click", initial.get.call(owner)), count("click", originalFunction)];
+    target.addEventListener = replacement;
+    const assigned = Object.getOwnPropertyDescriptor(target, "addEventListener");
+    result.ordinaryWrite = Boolean(assigned && assigned.value === replacement &&
+      assigned.configurable && assigned.enumerable && assigned.writable);
+    owner.addEventListener = replacement;
+    result.prototypeWrite = owner.addEventListener === replacement;
+  }
+  if (mode === "document" || mode === "document-stock") await crossDocument();
   if (mode === "reload" || mode === "composed") {
     await fetch("/stack-create/hold?run=" + run);
     result.restored = typeof Object.getOwnPropertyDescriptor(owner, "addEventListener").value === "function";
@@ -3286,9 +3299,16 @@ function count(method) {
   const target = document.createElement("button");
   let fired = 0;
   function atobHandler() { fired++; }
-  method.call(target, "click", atobHandler);
+  Reflect.apply(method, target, ["click", atobHandler]);
   target.dispatchEvent(new Event("click"));
   return fired;
+}
+function invoke(method) {
+  try {
+    return count(method());
+  } catch (error) {
+    return error.message.includes("Permission denied") ? "permission-denied" : error.name + ": " + error.message;
+  }
 }
 function verifyAfterNavigation(previous, prototype, getter, retained, json) {
   const expiry = Date.now() + 5000;
@@ -3301,7 +3321,7 @@ function verifyAfterNavigation(previous, prototype, getter, retained, json) {
         return;
       }
       result = JSON.parse(json);
-      result.retired = [count(getter.call(prototype)), count(retained)];
+      result.retired = [invoke(() => getter ? Reflect.apply(getter, prototype, []) : retained), invoke(() => retained)];
     } catch (error) {
       result = {error:String(error)};
     }
@@ -10150,9 +10170,11 @@ def check_html_insert_stack_abort(args, stand, profile_root, probe, report):
 
 def check_protected_event_listener(args, stand, profile_root, probe, report):
     row = report["protected_event_listener"] = {"scenarios": [], "errors": []}
-    for label in ("protected", "excepted", "unprotected", "reload", "composed", "descriptor", "document"):
+    stock_retired = None
+    for label in ("protected", "excepted", "unprotected", "reload", "composed", "descriptor",
+                  "root", "composed-root", "document-stock", "document"):
         profile = create_profile(profile_root, "protected-event-listener-" + label)
-        if label == "document":
+        if label in ("document-stock", "document"):
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
                 preferences.write('\nuser_pref("dom.disable_open_during_load", false);\n')
         stage(profile, args.xpi)
@@ -10163,8 +10185,10 @@ def check_protected_event_listener(args, stand, profile_root, probe, report):
         rules = "127.0.0.1##+js(" + (base if label == "unprotected" else protected) + ")\n"
         if label == "excepted":
             rules += "127.0.0.1#@#+js(prevent-addEventListener.js, click, atob, protect, 1)\n"
-        if label == "composed":
+        if label in ("composed", "composed-root"):
             rules += "127.0.0.1##+js(acs, EventTarget.prototype.addEventListener, window.open)\n"
+        if label == "document-stock":
+            rules = "127.0.0.1##.unused-rule\n"
         list_path = profile / "dromyuq-imported-filters.txt"
         list_path.write_text(rules, encoding="utf-8")
         warm, run = stand.new_run("protected-listener-warm"), stand.new_run("protected-listener")
@@ -10192,17 +10216,25 @@ def check_protected_event_listener(args, stand, profile_root, probe, report):
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"{label}: no protected listener result")
             item["page"] = case["result"]
-            has_protection = label not in ("excepted", "unprotected")
-            expected = {"accessor": has_protection, "before": 1 if label == "excepted" else 0,
-                        "unrelated": 1, "inline": "ReferenceError" if label == "composed" else "function"}
+            has_protection = label not in ("excepted", "unprotected", "document-stock")
+            expected = {"accessor": has_protection, "before": 1 if label in ("excepted", "document-stock") else 0,
+                        "unrelated": 1, "inline": "ReferenceError" if label in ("composed", "composed-root") else "function"}
             if has_protection:
                 expected.update({"unchanged": True, "own": False, "afterWrite": 0})
             if label in ("reload", "composed"):
                 expected.update({"restored": True, "retainedGetter": 1, "afterReload": 1})
-            if label in ("descriptor", "document"):
+            if label in ("descriptor", "root", "composed-root"):
                 expected["retired"] = [1, 1]
             if label == "descriptor":
                 expected["pageSlot"] = True
+            if label in ("root", "composed-root"):
+                expected.update({"ordinaryWrite": True, "prototypeWrite": True})
+            if label == "document-stock":
+                stock_retired = item["page"].get("retired")
+                if stock_retired not in ([1, 1], ["permission-denied", "permission-denied"]):
+                    raise RuntimeError(f"{label}: unexpected stock behavior after navigation: {stock_retired!r}")
+            if label in ("document-stock", "document"):
+                expected["retired"] = stock_retired
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:

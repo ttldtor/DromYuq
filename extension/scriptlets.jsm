@@ -2661,16 +2661,41 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
+function assignEventListenerProperty(receiver, owner, name, value, assignOwner) {
+  try {
+    if (!receiver || typeof receiver !== "object" || Cu.isProxy(receiver)) return;
+    receiver = Cu.waiveXrays(receiver);
+    if (receiver === owner) {
+      assignOwner(value);
+    } else if (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(owner)) &&
+               stackPrototypeIncludes(receiver, owner)) {
+      const slot = Object.getOwnPropertyDescriptor(receiver, name);
+      if (slot ? slot.writable === true : Object.isExtensible(receiver)) {
+        Object.defineProperty(receiver, name, slot ? {value} : {value, configurable: true, enumerable: true, writable: true});
+      }
+    }
+  } catch (_) {
+    // A foreign or detached receiver cannot establish its own listener slot here.
+  }
+}
+
 function protectEventListenerRecord(page, record, protection) {
   const {target, name, previous, installed} = record;
+  let accessor = null;
+  const owns = () => Boolean(accessor && sameStackDescriptor(target, name, accessor));
   const get = Cu.exportFunction(() => protection.current() ? installed.value : previous.value, page);
-  const set = Cu.exportFunction(() => {}, page);
+  const set = Cu.exportFunction(function (next) {
+    if (protection.current() || !owns()) return;
+    assignEventListenerProperty(this, target, name, next, value => {
+      Object.defineProperty(target, name, {...previous, value});
+    });
+  }, page);
   Object.defineProperty(target, name, {configurable: installed.configurable, enumerable: installed.enumerable, get, set});
-  const accessor = stackDescriptor(target, name);
-  protection.owns = () => Boolean(accessor && sameStackDescriptor(target, name, accessor));
+  accessor = stackDescriptor(target, name);
+  protection.owns = owns;
   return {target, name, previous, installed: accessor, protection, listenerValue: installed.value,
     stop() {
-      if (accessor && sameStackDescriptor(target, name, accessor)) Object.defineProperty(target, name, previous);
+      if (owns()) Object.defineProperty(target, name, previous);
     }};
 }
 
@@ -4258,7 +4283,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   const matches = currentScriptMatcher(document, group, work);
   const owns = () => installed && sameStackDescriptor(owner, name, installed);
   function validate() {
-    if (owns() && sameOwner() && matches()) signal.throwError();
+    if ((protection ? protection.current() : owns() && sameOwner()) && matches()) signal.throwError();
   }
   const get = Cu.exportFunction(() => {
     validate();
@@ -4268,24 +4293,11 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
   const set = Cu.exportFunction(function (next) {
     if (!owns()) return;
     validate();
-    if (protection) return;
-    try {
-      if (!this || typeof this !== "object" || Cu.isProxy(this)) return;
-      const receiver = Cu.waiveXrays(this);
-      if (receiver === owner) {
-        value = next;
-        assigned = true;
-      } else if (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === page &&
-                 stackPrototypeIncludes(receiver, owner)) {
-        const slot = Object.getOwnPropertyDescriptor(receiver, name);
-        if (slot ? slot.writable === true : Object.isExtensible(receiver)) {
-          Object.defineProperty(receiver, name, slot ? {value: next} :
-            {value: next, configurable: true, enumerable: true, writable: true});
-        }
-      }
-    } catch (_) {
-      // A foreign or detached receiver cannot establish its own listener slot here.
-    }
+    if (protection && protection.current()) return;
+    assignEventListenerProperty(this, owner, name, next, valueAfterWrite => {
+      value = valueAfterWrite;
+      assigned = true;
+    });
   }, page);
   Object.defineProperty(owner, name, {configurable: method.configurable, enumerable: method.enumerable, get, set});
   installed = stackDescriptor(owner, name);
