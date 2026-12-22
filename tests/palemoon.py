@@ -19815,6 +19815,8 @@ def main():
             probe = check_status_dialogs(args, profiles, report)
             check_reload(args, stand, profiles, probe, report)
             check_popup_attribution(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_popunder_attribution(args, stand, profiles, probe, report)
             check_navigation_owner(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report)
             check_document_filter(args, stand, profiles, report, regex=True, destination_scoped=True)
