@@ -20744,6 +20744,8 @@ def main():
                 check_document_create_stack(args, stand, profiles, probe, report)
                 check_element_remove_stack(args, stand, profiles, probe, report)
                 check_event_target_current_script(args, stand, profiles, probe, report)
+                check_protected_event_listener(args, stand, profiles, probe, report)
+                check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)

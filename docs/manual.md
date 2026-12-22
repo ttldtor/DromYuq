@@ -646,9 +646,19 @@ regular expression. Function-source expressions can also contain `[a-z]`
 as a fixed single-character class in each alternative. Omit either argument
 to match any value in that field.
 A rule with neither argument leaves registration unchanged. Host and entity
-scopes and scriptlet exceptions apply. Element selectors and method protection
-are reported as skipped. Listeners
-provided as objects use the browser's regular registration path.
+scopes and scriptlet exceptions apply. Listeners provided as objects use the
+browser's regular registration path.
+
+Append `protect, 1` to keep the listener filter installed when page code
+assigns to the native method or inherits it on an event target. This works on
+top-level HTTP(S) documents where DromYuq verified the native
+`EventTarget.prototype.addEventListener` before content ran. It composes with
+the current-script abort for that method. Protection ends when rules are reloaded,
+replacement of the verified descriptor, or navigation. The browser controls
+whether references retained from a previous document remain callable. Pale Moon
+35.1.0 denies access to the exported listener references retained by another
+window after that navigation.
+Element selectors and other protection options are reported as skipped.
 
 ### Removing matching text while a page loads
 
@@ -1204,6 +1214,19 @@ the same limits as JSON pruning. Trust is checked when the response is
 transformed. Ordinary pruning rules continue to apply after trust is revoked.
 A response retains its original bytes if trust is lost after a trusted change
 is prepared, or if the transformed JSON exceeds the original byte length.
+
+`trusted-replace-fetch-response` (`trusted-rpfr`) also supports a literal
+insertion at the beginning of an existing property array. The source may
+spell the literal JSON property and opening bracket as a regex-escaped fixed
+string. The replacement repeats that prefix, followed by a comma-separated
+list of JSON strings and a trailing comma. Escape commas for the scriptlet
+argument parser. The optional URL predicate follows the insertion.
+
+This form applies to bounded UTF-8 JSON returned by a same-origin,
+uncompressed GET Fetch response with `Cache-Control: no-store` and a known
+`Content-Length`. It preserves that byte length using insignificant JSON
+whitespace and keeps existing numeric spellings. If the insertion does not
+fit, the response stays unchanged. XHR is outside this form's scope.
 
 ### Removing JSON descendants
 
