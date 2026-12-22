@@ -240,6 +240,13 @@ including a single terminal `*` on a path. A typed catch-all rule such as
 hostname and its subdomains. Negative entities and destination entities are
 reported as skipped.
 
+With `1p` and a positive source entity, `key=$script,1p,from=shop.*` matches
+the literal fragment anywhere in the full escaped URL. A first-party frame
+pattern can use one wildcard between two literals, as in
+`@@player*.html$frame,1p,domain=shop.*`. The wildcard can span path separators,
+and the suffix can occur before more URL characters. Exact exceptions and
+`badfilter` use the same source scope and resource type.
+
 An explicit `$popup` filter applies to the first HTTP(S) navigation from a
 blank popup window or tab when Pale Moon identifies the page that opened it.
 The browser must confirm the target has never loaded a non-blank page.
@@ -1233,6 +1240,12 @@ The matcher supports literals, character classes, anchors, groups,
 alternation, greedy quantifiers, and ASCII word and non-word boundaries.
 Word characters are ASCII letters, digits and underscores. Lookaround,
 backreferences, Unicode classes and lazy quantifiers are skipped.
+
+A `script,1p` expression can include one `domain=` or `from=` condition
+with a positive source entity such as `source.*`. That condition can include
+ordinary hostname alternatives and exclusions. The loading document supplies
+the source entity using the browser's public suffix data.
+
 An explicit `doc` or `document` option can scope a regular expression to
 strict top-level document filtering. This form accepts blocking rules,
 URL-pattern exceptions, and exact `badfilter` cancellation. Its document
