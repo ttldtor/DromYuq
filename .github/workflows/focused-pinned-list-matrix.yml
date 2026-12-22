@@ -1,11 +1,11 @@
 # Copyright 2026 ttldtor
 # SPDX-License-Identifier: BSL-1.0
 
-name: DRYQ-610 Scoped current-script Date.now list coverage
+name: DRYQ-611 Combined inline script and inert frame list coverage
 on:
   push:
     branches:
-      - task/DRYQ-610-CI-audit-current-script-date-now
+      - task/DRYQ-611-CI-audit-inline-and-frame-coverage
 
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: 571ea0a019fe6c5a45fed9be82ce836d07d1fbe7
+          ref: ce0406f167f22ef9a1fb5809884ca227dff90d5a
 
       - name: Install build tools and browser test dependencies
         run: |
@@ -53,7 +53,7 @@ jobs:
 
       - name: Build native import diagnostics
         run: |
-          test "$(git rev-parse HEAD)" = 571ea0a019fe6c5a45fed9be82ce836d07d1fbe7
+          test "$(git rev-parse HEAD)" = ce0406f167f22ef9a1fb5809884ca227dff90d5a
           cmake -S . -B build -G 'Ninja Multi-Config' \
             -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DBUILD_TESTING=ON
           cmake --build build --config Release --target import_diagnostics package_xpi core_test
