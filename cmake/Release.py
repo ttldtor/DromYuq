@@ -29,9 +29,10 @@ NAMESPACES = {
 }
 PALE_MOON = "{8de7fcbb-c55c-4fbe-bfc5-fc555c87dbc4}"
 ADDON_ID = "dromyuq@ttldtor"
+RELEASE_URL = "https://github.com/ttldtor/DromYuq/releases"
 
 
-def checked_package(artifacts, platform, expected_platform, native, machine, needs_upgrade):
+def checked_package(artifacts, platform, expected_platform, native, machine, needs_upgrade, stable_updates):
     (package,) = (artifacts / f"palemoon-{platform}").glob("*.xpi")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     with ZipFile(package) as archive:
@@ -52,9 +53,11 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     app_id = application.findtext("em:id", namespaces=NAMESPACES)
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
+    update_urls = [node.text for node in addon.findall("em:updateURL", NAMESPACES)]
+    expected_url = f"{RELEASE_URL}/latest/download/update-{platform}.rdf" if stable_updates else None
     if (re.fullmatch(XPI_VERSION, version or "") is None or target != expected_platform or
             settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "false"} or app_id != PALE_MOON or
-            package.name != f"DromYuq-{version}-{platform}.xpi"):
+            update_urls != ([expected_url] if stable_updates else []) or package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
     evidence = artifacts / f"palemoon-{platform}-evidence" / "matrix.json"
@@ -94,8 +97,33 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     return version, minimum, maximum, package, digest
 
 
-def assemble(artifacts, output, tag):
-    rows = [checked_package(artifacts, platform, *settings) for platform, settings in PLATFORMS.items()]
+def write_update_feed(path, tag, version, minimum, maximum, package, digest):
+    rdf = NAMESPACES["rdf"]
+    em = NAMESPACES["em"]
+    ElementTree.register_namespace("", rdf)
+    ElementTree.register_namespace("em", em)
+    root = ElementTree.Element(f"{{{rdf}}}RDF")
+    description = ElementTree.SubElement(root, f"{{{rdf}}}Description", about=f"urn:mozilla:extension:{ADDON_ID}")
+    updates = ElementTree.SubElement(description, f"{{{em}}}updates")
+    sequence = ElementTree.SubElement(updates, f"{{{rdf}}}Seq")
+    item = ElementTree.SubElement(sequence, f"{{{rdf}}}li")
+    update = ElementTree.SubElement(item, f"{{{rdf}}}Description")
+    ElementTree.SubElement(update, f"{{{em}}}version").text = version
+    target = ElementTree.SubElement(update, f"{{{em}}}targetApplication")
+    application = ElementTree.SubElement(target, f"{{{rdf}}}Description")
+    for name, text in (("id", PALE_MOON), ("minVersion", minimum), ("maxVersion", maximum),
+                       ("updateLink", f"{RELEASE_URL}/download/{tag}/{package.name}"),
+                       ("updateHash", f"sha256:{digest}")):
+        ElementTree.SubElement(application, f"{{{em}}}{name}").text = text
+    ElementTree.indent(root, space="  ")
+    ElementTree.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def assemble(artifacts, output, tag, stable_updates=False):
+    if stable_updates and re.fullmatch(rf"v{VERSION}", tag or "") is None:
+        raise ValueError("Update feeds require a stable release tag")
+    rows = [checked_package(artifacts, platform, *settings, stable_updates)
+            for platform, settings in PLATFORMS.items()]
     if any(row[:3] != rows[0][:3] for row in rows[1:]):
         raise ValueError("Packages disagree on extension version or Pale Moon version range")
     if tag:
@@ -112,20 +140,29 @@ def assemble(artifacts, output, tag):
     for _, _, _, package, digest in sorted(rows, key=lambda row: row[3].name):
         shutil.copyfile(package, output / package.name)
         checksums.append(f"{digest}  {package.name}\n")
+    if stable_updates:
+        for platform, (version, minimum, maximum, package, digest) in zip(PLATFORMS, rows, strict=True):
+            feed = output / f"update-{platform}.rdf"
+            write_update_feed(feed, tag, version, minimum, maximum, package, digest)
+            checksums.append(f"{hashlib.sha256(feed.read_bytes()).hexdigest()}  {feed.name}\n")
     (output / "SHA256SUMS").write_text("".join(checksums), encoding="ascii", newline="\n")
 
 
 def main():
     parser = argparse.ArgumentParser(
         description="Verify all five platform XPI manifests and browser CI evidence, then assemble release assets.",
-        epilog="Reads local CI artifacts. Creates the destination only after verification, then copies the five XPIs and writes SHA256SUMS. Exits 0 on success, 1 for invalid evidence or file errors, and 2 for invalid arguments.",
+        epilog=("Reads local CI artifacts. Creates the destination after verification, then copies five XPIs "
+                "and writes any requested update manifests and SHA256SUMS. Exits 0 on success, 1 for invalid "
+                "evidence or file errors, and 2 for invalid arguments."),
     )
     parser.add_argument("--artifacts", required=True, type=Path, help="directory with downloaded CI artifacts")
     parser.add_argument("--output", required=True, type=Path, help="new directory for verified assets")
     parser.add_argument("--tag", help="optional release tag. The default checks that all XPI versions agree")
+    parser.add_argument("--stable-update-feeds", action="store_true",
+                        help="require official stable update URLs and generate their five RDF files")
     args = parser.parse_args()
     try:
-        assemble(args.artifacts, args.output, args.tag)
+        assemble(args.artifacts, args.output, args.tag, args.stable_update_feeds)
     except (OSError, ValueError, AttributeError, KeyError, IndexError, BadZipFile, ElementTree.ParseError) as error:
         parser.exit(1, f"Release assets: {error}\n")
 
