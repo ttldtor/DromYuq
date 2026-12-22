@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -1139,6 +1140,21 @@ class Stand(ThreadingHTTPServer):
 class IPv6Stand(Stand):
     address_family = socket.AF_INET6
     bind_host = "::1"
+
+
+class CookieTLSStand(Stand):
+    def __init__(self, evidence, certificates, stand):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificates / "leaf.pem", certificates / "leaf.key")
+        evidence.mkdir()
+        super().__init__(evidence)
+        try:
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+        except BaseException:
+            self.server_close()
+            self.log.close()
+            raise
+        self.lock, self.runs = stand.lock, stand.runs
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2302,25 +2318,37 @@ document.body.appendChild(frame);
             mime = "text/html; charset=utf-8"
         elif path == "/set-cookie-proof/page":
             form = parse_qs(urlsplit(self.path).query).get("form", [""])[0]
+            desired = case.get("desired_cookie", "1")
+            secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
             body = ('''<!doctype html><link rel="icon" href="data:,"><script>
 const names = document.cookie.split(';').map(x => x.trim().split('=')[0]).filter(Boolean).sort();
-setTimeout(async () => { const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
-  fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})}); }, 1000);
-</script>''').encode('utf-8')
+setTimeout(async () => {
+  const server = await (await fetch('/set-cookie-proof/inspect' + location.search)).json();
+  await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({visible:names, server})});
+  const next = __PLAIN_PROBE__;
+  if (next) location.assign(next);
+}, 1000);
+</script>''').replace("__PLAIN_PROBE__", json.dumps(case.get("plain_cookie_probe"))).encode('utf-8')
             with self.server.lock:
                 self.record("GET", path, run, case, 200, len(body))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            if form == 'equal': self.send_header("Set-Cookie", "dryq_set331=1; Path=/")
+            if form == 'equal': self.send_header("Set-Cookie", f"dryq_set331={desired}; Path=/")
             if form == 'churn': self.send_header("Set-Cookie", "dryq_set331=; Max-Age=0; Path=/")
-            if form == 'httponly': self.send_header("Set-Cookie", "dryq_set331=secret; Path=/; HttpOnly")
+            if form == 'httponly': self.send_header("Set-Cookie", f"dryq_set331=secret; Path=/; HttpOnly{secure}")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        elif path == "/set-cookie-proof/inspect":
+        elif path in ("/set-cookie-proof/inspect", "/set-cookie-proof/plain"):
             cookies = {name: value for name, _, value in
                        (part.strip().partition("=") for part in self.headers.get("Cookie", "").split(";")) if name}
             target = cookies.get("dryq_set331")
-            response = {"desired": target == "1", "httpOnlyUnchanged": target == "secret",
+            if path == "/set-cookie-proof/plain":
+                with self.server.lock:
+                    case["plain_cookie"] = target
+                    case["plain_arrived"].set()
+                self.send(204)
+                return
+            response = {"desired": target == case.get("desired_cookie", "1"), "httpOnlyUnchanged": target == "secret",
                         "targetPresent": target is not None}
             body, mime = json.dumps(response).encode("ascii"), "application/json"
         elif path == "/cookie-proof/seed":
@@ -9714,7 +9742,7 @@ def check_raf_scriptlet(args, stand, profile_root, probe, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
-def check_set_cookie_reload(args, stand, profile_root, report):
+def check_set_cookie_reload(args, stand, profile_root, report, tls=None):
     row = report["set_cookie_reload"] = {"scenarios": [], "errors": []}
     cases = (("alias", "site.dromyuq.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 2, True),
              ("named", "site.dromyuq.test", "missing", "set-cookie, dryq_set331, 1,,reload,1", False, 2, True),
@@ -9724,27 +9752,53 @@ def check_set_cookie_reload(args, stand, profile_root, report):
              ("out-of-scope", "other.test", "missing", "set-cookie-reload, dryq_set331, 1", False, 1, False),
              ("churn", "site.dromyuq.test", "churn", "set-cookie-reload, dryq_set331, 1", False, 2, True),
              ("httponly", "site.dromyuq.test", "httponly", "set-cookie-reload, dryq_set331, 1", False, 1, False))
+    trusted_rule = "trusted-set-cookie-reload, dryq_set331, '180,,4,,a'"
+    if tls:
+        cases = tuple((label, "cookie.dromyuq.test", form, trusted_rule, label == "exception", count, visible)
+                      for label, form, count, visible in (
+                          ("trusted", "missing", 2, True), ("equal", "equal", 1, True), ("churn", "churn", 2, True),
+                          ("httponly", "httponly", 1, False), ("exception", "missing", 1, False),
+                          ("untrusted", "missing", 1, False), ("http", "missing", 1, False)))
     for label, host, form, args_text, excepted, count, visible in cases:
-        profile = create_profile(profile_root, "set-cookie-" + label)
+        prefix = "trusted-set-cookie-" if tls else "set-cookie-"
+        profile = create_profile(profile_root, prefix + label)
+        secure = tls is not None and label != "http"
+        rule_host = host if tls else "site.dromyuq.test"
+        rules = f"{rule_host}##+js({args_text})\n"
+        if excepted:
+            rules += (f"{rule_host}#@#+js({trusted_rule})\n" if tls else
+                      "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n")
+        encoded = rules.encode("utf-8")
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
                          'user_pref("network.dns.disableIPv6", true);\n'
                          f'user_pref("network.dns.localDomains", "{host}");\n')
+            if tls and label != "untrusted":
+                digest = hashlib.sha256(encoded).hexdigest()
+                output.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        if secure:
+            database = f"sql:{profile}"
+            subprocess.run(["certutil", "-N", "--empty-password", "-d", database], check=True, timeout=15)
+            subprocess.run(["certutil", "-A", "-d", database, "-n", "DromYuq CI cookie CA", "-t", "C,,",
+                            "-i", str(args.cookie_tls_certificates / "ca.pem")], check=True, timeout=15)
         stage(profile, args.xpi)
-        rules = f"site.dromyuq.test##+js({args_text})\n"
-        if excepted:
-            rules += "except.site.dromyuq.test#@#+js(set-cookie, dryq_set331, 1,,reload,1)\n"
-        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
         warm, run = stand.new_run("set-cookie-warm"), stand.new_run("set-cookie-" + label)
+        case = stand.runs[run]
+        if tls:
+            case["desired_cookie"] = "180,,4,,a"
+        if secure:
+            case["plain_arrived"] = threading.Event()
+            case["plain_cookie_probe"] = f"http://{host}:{stand.server_port}/set-cookie-proof/plain?run={run}"
         browser = Browser(args.browser, profile, stand.url(warm))
         item = {"scenario": label, "host": host, "rules": rules}
         row["scenarios"].append(item)
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                page = f"http://{host}:{stand.server_port}/set-cookie-proof/page"
+                origin = f"https://{host}:{tls.server_port}" if secure else f"http://{host}:{stand.server_port}"
+                page = origin + "/set-cookie-proof/page"
                 stand.runs[warm]["next"] = f"{page}?run={run}&form={form}"
-            case = stand.runs[run]
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
                 raise RuntimeError(f"No set-cookie result for {label}")
             with stand.lock:
@@ -9757,6 +9811,14 @@ def check_set_cookie_reload(args, stand, profile_root, report):
                                "targetPresent": visible or label == "httponly"}
             if item["page"]["server"] != expected_server:
                 raise RuntimeError(f"{label}: unexpected cookie received by server: {item['page']['server']!r}")
+            if secure:
+                if not case["plain_arrived"].wait(args.timeout):
+                    raise RuntimeError(f"{label}: no same-host plain HTTP cookie observation")
+                with stand.lock:
+                    item["plain_cookie"] = case["plain_cookie"]
+                # An equal value does not overwrite the site's existing cookie or its attributes.
+                if item["plain_cookie"] != (case["desired_cookie"] if label == "equal" else None):
+                    raise RuntimeError(f"{label}: unexpected cookie on same-host plain HTTP: {item['plain_cookie']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -18193,6 +18255,8 @@ def main():
                          help="check rule reload and delayed status probe teardown")
     focused.add_argument("--set-cookie-reload-only", action="store_true",
                          help="run isolated set-cookie and bounded reload checks only")
+    parser.add_argument("--cookie-tls-certificates", type=Path,
+                        help="add trusted cookie tests using an isolated NSS CA and loopback TLS certificate")
     focused.add_argument("--timed-remove-attr-only", action="store_true",
                          help="check expiration, exact exceptions, and the existing untimed removal lifecycle")
     focused.add_argument("--remove-attr-stay-only", action="store_true",
@@ -18306,6 +18370,10 @@ def main():
     focused.add_argument("--navigator-gpc-only", action="store_true",
                          help="observe scoped Navigator GPC rules and verify native Sec-GPC preservation")
     args = parser.parse_args()
+    certificates = args.cookie_tls_certificates
+    if certificates and (not args.set_cookie_reload_only or not shutil.which("certutil") or not all(
+            (certificates / name).is_file() for name in ("ca.pem", "leaf.pem", "leaf.key"))):
+        parser.error("cookie TLS evidence requires --set-cookie-reload-only, certutil, ca.pem, leaf.pem, and leaf.key")
     if args.procedural_marker_gc and not args.procedural_regex_only:
         parser.error("--procedural-marker-gc requires --procedural-regex-only")
     if platform.system() not in ("Windows", "Linux", "Darwin"):
@@ -18490,6 +18558,18 @@ def main():
             check_query_brackets(args, stand, profiles, report)
         elif args.set_cookie_reload_only:
             check_set_cookie_reload(args, stand, profiles, report)
+            if certificates:
+                ordinary_checks = report.pop("set_cookie_reload")
+                tls = CookieTLSStand(args.evidence / "cookie-tls", certificates, stand)
+                tls_worker = threading.Thread(target=tls.serve_forever)
+                tls_worker.start()
+                try:
+                    check_set_cookie_reload(args, stand, profiles, report, tls)
+                finally:
+                    tls.close()
+                    tls_worker.join()
+                report["set_cookie_reload"]["scenarios"][:0] = ordinary_checks["scenarios"]
+                report["set_cookie_reload"]["errors"][:0] = ordinary_checks["errors"]
         elif args.filtered_json_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
