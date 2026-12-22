@@ -1742,6 +1742,33 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
         if case is None:
             self.send(404)
             return
+        if path.startswith("/activity-log/"):
+            if path == "/activity-log/page":
+                body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const suffix = "?privateParam=do-not-log&" + location.search.slice(1) + "#privateFragment";
+const resources = ["manual", "imported", "excepted", "dynamic", "allowed", "control"];
+window.addEventListener("pagehide", () => navigator.sendBeacon("/activity-log/late-old" + location.search, "old"));
+Promise.all(resources.map(name => new Promise(resolve => {
+  const node = document.createElement("script");
+  node.onload = () => resolve([name, true]);
+  node.onerror = () => resolve([name, false]);
+  node.src = "/activity-log/" + name + ".js" + suffix;
+  document.head.appendChild(node);
+}))).then(rows => fetch("/result" + location.search, {method:"POST",body:JSON.stringify(Object.fromEntries(rows))}));
+</script>'''
+                mime = "text/html; charset=utf-8"
+            elif path == "/activity-log/blank":
+                body = b'<!doctype html><link rel="icon" href="data:,"><title>Blank activity page</title>'
+                mime = "text/html; charset=utf-8"
+            elif path.endswith(".js"):
+                body, mime = b";", "application/javascript"
+            else:
+                self.send(404)
+                return
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send(200, body, mime)
+            return
         if path == "/adsbygoogle-fixture/page":
             config = case["adsbygoogle_fixture"]
             body = b'''<!doctype html><link rel="icon" href="data:,"><body>
@@ -5346,6 +5373,65 @@ fetch("/result?run=" + run, {method: "POST",
             mime = "text/html; charset=utf-8"
         elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
             body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
+        elif path == "/prototype-undefined/page":
+            body = br'''<!doctype html><link rel="icon" href="data:,"><body>
+<script>
+const query = new URLSearchParams(location.search), run = query.get("run"), mode = query.get("mode");
+const nativeObject = Object, owner = Object.prototype;
+const names = ["adBlockerPop", "adblockPlugin"], object = {};
+const saved = names.map(name => Object.getOwnPropertyDescriptor(owner, name));
+function assign(receiver, value) {
+  return names.map(name => {
+    receiver[name] = value;
+    const descriptor = nativeObject.getOwnPropertyDescriptor(receiver, name);
+    return [receiver[name] ?? null, Boolean(descriptor && descriptor.writable && descriptor.enumerable && descriptor.configurable)];
+  });
+}
+const element = document.createElement("iframe");
+document.body.appendChild(element);
+const other = new element.contentWindow.Object();
+const own = {};
+for (const name of names) Object.defineProperty(own, name, {value:17, configurable:true, enumerable:true, writable:true});
+const page = { initial:assign(object, 42), foreign:assign(other, 43), own:assign(own, 44),
+  nullPrototype:assign(Object.create(null), 45),
+  slots:saved.map(slot => slot ? [typeof slot.get, typeof slot.set, slot.configurable, slot.enumerable] : null) };
+if (saved[0]) {
+  saved[0].set.call(other, 77);
+  page.borrowedForeign = other[names[0]];
+}
+(async () => {
+  if (mode === "reload") {
+    await fetch("/stack-create/hold?run=" + run);
+    page.after = assign({}, 49);
+    page.cleared = names.map(name => Object.getOwnPropertyDescriptor(owner, name) === undefined);
+  } else if (mode === "descriptor") {
+    Object.defineProperty(owner, names[0], {value:"page", configurable:true, writable:true});
+    const successor = {};
+    saved[0].set.call(successor, 77);
+    page.replaced = successor[names[0]];
+    page.after = assign(successor, 49);
+    page.pageValue = owner[names[0]];
+  } else if (mode === "root") {
+    window.Object = function ReplacementObject() {};
+    page.after = assign({}, 49);
+    page.callable = assign(function sample() {}, 51);
+    let deep = {};
+    for (let level = 0; level < 20; level++) deep = nativeObject.create(deep);
+    page.deep = assign(deep, 53);
+    const detached = nativeObject.create(null);
+    saved[0].set.call(detached, 55);
+    page.detached = detached[names[0]] ?? null;
+    let reads = 0;
+    const parent = new Proxy({}, {getPrototypeOf() { reads++; throw new Error("proxy ancestry"); }});
+    const viaProxy = nativeObject.create(parent);
+    saved[0].set.call(viaProxy, 57);
+    page.proxy = [reads, nativeObject.getOwnPropertyDescriptor(viaProxy, names[0]) === undefined];
+    window.Object = nativeObject;
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
+})().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scoped-window-onload/page":
             body = br'''<!doctype html><link rel="icon" href="data:,"><body>
 <script>
@@ -5806,7 +5892,7 @@ Promise.all([script("replace.js"), script("allow.js"), script("dynamic-allow.js"
                     f'navigator.sendBeacon("{asset}beacon", "x");'
                     'document.getElementById("link").click();'
                     f'fetch("{asset}fetch", {{method: "POST", body: "x"}}).catch(() => {{}}).then(() => '
-                    f'fetch("/result?run={run}", {{method: "POST", body: "{{}}"}}));'
+                    f'fetch("/result?run={run}", {{method: "POST", body: JSON.stringify({{link:location.hash === "#target"}})}}));'
                     '});</script>').encode("ascii")
             mime = "text/html; charset=utf-8"
         elif path == "/object-resource-test":
@@ -6581,6 +6667,12 @@ setTimeout(function() {
     def do_POST(self):
         path, run, case = self.route()
         length = int(self.headers.get("Content-Length", "0"))
+        if case is not None and path == "/activity-log/late-old" and length == 3:
+            self.rfile.read(length)
+            with self.server.lock:
+                self.record("POST", path, run, case, 204, length)
+            self.send(204)
+            return
         if case is not None and path == "/popup-target" and length == 0:
             body = POPUNDER_TARGET_PAGE.encode("utf-8")
             with self.server.lock:
@@ -6754,7 +6846,7 @@ user_pref("browser.pagethumbnails.capturing_disabled", true);
 
 
 def stage(profile, package, slot="dromyuq-test"):
-    # UXP's XPI staging migrator reads this archive and honors em:unpack.
+    # UXP's XPI staging migrator adds the selected archive to the isolated profile.
     incoming = profile / "extensions" / "staged-xpis" / slot
     incoming.mkdir(parents=True)
     shutil.copyfile(package, incoming / package.name)
@@ -6770,7 +6862,11 @@ def package_parts(path):
 
 def installed_parts(profile, expected):
     installed = profile / "extensions" / ADDON
-    actual = {name: sha(installed / name) for name in expected}
+    if installed.is_dir():
+        actual = {name: sha(installed / name) for name in expected}
+    else:
+        installed = installed.with_suffix(".xpi")
+        actual = package_parts(installed)
     if actual != expected:
         raise RuntimeError("Installed extension contents differ from the selected package")
     return {"path": str(installed), "files": actual}
@@ -6909,6 +7005,47 @@ def read_status_probe(browser, timeout, filename="status-probe.json"):
         except (FileNotFoundError, json.JSONDecodeError):
             time.sleep(0.1)
     raise RuntimeError(f"No {filename} from the status dialog in {browser.profile}")
+
+
+def check_native_file_install(args, stand, profile_root, probe, report):
+    row = report["native_file_install"] = {"errors": []}
+    profile = create_profile(profile_root, "native-file-install")
+    stage(profile, probe, "dromyuq-status-probe")
+    shutil.copyfile(args.xpi, profile / "native-file-install.xpi")
+    (profile / "dromyuq-rules.txt").write_text(BOTH_RULES, encoding="utf-8")
+    warm, run = stand.new_run("native-install-warm"), stand.new_run("native-file-install")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    native = None
+    try:
+        result = row["status"] = read_status_probe(browser, args.timeout, "native-file-install.json")
+        if result.get("kind") != "installed" or not result.get("active") or not result.get("version"):
+            raise RuntimeError(f"Add-ons Manager could not install the package: {result!r}")
+        expected = package_parts(args.xpi)
+        row["installed"] = installed_parts(profile, expected)
+        row["installed_sha256"] = sha(Path(row["installed"]["path"]))
+        if row["installed_sha256"] != sha(args.xpi):
+            raise RuntimeError("The installed XPI is not the tested input archive.")
+        index = wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+        line = diagnostic_lines(profile)[index]
+        native = Path(line.split(" dll=", 1)[1])
+        row["native_sha256"] = sha(native)
+        if (native.name != NATIVE_ENTRY or not native.parent.name.startswith("dromyuq-native") or
+                row["native_sha256"] != expected[NATIVE_ENTRY]):
+            raise RuntimeError("The loaded native file does not match the installed package.")
+        with stand.lock:
+            stand.runs[warm]["next"] = stand.url(run)
+        http = {"scenarios": []}
+        check_run(stand, run, browser, index, ({"ad"}, True), http, args.timeout)
+        row["http"] = http["scenarios"][0]
+    except (OSError, RuntimeError, KeyError, IndexError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        row["native_deleted"] = native is not None and not native.parent.exists()
+        if not browser.graceful or not row["native_deleted"]:
+            row["errors"].append("Browser shutdown did not remove the private native directory.")
 
 
 def check_status_dialogs(args, profile_root, report):
@@ -15536,6 +15673,142 @@ def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=Fal
                 row["errors"].append(browser.close_message)
 
 
+def check_filtering_activity(args, stand, profile_root, report):
+    row = report["filtering_activity"] = {"errors": []}
+    fixture = Path(__file__).with_name("status-probe")
+    probe = args.evidence / "activity-status-probe.xpi"
+    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+        for name in ("install.rdf", "bootstrap.js"):
+            package.write(fixture / name, name)
+    profile = create_profile(profile_root, "filtering-activity")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "activity-probe").touch()
+    (profile / "dromyuq-rules.txt").write_text("/activity-log/manual.js$script\n", encoding="utf-8")
+    (profile / "dromyuq-imported-filters.txt").write_text(
+        "/activity-log/imported.js$script\n/activity-log/excepted.js$script\n"
+        "@@/activity-log/excepted.js$script\n/activity-log/allowed.js$script\n/activity-log/late-old$ping\n",
+        encoding="utf-8")
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    dynamic_block = f"127.0.0.1 {origin}/activity-log/dynamic.js script block"
+    dynamic_allow = f"127.0.0.1 {origin}/activity-log/allowed.js?privateParam=do-not-log script allow"
+    redacted_allow = f"127.0.0.1 {origin}/activity-log/allowed.js?… script allow"
+    (profile / "dromyuq-dynamic-rules.txt").write_text(f"{dynamic_block}\n{dynamic_allow}\n", encoding="utf-8")
+    warm, run = stand.new_run("activity-warm"), stand.new_run("activity-page")
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        initial = read_status_probe(browser, args.timeout)
+        if "error" in initial:
+            raise RuntimeError(initial["error"])
+        case = stand.runs[run]
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{origin}/activity-log/page?run={run}"
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Filtering activity HTTP fixture did not finish")
+        expected = {"manual": False, "imported": False, "excepted": True,
+                    "dynamic": False, "allowed": True, "control": True}
+        if case["result"] != expected:
+            raise RuntimeError(f"Unexpected applied rules: {case['result']!r}")
+        (profile / "activity-ready.go").touch()
+        activity = row["dialog"] = read_status_probe(browser, args.timeout, "activity.json")
+        first = activity["first"]
+        journal = first["journal"]
+        required = (
+            f"Blocked · script · {origin}/activity-log/manual.js\nManual · line 1 · /activity-log/manual.js$script",
+            f"Blocked · script · {origin}/activity-log/imported.js\nImported · line 1 · /activity-log/imported.js$script",
+            f"Allowed · script · {origin}/activity-log/excepted.js\nImported · line 3 · @@/activity-log/excepted.js$script",
+            f"Blocked · script · {origin}/activity-log/dynamic.js\nDynamic · {dynamic_block}",
+            f"Allowed · script · {origin}/activity-log/allowed.js\nDynamic · {redacted_allow}",
+        )
+        if (first["session"] != "3" or not first["page"].startswith("3 of ") or
+                len(journal.split("\n\n")) != len(required) or not all(entry in journal for entry in required) or
+                "privateParam" in journal or "privateFragment" in journal or activity["restored"] != first or
+                activity["otherTab"] != {"page": "No web page selected", "session": "3", "journal": ""} or
+                activity["nextPage"] != {"page": "0 of 0 checked requests · 127.0.0.1", "session": "4", "journal": ""} or
+                any(request["path"] == "/activity-log/late-old" for request in case["requests"])):
+            raise RuntimeError(f"Incorrect activity counters, tab attribution or rule journal: {activity!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
+def check_prototype_undefined(args, stand, profile_root, probe, report):
+    row = report["prototype_undefined"] = {"scenarios": [], "errors": []}
+    for label in ("stock", "active", "exception", "reload", "descriptor", "root"):
+        profile = create_profile(profile_root, "prototype-undefined-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        rules = "".join(f"127.0.0.1##+js(set, Object.prototype.{name}, undefined)\n"
+                        for name in ("adBlockerPop", "adblockPlugin"))
+        if label == "stock":
+            rules = ""
+        if label == "exception":
+            rules += "127.0.0.1#@#+js(set-constant.js, Object.prototype.adBlockerPop, undefined)\n"
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("prototype-undefined-warm"), stand.new_run("prototype-undefined")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/prototype-undefined/page?run={run}&mode={label}"
+            if label == "reload":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("prototype reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError("prototype reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no prototype constant result")
+            page = item["page"] = case["result"]
+            flags = ["function", "function", True, False]
+            trap = [None, False]
+            expected = {"initial": [trap, trap], "foreign": [[43, True]] * 2, "own": [[44, True]] * 2,
+                        "nullPrototype": [[45, True]] * 2, "slots": [flags, flags], "borrowedForeign": 43}
+            if label == "stock":
+                expected.update({"initial": [[42, True]] * 2, "slots": [None, None]})
+                expected.pop("borrowedForeign")
+            if label == "exception":
+                expected.update({"initial": [[42, True], trap], "slots": [None, flags]})
+                expected.pop("borrowedForeign")
+            if label == "reload":
+                expected.update({"after": [[49, True]] * 2, "cleared": [True, True]})
+            if label == "root":
+                expected["after"] = [[49, True]] * 2
+                expected["callable"] = [[51, True]] * 2
+                expected["deep"] = [[53, True]] * 2
+                expected["detached"] = None
+                expected["proxy"] = [0, True]
+            if label == "descriptor":
+                expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_current_window_onload(args, stand, profile_root, probe, report):
     row = report["current_window_onload"] = {"scenarios": [], "errors": []}
     for label in ("active", "exception", "reload", "descriptor"):
@@ -16327,6 +16600,58 @@ def check_scoped_request_types(args, stand, profile_root, report):
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(f"{host}: {browser.close_message}")
+
+
+def check_dynamic_auxiliary_resources(args, stand, profile_root, report):
+    row = report["dynamic_auxiliary_resources"] = {"scenarios": [], "errors": []}
+    cases = (
+        ("object", "object", "GET", {"object", "embed", "image", "frame"}, {"image", "frame"}),
+        ("ping", "ping", "POST", {"ping", "beacon", "fetch"}, {"fetch"}),
+        ("other", "other", "GET", {"prefetch", "fetch"}, {"fetch"}),
+    )
+    for kind, rule_type, method, complete, filtered in cases:
+        for action in ("block", "allow", "noop", "outside"):
+            profile = create_profile(profile_root, f"dynamic-{kind}-{action}")
+            stage(profile, args.xpi)
+            with (profile / "user.js").open("a", encoding="utf-8") as output:
+                if kind == "ping":
+                    output.write('\nuser_pref("browser.send_pings", true);\n')
+                if kind == "other":
+                    output.write('\nuser_pref("network.prefetch-next", true);\n')
+            origin = f"http://127.0.0.1:{stand.server_port}"
+            path = f"/{kind}-resource/asset"
+            run = stand.new_run(f"dynamic-{kind}-{action}")
+            target = f"{origin}{path}?run={run}&kind="
+            source = "elsewhere.test" if action == "outside" else "127.0.0.1"
+            disposition = "block" if action == "outside" else action
+            dynamic = f"{source} {target} {rule_type} {disposition}\n"
+            (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+            if action in ("allow", "noop"):
+                (profile / "dromyuq-imported-filters.txt").write_text(f"{path}?*${rule_type}\n", encoding="utf-8")
+            browser = Browser(args.browser, profile, f"{origin}/{kind}-resource-test?run={run}")
+            item = {"resource": kind, "action": action, "rule": dynamic}
+            row["scenarios"].append(item)
+            try:
+                case = stand.runs[run]
+                if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("no dynamic resource fixture result")
+                if kind == "ping":
+                    time.sleep(0.5)
+                with stand.lock:
+                    requested = {parse_qs(event["query"])["kind"][0] for event in case["requests"]
+                                 if event["method"] == method and event["path"] == path}
+                    page = case["result"]
+                item["requested"], item["page"] = sorted(requested), page
+                expected = filtered if action in ("block", "noop") else complete
+                if requested != expected or (kind == "ping" and page.get("link") is not True):
+                    raise RuntimeError(f"expected {sorted(expected)}, observed {item!r}")
+            except (OSError, RuntimeError, KeyError) as error:
+                row["errors"].append(f"{kind}/{action}: {error}")
+            finally:
+                browser.close()
+                item["graceful_exit"] = browser.graceful
+                if not browser.graceful:
+                    row["errors"].append(f"{kind}/{action}: browser did not quit gracefully")
 
 
 def check_other_resource(args, stand, profile_root, report):
@@ -20445,11 +20770,7 @@ def exercise(args, stand, profile_root, report):
     rules.write_text(BLOCK_RULE, encoding="utf-8-sig")
     browser, _, row = launch("block-only", active, ({"ad", "ok"}, False), "startup abi=1")
     closed(browser, row)
-    installed = active / "extensions" / ADDON
-    with zipfile.ZipFile(xpi) as package:
-        library = installed / NATIVE_ENTRY
-        if not library.is_file() or library.read_bytes() != package.read(NATIVE_ENTRY):
-            raise RuntimeError("The native library was not unpacked from the tested package.")
+    installed_parts(active, package_parts(xpi))
 
     rules.write_text(BOTH_RULES, encoding="utf-8")
     browser, _, row = launch("with-exception", active, both, "startup abi=1")
@@ -20625,8 +20946,16 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--packed-install-only", action="store_true",
+                         help="install the packed XPI using Add-ons Manager and verify its runtime library and cleanup")
     focused.add_argument("--current-window-onload-only", action="store_true",
                          help="check native window onload current-script scoping, exceptions and restoration")
+    focused.add_argument("--prototype-undefined-only", action="store_true",
+                         help="check scoped prototype constants, native assignments and teardown")
+    focused.add_argument("--filtering-activity-only", action="store_true",
+                         help="verify page counters, exact applied network rules and tab isolation")
+    focused.add_argument("--dynamic-auxiliary-resources-only", action="store_true",
+                         help="check dynamic URL precedence for objects, pings and other requests")
     focused.add_argument("--trusted-node-text-only", action="store_true",
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
@@ -21240,8 +21569,30 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report)
         elif args.quoted_storage_scriptlets_only:
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
+        elif args.packed_install_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_native_file_install(args, stand, profiles, probe, report)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
+        elif args.filtering_activity_only:
+            check_filtering_activity(args, stand, profiles, report)
+        elif args.prototype_undefined_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_prototype_undefined(args, stand, profiles, probe, report)
+            check_protected_event_listener(args, stand, profiles, probe, report)
+        elif args.dynamic_auxiliary_resources_only:
+            check_dynamic_auxiliary_resources(args, stand, profiles, report)
+            check_object_resource(args, stand, profiles, report)
+            check_ping_resource(args, stand, profiles, report)
+            check_other_resource(args, stand, profiles, report)
         elif args.current_window_onload_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21368,6 +21719,8 @@ def main():
         else:
             exercise(args, stand, profiles, report)
             probe = check_status_dialogs(args, profiles, report)
+            check_native_file_install(args, stand, profiles, probe, report)
+            check_filtering_activity(args, stand, profiles, report)
             check_reload(args, stand, profiles, probe, report)
             check_popup_attribution(args, stand, profiles, probe, report)
             if not WINDOWS and not MACOS:
@@ -21491,6 +21844,7 @@ def main():
                 check_element_remove_stack(args, stand, profiles, probe, report)
                 check_event_target_current_script(args, stand, profiles, probe, report)
                 check_current_window_onload(args, stand, profiles, probe, report)
+                check_prototype_undefined(args, stand, profiles, probe, report)
                 check_protected_event_listener(args, stand, profiles, probe, report)
                 check_trusted_fetch_literal_response(args, stand, profiles, probe, report)
                 check_trusted_string_argument(args, stand, profiles, probe, report)
@@ -21519,6 +21873,7 @@ def main():
             check_http_methods(args, stand, profiles, report)
             check_scoped_request_types(args, stand, profiles, report)
             check_other_resource(args, stand, profiles, report)
+            check_dynamic_auxiliary_resources(args, stand, profiles, report)
             check_websocket_resource(args, stand, profiles, report)
             check_remote_font_switch(args, stand, profiles, probe, report)
             check_source_domains(args, stand, profiles, probe, report)
@@ -21535,6 +21890,8 @@ def main():
         (args.evidence / "matrix.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     checks = report["scenarios"] + report["status_dialogs"] + report["reloads"] + report["imports"]
+    if "native_file_install" in report:
+        checks.append(report["native_file_install"])
     if "dynamic_ui" in report:
         checks.append(report["dynamic_ui"])
     if "rmnt_scriptlet" in report:
@@ -21663,6 +22020,10 @@ def main():
         checks.append(report["event_target_current_script"])
     if "current_window_onload" in report:
         checks.append(report["current_window_onload"])
+    if "prototype_undefined" in report:
+        checks.append(report["prototype_undefined"])
+    if "filtering_activity" in report:
+        checks.append(report["filtering_activity"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:
@@ -21685,6 +22046,8 @@ def main():
         checks.append(report["attribute_scriptlet"])
     if "other_resource" in report:
         checks.append(report["other_resource"])
+    if "dynamic_auxiliary_resources" in report:
+        checks.append(report["dynamic_auxiliary_resources"])
     if "xpath_inequality" in report:
         checks.append(report["xpath_inequality"])
     if "websocket_resource" in report:

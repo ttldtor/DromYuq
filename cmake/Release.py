@@ -21,6 +21,8 @@ PLATFORMS = {
     "macos-x64": ("Darwin_x86_64-gcc3", "libdromyuq.dylib", "AMD64", False),
 }
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+CANDIDATE_NUMBER = r"[1-9][0-9]*"
+XPI_VERSION = rf"{VERSION}(?:pre{CANDIDATE_NUMBER})?"
 NAMESPACES = {
     "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
     "em": "http://www.mozilla.org/2004/em-rdf#",
@@ -50,8 +52,8 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
     app_id = application.findtext("em:id", namespaces=NAMESPACES)
     minimum = application.findtext("em:minVersion", namespaces=NAMESPACES)
     maximum = application.findtext("em:maxVersion", namespaces=NAMESPACES)
-    if (re.fullmatch(VERSION, version or "") is None or target != expected_platform or
-            settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "true"} or app_id != PALE_MOON or
+    if (re.fullmatch(XPI_VERSION, version or "") is None or target != expected_platform or
+            settings != {"id": ADDON_ID, "bootstrap": "true", "unpack": "false"} or app_id != PALE_MOON or
             package.name != f"DromYuq-{version}-{platform}.xpi"):
         raise ValueError(f"Unexpected package name or manifest in {package.name}")
 
@@ -68,6 +70,8 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
             loaded["installed"]["files"] != installed or
             status["filtering"] != "Active" or status["rules"] != "Loaded"):
         raise ValueError(f"Browser evidence does not qualify {package.name}")
+    if "pre" in version and dialog.get("candidate") != {"version": version, "beforeFinal": True}:
+        raise ValueError(f"Pale Moon did not recognize {package.name} as older than its final version")
 
     if needs_upgrade:
         upgrade = tested["upgrade"]
@@ -81,6 +85,12 @@ def checked_package(artifacts, platform, expected_platform, native, machine, nee
                 candidate["status"]["snapshots"][0]["filtering"] != "Active" or
                 candidate["status"]["snapshots"][0]["rules"] != "Loaded"):
             raise ValueError(f"Upgrade evidence does not qualify {package.name}")
+    fresh = tested["native_file_install"]
+    if (fresh["errors"] or not fresh["graceful_exit"] or not fresh["native_deleted"] or
+            not fresh["status"]["active"] or fresh["status"]["version"] != version or
+            fresh["installed_sha256"] != digest or fresh["installed"]["files"] != installed or
+            fresh["native_sha256"] != installed[native] or fresh["http"]["errors"]):
+        raise ValueError(f"Add-ons Manager file installation does not qualify {package.name}")
     return version, minimum, maximum, package, digest
 
 
@@ -89,8 +99,12 @@ def assemble(artifacts, output, tag):
     if any(row[:3] != rows[0][:3] for row in rows[1:]):
         raise ValueError("Packages disagree on extension version or Pale Moon version range")
     if tag:
-        match = re.fullmatch(rf"v({VERSION})(?:-test\.[0-9]+)?", tag)
-        if not match or match[1] != rows[0][0]:
+        match = re.fullmatch(rf"v({VERSION})(?:(?:-test\.[0-9]+)|(?:-rc\.({CANDIDATE_NUMBER})))?", tag)
+        if not match:
+            raise ValueError("Invalid release tag")
+        project_version, candidate = match.groups()
+        expected = f"{project_version}pre{candidate}" if candidate else project_version
+        if expected != rows[0][0]:
             raise ValueError("Release tag does not match the manifest version")
 
     output.mkdir()

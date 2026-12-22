@@ -24,14 +24,18 @@ local hostnames with no registrable domain are compared as exact hosts. A
 missing or non-HTTP(S) loading context leaves the party unknown. A rule for
 only one party requires a known context.
 
-The native library is loaded by absolute path from the browser's installed,
-unpacked add-on directory. The XPI contains `dromyuq.dll` on Windows,
-`libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root. CI
-verifies the flat archive layout and installed files in Pale Moon 35.1.0.
+The Add-ons Manager installs a packed XPI. The XPI contains `dromyuq.dll` on
+Windows, `libdromyuq.so` on Linux, or `libdromyuq.dylib` on macOS at its root.
+At startup DromYuq reads only the library for the current platform from the
+installed XPI and copies it into a private, unique profile directory for that
+load. Older unpacked installations load the library from their installed add-on
+directory. CI verifies installation through the Add-ons Manager and matches the
+loaded library to the verified XPI in Pale Moon 35.1.0.
 Startup checks the ABI before
 resolving rule functions and registering the observer. Shutdown clears the
 active state and removes the observer before destroying the handle and closing
-the library. Native code uses no callbacks, timers, workers or browser APIs.
+the library. After closing the library, DromYuq removes its private copy.
+Native code uses no callbacks, timers, workers or browser APIs.
 
 The C header include/dromyuq/abi.h documents ownership, errors and byte lengths.
 The extension owns its ruleset handles and calls the same library to destroy them before
@@ -540,6 +544,16 @@ on the selected derived prototype and leave inline event handlers and
 `addEventListener` listeners available. A matching `undefined` rule takes
 precedence over `noopFunc` for the same slot. Cleanup removes the shadow that
 DromYuq installed. General prototype paths are outside this subset.
+
+### Masking named advertising properties on the page prototype
+
+Scoped `set-constant` rules can set `Object.prototype.adBlockerPop` or
+`Object.prototype.adblockPlugin` to `undefined` on a verified top-level
+page. DromYuq applies the rule when the native prototype has no existing
+property of that name. Explicit own properties on page objects, native
+prototypes in other realms and unrelated names keep their behavior.
+Reloading rules removes the owned accessor, and an exact exception
+prevents its installation.
 
 ### Aborting reads or writes to page properties
 
@@ -2139,7 +2153,11 @@ This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media
 
 An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, or `csp` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, `csp`,
+`websocket`, `popup`, `object`, `ping` or `other` as its type.
+The `ping` type covers hyperlink pings and beacons, while `object` covers
+objects and object subrequests. The `other` type requires a verified
+top-level source. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.
@@ -2265,7 +2283,7 @@ click-to-load controls are outside this subset.
 - **Pale Moon loopback test** runs with Python 3.10+. It uses Windows
   PowerShell on Windows, wmctrl and an EWMH-compatible window manager on
   Linux, and the system `osascript` on macOS.
-  It creates separate browser profiles, stages the XPI for the browser to unpack,
+  It creates separate browser profiles, stages the XPI for filtering scenarios,
   verifies HTTP requests, page execution and the status dialog, and closes
   its own browser processes. A test-only add-on opens the installed status
   dialog and records its displayed labels in the browser matrix. It presses
@@ -2358,10 +2376,12 @@ and rule line. It is disabled in ordinary profiles.
 
 ## Publishing
 
-Use a tag of the form `vX.Y.Z` for a stable release or `vX.Y.Z-test.N` for
-a prerelease. The tag must point to a commit on `main` and its version must
-match the CMake project version. Put stable release notes in
-`docs/releases/X.Y.Z.md` in that commit. Include applicable changes,
+Use a tag of the form `vX.Y.Z` for a stable release or `vX.Y.Z-rc.N` for
+a release candidate. The tag must point to a commit on `main` and its numeric
+version must match the CMake project version. A candidate uses `X.Y.ZpreN`
+as its Pale Moon add-on version so the final `X.Y.Z` can supersede it. Put release
+notes in `docs/releases/X.Y.Z.md` or `docs/releases/X.Y.Z-rc.N.md` in that
+commit. Include applicable changes,
 tested Pale Moon versions and platforms, and instructions for updating.
 The tag workflow repeats the CI matrix before publishing the qualified
 Windows x64, Linux x64, Linux ARM64, macOS Intel and macOS ARM64 XPIs with

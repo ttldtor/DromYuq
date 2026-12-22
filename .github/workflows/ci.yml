@@ -392,7 +392,8 @@ jobs:
           tag=$RELEASE_TAG
           if [[ -z "$tag" ]]; then
             version=$(sed -nE 's/^project\(DromYuq VERSION ([0-9.]+) .*$/\1/p' CMakeLists.txt)
-            tag="v$version"
+            candidate=$(sed -nE 's/^set\(DROMYUQ_RC_NUMBER ([1-9][0-9]*)\)$/\1/p' CMakeLists.txt)
+            tag="v$version${candidate:+-rc.$candidate}"
           fi
           python3 cmake/Release.py --artifacts checked-inputs --output checked-release --tag "$tag"
           (cd checked-release && sha256sum --check SHA256SUMS)
@@ -400,6 +401,12 @@ jobs:
             exit 1
           fi
           [[ ! -e invalid-release ]]
+          if [[ "$tag" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]]; then
+            if python3 cmake/Release.py --artifacts checked-inputs --output wrong-channel --tag "${BASH_REMATCH[1]}"; then
+              exit 1
+            fi
+            [[ ! -e wrong-channel ]]
+          fi
           mv checked-inputs/palemoon-macos-arm64-evidence missing-platform-evidence
           if python3 cmake/Release.py --artifacts checked-inputs --output incomplete-release --tag "$tag"; then
             exit 1

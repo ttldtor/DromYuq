@@ -72,11 +72,11 @@ A development audit imported 82,401 rules from EasyList snapshot
 [pinned import check](https://github.com/ttldtor/DromYuq/actions/runs/50817436939).
 The remaining rule is anchored to a bare IP address at the start of the URL.
 Pale Moon supplies the resolved URL with its scheme and hostname to the add-on.
-The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/51030385131)
-imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,379 rules from
-the uAssets 2026 list with 178 skipped lines. The same uAssets snapshot imported
-1,473 rules with 84 skipped lines when explicitly trusted by its SHA-256
-digest. Of those 84 lines, 55 were excluded by list conditionals.
+The latest pinned [import audit](https://github.com/ttldtor/DromYuq/actions/runs/51032561362)
+imported 57,091 EasyPrivacy rules with 5 skipped lines and 1,381 rules from
+the uAssets 2026 list with 176 skipped lines. The same uAssets snapshot imported
+1,475 rules with 82 skipped lines when explicitly trusted by its SHA-256
+digest. Of those 82 lines, 55 were excluded by list conditionals.
 
 | Rule family | Implemented in this checkout |
 | --- | --- |
@@ -96,6 +96,13 @@ skipped rules so you can check whether a list depends on them.
 
 The [import guide](docs/manual.md#importing-a-filter-list) documents selectors,
 pattern limits, and reporting of skipped lines.
+
+In the status window, **Blocked on current page** counts the checked network
+requests for the selected web document. **Show filtering activity** lists
+recent blocks, local replacements, and allowances with the applicable manual,
+imported, or dynamic rule. The journal stays in memory. It shows request URLs
+without credentials, query strings, or fragments. Cosmetic actions and
+scriptlets have their own effects and are outside these network counts.
 
 ## Write your own rules
 

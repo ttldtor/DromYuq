@@ -71,6 +71,43 @@ async function waitForStatus(dialog) {
   throw new Error("The Preferences dialog did not render a filtering status.");
 }
 
+async function checkActivity(dialog, parent) {
+  const pause = ms => new Promise(resolve => dialog.setTimeout(resolve, ms));
+  const deadline = Date.now() + 20000;
+  while (!profileFile("activity-ready.go").exists()) {
+    if (Date.now() >= deadline) throw new Error("Filtering activity fixture did not become ready.");
+    await pause(50);
+  }
+  const doc = dialog.document;
+  const browser = parent.gBrowser;
+  const original = browser.selectedTab;
+  const button = doc.getElementById("view-filtering-activity");
+  const get = () => ({page: doc.getElementById("page-activity").value,
+    session: doc.getElementById("blocked-requests").value, journal: doc.getElementById("activity-journal").value});
+  button.doCommand();
+  const first = get();
+  const tab = browser.addTab("about:blank");
+  try {
+    browser.selectedTab = tab;
+    await pause(750);
+    const otherTab = get();
+    browser.selectedTab = original;
+    await pause(750);
+    const restored = get();
+    const uri = browser.selectedBrowser.currentURI;
+    const blank = uri.prePath + "/activity-log/blank?" + uri.QueryInterface(Ci.nsIURL).query;
+    browser.selectedBrowser.loadURI(blank);
+    while (browser.selectedBrowser.contentDocument.documentURI !== blank) {
+      if (Date.now() >= deadline) throw new Error("Second activity page did not load.");
+      await pause(50);
+    }
+    await pause(750);
+    return {first, otherTab, restored, nextPage: get()};
+  } finally {
+    browser.removeTab(tab);
+  }
+}
+
 function toggle(addon, disabled) {
   return new Promise((resolve, reject) => {
     const event = disabled ? "onDisabled" : "onEnabled";
@@ -240,7 +277,15 @@ async function probe(parent) {
     const initial = await waitForStatus(dialog);
     result = { url: addon.optionsURL, snapshots: [initial],
                platform: Services.appinfo.OS + "_" + Services.appinfo.XPCOMABI };
-    if (dynamicUI) {
+    const candidateVersion = /^([0-9]+\.[0-9]+\.[0-9]+)pre[1-9][0-9]*$/.exec(addon.version);
+    if (candidateVersion) {
+      result.candidate = {version: addon.version, beforeFinal: Services.vc.compare(addon.version, candidateVersion[1]) < 0};
+    }
+    if (profileFile("activity-probe").exists()) {
+      writeResult(result);
+      result.activity = await checkActivity(dialog, parent);
+      writeResult(result.activity, "activity.json");
+    } else if (dynamicUI) {
       const doc = dialog.document;
       const node = id => doc.getElementById(id);
       const state = () => ({text: node("dynamic-working-text").value,
@@ -300,6 +345,8 @@ const ready = {
     stopReadyObserver();
     if (profileFile("json-wildcard-alias-probe").exists()) {
       observeJSONWildcardAliases();
+    } else if (profileFile("native-file-install.xpi").exists()) {
+      observeFileInstall();
     } else if (profileFile("popup-probe").exists()) {
       observePopupFixture(subject);
     } else {
@@ -307,6 +354,24 @@ const ready = {
     }
   }
 };
+
+async function observeFileInstall() {
+  try {
+    const file = profileFile("native-file-install.xpi");
+    const candidate = await new Promise(resolve => AddonManager.getInstallForFile(file, resolve));
+    const result = await new Promise(resolve => {
+      candidate.addListener({
+        onInstallFailed(install) { resolve({kind: "install-failed", errorCode: install.error}); },
+        onInstallEnded() { resolve({kind: "installed"}); },
+      });
+      candidate.install();
+    });
+    const addon = await new Promise(resolve => AddonManager.getAddonByID(ADDON, resolve));
+    writeResult({...result, version: addon && addon.version, active: addon && addon.isActive}, "native-file-install.json");
+  } catch (error) {
+    writeResult({error: String(error)}, "native-file-install.json");
+  }
+}
 
 // Test-only sandbox: exercise the private implementation without exporting product APIs.
 function observeJSONWildcardAliases() {

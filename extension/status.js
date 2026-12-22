@@ -21,7 +21,8 @@
 
   function readStatus() {
     const reply = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
-    Services.obs.notifyObservers(reply, STATUS_REQUEST, null);
+    const journal = !document.getElementById("filtering-activity").hidden;
+    Services.obs.notifyObservers(reply, STATUS_REQUEST, journal ? "activity" : null);
     return reply.data ? JSON.parse(reply.data) : null;
   }
 
@@ -31,6 +32,32 @@
     if (label.value !== value) {
       label.value = value;
     }
+    if (!status || !status.pageActivity) return;
+    const page = status.pageActivity;
+    const pageLabel = document.getElementById("page-activity");
+    const summary = page.host ? `${page.blocked} of ${page.requests} checked requests · ${page.host}`
+                              : "No web page selected";
+    if (pageLabel.value !== summary) pageLabel.value = summary;
+    if (page.entries) {
+      const entryLabel = document.getElementById("activity-summary");
+      const entrySummary = page.entries.length ? "Recent network rule decisions" : "No recent rule decisions for this page.";
+      if (entryLabel.textContent !== entrySummary) entryLabel.textContent = entrySummary;
+      const journal = document.getElementById("activity-journal");
+      const text = page.entries.map(({outcome, url, resource, source, rule}) => {
+        const location = rule && rule.line ? ` · ${rule.file ? rule.file + ":" : "line "}${rule.line}` : "";
+        return `${outcome} · ${resource} · ${url}\n${source}${location}${rule ? " · " + rule.text : ""}`;
+      }).join("\n\n");
+      if (journal.value !== text) journal.value = text;
+    }
+  }
+
+  function toggleActivity() {
+    const panel = document.getElementById("filtering-activity");
+    panel.hidden = !panel.hidden;
+    document.getElementById("view-filtering-activity").label = panel.hidden ? "Show filtering activity"
+                                                                          : "Hide filtering activity";
+    renderCount(readStatus());
+    window.sizeToContent();
   }
 
   function renderStatus(status) {
@@ -173,6 +200,7 @@
   function openStatus() {
     document.getElementById("reload-rules").addEventListener("command", reloadRules);
     document.getElementById("edit-dynamic-rules").addEventListener("command", toggleDynamicEditor);
+    document.getElementById("view-filtering-activity").addEventListener("command", toggleActivity);
     document.getElementById("dynamic-working-text").addEventListener("input", () => updateDynamicButtons());
     document.getElementById("apply-dynamic-rules").addEventListener("command", () => runDynamicCommand("apply"));
     document.getElementById("save-dynamic-rules").addEventListener("command", () => runDynamicCommand("save"));

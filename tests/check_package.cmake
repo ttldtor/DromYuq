@@ -25,7 +25,7 @@ string(REPLACE "\r\n" "\n" archive_members "${archive_members}")
 string(REPLACE "\n" ";" archive_members "${archive_members}")
 get_filename_component(native_name "${NATIVE_LIBRARY}" NAME)
 set(expected
-  install.rdf bootstrap.js chrome.manifest status.xul status.js filter-import.jsm
+  install.rdf bootstrap.js chrome.manifest status.xul status.js filter-import.jsm filter-activity.jsm
   cosmetic.jsm procedural-text.jsm procedural-xpath.jsm hostname-scopes.jsm html-filters.jsm html-response.jsm
   scriptlets.jsm node-text-scriptlets.jsm attribute-scriptlets.jsm xhr-scriptlets.jsm
   dynamic.jsm document-blocking.jsm popup-policy.jsm

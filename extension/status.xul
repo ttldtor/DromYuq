@@ -21,6 +21,10 @@
         <label id="blocked-requests" value="0"/>
       </row>
       <row align="center">
+        <label value="Blocked on current page" control="page-activity"/>
+        <label id="page-activity" value="No web page selected"/>
+      </row>
+      <row align="center">
         <label value="Rules"/>
         <label id="rules-status"/>
       </row>
@@ -43,7 +47,13 @@
   <hbox>
     <button id="reload-rules" label="Reload rules" disabled="true"/>
     <button id="edit-dynamic-rules" label="Edit dynamic rules…" disabled="true"/>
+    <button id="view-filtering-activity" label="Show filtering activity"/>
   </hbox>
+  <vbox id="filtering-activity" hidden="true">
+    <description id="activity-summary" role="status"/>
+    <html:textarea id="activity-journal" aria-label="Recent network rule decisions"
+                   rows="8" cols="62" readonly="readonly" spellcheck="false" style="font-family: monospace;"/>
+  </vbox>
   <vbox id="dynamic-editor" hidden="true">
     <html:textarea id="dynamic-working-text" aria-label="Temporary dynamic rules"
                    rows="8" cols="62" spellcheck="false" style="font-family: monospace; resize: vertical;"/>
