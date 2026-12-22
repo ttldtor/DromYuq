@@ -4295,6 +4295,7 @@ function installCurrentEventTargetAbort(page, document, window, signal, group, w
     validate();
     if (protection && protection.current()) return;
     assignEventListenerProperty(this, owner, name, next, valueAfterWrite => {
+      if (protection) Object.defineProperty(owner, name, {...method, value: valueAfterWrite});
       value = valueAfterWrite;
       assigned = true;
     });

@@ -266,6 +266,7 @@ const query = new URLSearchParams(location.search);
 const run = query.get("run");
 const mode = query.get("mode");
 const owner = EventTarget.prototype;
+const originalEventTarget = EventTarget;
 const initial = Object.getOwnPropertyDescriptor(owner, "addEventListener");
 const target = document.createElement("button");
 function count(type, method) {
@@ -331,7 +332,11 @@ function crossDocument() {
     result.ordinaryWrite = Boolean(assigned && assigned.value === replacement &&
       assigned.configurable && assigned.enumerable && assigned.writable);
     owner.addEventListener = replacement;
-    result.prototypeWrite = owner.addEventListener === replacement;
+    const written = Object.getOwnPropertyDescriptor(owner, "addEventListener");
+    result.prototypeWrite = Boolean(written && written.value === replacement &&
+      written.configurable && written.enumerable === initial.enumerable && written.writable);
+    window.EventTarget = originalEventTarget;
+    result.retiredAfterRestore = count("click", originalFunction);
   }
   if (mode === "document" || mode === "document-stock") await crossDocument();
   if (mode === "reload" || mode === "composed") {
@@ -10228,7 +10233,7 @@ def check_protected_event_listener(args, stand, profile_root, probe, report):
             if label == "descriptor":
                 expected["pageSlot"] = True
             if label in ("root", "composed-root"):
-                expected.update({"ordinaryWrite": True, "prototypeWrite": True})
+                expected.update({"ordinaryWrite": True, "prototypeWrite": True, "retiredAfterRestore": 1})
             if label == "document-stock":
                 stock_retired = item["page"].get("retired")
                 if stock_retired not in ([1, 1], ["permission-denied", "permission-denied"]):
