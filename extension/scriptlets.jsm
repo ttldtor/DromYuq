@@ -46,6 +46,9 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
+const MAX_INERT_HTML_LOOKUPS = 128;
+const MAX_INERT_HTML_WAIT_MS = 20000;
 // UTF-8 needs at most three bytes per UTF-16 unit, bounding this read to 48 KiB without another value copy.
 const MAX_COOKIE_TEXT_UNITS = 16 * 1024;
 const MAX_COOKIE_ENTRIES = 128;
@@ -1191,6 +1194,19 @@ function parseTrustedObjectConstant(args) {
   } catch (_) { return null; }
 }
 
+function parseInertHTML(args) {
+  if (args.length !== 3 || !args[1] || args[1].length > MAX_INERT_HTML_SELECTOR_LENGTH) return null;
+  const selector = args[1];
+  const segments = selector.split(/ *> */);
+  if (segments.length > 4 || segments.some(segment =>
+    !/^(?:[#.][a-zA-Z_][\w-]*|[a-z][a-z0-9]*(?:\[data-[a-z0-9-]+\])?)$/.test(segment))) return null;
+  const div = /^<div id="([a-zA-Z_][\w-]{0,127})"><\/div>$/.exec(args[2]);
+  if (!div && args[2] !== "<iframe></iframe>") return null;
+  const tag = div ? "div" : "iframe", id = div ? div[1] : "";
+  return {family: "inertHTML", selector, tag, id, requiresTrust: true,
+    key: "trusted-inert-html:" + JSON.stringify(args.slice(1))};
+}
+
 function parseAction(body, exception, trustedSource, mustQuote) {
   if (exception && !mustQuote && !body.trim()) {
     return { family: "all", broad: true };
@@ -1200,6 +1216,9 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   const token = (args[0] || "").replace(/\.js$/, "");
   if (token === "trusted-replace-argument") {
     return trustedSource || exception ? parseSelectorArgument(args) : null;
+  }
+  if (token === "trusted-create-html") {
+    return trustedSource || exception ? parseInertHTML(args) : null;
   }
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
@@ -3956,6 +3975,53 @@ function applyStorageRule(window, rule) {
   }
 }
 
+function startInertHTML(document, window, rules, stillTrusted) {
+  const namespace = "http://www.w3.org/1999/xhtml";
+  const pending = new Set(rules);
+  const deadline = Date.now() + MAX_INERT_HTML_WAIT_MS;
+  let live = true, remaining = MAX_INERT_HTML_LOOKUPS, expiry = null, observer = null;
+  const current = () => live && Date.now() < deadline && stillTrusted() && !window.closed &&
+    window.document === document;
+  const stop = () => {
+    if (!live) return;
+    live = false;
+    if (observer) observer.disconnect();
+    if (expiry) expiry.cancel();
+    pending.clear();
+    try { window.removeEventListener("pagehide", stop, true); } catch (_) { }
+  };
+  const apply = () => {
+    try {
+      for (const rule of pending) {
+        if (!current() || remaining === 0) { stop(); return; }
+        --remaining;
+        const parent = document.querySelector(rule.selector);
+        if (!parent || parent.namespaceURI !== namespace || parent.ownerDocument !== document ||
+            !document.documentElement || !document.documentElement.contains(parent)) continue;
+        const child = document.createElementNS(namespace, rule.tag);
+        if (rule.id) child.setAttribute("id", rule.id);
+        pending.delete(rule);
+        if (!current()) { stop(); return; }
+        parent.appendChild(child);
+      }
+      if (!pending.size || remaining === 0) stop();
+    } catch (_) {
+      stop();
+    }
+  };
+  try {
+    observer = new window.MutationObserver(apply);
+    observer.observe(document, {childList: true, subtree: true, attributes: true});
+    window.addEventListener("pagehide", stop, true);
+    expiry = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    expiry.initWithCallback({notify: stop}, MAX_INERT_HTML_WAIT_MS, Ci.nsITimer.TYPE_ONE_SHOT);
+    apply();
+  } catch (_) {
+    stop();
+  }
+  return stop;
+}
+
 const observer = {
   observe(subject) {
     if (!active.length) {
@@ -4043,6 +4109,12 @@ const observer = {
       const documentTrustDigest = trustedDigest;
       const mayUseTrustedScriptlet = () => documentTrustDigest !== null && documentTrustDigest === trustedDigest &&
         documentTrustDigest === configuredTrustDigest();
+      const inertHTMLRules = applicable.filter(rule => rule.family === "inertHTML");
+      if (inertHTMLRules.length) {
+        const generation = currentScriptGeneration;
+        const stillTrusted = () => generation === currentScriptGeneration && mayUseTrustedScriptlet();
+        records.push({stop: startInertHTML(document, window, inertHTMLRules, stillTrusted)});
+      }
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {

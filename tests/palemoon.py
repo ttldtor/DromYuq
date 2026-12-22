@@ -3435,6 +3435,32 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/trusted-inert-html/page":
+            body = b'''<!doctype html><html><head><link rel="icon" href="data:,"></head><body><script>
+const query = new URLSearchParams(location.search), run = query.get("run");
+const expired = query.has("expire");
+if (expired) {
+  for (let id = 1; id <= 128; id++) clearTimeout(id);
+}
+fetch("/scriptlet-fetch-length/hold?run=" + run).then(() => setTimeout(() => {
+  const slot = document.createElement("div");
+  slot.id = "slot";
+  const record = document.createElement("div");
+  const first = document.createElement("div"), second = document.createElement("div");
+  record.append(first, second);
+  slot.appendChild(record);
+  document.body.appendChild(slot);
+  setTimeout(() => record.setAttribute("data-hook", ""), 25);
+  setTimeout(() => {
+    const div = document.head.querySelector("#created-id");
+    const frame = first.querySelector("iframe");
+    const shape = node => node ? {kind:node.localName, names:node.getAttributeNames(), empty:!node.childNodes.length} : null;
+    fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({head:shape(div), first:shape(frame),
+      children:record.querySelectorAll("iframe").length, rejected:!!document.getElementById("dangerous")})});
+  }, 120);
+}, expired ? 20500 : 0));
+</script></body></html>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-fetch-length/hold":
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
@@ -4904,6 +4930,44 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
             body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-target":
             body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/scheme-navigation/page":
+            with self.server.lock:
+                configured = json.dumps(case["scheme_navigation"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const config = CONFIG;
+const current = new URLSearchParams(location.search).get("run");
+const seen = [];
+const frame = document.createElement("iframe");
+let popup;
+addEventListener("message", event => {
+  if (event.origin !== config.origin || !event.data || event.data.run !== current) return;
+  if (event.source === frame.contentWindow && event.data.kind === "frame") seen.push("frame");
+  if (event.source === popup && event.data.kind === "popup") seen.push("popup");
+});
+frame.src = config.origin + "/scheme-navigation/target?kind=frame&run=" + current;
+document.body.appendChild(frame);
+popup = open(config.origin + "/scheme-navigation/target?kind=popup&run=" + current, "_blank");
+const deadline = performance.now() + 2500;
+function finish() {
+  if (popup && !popup.closed) popup.close();
+  fetch("/result?run=" + current, {method:"POST", body:JSON.stringify({seen, opened:Boolean(popup)})});
+}
+function wait() {
+  if ((config.expected.length && config.expected.every(kind => seen.includes(kind))) || performance.now() >= deadline) {
+    setTimeout(finish, 200);
+  } else setTimeout(wait, 50);
+}
+wait();
+</script></body>'''.replace("CONFIG", configured)).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/scheme-navigation/target":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const kind = query.get("kind");
+const owner = kind === "popup" ? opener : parent;
+if (owner) owner.postMessage({kind,run:query.get("run")}, "*");
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/popup27-test":
             body, mime = POPUP_FILTER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup30-reuse-test":
@@ -12121,6 +12185,67 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
+    row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
+    selector = "#slot > div[data-hook] > div"
+    frame = f"trusted-create-html, {selector}, <iframe></iframe>"
+    rules = ('127.0.0.1##+js(trusted-create-html, head, <div id="created-id"></div>)\n'
+             f"127.0.0.1##+js({frame})\n"
+             '127.0.0.1##+js(trusted-create-html, head, <iframe id="dangerous" src="/unexpected"></iframe>)\n'
+             '127.0.0.1##+js(trusted-create-html, body, <div id="dangerous" onclick="void 0"></div>)\n')
+    for label in (("trusted", "untrusted", "exception", "revoked", "expired") if extended else ("trusted", "revoked")):
+        profile = create_profile(profile_root, "trusted-inert-html-" + label)
+        text = rules + (f"127.0.0.1#@#+js({frame})\n" if label == "exception" else "")
+        encoded = text.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+        if label != "untrusted":
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "revoked" else "import-probe")).touch()
+        warm, run = stand.new_run("trusted-inert-html-warm"), stand.new_run("trusted-inert-html-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                delay_case = "&expire=1" if label == "expired" else ""
+                stand.runs[warm]["next"] = f"{origin}/trusted-inert-html/page?run={run}{delay_case}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing inert HTML checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing inert HTML result for {label}")
+            with stand.lock:
+                item["page"], item["http"] = case["result"], list(case["requests"])
+            head = None if label == "untrusted" else {"kind": "div", "names": ["id"], "empty": True}
+            child = {"kind": "iframe", "names": [], "empty": True} if label == "trusted" else None
+            expected = {"head": head, "first": child, "children": int(child is not None), "rejected": False}
+            if item["page"] != expected or any(event["path"] == "/unexpected" for event in item["http"]):
+                raise RuntimeError(f"Unexpected inert HTML result for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / ("reload-stop" if label == "revoked" else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_object_constant(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_object_constant"] = {"scenarios": [], "errors": []}
     source = "constants.dromyuq.test"
@@ -13576,6 +13701,94 @@ def check_silent_mp3_replacement(args, stand, profile_root, report, extended=Tru
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
                 row["errors"].append(browser.close_message)
+
+
+def check_patternless_script_redirect(args, stand, profile_root, report):
+    row = report["patternless_script_redirect"] = {"scenarios": [], "errors": []}
+    source, asset, excluded = "page.dromyuq.test", "asset.dromyuq.test", "excluded.dromyuq.test"
+    port = stand.server_port
+    paths = "/pattern/redirect-scopes/"
+    rules = f"$script,redirect-rule=noopjs,from={source},to=~{excluded}\n"
+    for name in ("replace", "exact", "excluded", "previous"):
+        rules += f"{paths}{name}$script\n"
+    rules += (f"@@{paths}exact$script,redirect-rule=noopjs\n"
+              f"{paths}previous$script,redirect-rule=noopjs\n")
+    for host in (source, "outside.test"):
+        profile = create_profile(profile_root, "patternless-script-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},{asset},{excluded}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("patternless-script-warm"), stand.new_run("patternless-script")
+        expected = {"control": "original", "replace": "local" if host == source else "blocked", "exact": "blocked",
+                    "excluded": "blocked", "previous": "local"}
+        requests = [{"name": name, "url": f"http://{excluded if name == 'excluded' else asset}:{port}"
+                                          f"{paths}{name}?run={run}", "image": False} for name in expected]
+        case = stand.runs[run]
+        with stand.lock:
+            case["pattern_cases"] = requests
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        item = {"source": host, "expected": expected}
+        row["scenarios"].append(item)
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = f"http://{host}:{port}/pattern-test?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing patternless redirect result for {host}")
+            with stand.lock:
+                item["page"] = case["result"]
+                item["http"] = list(case["requests"])
+            for request in requests:
+                name, url = request["name"], urlsplit(request["url"])
+                outcome = expected[name]
+                hits = sum(event["method"] == "GET" and event["path"] == url.path and event["host"] == url.netloc
+                           and event["query"] == url.query for event in item["http"])
+                marker = {"loaded": outcome != "blocked", "executed": outcome == "original"}
+                if hits != int(outcome == "original") or item["page"].get(name) != marker:
+                    raise RuntimeError(f"Unexpected {host} {name}: {item['page'].get(name)!r}, {hits} GETs")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
+    profile = create_profile(profile_root, "patternless-script-capacity")
+    stage(profile, args.xpi)
+    image = "/pattern/redirect-capacity/image"
+    existing = "".join(f"||asset{index}.test^$script,redirect-rule=noopjs\n" for index in range(127))
+    rules = (f"$script,redirect-rule=noopjs,from={source},to=~{excluded}\n" + existing +
+             f"{image}$image,redirect=nooptext\n")
+    (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+    run = stand.new_run("patternless-redirect-capacity")
+    root = f"http://127.0.0.1:{port}"
+    case = stand.runs[run]
+    with stand.lock:
+        case["pattern_cases"] = [{"name": "image", "image": True, "url": f"{root}{image}?run={run}"}]
+    browser = Browser(args.browser, profile, f"{root}/pattern-test?run={run}")
+    item = {"source": "capacity"}
+    row["scenarios"].append(item)
+    try:
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Missing existing staged image result at the redirect row limit")
+        with stand.lock:
+            item["page"] = case["result"]
+            item["http"] = list(case["requests"])
+        if item["page"].get("image") != {"loaded": False, "executed": False} or any(
+                event["method"] == "GET" and event["path"] == image for event in item["http"]):
+            raise RuntimeError(f"The new script rule displaced an existing image replacement: {item['page']!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        browser.close()
+        item["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
 
 
 def check_local_replacements(args, stand, profile_root, probe, report):
@@ -17060,6 +17273,53 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
         row["errors"].extend(item["errors"])
 
 
+def check_first_party_scheme_navigation(args, stand, profile_root, report):
+    row = report["first_party_scheme_navigation"] = {"scenarios": [], "errors": []}
+    target = "nav.dromyuq.test"
+    port = stand.server_port
+    origin = f"http://{target}:{port}"
+    for name, host, expected in (("first", "page.dromyuq.test", []),
+                                 ("exception", "page.dromyuq.test", ["frame"]),
+                                 ("third", "page.other.test", ["frame", "popup"])):
+        profile = create_profile(profile_root, "first-party-scheme-" + name)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},{target}");\n')
+        rules = f"://{target}^$frame,popup,1p\n"
+        if name == "exception":
+            rules += f"@@://{target}^$frame,first-party\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        stage(profile, args.xpi)
+        run = stand.new_run("first-party-scheme-" + name)
+        with stand.lock:
+            case = stand.runs[run]
+            case["scheme_navigation"] = {"origin": origin, "expected": expected}
+        browser = Browser(args.browser, profile, f"http://{host}:{port}/scheme-navigation/page?run={run}")
+        item = {"name": name, "expected": expected}
+        row["scenarios"].append(item)
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing frame and popup results for {name}")
+            with stand.lock:
+                item["result"] = case["result"]
+                item["http"] = list(case["requests"])
+            wire = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in item["http"]
+                           if event["method"] == "GET" and event["path"] == "/scheme-navigation/target")
+            if Counter(item["result"]["seen"]) != Counter(expected) or wire != Counter(expected):
+                raise RuntimeError(f"Unexpected frame and popup results for {name}: {item['result']!r}, {dict(wire)!r}")
+            if "popup" in expected and not item["result"]["opened"]:
+                raise RuntimeError(f"The browser did not open the positive popup control for {name}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_popup_filter(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-filter")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -18037,6 +18297,7 @@ def main():
                     package.write(fixture / name, name)
             check_popup_filter(args, stand, profiles, probe, report)
             check_popup_site_switch(args, stand, profiles, probe, report)
+            check_first_party_scheme_navigation(args, stand, profiles, report)
         elif args.popup_class_only:
             check_popup_class_scriptlet(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -18050,6 +18311,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_object_constant(args, stand, profiles, probe, report)
+            check_trusted_inert_html(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18420,6 +18682,7 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_silent_mp3_replacement(args, stand, profiles, report)
+            check_patternless_script_redirect(args, stand, profiles, report)
             check_local_replacements(args, stand, profiles, probe, report)
         elif args.adsbygoogle_replacement_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -18465,6 +18728,7 @@ def main():
             check_dynamic_editor(args, stand, profiles, report)
             check_dynamic_ui(args, stand, profiles, report, probe)
             check_popup_filter(args, stand, profiles, probe, report)
+            check_first_party_scheme_navigation(args, stand, profiles, report)
             check_popup_site_switch(args, stand, profiles, probe, report)
             check_dynamic_url_rules(args, stand, profiles, probe, report)
             check_import(args, stand, profiles, probe, report)
@@ -18517,6 +18781,7 @@ def main():
             check_imported_csp(args, stand, profiles, probe, report)
             check_local_replacements(args, stand, profiles, probe, report)
             check_adsbygoogle_replacement(args, stand, profiles, report, extended=False)
+            check_patternless_script_redirect(args, stand, profiles, report)
             check_silent_mp3_replacement(args, stand, profiles, report, extended=False)
             check_opaque_popup_filter(args, stand, profiles, report)
             check_csp_report_switch(args, stand, profiles, report)
@@ -18568,6 +18833,7 @@ def main():
             check_navigator_gpc(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
+            check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -18803,6 +19069,8 @@ def main():
         checks.append(report["listener_source_classes"])
     if "trusted_object_constant" in report:
         checks.append(report["trusted_object_constant"])
+    if "trusted_inert_html" in report:
+        checks.append(report["trusted_inert_html"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
@@ -18823,6 +19091,8 @@ def main():
         checks.append(report["query_prune"])
     if "local_replacements" in report:
         checks.append(report["local_replacements"])
+    if "patternless_script_redirect" in report:
+        checks.append(report["patternless_script_redirect"])
     if "silent_mp3_replacement" in report:
         checks.append(report["silent_mp3_replacement"])
     if "adsbygoogle_replacement" in report:
@@ -18905,6 +19175,8 @@ def main():
         checks.append(report["dynamic_editor"])
     if "popup_filter" in report:
         checks.append(report["popup_filter"])
+    if "first_party_scheme_navigation" in report:
+        checks.append(report["first_party_scheme_navigation"])
     if "popup_site_switch" in report:
         checks.append(report["popup_site_switch"])
     if "dynamic_url_rules" in report:

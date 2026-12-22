@@ -875,6 +875,7 @@ private:
       IMAGE_SUFFIX,
       MEDIA_KEYWORD
     } scopedLiteral = ScopedLiteral::NONE;
+    bool firstPartyNavigationSeparator = false;
     bool limited = false;
     bool extended = false;
 
@@ -1053,6 +1054,8 @@ private:
   std::vector<OpaqueGlobRule> opaqueGlobRules;
   std::vector<Rule> dddataPopupRules;
   std::vector<Rule> lateLiteralRules;
+  std::vector<Rule> incompleteFirstPartyNavigationExceptions;
+  ResourceMask incompleteFirstPartyNavigationExceptionOverflow = 0;
   std::vector<EntityScope> entityScopes;
   std::vector<Ruleset> entityMatchers;
   ScopeIndex sourceIndex;
@@ -2393,6 +2396,14 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     scopes.scopedLiteral = FilterScopes::ScopedLiteral::MEDIA_KEYWORD;
   }
 
+  constexpr auto frameAndPopup = resourceBit(Resource::SUBDOCUMENT) | resourceBit(Resource::POPUP);
+  if (!scopes.active() && !parentSourceScoped && !regexPattern && !allTypes && !denyallow && excluded == 0 &&
+      included != 0 && (included & ~frameAndPopup) == 0 && party == PartyRestriction::FIRST && pattern.size() > 4 &&
+      pattern.starts_with("://") && pattern.ends_with('^')) {
+    const auto hostname = pattern.substr(3, pattern.size() - 4);
+    scopes.firstPartyNavigationSeparator = hostname.contains('.') && dnsScopeName(hostname);
+  }
+
   if (!scopes.active() && !regexPattern && !allTypes && excluded == 0 && pattern.size() <= 128) {
     const auto safe = [](std::string_view value) {
       return !value.empty() && std::ranges::all_of(value, [](char c) {
@@ -2480,7 +2491,8 @@ std::expected<Ruleset::Rule, std::uint32_t> Ruleset::parseFilterRule(std::string
     }
   }
 
-  if (scopes.lateLiteralSyntax || scopes.scopedLiteral != FilterScopes::ScopedLiteral::NONE) {
+  if (scopes.lateLiteralSyntax || scopes.scopedLiteral != FilterScopes::ScopedLiteral::NONE ||
+      scopes.firstPartyNavigationSeparator) {
     Rule rule{.pattern = std::string(pattern), .line = line, .resources = resources, .action = action, .party = party};
     if (scopes.scopedLiteral == FilterScopes::ScopedLiteral::MEDIA_KEYWORD) {
       rule.pattern = scopedMediaKeyword(pattern);
@@ -2816,6 +2828,7 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   std::size_t cancellationBytes = 0;
   std::vector<ImportLine> scopedImageSuffixes;
   std::vector<ImportLine> scopedMediaKeywords;
+  std::vector<ImportLine> firstPartyNavigationSeparators;
   const auto registerCancellation = [&](std::string key, ResourceMask atoms) {
     const auto found = cancellations.find(key);
 
@@ -2872,7 +2885,8 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
       auto priority = ImportPriority::BASE;
       const auto rule = parseFilterRule(line.text, line.number, scope, &identity, nullptr, &priority,
                                         MAX_EXTENDED_SOURCE_DOMAINS, parentSourceScoped);
-      if (!identity.badfilter || scope.scopedLiteral != FilterScopes::ScopedLiteral::NONE) {
+      if (!identity.badfilter || scope.scopedLiteral != FilterScopes::ScopedLiteral::NONE ||
+          scope.firstPartyNavigationSeparator) {
         return;
       }
       if (rule && scope.lateLiteralSyntax && !lateLiteralCancellationPhase) {
@@ -3190,6 +3204,12 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
         deferred.push_back(classified);
         dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED);
 
+        return;
+      }
+
+      if (rule && scope.firstPartyNavigationSeparator) {
+        firstPartyNavigationSeparators.push_back(classified);
+        dispositions[number - 1] = static_cast<std::uint8_t>(ImportDisposition::UNSUPPORTED);
         return;
       }
 
@@ -4360,6 +4380,56 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   admitScopedLiterals(scopedImageSuffixes, Resource::IMAGE);
   admitScopedLiterals(scopedMediaKeywords, Resource::MEDIA);
   output.lateNegativePathIndex.finish();
+
+  auto navigationCancellationLimit = ImportLimitReason::NONE;
+  for (const auto &line : firstPartyNavigationSeparators) {
+    if (!line.text.contains("badfilter"))
+      continue;
+    CancellationIdentity identity;
+    FilterScopes scope;
+    const auto rule = parseFilterRule(line.text, line.number, scope, &identity);
+    if (!rule || !identity.badfilter || !identity.key)
+      continue;
+    const auto reason = registerCancellation(std::move(*identity.key), identity.atoms);
+    recordScopedLiteral(
+      line, reason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER : ImportDisposition::LIMIT, reason);
+    if (reason != ImportLimitReason::NONE)
+      navigationCancellationLimit = reason;
+  }
+
+  for (const bool exceptions : {true, false}) {
+    for (const auto &line : firstPartyNavigationSeparators) {
+      if (line.text.starts_with("@@") != exceptions)
+        continue;
+      CancellationIdentity identity;
+      FilterScopes scope;
+      auto rule = parseFilterRule(line.text, line.number, scope, &identity);
+      if (!rule || identity.badfilter || !identity.key)
+        continue;
+      const auto found = cancellations.find(*identity.key);
+      if (found != cancellations.end())
+        rule->resources &= ~(identity.atoms & found->second);
+      if (rule->resources == 0) {
+        recordScopedLiteral(line, ImportDisposition::CANCELLED);
+        continue;
+      }
+      auto reason = navigationCancellationLimit;
+      if (reason == ImportLimitReason::NONE && output.lateLiteralRules.size() >= MAX_LATE_LITERAL_RULES)
+        reason = ImportLimitReason::NETWORK_COUNT;
+      if (reason != ImportLimitReason::NONE) {
+        recordScopedLiteral(line, ImportDisposition::LIMIT, reason);
+        if (exceptions) {
+          if (output.incompleteFirstPartyNavigationExceptions.size() < MAX_LATE_LITERAL_RULES)
+            output.incompleteFirstPartyNavigationExceptions.push_back(std::move(*rule));
+          else
+            output.incompleteFirstPartyNavigationExceptionOverflow |= rule->resources;
+        }
+        continue;
+      }
+      output.lateLiteralRules.push_back(std::move(*rule));
+      recordScopedLiteral(line, ImportDisposition::IMPORTED);
+    }
+  }
   lines = number;
 
   if (capacity) {
@@ -6228,9 +6298,16 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
   const auto incompleteDecision = [&]() noexcept {
     const bool uncertainDocumentBlock =
       uncertainDocumentRegexException && request.resource == Resource::DOCUMENT && result.decision == Decision::BLOCK;
+    const bool uncertainFirstPartyNavigation =
+      result.decision == Decision::BLOCK && !result.important && party == Party::FIRST && !normalized.empty() &&
+      ((incompleteFirstPartyNavigationExceptionOverflow & resourceBit(request.resource)) != 0 ||
+       std::ranges::any_of(incompleteFirstPartyNavigationExceptions, [&](const Rule &rule) {
+         return rule.appliesTo(request.resource) && matchesScopedLiteral(normalized, rule.pattern);
+       }));
 
     return !result.important && result.decision != Decision::EXCEPTION &&
-           (exhausted || uncertainDocumentBlock || (result.decision == Decision::BLOCK && incompleteScopedLiteral()));
+           (exhausted || uncertainDocumentBlock ||
+            (result.decision == Decision::BLOCK && (incompleteScopedLiteral() || uncertainFirstPartyNavigation)));
   };
   const auto matchRegex = [&](const Ruleset &ruleset) {
     for (const auto &item : ruleset.regexRules) {
@@ -6403,6 +6480,8 @@ Match Ruleset::matchContextImpl(Request request, std::string_view url, Party par
             (end == url.size() || networkSeparator(url[end]))) { matched = true; break; }
         position = url.find(core, position + 1);
       }
+    } else if (rule.pattern.starts_with("://")) {
+      matched = matchesScopedLiteral(url, rule.pattern);
     } else {
       const auto split = rule.pattern.find('*');
       const auto first = std::string_view(rule.pattern).substr(0, split);
