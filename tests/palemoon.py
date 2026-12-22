@@ -4904,6 +4904,44 @@ else fetch('/result?run=' + run, {method:'POST', body:JSON.stringify({href:locat
             body, mime = POPUP_FIXTURE_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup-target":
             body, mime = POPUP_TARGET_PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/scheme-navigation/page":
+            with self.server.lock:
+                configured = json.dumps(case["scheme_navigation"])
+            body = ('''<!doctype html><link rel="icon" href="data:,"><body><script>
+const config = CONFIG;
+const current = new URLSearchParams(location.search).get("run");
+const seen = [];
+const frame = document.createElement("iframe");
+let popup;
+addEventListener("message", event => {
+  if (event.origin !== config.origin || !event.data || event.data.run !== current) return;
+  if (event.source === frame.contentWindow && event.data.kind === "frame") seen.push("frame");
+  if (event.source === popup && event.data.kind === "popup") seen.push("popup");
+});
+frame.src = config.origin + "/scheme-navigation/target?kind=frame&run=" + current;
+document.body.appendChild(frame);
+popup = open(config.origin + "/scheme-navigation/target?kind=popup&run=" + current, "_blank");
+const deadline = performance.now() + 2500;
+function finish() {
+  if (popup && !popup.closed) popup.close();
+  fetch("/result?run=" + current, {method:"POST", body:JSON.stringify({seen, opened:Boolean(popup)})});
+}
+function wait() {
+  if ((config.expected.length && config.expected.every(kind => seen.includes(kind))) || performance.now() >= deadline) {
+    setTimeout(finish, 200);
+  } else setTimeout(wait, 50);
+}
+wait();
+</script></body>'''.replace("CONFIG", configured)).encode("utf-8")
+            mime = "text/html; charset=utf-8"
+        elif path == "/scheme-navigation/target":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+const query = new URLSearchParams(location.search);
+const kind = query.get("kind");
+const owner = kind === "popup" ? opener : parent;
+if (owner) owner.postMessage({kind,run:query.get("run")}, "*");
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/popup27-test":
             body, mime = POPUP_FILTER_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path == "/popup30-reuse-test":
@@ -17060,6 +17098,53 @@ def check_popup_site_switch(args, stand, profile_root, probe, report):
         row["errors"].extend(item["errors"])
 
 
+def check_first_party_scheme_navigation(args, stand, profile_root, report):
+    row = report["first_party_scheme_navigation"] = {"scenarios": [], "errors": []}
+    target = "nav.dromyuq.test"
+    port = stand.server_port
+    origin = f"http://{target}:{port}"
+    for name, host, expected in (("first", "page.dromyuq.test", []),
+                                 ("exception", "page.dromyuq.test", ["frame"]),
+                                 ("third", "page.other.test", ["frame", "popup"])):
+        profile = create_profile(profile_root, "first-party-scheme-" + name)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("dom.disable_open_during_load", false);\n'
+                         'user_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{host},{target}");\n')
+        rules = f"://{target}^$frame,popup,1p\n"
+        if name == "exception":
+            rules += f"@@://{target}^$frame,first-party\n"
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        stage(profile, args.xpi)
+        run = stand.new_run("first-party-scheme-" + name)
+        with stand.lock:
+            case = stand.runs[run]
+            case["scheme_navigation"] = {"origin": origin, "expected": expected}
+        browser = Browser(args.browser, profile, f"http://{host}:{port}/scheme-navigation/page?run={run}")
+        item = {"name": name, "expected": expected}
+        row["scenarios"].append(item)
+        try:
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing frame and popup results for {name}")
+            with stand.lock:
+                item["result"] = case["result"]
+                item["http"] = list(case["requests"])
+            wire = Counter(parse_qs(event["query"]).get("kind", [""])[0] for event in item["http"]
+                           if event["method"] == "GET" and event["path"] == "/scheme-navigation/target")
+            if Counter(item["result"]["seen"]) != Counter(expected) or wire != Counter(expected):
+                raise RuntimeError(f"Unexpected frame and popup results for {name}: {item['result']!r}, {dict(wire)!r}")
+            if "popup" in expected and not item["result"]["opened"]:
+                raise RuntimeError(f"The browser did not open the positive popup control for {name}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_popup_filter(args, stand, profile_root, probe, report):
     profile = create_profile(profile_root, "popup-filter")
     with (profile / "user.js").open("a", encoding="utf-8") as output:
@@ -18021,6 +18106,7 @@ def main():
                     package.write(fixture / name, name)
             check_popup_filter(args, stand, profiles, probe, report)
             check_popup_site_switch(args, stand, profiles, probe, report)
+            check_first_party_scheme_navigation(args, stand, profiles, report)
         elif args.popup_class_only:
             check_popup_class_scriptlet(args, stand, profiles, report)
             check_constant_scriptlet(args, stand, profiles, report)
@@ -18449,6 +18535,7 @@ def main():
             check_dynamic_editor(args, stand, profiles, report)
             check_dynamic_ui(args, stand, profiles, report, probe)
             check_popup_filter(args, stand, profiles, probe, report)
+            check_first_party_scheme_navigation(args, stand, profiles, report)
             check_popup_site_switch(args, stand, profiles, probe, report)
             check_dynamic_url_rules(args, stand, profiles, probe, report)
             check_import(args, stand, profiles, probe, report)
@@ -18889,6 +18976,8 @@ def main():
         checks.append(report["dynamic_editor"])
     if "popup_filter" in report:
         checks.append(report["popup_filter"])
+    if "first_party_scheme_navigation" in report:
+        checks.append(report["first_party_scheme_navigation"])
     if "popup_site_switch" in report:
         checks.append(report["popup_site_switch"])
     if "dynamic_url_rules" in report:

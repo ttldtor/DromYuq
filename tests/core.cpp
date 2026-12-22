@@ -4482,6 +4482,54 @@ void scopedMediaKeywordFilters() {
              "other.test", Resource::MEDIA);
 }
 
+void firstPartyNavigationSeparatorFilters() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("://nav.site.test^$frame,popup,1p\n"
+                                   "://nav.site.test^$popup,first-party,badfilter\n"
+                                   "://priority.site.test^$frame,popup,1p\n"
+                                   "@@://priority.site.test^$subdocument,first-party\n"
+                                   "://priority.site.test^$popup,first-party,important\n"
+                                   "://nav.site.test^$frame,3p\n"
+                                   "://nav.site.test^$script,1p\n"
+                                   "://192.0.2.1^$frame,1p\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 8, 1, 1, 1, 2, 2, 2}),
+        "The unanchored scheme literal accepts first-party navigation and cancels exact resource atoms");
+  for (const auto url : {"https://nav.site.test", "https://nav.site.test:8080/path", "https://nav.site.test/?x=1"}) {
+    expectSite(rules, Decision::BLOCK, 1, url, Party::FIRST, "owner.site.test", "nav.site.test", Resource::SUBDOCUMENT);
+    expectSite(rules, Decision::NO_MATCH, 0, url, Party::FIRST, "owner.site.test", "nav.site.test", Resource::POPUP);
+  }
+  expectSite(rules, Decision::BLOCK, 1, "https://alt.site.test/?url=http://NAV.SITE.TEST/child", Party::FIRST,
+             "owner.site.test", "alt.site.test", Resource::SUBDOCUMENT);
+  for (const std::string_view host : {"evil.nav.site.test", "nav.site.test.evil", "nav.site.test-other"}) {
+    const auto url = std::string("https://") + std::string(host) + '/';
+    expectSite(rules, Decision::NO_MATCH, 0, url, Party::FIRST, "owner.site.test", host, Resource::SUBDOCUMENT);
+  }
+  for (const auto party : {Party::THIRD, Party::UNKNOWN}) {
+    expectSite(rules, Decision::NO_MATCH, 0, "https://nav.site.test/path", party, "other.test", "nav.site.test",
+               Resource::SUBDOCUMENT);
+  }
+  expectSite(rules, Decision::EXCEPTION, 4, "https://priority.site.test/path", Party::FIRST, "owner.site.test",
+             "priority.site.test", Resource::SUBDOCUMENT);
+  expectSite(rules, Decision::BLOCK, 5, "https://priority.site.test/path", Party::FIRST, "owner.site.test",
+             "priority.site.test", Resource::POPUP);
+  expectSite(rules, Decision::NO_MATCH, 0, "https://priority.site.test/path", Party::FIRST, "owner.site.test",
+             "priority.site.test", Resource::DOCUMENT);
+
+  std::string filled = "@@://nav.site.test^$frame,1p\n/blocked$frame,popup\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_LATE_LITERAL_RULES; ++index) {
+    filled += "^image" + std::to_string(index) + "suffix^$image\n";
+  }
+  const auto limited = importFilters(filled, dispositions);
+  check(dispositions[0] == 5 && dispositions[1] == 1 && dispositions.back() == 1,
+        "The late navigation family does not replace earlier literals and preserves omitted exceptions");
+  expectSite(limited, Decision::INDETERMINATE, 0, "https://nav.site.test/blocked", Party::FIRST, "owner.site.test",
+             "nav.site.test", Resource::SUBDOCUMENT);
+  expectSite(limited, Decision::BLOCK, 2, "https://nav.site.test/blocked", Party::FIRST, "owner.site.test",
+             "nav.site.test", Resource::POPUP);
+}
+
 void negativeDocumentPathFilters() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -7361,6 +7409,7 @@ int main() {
   lateNegativePathFilters();
   scopedImageSuffixFilters();
   scopedMediaKeywordFilters();
+  firstPartyNavigationSeparatorFilters();
   documentNavigationSummaries();
   documentDefaultsAndGrammar();
   fontFilters();
