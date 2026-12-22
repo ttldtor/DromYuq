@@ -691,6 +691,14 @@ matched `method:HEAD` rule. Numeric ranges and bounds follow the same rules as
 XHR response lengths. Exact exceptions and conflicting lengths use the original
 fetch. An overlapping empty-response rule keeps its existing behavior.
 
+An explicitly trusted list can use `trusted-prevent-fetch` to return a
+nonempty printable ASCII literal, for example
+`example.test##+js(trusted-prevent-fetch, ad-probe, inert response)`.
+The browser Response exposes the literal body and its `Content-Length`.
+An exact exception or revoked trust restores the original request. Rules
+with different explicit bodies use the native route, and an existing empty
+response keeps its priority.
+
 Request objects and complex options use the browser's native fetch. The import
 report lists unsupported rule forms, including other response overrides and
 property conditions with additional colons.

@@ -3390,6 +3390,41 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-fetch-length/trusted-page":
+            body = b"""<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<script>
+(async () => {
+  const run = new URLSearchParams(location.search).get("run");
+  const url = name => location.origin + "/scriptlet-fetch-length/" + name + "?run=" + run;
+  const retained = fetch;
+  const result = {};
+  async function measure(name, input = url(name)) {
+    const pending = retained(input);
+    const response = await pending;
+    const copy = response.clone();
+    const text = await response.text();
+    result[name] = {text, length:response.headers.get("content-length"), status:response.status,
+      copied:text === await copy.text(), url:response.url === url(name),
+      shape:response instanceof Response && pending instanceof Promise};
+  }
+  try {
+    for (const name of ["active", "excepted", "inert", "mixed", "priority", "reserved"]) await measure(name);
+    await measure("request", new Request(url("request")));
+    await fetch(url("hold"));
+    await measure("late");
+    result.executed = window.__dryqFetchText === true;
+  } catch (error) { result.error = String(error); }
+  await fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+})();
+</script>"""
+            mime = "text/html; charset=utf-8"
+        elif path == "/scriptlet-fetch-length/hold":
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, 0)
+            case["hold_arrived"].set()
+            case["hold_release"].wait(45)
+            self.send(200, b"", "text/plain")
+            return
         elif path.startswith("/scriptlet-fetch-length/"):
             body, mime = b"real response", "text/plain; charset=utf-8"
         elif path == "/scriptlet-fetch/page":
@@ -11388,6 +11423,72 @@ def check_fetch_length_scriptlet(args, stand, profile_root, report):
             row["errors"].append(browser.close_message)
 
 
+def check_trusted_fetch_literal(args, stand, profile_root, probe, report):
+    row = report["trusted_fetch_literal"] = {"errors": []}
+    paths = "/scriptlet-fetch-length/"
+    literal, inert = "this text is a response", "window.__dryqFetchText = true"
+    rule = "127.0.0.1{}+js({}, url:" + paths + "{}?{})\n"
+    rules = "".join(rule.format("##", "trusted-prevent-fetch", name, ", " + value) for name, value in (
+        ("active", literal), ("excepted", literal), ("inert", inert), ("mixed", literal),
+        ("priority", literal), ("request", literal), ("reserved", "war:fixture"), ("late", literal),
+    ))
+    rules += rule.format("#@#", "trusted-prevent-fetch", "excepted", ", " + literal)
+    rules += rule.format("##", "prevent-fetch", "mixed", ", length:11")
+    rules += rule.format("##", "prevent-fetch", "priority", "")
+    encoded = rules.encode("utf-8")
+    profile = create_profile(profile_root, "trusted-fetch-literal")
+    stage(profile, args.xpi)
+    stage(profile, probe, "dromyuq-status-probe")
+    (profile / "reload-probe").touch()
+    with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+        prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{hashlib.sha256(encoded).hexdigest()}");\n')
+    (profile / "dromyuq-imported-filters.txt").write_bytes(encoded)
+    warm, run = stand.new_run("fetch-literal-warm"), stand.new_run("fetch-literal")
+    case = stand.runs[run]
+    case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+    origin = f"http://127.0.0.1:{stand.server_port}"
+    browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+    try:
+        status = read_status_probe(browser, args.timeout)
+        if "error" in status:
+            raise RuntimeError(status["error"])
+        with stand.lock:
+            stand.runs[warm]["next"] = f"{paths}trusted-page?run={run}"
+        if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("Fetch did not reach the trust revocation checkpoint")
+        (profile / "revoke-trust-only.go").touch()
+        row["revocation"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+        if row["revocation"] != {"hadUserValue": True, "cleared": True}:
+            raise RuntimeError(f"Trust revocation did not clear the configured digest: {row['revocation']!r}")
+        case["hold_release"].set()
+        if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+            raise RuntimeError("No trusted Fetch literal results")
+        with stand.lock:
+            page = row["page"] = case["result"]
+            hits = row["traffic"] = [request["path"].removeprefix(paths) for request in case["requests"]
+                                     if request["method"] == "GET" and request["path"].startswith(paths)]
+        if "error" in page:
+            raise RuntimeError(page["error"])
+        original = {"excepted", "request", "reserved", "late", "mixed"}
+        if Counter(hits) != Counter(original | {"trusted-page", "hold"}) or page["executed"]:
+            raise RuntimeError(f"Unexpected network or executable response: {hits!r}")
+        expected = dict.fromkeys(original, "real response")
+        expected.update(active=literal, inert=inert, priority="")
+        for label, value in expected.items():
+            if page[label] != {"text": value, "length": str(len(value)), "status": 200,
+                               "copied": True, "url": True, "shape": True}:
+                raise RuntimeError(f"Unexpected Fetch result for {label}: {page[label]!r}")
+    except (OSError, RuntimeError, KeyError) as error:
+        row["errors"].append(str(error))
+    finally:
+        case["hold_release"].set()
+        (profile / "reload-stop").touch()
+        browser.close()
+        row["graceful_exit"] = browser.graceful
+        if not browser.graceful:
+            row["errors"].append(browser.close_message)
+
+
 def check_fetch_scriptlet(args, stand, profile_root, report):
     row = report["fetch_scriptlet"] = {"scenarios": [], "errors": []}
     rules = ("127.0.0.1##+js(no-fetch-if, 'url:/scriptlet-fetch/ad')\n"
@@ -17153,6 +17254,8 @@ def main():
                         help="run the warmed XHR abort and retry traffic regression only")
     focused.add_argument("--fetch-length-only", action="store_true",
                          help="check numeric Fetch bodies, native HEAD controls, and existing Fetch/XHR scriptlets")
+    focused.add_argument("--trusted-fetch-literal-only", action="store_true",
+                         help="check inert trusted Fetch text, revocation, and existing XHR and Fetch bodies")
     focused.add_argument("--xhr-length-only", action="store_true",
                          help="check bounded synthetic XHR text and run existing event and abort scenarios")
     focused.add_argument("--trusted-xhr-literal-only", action="store_true",
@@ -17695,6 +17798,16 @@ def main():
             check_cookie_remover(args, stand, profiles, report)
         elif args.ipv6_filter_only:
             check_ipv6_filter(args, stand, profiles, report)
+        elif args.trusted_fetch_literal_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_trusted_fetch_literal(args, stand, profiles, probe, report)
+            check_fetch_length_scriptlet(args, stand, profiles, report)
+            check_trusted_xhr_literal(args, stand, profiles, probe, report)
+            check_xhr_length_scriptlet(args, stand, profiles, report)
         elif args.fetch_length_only:
             check_fetch_length_scriptlet(args, stand, profiles, report)
             check_fetch_scriptlet(args, stand, profiles, report)
@@ -17902,6 +18015,8 @@ def main():
         checks.append(report["fetch_mode_and_finite_url"])
     if "fetch_length_scriptlet" in report:
         checks.append(report["fetch_length_scriptlet"])
+    if "trusted_fetch_literal" in report:
+        checks.append(report["trusted_fetch_literal"])
     if "fetch_scriptlet" in report:
         checks.append(report["fetch_scriptlet"])
     if "storage_scriptlet" in report:

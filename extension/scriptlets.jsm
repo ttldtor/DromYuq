@@ -1255,12 +1255,14 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return request ? Object.assign(request, { family: "xhr", body,
       key: body ? "xhr-body:" + JSON.stringify(args.slice(1)) : "xhr:" + args[1] }) : null;
   }
-  if (token === "trusted-prevent-xhr") {
+  if (token === "trusted-prevent-xhr" || token === "trusted-prevent-fetch") {
     if ((!trustedSource && !exception) || args.length !== 3) return null;
+    const fetch = token === "trusted-prevent-fetch";
+    const family = fetch ? "fetch" : "xhr";
     const body = XHRScriptlets.parseLiteralResponse(args[2]);
-    const request = body && parseFetch(args.slice(0, 2));
-    return request ? Object.assign(request, { family: "xhr", body, requiresTrust: true,
-      key: "trusted-xhr-body:" + JSON.stringify(args.slice(1)) }) : null;
+    const request = body && parseFetch(args.slice(0, 2), fetch);
+    return request ? Object.assign(request, { family, body, requiresTrust: true,
+      key: `trusted-${family}-body:` + JSON.stringify(args.slice(1)) }) : null;
   }
   if (token === "trusted-json-edit") {
     return trustedSource || exception ? parseJsonEdit(args) : null;
@@ -2372,7 +2374,7 @@ function fetchMatches(rule, url, method, mode) {
   return matched;
 }
 
-function preventFetch(page, rules) {
+function preventFetch(page, rules, mayUseTrusted) {
   const { Request, Response, Promise, Object: PageObject } = page;
   if (typeof Request !== "function" || typeof Response !== "function" || !Promise || !PageObject) {
     return null;
@@ -2396,12 +2398,13 @@ function preventFetch(page, rules) {
         let selected = null, conflict = false;
         if (details) {
           for (const rule of rules) {
+            if (rule.requiresTrust && !mayUseTrusted()) continue;
             if ((details.mode !== undefined && !rule.predicates.has("mode")) ||
                 !fetchMatches(rule, url, details.method, details.mode)) continue;
-            // Previously supported empty substitutions keep their precedence over new numeric bodies.
+            // Previously supported empty substitutions retain precedence over explicit bodies.
             if (!rule.body) { selected = rule; conflict = false; break; }
             if (!selected) selected = rule;
-            else if (selected.body.minimum !== rule.body.minimum || selected.body.maximum !== rule.body.maximum) {
+            else if (!XHRScriptlets.sameResponseBody(selected.body, rule.body)) {
               conflict = true;
             }
           }
@@ -2418,7 +2421,9 @@ function preventFetch(page, rules) {
             Object.setPrototypeOf(requestInit, null);
             new Request(url, requestInit);
           }
-          if (generation !== fetchGeneration) return Reflect.apply(original, receiver, args);
+          if (generation !== fetchGeneration || (selected.requiresTrust && !mayUseTrusted())) {
+            return Reflect.apply(original, receiver, args);
+          }
           const text = selected.body ? XHRScriptlets.generateResponseText(selected.body) : "";
           let init = responseInit;
           if (selected.body) {
@@ -3953,14 +3958,15 @@ const observer = {
       if (innerHTMLRules.length) installInnerHTML(page, document, window, innerHTMLRules, records);
       const gpcRules = applicable.filter(rule => rule.family === "nativeGPC");
       if (gpcRules.length) installNativeGPC(page, document, window, gpcRules, records);
+      const networkDigest = trustedDigest;
+      const mayUseTrustedNetwork = () => networkDigest !== null && networkDigest === trustedDigest &&
+        networkDigest === configuredTrustDigest();
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
         try {
-          const digest = trustedDigest;
-          const mayUseTrusted = () => digest !== null && digest === trustedDigest && digest === configuredTrustDigest();
           records.push(...XHRScriptlets.install(window, page, xhrRules, wrapPageMethod, fetchMatches, xhrCapture,
-            mayUseTrusted));
+            mayUseTrustedNetwork));
         } catch (_) {
           // An unavailable native XHR contract does not prevent independent scriptlets from installing.
         }
@@ -4003,7 +4009,7 @@ const observer = {
       }
       const fetchRules = applicable.filter(rule => rule.family === "fetch");
       if (fetchRules.length) {
-        const fetch = preventFetch(page, fetchRules);
+        const fetch = preventFetch(page, fetchRules, mayUseTrustedNetwork);
         if (fetch) {
           records.push(fetch);
         }

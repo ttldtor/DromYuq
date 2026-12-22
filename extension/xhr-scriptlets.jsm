@@ -46,6 +46,10 @@ function responseText(body) {
   return characters.join("");
 }
 
+function sameResponseBody(left, right) {
+  return left.literal === right.literal && left.minimum === right.minimum && left.maximum === right.maximum;
+}
+
 function sameDescriptor(actual, expected) {
   return actual && actual.configurable === expected.configurable && actual.enumerable === expected.enumerable &&
     actual.writable === expected.writable && actual.value === expected.value &&
@@ -419,8 +423,7 @@ function install(window, page, rules, wrap, matches, capture, mayUseTrusted) {
       // Previously supported empty responses retain priority over explicitly generated bodies.
       if (!rule.body) return rule;
       if (!selected) selected = rule;
-      else if (selected.body.literal !== rule.body.literal || selected.body.minimum !== rule.body.minimum ||
-               selected.body.maximum !== rule.body.maximum) {
+      else if (!sameResponseBody(selected.body, rule.body)) {
         conflict = true;
       }
     }
@@ -588,4 +591,4 @@ function clear() {
 }
 
 var XHRScriptlets = { captureEventNatives, sameEventNatives, parseResponseLength, parseLiteralResponse,
-  generateResponseText: responseText, install, clear };
+  generateResponseText: responseText, sameResponseBody, install, clear };
