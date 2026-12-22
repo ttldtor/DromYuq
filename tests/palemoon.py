@@ -1810,7 +1810,14 @@ window.addEventListener('load', () => setTimeout(() => fetch('/result' + locatio
 <div id="once" data-once class="initial" style="color:red" title="kept"></div>
 <div id="neighbor" class="neighbor" style="color:red" title="kept"></div>
 <div id="feedback" class="feedback"></div>
+<img id="error-target" data-error onerror="errorHits.target++" onload="void 0" alt="">
+<img id="error-neighbor" onerror="errorHits.neighbor++" alt="">
+<img id="error-setter" data-setter alt="">
 <script>
+const errorHits = {target:0, neighbor:0, late:0, listener:0};
+const target = document.getElementById('error-target'), errorNeighbor = document.getElementById('error-neighbor');
+const errorSetter = document.getElementById('error-setter');
+target.addEventListener('error', () => { ++errorHits.listener; });
 const attrs = node => ({
   class:node.getAttribute('class'), style:node.getAttribute('style'), title:node.getAttribute('title')
 });
@@ -1821,6 +1828,8 @@ window.addEventListener('load', () => setTimeout(() => {
   const stay = document.getElementById('stay'), once = document.getElementById('once');
   const initial = {stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')),
                    feedbackTitle:document.getElementById('feedback').getAttribute('title')};
+  target.dispatchEvent(new Event('error'));
+  const initialHandler = target.hasAttribute('onerror');
   const baseline = feedbackChanges;
   setTimeout(() => {
   const idleChanges = feedbackChanges - baseline;
@@ -1829,10 +1838,19 @@ window.addEventListener('load', () => setTimeout(() => {
   const late = document.createElement('div'); late.setAttribute('data-stay','');
   late.setAttribute('class','later'); late.setAttribute('style','color:green'); late.setAttribute('title','kept');
   document.body.appendChild(late);
+  target.setAttribute('onerror', 'errorHits.target++');
+  const lateError = document.createElement('img');
+  lateError.setAttribute('data-error',''); lateError.setAttribute('onerror','errorHits.late++');
+  document.body.appendChild(lateError);
   setTimeout(async () => {
+    target.dispatchEvent(new Event('error'));
+    errorNeighbor.dispatchEvent(new Event('error'));
+    lateError.dispatchEvent(new Event('error'));
     await fetch('/result' + location.search, {method:'POST', body:JSON.stringify({initial,
       final:{stay:attrs(stay), once:attrs(once), neighbor:attrs(document.getElementById('neighbor')), late:attrs(late),
-             feedbackTitle:document.getElementById('feedback').getAttribute('title')}, idleChanges})});
+             feedbackTitle:document.getElementById('feedback').getAttribute('title')}, idleChanges,
+      handlers:{initial:initialHandler, target:target.hasAttribute('onerror'), late:lateError.hasAttribute('onerror'),
+        load:target.hasAttribute('onload'), setter:errorSetter.hasAttribute('onerror')}, errorHits})});
     if (location.hostname !== 'site.dromyuq.test') return;
     let done = false;
     const poll = setInterval(async () => {
@@ -8302,19 +8320,24 @@ def check_imported_csp(args, stand, profile_root, probe, report):
         row["errors"].append(str(error))
 
 
-def check_remove_attr_stay(args, stand, profile_root, report):
+def check_remove_attr_stay(args, stand, profile_root, report, probe=None, extended=True):
     rules = ("site.dromyuq.test##+js(ra, class|style, [data-stay], stay)\n"
              "site.dromyuq.test##+js(ra, class|style, [data-once], complete)\n"
              "site.dromyuq.test##+js(set-attr, .feedback, title, true)\n"
              "site.dromyuq.test##+js(ra, title, .feedback, stay)\n"
+             "site.dromyuq.test##+js(ra, onerror, img[data-error], stay)\n"
+             "site.dromyuq.test##+js(set-attr, [data-setter], onerror, true)\n"
+             "except.site.dromyuq.test#@#+js(remove-attr, onerror, img[data-error], stay)\n"
              "except.site.dromyuq.test#@#+js(remove-attr, class|style, [data-stay], stay)\n")
     row = report["remove_attr_stay"] = {"rules": rules, "scenarios": [], "errors": []}
-    fixture = Path(__file__).with_name("status-probe")
-    probe = args.evidence / "status-probe.xpi"
-    with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
-        for name in ("install.rdf", "bootstrap.js"):
-            package.write(fixture / name, name)
-    for host in ("site.dromyuq.test", "except.site.dromyuq.test", "other.test"):
+    if probe is None:
+        fixture = Path(__file__).with_name("status-probe")
+        probe = args.evidence / "status-probe.xpi"
+        with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+            for name in ("install.rdf", "bootstrap.js"):
+                package.write(fixture / name, name)
+    hosts = ("site.dromyuq.test", "except.site.dromyuq.test", "other.test")
+    for host in hosts if extended else hosts[:1]:
         profile = create_profile(profile_root, "remove-attr-stay-" + host)
         with (profile / "user.js").open("a", encoding="utf-8") as output:
             output.write('\nuser_pref("network.proxy.type", 0);\n'
@@ -8348,7 +8371,10 @@ def check_remove_attr_stay(args, stand, profile_root, report):
             final = {"stay": empty if active else attrs("again", "color:blue"),
                      "once": attrs("again", "color:blue"), "neighbor": attrs("neighbor", "color:red"),
                      "late": empty if active else attrs("later", "color:green"), "feedbackTitle": None}
-            if item["page"] != {"initial": initial, "final": final, "idleChanges": 0}:
+            handlers = {"initial": not active, "target": not active, "late": not active, "load": True, "setter": False}
+            hits = {"target": 0 if active else 2, "neighbor": 1, "late": int(not active), "listener": 2}
+            if item["page"] != {"initial": initial, "final": final, "idleChanges": 0,
+                                "handlers": handlers, "errorHits": hits}:
                 raise RuntimeError(f"Unexpected persistent remove-attr for {host}: {item['page']!r}")
             if active:
                 (profile / "import-1.remove").touch()
@@ -17318,6 +17344,7 @@ def main():
             check_storage_scriptlet(args, stand, profiles, probe, report)
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
             check_attribute_scriptlet(args, stand, profiles, report)
+            check_remove_attr_stay(args, stand, profiles, report, probe=probe, extended=False)
             check_trusted_set_attr(args, stand, profiles, probe, report)
             check_trusted_set_attr_adoption(args, stand, profiles, report)
             check_xhr_scriptlet(args, stand, profiles, report)

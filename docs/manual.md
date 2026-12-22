@@ -767,7 +767,9 @@ The same supported names, scope rules, argument limits and source trust apply.
 
 `remove-attr` (also `ra`) removes supported passive HTML attributes once.
 Separate names with vertical bars, and optionally provide a CSS selector.
-Use any passive attribute accepted for setting, or the style attribute.
+Use any passive attribute accepted for setting, the style attribute,
+or an inline `onerror` attribute. Script listeners registered with
+`addEventListener` remain active after removing the attribute.
 The default action runs when the rule is installed in an eligible document.
 Use complete or idle to run once after loading. The stay option removes
 the selected attributes when matching elements are added or when page changes
