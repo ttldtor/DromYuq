@@ -682,9 +682,10 @@ applies the child document's CSP to inline scripts.
 
 In a SHA-256–trusted list, use <code>trusted-replace-node-text</code>,
 <code>trusted-rpnt</code>, <code>replace-node-text</code> or <code>rpnt</code>
-with the element name <code>script</code>. DromYuq applies the replacement
-to inline HTML scripts started by the parser in a loading top-level
-HTTP(S) document. A matching exception can use any of the four aliases.
+with the element name <code>script</code>. A hostname rule applies to
+parser-started inline scripts in the loading top-level HTTP(S) document.
+The ancestor form selects those scripts in a matching child document.
+A matching exception can use any of the four aliases.
 
 ~~~text
 example.test##+js(trusted-rpnt, script, notice-old, notice-new, sedCount, 1)
@@ -699,6 +700,12 @@ starts at the first matching ASCII identifier on a qualifying line
 and deletes through that line's last comma. It accepts an empty replacement.
 For quoted script values, `[a-zA-Z]{N}` matches an exact run of 1 to 32 ASCII
 letters inside single quotes with literal text around it.
+
+The bounded delay form uses two `[\s\S]*?` gaps between fixed literals,
+followed by whitespace and `\d{N}` with `N` from 1 to 8. It preserves the
+two literal contexts with `$1 0$2` and replaces the whitespace and digits
+at the first qualifying position. The new value can have 1 to 4 digits.
+
 The optional <code>includes</code> and <code>excludes</code> predicates restrict
 the script body. <code>condition</code> supplies the inclusion predicate when
 <code>includes</code> has no value. Use <code>sedCount</code> from 1 to 128
