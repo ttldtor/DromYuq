@@ -25,6 +25,10 @@
         <label id="page-activity" value="No web page selected"/>
       </row>
       <row align="center">
+        <label value="Procedural cosmetic actions" control="page-cosmetic-activity"/>
+        <label id="page-cosmetic-activity" value="0"/>
+      </row>
+      <row align="center">
         <label value="Rules"/>
         <label id="rules-status"/>
       </row>
@@ -51,7 +55,7 @@
   </hbox>
   <vbox id="filtering-activity" hidden="true">
     <description id="activity-summary" role="status"/>
-    <html:textarea id="activity-journal" aria-label="Recent network rule decisions"
+    <html:textarea id="activity-journal" aria-label="Recent filtering activity"
                    rows="8" cols="62" readonly="readonly" spellcheck="false" style="font-family: monospace;"/>
   </vbox>
   <vbox id="dynamic-editor" hidden="true">

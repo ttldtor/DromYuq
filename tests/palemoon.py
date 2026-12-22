@@ -1744,17 +1744,40 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
             return
         if path.startswith("/activity-log/"):
             if path == "/activity-log/page":
-                body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+                body = b'''<!doctype html><link rel="icon" href="data:,"><body>
+<div class="log-hide">Hide advert</div><div class="log-remove">Remove advert</div>
+<div class="log-mark obsolete">Edit advert</div><div class="log-css">Ordinary CSS</div>
+<div class="log-adopt">Move advert</div><iframe id="activity-frame"></iframe>
+<script>
 const suffix = "?privateParam=do-not-log&" + location.search.slice(1) + "#privateFragment";
 const resources = ["manual", "imported", "excepted", "dynamic", "allowed", "control"];
 window.addEventListener("pagehide", () => navigator.sendBeacon("/activity-log/late-old" + location.search, "old"));
+const moving = document.querySelector(".log-adopt"), activityFrame = document.getElementById("activity-frame");
+moving.addEventListener("DOMAttrModified", event => {
+  if (event.target === moving && event.attrName.startsWith("data-dromyuq-") &&
+      moving.ownerDocument === document && moving.hasAttribute(event.attrName)) {
+    const other = activityFrame.contentDocument;
+    other.body.appendChild(other.adoptNode(moving));
+  }
+});
 Promise.all(resources.map(name => new Promise(resolve => {
   const node = document.createElement("script");
   node.onload = () => resolve([name, true]);
   node.onerror = () => resolve([name, false]);
   node.src = "/activity-log/" + name + ".js" + suffix;
   document.head.appendChild(node);
-}))).then(rows => fetch("/result" + location.search, {method:"POST",body:JSON.stringify(Object.fromEntries(rows))}));
+}))).then(async rows => {
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const check = () => ({ hide:getComputedStyle(document.querySelector(".log-hide")).display === "none",
+    remove:!document.querySelector(".log-remove"), edit:!document.querySelector(".log-mark").classList.contains("obsolete"),
+    css:getComputedStyle(document.querySelector(".log-css")).display === "none",
+    adopted:moving.ownerDocument === activityFrame.contentDocument &&
+            activityFrame.contentWindow.getComputedStyle(moving).display !== "none" });
+  for (let step = 0; step < 30 && !Object.values(check()).every(Boolean); step++) await pause(50);
+  document.body.setAttribute("data-unrelated-probe", "recheck");
+  await pause(150);
+  return fetch("/result" + location.search, {method:"POST",body:JSON.stringify({network:Object.fromEntries(rows), cosmetic:check()})});
+});
 </script>'''
                 mime = "text/html; charset=utf-8"
             elif path == "/activity-log/blank":
@@ -15785,7 +15808,10 @@ def check_filtering_activity(args, stand, profile_root, report):
     (profile / "dromyuq-rules.txt").write_text("/activity-log/manual.js$script\n", encoding="utf-8")
     (profile / "dromyuq-imported-filters.txt").write_text(
         "/activity-log/imported.js$script\n/activity-log/excepted.js$script\n"
-        "@@/activity-log/excepted.js$script\n/activity-log/allowed.js$script\n/activity-log/late-old$ping\n",
+        "@@/activity-log/excepted.js$script\n/activity-log/allowed.js$script\n/activity-log/late-old$ping\n"
+        "127.0.0.1#?#.log-hide:has-text(Hide advert)\n127.0.0.1#?#.log-remove:has-text(Remove advert):remove()\n"
+        "127.0.0.1##.log-mark:remove-class(obsolete)\n127.0.0.1##.log-css\n"
+        "127.0.0.1#?#.log-adopt:has-text(Move advert)\n",
         encoding="utf-8")
     origin = f"http://127.0.0.1:{stand.server_port}"
     dynamic_block = f"127.0.0.1 {origin}/activity-log/dynamic.js script block"
@@ -15803,8 +15829,9 @@ def check_filtering_activity(args, stand, profile_root, report):
             stand.runs[warm]["next"] = f"{origin}/activity-log/page?run={run}"
         if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
             raise RuntimeError("Filtering activity HTTP fixture did not finish")
-        expected = {"manual": False, "imported": False, "excepted": True,
-                    "dynamic": False, "allowed": True, "control": True}
+        expected = {"network": {"manual": False, "imported": False, "excepted": True,
+                                "dynamic": False, "allowed": True, "control": True},
+                    "cosmetic": {"hide": True, "remove": True, "edit": True, "css": True, "adopted": True}}
         if case["result"] != expected:
             raise RuntimeError(f"Unexpected applied rules: {case['result']!r}")
         (profile / "activity-ready.go").touch()
@@ -15817,12 +15844,19 @@ def check_filtering_activity(args, stand, profile_root, report):
             f"Allowed · script · {origin}/activity-log/excepted.js\nImported · line 3 · @@/activity-log/excepted.js$script",
             f"Blocked · script · {origin}/activity-log/dynamic.js\nDynamic · {dynamic_block}",
             f"Allowed · script · {origin}/activity-log/allowed.js\nDynamic · {redacted_allow}",
+            f"Hidden element · element · {origin}/activity-log/page\n"
+            "Imported · line 6 · 127.0.0.1#?#.log-hide:has-text(Hide advert)",
+            f"Removed element · element · {origin}/activity-log/page\n"
+            "Imported · line 7 · 127.0.0.1#?#.log-remove:has-text(Remove advert):remove()",
+            f"Removed class · element · {origin}/activity-log/page\n"
+            "Imported · line 8 · 127.0.0.1##.log-mark:remove-class(obsolete)",
         )
-        if (first["session"] != "3" or not first["page"].startswith("3 of ") or
+        if (first["session"] != "3" or first["cosmetic"] != "3" or not first["page"].startswith("3 of ") or
                 len(journal.split("\n\n")) != len(required) or not all(entry in journal for entry in required) or
                 "privateParam" in journal or "privateFragment" in journal or activity["restored"] != first or
-                activity["otherTab"] != {"page": "No web page selected", "session": "3", "journal": ""} or
-                activity["nextPage"] != {"page": "0 of 0 checked requests · 127.0.0.1", "session": "4", "journal": ""} or
+                activity["otherTab"] != {"page": "No web page selected", "cosmetic": "0", "session": "3", "journal": ""} or
+                activity["nextPage"] != {"page": "0 of 0 checked requests · 127.0.0.1", "cosmetic": "0",
+                                         "session": "4", "journal": ""} or
                 any(request["path"] == "/activity-log/late-old" for request in case["requests"])):
             raise RuntimeError(f"Incorrect activity counters, tab attribution or rule journal: {activity!r}")
     except (OSError, RuntimeError, KeyError) as error:

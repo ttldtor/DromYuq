@@ -34,14 +34,19 @@ function create() {
   const entries = new Array(RECENT_DECISIONS);
   let cursor = 0;
 
-  function observe(document) {
+  function pageFor(document) {
     if (!document) return null;
     let page = pages.get(document);
     if (!page) {
-      page = {requests: 0, blocked: 0};
+      page = {requests: 0, blocked: 0, cosmetic: 0};
       pages.set(document, page);
     }
-    ++page.requests;
+    return page;
+  }
+
+  function observe(document) {
+    const page = pageFor(document);
+    if (page) ++page.requests;
     return page;
   }
 
@@ -51,9 +56,17 @@ function create() {
     entries[cursor++ % entries.length] = {page, outcome, url, resource, source, rule};
   }
 
+  function recordCosmetic(document, outcome, url, rule) {
+    const page = pageFor(document);
+    if (!page) return;
+    ++page.cosmetic;
+    record(page, outcome, url, "element", "Imported", rule);
+  }
+
   function snapshot(document, host, withJournal) {
     const page = document && pages.get(document);
-    const result = {host, requests: page ? page.requests : 0, blocked: page ? page.blocked : 0};
+    const result = {host, requests: page ? page.requests : 0, blocked: page ? page.blocked : 0,
+      cosmetic: page ? page.cosmetic : 0};
     if (withJournal) {
       result.entries = [];
       for (let offset = 1; page && offset <= Math.min(cursor, entries.length); ++offset) {
@@ -64,7 +77,7 @@ function create() {
     return result;
   }
 
-  return {observe, record, snapshot};
+  return {observe, record, recordCosmetic, snapshot};
 }
 
 var FilterActivity = Object.freeze({create, sourceLines, sourceRule});

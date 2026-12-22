@@ -363,8 +363,8 @@ function selectAncestor(node, upward, budget) {
 }
 
 function collect(document, session) {
-  const hidden = new Set();
-  const removed = new Set();
+  const hidden = new Map();
+  const removed = new Map();
   const edits = [];
   const budget = { nodes: MAX_NODE_VISITS, selectors: MAX_SELECTOR_CHECKS,
                    text: MAX_TEXT_UNITS, regex: MAX_REGEX_OPERATIONS,
@@ -410,7 +410,7 @@ function collect(document, session) {
         continue;
       }
       if (rule.remove) {
-        removed.add(node);
+        if (!removed.has(node)) removed.set(node, rule.line);
         hidden.delete(node);
         if (!session.hasRetargeting) {
           break;
@@ -418,7 +418,7 @@ function collect(document, session) {
         continue;
       }
       if (rule.edit) {
-        edits.push({ node, ...rule.edit });
+        edits.push({ node, line: rule.line, ...rule.edit });
         continue;
       }
       let target = node;
@@ -443,7 +443,7 @@ function collect(document, session) {
         }
       }
       if (!removed.has(target)) {
-        hidden.add(target);
+        if (!hidden.has(target)) hidden.set(target, rule.line);
         if (hidden.size > MAX_OWNED_MARKERS) return null;
       }
       if (!session.hasRemoval && !session.hasRetargeting && !session.hasEdits) {
@@ -499,6 +499,12 @@ function activeSession(document, session) {
   return false;
 }
 
+function reportEffect(session, document, outcome, line) {
+  if (!session.reportEffect || !ownsSession(document, session)) return;
+  try { session.reportEffect(document, outcome, line); }
+  catch (_) { /* Activity recording cannot affect the procedural pass. */ }
+}
+
 function setHidden(document, session, hidden) {
   if (!activeSession(document, session)) return false;
   for (const node of session.marked) {
@@ -508,7 +514,7 @@ function setHidden(document, session, hidden) {
     if (!activeSession(document, session)) return false;
     session.marked.delete(node);
   }
-  for (const node of hidden) {
+  for (const [node, line] of hidden) {
     if (!activeSession(document, session)) return false;
     if (!document.contains(node)) continue;
     if (session.marked.size >= MAX_OWNED_MARKERS && !session.marked.has(node)) {
@@ -519,6 +525,9 @@ function setHidden(document, session, hidden) {
     session.marked.add(node);
     node.setAttribute(session.attribute, "");
     if (!activeSession(document, session)) return false;
+    if (document.contains(node) && node.hasAttribute(session.attribute)) {
+      reportEffect(session, document, "Hidden element", line);
+    }
   }
   return ownsSession(document, session);
 }
@@ -552,18 +561,19 @@ function schedule(reference, session) {
         if (!activeSession(document, session)) {
           return;
         }
-        if (!setHidden(document, session, effects ? effects.hidden : new Set())) return;
+        if (!setHidden(document, session, effects ? effects.hidden : new Map())) return;
         if (effects) {
-          for (const node of effects.removed) {
+          for (const [node, line] of effects.removed) {
             // Legacy mutation events can stop this session during remove().
             if (!activeSession(document, session)) {
               return;
             }
             if (document.contains(node)) {
               node.remove();
+              if (!document.contains(node)) reportEffect(session, document, "Removed element", line);
             }
           }
-          for (const { node, attribute, name } of effects.edits) {
+          for (const { node, attribute, name, line } of effects.edits) {
             if (!activeSession(document, session)) {
               return;
             }
@@ -574,9 +584,11 @@ function schedule(reference, session) {
               const target = node.getAttributeNode(name);
               if (target && target.name === name) {
                 node.removeAttributeNode(target);
+                if (!node.hasAttribute(name)) reportEffect(session, document, "Removed attribute", line);
               }
             } else if (node.classList.contains(name)) {
               node.classList.remove(name);
+              if (!node.classList.contains(name)) reportEffect(session, document, "Removed class", line);
             }
           }
         }
@@ -589,7 +601,7 @@ function schedule(reference, session) {
   }, UPDATE_DELAY_MS, Ci.nsITimer.TYPE_ONE_SHOT);
 }
 
-function start(document, rules) {
+function start(document, rules, reportEffect) {
   if (!rules.length || rules.length > MAX_RULES_PER_DOCUMENT) {
     return null;
   }
@@ -598,7 +610,7 @@ function start(document, rules) {
     const attribute = "data-dromyuq-" + uuid.generateUUID().toString().slice(1, -1);
     const reference = new WeakRef(document);
     const session = {
-      rules, attribute, marked: new Set(), pending: false, stopped: false,
+      rules, attribute, reportEffect, marked: new Set(), pending: false, stopped: false,
       hasRemoval: rules.some(rule => rule.remove),
       hasRetargeting: rules.some(rule => rule.sibling || rule.upward !== undefined),
       hasEdits: rules.some(rule => rule.edit),

@@ -38,9 +38,12 @@
     const summary = page.host ? `${page.blocked} of ${page.requests} checked requests · ${page.host}`
                               : "No web page selected";
     if (pageLabel.value !== summary) pageLabel.value = summary;
+    const cosmeticLabel = document.getElementById("page-cosmetic-activity");
+    const cosmeticCount = String(page.cosmetic);
+    if (cosmeticLabel.value !== cosmeticCount) cosmeticLabel.value = cosmeticCount;
     if (page.entries) {
       const entryLabel = document.getElementById("activity-summary");
-      const entrySummary = page.entries.length ? "Recent network rule decisions" : "No recent rule decisions for this page.";
+      const entrySummary = page.entries.length ? "Recent filtering activity" : "No recent filtering activity for this page.";
       if (entryLabel.textContent !== entrySummary) entryLabel.textContent = entrySummary;
       const journal = document.getElementById("activity-journal");
       const text = page.entries.map(({outcome, url, resource, source, rule}) => {

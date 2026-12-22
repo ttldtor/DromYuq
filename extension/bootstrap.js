@@ -1094,7 +1094,7 @@ function cosmeticModes(document) {
 
 function replaceCosmetics(rules) {
   try {
-    cosmeticTools.replace(rules, cosmeticModes);
+    cosmeticTools.replace(rules, cosmeticModes, recordCosmeticActivity);
     return true;
   } catch (error) {
     Cu.reportError(error);
@@ -1464,6 +1464,21 @@ function activityPage(state, channel, info) {
 function activityURL(uri) {
   const path = requestPath(uri).split("?", 1)[0];
   return (uri.scheme + "://" + uri.asciiHostPort + path).slice(0, 512);
+}
+
+function recordCosmeticActivity(document, outcome, line) {
+  const state = engine;
+  if (!state || !state.importedLines) return;
+  try {
+    const window = document.defaultView;
+    if (!window || window.closed || window.document !== document) return;
+    const top = window.top.document;
+    if (!pageHost(top.nodePrincipal.URI)) return;
+    const rule = activityTools.sourceRule(state.importedLines, line);
+    if (rule) state.activity.recordCosmetic(top, outcome, activityURL(document.documentURIObject), rule);
+  } catch (_) {
+    // Recording a cosmetic action is optional during document teardown.
+  }
 }
 
 function dynamicRuleForActivity(rule) {
