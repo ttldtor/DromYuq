@@ -5389,8 +5389,17 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
             self.send_header("Content-Security-Policy", f"script-src 'nonce-dryq343' 'sha256-{digest}'")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        elif path == "/trusted-node-text/timer-delay":
-            subject = b'''window.timerDelays = (() => {
+        elif path in ("/trusted-node-text/timer-delay", "/trusted-node-text/boolean-declarations"):
+            if path.endswith("/boolean-declarations"):
+                subject = b'''window.qualifying = (() => {
+  const showAds = true; const allowAdLink = true;
+  const other = true; const showAdsNear = true;
+  return [showAds, allowAdLink, other, showAdsNear, (() => {const showAds = true; return showAds;})()];
+})();'''
+                observe = b'''fetch("/result" + location.search, {method:"POST",
+  body:JSON.stringify({flags:window.qualifying})});'''
+            else:
+                subject = b'''window.timerDelays = (() => {
   const values = [];
   function setTimeout(callback, delay) { values.push(delay); }
   setTimeout(() => { document.createElement('a'); }, 12345);
@@ -5399,7 +5408,7 @@ fetch('/result' + location.search, {method:'POST', body:JSON.stringify({
   setTimeout(() => { document.createElement('a'); }, 4321);
   return values;
 })();'''
-            observe = b'''fetch("/result" + location.search, {method:"POST",
+                observe = b'''fetch("/result" + location.search, {method:"POST",
   body:JSON.stringify({delays:window.timerDelays})});'''
             body = (b"<!doctype html><link rel='icon' href='data:,'><script>" + subject +
                     b"</script><script>" + observe + b"</script>")
@@ -15477,12 +15486,14 @@ def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=Fal
                 row["errors"].append(browser.close_message)
 
 
-def check_trusted_timer_delay(args, stand, profile_root, report):
-    row = report["trusted_timer_delay"] = {"scenarios": [], "errors": []}
+def check_trusted_timer_delay(args, stand, profile_root, report, boolean=False):
+    name = "boolean-declarations" if boolean else "timer-delay"
+    row = report["trusted_" + name.replace("-", "_")] = {"scenarios": [], "errors": []}
     pattern = r"/(setTimeout\([\s\S]*?createElement\('a'\)[\s\S]*?\}\,)\s*\d{4}(\);)/"
-    rule = f"rpnt, script, {pattern}, $1 0$2"
+    rule = ("rpnt, script, /const (showAds|allowAdLink) = true;/g, const $1 = false;" if boolean else
+            f"rpnt, script, {pattern}, $1 0$2")
     for label in ("trusted", "untrusted", "exception", "csp"):
-        profile = create_profile(profile_root, "trusted-timer-delay-" + label)
+        profile = create_profile(profile_root, f"trusted-{name}-{label}")
         text = f"127.0.0.1##+js({rule})\n"
         if label == "exception":
             text += f"127.0.0.1#@#+js({rule})\n"
@@ -15493,8 +15504,8 @@ def check_trusted_timer_delay(args, stand, profile_root, report):
             with (profile / "user.js").open("a", encoding="utf-8") as prefs:
                 prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
         stage(profile, args.xpi)
-        warm = stand.new_run("trusted-timer-delay-warm")
-        run = stand.new_run("trusted-timer-delay-" + label)
+        warm = stand.new_run(f"trusted-{name}-warm")
+        run = stand.new_run(f"trusted-{name}-{label}")
         case = stand.runs[run]
         case["timer_delay_csp"] = label == "csp"
         origin = f"http://127.0.0.1:{stand.server_port}"
@@ -15504,14 +15515,17 @@ def check_trusted_timer_delay(args, stand, profile_root, report):
         try:
             wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
             with stand.lock:
-                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/timer-delay?run={run}"
+                stand.runs[warm]["next"] = f"{origin}/trusted-node-text/{name}?run={run}"
             if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
-                raise RuntimeError(f"No trusted timer delay result for {label}")
+                raise RuntimeError(f"No trusted {name} result for {label}")
             with stand.lock:
                 item["page"] = case["result"]
             expected = {"delays": [12345, 0 if label == "trusted" else 9876, 4321]}
+            if boolean:
+                changed = label != "trusted"
+                expected = {"flags": [changed, changed, True, True, changed]}
             if item["page"] != expected:
-                raise RuntimeError(f"Unexpected timer delay for {label}: {item['page']!r}")
+                raise RuntimeError(f"Unexpected {name} for {label}: {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
             row["errors"].append(str(error))
         finally:
@@ -21127,6 +21141,7 @@ def main():
             check_trusted_node_text_hash_csp(args, stand, profiles, report)
             check_trusted_node_text_revocation(args, stand, profiles, probe, report)
             check_trusted_timer_delay(args, stand, profiles, report)
+            check_trusted_timer_delay(args, stand, profiles, report, boolean=True)
             check_rmnt_scriptlet(args, stand, profiles, report)
             check_ancestor_scriptlets(args, stand, profiles, probe, report)
         elif args.ima_resource_only:
@@ -21431,6 +21446,8 @@ def main():
         checks.append(report["trusted_comma_span"])
     if "trusted_fixed_letters" in report:
         checks.append(report["trusted_fixed_letters"])
+    if "trusted_boolean_declarations" in report:
+        checks.append(report["trusted_boolean_declarations"])
     if "trusted_timer_delay" in report:
         checks.append(report["trusted_timer_delay"])
     if "ancestor_scriptlets" in report:

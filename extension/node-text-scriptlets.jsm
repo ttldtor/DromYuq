@@ -141,6 +141,19 @@ function start(document, rules, isTrusted) {
 
   function transform(text, rule) {
     if (rule.pattern.delaySpan) return replaceDelay(text, rule.pattern.delaySpan);
+    if (rule.pattern.booleanDeclarations) {
+      const pattern = rule.pattern.booleanDeclarations;
+      replacementWork -= text.length * pattern.source.length;
+      if (replacementWork < 0) return null;
+      pattern.lastIndex = 0;
+      let cursor = 0, matches = 0, output = "";
+      for (let match; (match = pattern.exec(text));) {
+        if (++matches > MAX_REPLACEMENT_MATCHES || text.length + matches > MAX_NODE_TEXT) return null;
+        output += text.slice(cursor, match.index) + "const " + match[1] + " = false;";
+        cursor = pattern.lastIndex;
+      }
+      return {text: output + text.slice(cursor), matched: matches !== 0};
+    }
     if (rule.pattern.commaSpan) {
       const prefix = rule.pattern.commaSpan;
       replacementWork -= text.length * prefix.length;

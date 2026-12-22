@@ -829,16 +829,25 @@ function parseNodeTextDelay(expression, replacement) {
   return {prefix, marker, before, after, digits: Number(ending[2]), replacement: " " + value[1]};
 }
 
+function parseBooleanNodeText(expression, replacement) {
+  if (replacement !== "const $1 = false;" || expression.length > MAX_METHOD_PREDICATE_LENGTH) return null;
+  const match = /^\/const \(([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)+)\) = true;\/g$/.exec(expression);
+  if (!match || match[1].split("|").length > MAX_REGEX_ALTERNATIVES) return null;
+  return new RegExp("const (" + match[1] + ") = true;", "g");
+}
+
 function parseReplaceNodeText(args) {
   if (args.length < 3 || !/^script$/i.test(args[1])) return null;
   const replacement = args.length >= 4 ? args[3] : "";
   const commaSpan = replacement === "" && /^\/([a-zA-Z_][a-zA-Z0-9_]*)\.\*(?:\\)?,\/$/.exec(args[2]);
   const prefix = commaSpan && commaSpan[1].length <= MAX_METHOD_PREDICATE_LENGTH ? commaSpan[1] : null;
   const delaySpan = parseNodeTextDelay(args[2], replacement);
-  const pattern = prefix ? {commaSpan: prefix} : delaySpan ? {delaySpan} :
+  const booleanDeclarations = parseBooleanNodeText(args[2], replacement);
+  const pattern = prefix ? {commaSpan: prefix} : delaySpan ? {delaySpan} : booleanDeclarations ? {booleanDeclarations} :
     parseFinitePattern(args[2]) || parseNodeTextFixedLetters(args[2]);
-  if (!pattern || (!prefix && !delaySpan && !hasPattern(pattern)) ||
-      replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH || (!delaySpan && replacement.includes("$"))) return null;
+  if (!pattern || (!prefix && !delaySpan && !booleanDeclarations && !hasPattern(pattern)) ||
+      replacement.length > MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH ||
+      (!delaySpan && !booleanDeclarations && replacement.includes("$"))) return null;
   const optionCount = Math.max(0, args.length - 4);
   if (optionCount % 2 || optionCount > MAX_NODE_TEXT_OPTION_PAIRS * 2) return null;
   const options = new Map();
