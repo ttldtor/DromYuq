@@ -1253,10 +1253,11 @@ function parseNumericArgument(args) {
     return null;
   }
   const text = /^json:"(-?[0-9]{1,24})"$/.exec(replacement);
-  const bounded = /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
+  const bounded = /^\/\^([0-9]{1,12})\\d\{([1-9][0-9]?)\}\$\/$/.exec(pattern) ||
+    /^\/\^\(([0-9]{1,12})\\d\{([1-9][0-9]?)\}\|null\)\$\/$/.exec(pattern);
   if (!text || !bounded || bounded[1].length + Number(bounded[2]) > MAX_NUMERIC_ARGUMENT_UNITS) return null;
   const condition = new RegExp(pattern.slice(1, -1));
-  return {family: "nativeArgument", target: method, replacement: text[1], condition: {regex: condition}, requiresTrust: true,
+  return {family: "numericArgument", target: method, replacement: text[1], condition: {regex: condition}, requiresTrust: true,
     key: "numeric-argument:" + JSON.stringify(args.slice(1))};
 }
 
@@ -1276,7 +1277,7 @@ function parseStringArgument(args) {
     }
   }
   if (typeof replacement !== "string" || /[^ -~]/.test(replacement)) return null;
-  return {family: "nativeArgument", target, replacement, condition, requiresTrust: true,
+  return {family: "stringArgument", target, replacement, condition, requiresTrust: true,
     key: "string-argument:" + JSON.stringify(args.slice(1))};
 }
 
@@ -4987,7 +4988,7 @@ const observer = {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
       }
-      const argumentRules = applicable.filter(rule => rule.family === "nativeArgument");
+      const argumentRules = applicable.filter(rule => rule.family === "numericArgument" || rule.family === "stringArgument");
       if (argumentRules.length) {
         try {
           installNativeArguments(page, window, document, argumentRules, records, mayUseTrustedScriptlet);
