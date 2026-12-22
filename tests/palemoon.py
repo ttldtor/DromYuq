@@ -256,6 +256,9 @@ delete target.addEventListener;
     await fetch("/stack-create/hold?run=" + run);
     const restored = Object.getOwnPropertyDescriptor(owner, "addEventListener");
     result.restored = typeof restored.value === "function";
+    if (mode === "composed-reload") {
+      initial.set.call(owner, () => { throw new Error("retired listener setter"); });
+    }
     const retained = initial.get.call(owner);
     let fired = 0;
     const node = document.createElement("button");
