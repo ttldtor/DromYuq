@@ -715,6 +715,19 @@ presence joined by child combinators. A late parent can be discovered within
 trust prevent future insertion. Markup with content, resource URLs, or event
 handlers is reported as unsupported.
 
+### Preventing trusted matching programmatic link clicks
+
+An explicitly trusted list can suppress a script call to `HTMLElement.click()`
+on a connected link in the scoped document. Supply an exact `[href^="…"]`
+selector with a literal HTTPS hostname and an optional path prefix.
+
+    example.test##+js(trusted-override-element-method, HTMLElement.prototype.click, [href^="https://ads.example.net/"])
+
+The prefix applies to the link's raw `href` attribute. Including the slash after
+the hostname keeps that example scoped to the named host. User interaction,
+unmatched links, and links owned by another document retain normal behavior.
+An exact scriptlet exception or revoking list trust restores native calls.
+
 ### Preventing matching fetch calls
 
 `prevent-fetch` (`no-fetch-if`) can match literal URL substrings and explicit
