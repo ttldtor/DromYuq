@@ -5388,6 +5388,12 @@ if (saved[0]) {
     window.Object = function ReplacementObject() {};
     page.after = assign({}, 49);
     page.callable = assign(function sample() {}, 51);
+    let deep = {};
+    for (let level = 0; level < 20; level++) deep = nativeObject.create(deep);
+    page.deep = assign(deep, 53);
+    const detached = nativeObject.create(null);
+    saved[0].set.call(detached, 55);
+    page.detached = detached[names[0]] ?? null;
     window.Object = nativeObject;
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
@@ -15639,6 +15645,8 @@ def check_prototype_undefined(args, stand, profile_root, probe, report):
             if label == "root":
                 expected["after"] = [[49, True]] * 2
                 expected["callable"] = [[51, True]] * 2
+                expected["deep"] = [[53, True]] * 2
+                expected["detached"] = None
             if label == "descriptor":
                 expected.update({"replaced": "page", "after": [[49, True], trap], "pageValue": "page"})
             if page != expected:

@@ -2852,15 +2852,23 @@ function filterAnimationFrames(page, rules) {
   return record;
 }
 
-function assignInheritedDataProperty(receiver, owner, name, value, assignOwner, acceptsFunction = false) {
+function ordinaryPrototypeIncludes(receiver, owner) {
+  for (let prototype = Object.getPrototypeOf(receiver); prototype; prototype = Object.getPrototypeOf(prototype)) {
+    if (Cu.isProxy(prototype)) return false;
+    if (Cu.waiveXrays(prototype) === owner) return true;
+  }
+  return false;
+}
+
+function assignInheritedDataProperty(receiver, owner, name, value, assignOwner, ordinaryReceiver = false) {
   try {
-    const callable = acceptsFunction && typeof receiver === "function";
+    const callable = ordinaryReceiver && typeof receiver === "function";
     if (!receiver || (typeof receiver !== "object" && !callable) || Cu.isProxy(receiver)) return;
     receiver = Cu.waiveXrays(receiver);
     if (receiver === owner) {
       assignOwner(value);
     } else if (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) === Cu.waiveXrays(Cu.getGlobalForObject(owner)) &&
-               stackPrototypeIncludes(callable ? Object.getPrototypeOf(receiver) : receiver, owner)) {
+               (ordinaryReceiver ? ordinaryPrototypeIncludes(receiver, owner) : stackPrototypeIncludes(receiver, owner))) {
       const slot = Object.getOwnPropertyDescriptor(receiver, name);
       if (slot ? slot.writable === true : Object.isExtensible(receiver)) {
         Object.defineProperty(receiver, name, slot ? {value} : {value, configurable: true, enumerable: true, writable: true});
