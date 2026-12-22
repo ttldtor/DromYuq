@@ -189,6 +189,19 @@ jobs:
           mkdir dist
           name=$(basename "${packages[0]}")
           cp "${packages[0]}" "dist/${name%-Release.xpi}-linux-x64.xpi"
+      - name: Verify test tags cannot enable stable updates
+        run: |
+          version=$(sed -nE 's/^project\(DromYuq VERSION ([0-9.]+) .*$/\1/p' CMakeLists.txt)
+          [[ -n "$version" ]]
+          cmake -S . -B test-channel -G Ninja -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DBUILD_TESTING=OFF "-DDROMYUQ_RELEASE_TAG=v$version-test.1"
+          grep -Fx "    <em:version>$version</em:version>" test-channel/extension/install.rdf
+          if grep -q '<em:updateURL>' test-channel/extension/install.rdf; then
+            exit 1
+          fi
+          if cmake -S . -B test-channel -DDROMYUQ_STABLE_UPDATES=ON; then
+            exit 1
+          fi
       - name: Test filter list diagnostics
         run: python3 -B -m unittest discover -s tests -p test_palemoon_harness.py
       - name: Check release XPI in Pale Moon
