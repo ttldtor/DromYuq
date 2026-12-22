@@ -47,6 +47,8 @@ const MAX_CURRENT_SCRIPT_CHECKS = 8192;
 const MAX_CURRENT_SCRIPT_PATTERN_WORK = 16 * 1024 * 1024;
 const MAX_NODE_TEXT_OPTION_PAIRS = 8;
 const MAX_NODE_TEXT_CHANGES = 128;
+const MAX_SCRIPT_REMOVAL_PATTERN_LENGTH = 512;
+const MAX_SCRIPT_REMOVAL_ALTERNATIVES = 32;
 const MAX_NODE_TEXT_FIXED_LETTERS = 32;
 const MAX_INERT_HTML_SELECTOR_LENGTH = 256;
 const MAX_INERT_HTML_LOOKUPS = 128;
@@ -74,6 +76,7 @@ const STACK_HTML_INSERT_NEEDLE = "/[A-Z] .+chunks\\/\\d{4}\\./";
 const MAX_FETCH_URL_LENGTH = 16 * 1024;
 const MAX_FETCH_THROTTLE_MS = 1000;
 const MAX_JSON_PARSE_TEXT_LENGTH = 1024 * 1024;
+const MAX_JSON_ARGUMENT_RENAME_WORK = 4 * MAX_JSON_PARSE_TEXT_LENGTH;
 const MAX_JSON_PATHS_PER_LIST = 16;
 const MAX_JSON_PATH_DEPTH = 8;
 const MAX_JSON_PATH_SEGMENT_LENGTH = 64;
@@ -94,6 +97,7 @@ const MAX_OPEN_ARGUMENT_LENGTH = 4096;
 const WINDOW_OPEN_ALIASES = new Set(["prevent-window-open", "no-window-open-if", "nowoif", "window.open-defuser"]);
 const LISTENER_ALIASES = new Set(["prevent-addEventListener", "addEventListener-defuser", "aeld"]);
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
+const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -237,7 +241,7 @@ function xhrCaptureMatches(window, document) {
 }
 let seen = new WeakSet();
 let jsonPruneGeneration = 0;
-let descendantJSONActive = false;
+let nativeJSONCaptureActive = false;
 let jsonParseSnapshots = new WeakMap();
 let fetchGeneration = 0;
 let currentScriptGeneration = 0;
@@ -750,6 +754,19 @@ function parseTimer(args, method) {
   return Object.assign(predicate, { family: "timer", method, key, min, max, delayNegated });
 }
 
+function parseScriptRemovalAlternatives(value) {
+  const expression = /^\/(.+)\/$/.exec(value);
+  if (!expression || expression[1].length > MAX_SCRIPT_REMOVAL_PATTERN_LENGTH) return null;
+  const body = expression[1];
+  const branches = body.match(/(?:\\.|[^\\|])+/g) || [];
+  if (branches.length < 2 || branches.length > MAX_SCRIPT_REMOVAL_ALTERNATIVES ||
+      branches.join("|") !== body) return null;
+  // Only fixed-width literal branches. Unescaped braces are literal unless they start a repetition.
+  const literal = /^(?:(?![\\^$.*+?()[\]|/]|{[0-9,])[ -~]|\\[\\^$.*+?()[\]{}|/'",nrt-])+$/;
+  if (branches.some(branch => !literal.test(branch))) return null;
+  return {regex: new RegExp(body), removalAlternatives: branches.length};
+}
+
 function parseNodeText(args) {
   const nodeName = args[1] || "";
   const optionCount = args.length - 3;
@@ -766,7 +783,8 @@ function parseNodeText(args) {
   if (options.has("excludes") && (!excludes || !hasPattern(excludes))) return null;
   // Named includes replaces the positional include, including otherwise unsupported positional syntax.
   const include = options.has("includes") ? options.get("includes") : args[2];
-  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include);
+  const text = include === "/^/gms" && excludes ? { all: true } : parseFinitePattern(include) ||
+    (/^script$/i.test(nodeName) ? parseScriptRemovalAlternatives(include) : null);
   if (!text || (!text.all && !hasPattern(text))) return null;
   return Object.assign(text, { family: "text", nodeName: nodeName.toUpperCase(), excludes,
     key: "text:" + JSON.stringify(args.slice(1)) });
@@ -926,6 +944,10 @@ function parseCurrentScriptPattern(pattern) {
   if (!expression || expression[1].length > MAX_METHOD_PREDICATE_LENGTH) return null;
   const body = expression[1], branches = body.match(/(?:\\.|[^\\|])+/g) || [];
   if (branches.length > MAX_REGEX_ALTERNATIVES || branches.join("|") !== body) return null;
+  if (body.includes("\\s+") && branches.every(branch => /^[A-Za-z0-9_]+(?:\\s\+[A-Za-z0-9_]+)?$/.test(branch))) {
+    // The delimiter before each quantified whitespace run is literal and cannot occur within the run.
+    return {regex: new RegExp(body)};
+  }
   const literals = [], ordered = [];
   for (const branch of branches) {
     const parts = branch.split(".+?");
@@ -1161,6 +1183,17 @@ function browserHasNoWebRTC() {
   } catch (_) { return false; }
 }
 
+function parseJSONArgumentRename(args) {
+  if (args.length !== 6 || args[2] !== "0" || args[4] !== "condition") return null;
+  const names = /^repl:\/"([A-Za-z_][A-Za-z0-9_]*)":\/"([A-Za-z_][A-Za-z0-9_]*)":\/$/.exec(args[3]);
+  if (!names || names[1] !== args[5] || names[1] === names[2] ||
+      names.slice(1).some(name => name.length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(name))) {
+    return null;
+  }
+  return {family: "jsonArgumentRename", from: '"' + names[1] + '":', to: '"' + names[2] + '":',
+    requiresTrust: true, key: "json-argument-rename:" + JSON.stringify(args.slice(1))};
+}
+
 function parseSelectorArgument(args) {
   const target = args[1];
   const method = SELECTOR_ARGUMENT_TARGETS.get(target);
@@ -1255,7 +1288,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (!args) return null;
   const token = (args[0] || "").replace(/\.js$/, "");
   if (token === "trusted-replace-argument") {
-    return trustedSource || exception ? parseSelectorArgument(args) : null;
+    if (!trustedSource && !exception) return null;
+    return args[1] === "JSON.parse" ? parseJSONArgumentRename(args) : parseSelectorArgument(args);
   }
   if (token === "trusted-create-html") {
     return trustedSource || exception ? parseInertHTML(args) : null;
@@ -1433,8 +1467,8 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (CURRENT_SCRIPT_ALIASES.has(token)) {
     const target = args[1] || "";
     const documentProperty = target.startsWith("document.");
-    const dateNow = target === "Date.now";
-    const name = dateNow ? "now" : documentProperty ? target.slice("document.".length) : target;
+    const root = CURRENT_STATIC_TARGETS.get(target);
+    const name = root ? target.slice(root.length + 1) : documentProperty ? target.slice("document.".length) : target;
     const allowedDocumentMethod = documentProperty && CURRENT_DOCUMENT_METHODS.has(name);
     if (allowedDocumentMethod && (args.length === 2 || (args.length === 3 && args[2] === ""))) {
       return { family: "currentScriptAbort", target, name, documentProperty, anyScript: true,
@@ -1445,8 +1479,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
         (documentProperty ? !allowedDocumentMethod : !validPropertyName(name))) {
       return null;
     }
-    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, dateNow,
-      root: dateNow ? "Date" : undefined,
+    return Object.assign(pattern, { family: "currentScriptAbort", target, name, documentProperty, root,
       key: "current-script:" + JSON.stringify(args.slice(1)) });
   }
   if (PROPERTY_ABORTS.has(token)) {
@@ -2907,7 +2940,7 @@ function jsonInnerID(window) {
 
 const jsonParseGlobalObserver = {
   observe(subject) {
-    if (!descendantJSONActive) return;
+    if (!nativeJSONCaptureActive) return;
     try {
       const window = subject.QueryInterface(Ci.nsIDOMWindow);
       if (window.top !== window || !window.document) return;
@@ -3100,6 +3133,20 @@ function nativeJSONShape(value, work, depth = 0) {
   return shape;
 }
 
+function renameJSONArgument(text, rules) {
+  let remaining = MAX_JSON_ARGUMENT_RENAME_WORK;
+  // The reference applies the outermost, most recently installed wrapper first.
+  for (let index = rules.length - 1; index >= 0; --index) {
+    const {from, to} = rules[index];
+    remaining -= text.length;
+    if (remaining < 0) break;
+    const at = text.indexOf(from);
+    if (at < 0 || text.length - from.length + to.length > MAX_JSON_PARSE_TEXT_LENGTH) continue;
+    text = text.slice(0, at) + to + text.slice(at + from.length);
+  }
+  return text;
+}
+
 function pruneJSON(page, document, window, rules) {
   const owner = Object.getOwnPropertyDescriptor(page, "JSON");
   if (!owner || !Object.prototype.hasOwnProperty.call(owner, "value") || owner.value === null ||
@@ -3130,10 +3177,19 @@ function pruneJSON(page, document, window, rules) {
     const binding = jsonParseBinding(page);
     return binding && binding.owner === target && binding.parse === Cu.waiveXrays(installed.installed.value);
   };
+  const argumentRenames = rules.filter(rule => rule.family === "jsonArgumentRename");
+  const contentRules = rules.filter(rule => rule.family !== "jsonArgumentRename");
   installed = wrapPageMethod(page, "parse", (original, receiver, args) => {
+    if (argumentRenames.length && typeof args[0] === "string" && args[0].length <= MAX_JSON_PARSE_TEXT_LENGTH) {
+      try {
+        if (mayEdit() && capturedParseStillOwned(original)) args[0] = renameJSONArgument(args[0], argumentRenames);
+      } catch (_) {
+        // Unknown ownership leaves the original argument untouched.
+      }
+    }
     // The original call owns argument conversion, receiver handling, reviver calls and exceptions.
     const result = Reflect.apply(original, receiver, args);
-    if (generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
+    if (!contentRules.length || generation !== jsonPruneGeneration || typeof args[0] !== "string" ||
         args[0].length > MAX_JSON_PARSE_TEXT_LENGTH || args.length > 2 || args[1] !== undefined ||
         result === null || typeof result !== "object") {
       return result;
@@ -3141,7 +3197,7 @@ function pruneJSON(page, document, window, rules) {
     try {
       const work = { remaining: MAX_JSON_DESCRIPTOR_STEPS };
       let shape, shapeReady = false, shapeFailed = false, shapeNeedsRefresh = false;
-      for (const rule of rules) {
+      for (const rule of contentRules) {
         // Reserve the entire rule before mutating, so the step budget cannot interrupt its deletions.
         if (rule.steps > work.remaining) {
           break;
@@ -3380,7 +3436,12 @@ const stackCreationObserver = {
       const htmlInsert = captureStackHTMLInsert(page);
       if (htmlInsert) targets.set(STACK_HTML_INSERT_TARGET, {owner: htmlInsert.html.owner, name: "insertBefore",
         descriptor: null, htmlInsert, inheritedValue: htmlInsert.method.value});
-      const snapshot = { error, referenceError, getter, targets, inner, document: reference };
+      const currentStaticTargets = new Map();
+      for (const [path, root] of CURRENT_STATIC_TARGETS) {
+        const captured = captureCurrentStaticTarget(page, root, path.slice(root.length + 1));
+        if (captured) currentStaticTargets.set(path, captured);
+      }
+      const snapshot = { error, referenceError, getter, targets, currentStaticTargets, inner, document: reference };
       // Only this pre-content observer seeds provenance. Later observers can merely verify it.
       stackSnapshots.set(key, snapshot);
       stackPrototypes.set(error.owner, snapshot);
@@ -3392,7 +3453,7 @@ const stackCreationObserver = {
   },
 };
 
-function verifiedStackSnapshot(page, document, window) {
+function verifiedDocumentSnapshot(document, window) {
   const key = Cu.waiveXrays(document);
   const snapshot = stackSnapshots.get(key);
   if (!snapshot || stackReferent(snapshot.document) !== key || snapshot.inner !== stackInner(window) ||
@@ -3400,6 +3461,12 @@ function verifiedStackSnapshot(page, document, window) {
       stackReferent(stackInners.get(snapshot.inner)) !== key) {
     return null;
   }
+  return snapshot;
+}
+
+function verifiedStackSnapshot(page, document, window) {
+  const snapshot = verifiedDocumentSnapshot(document, window);
+  if (!snapshot) return null;
   for (const [name, captured] of [["Error", snapshot.error], ["ReferenceError", snapshot.referenceError]]) {
     if (!sameStackDescriptor(page, name, captured.slot) ||
         !sameStackDescriptor(captured.value, "prototype", captured.prototype)) {
@@ -3878,18 +3945,32 @@ function currentScriptMatcher(document, group, work) {
   };
 }
 
-function nativeDateNowTarget(page) {
-  const owner = Object.getOwnPropertyDescriptor(page, "Date");
-  const target = owner && owner.value;
-  if (typeof target !== "function" || Cu.isProxy(target) || Cu.waiveXrays(Cu.getGlobalForObject(target)) !== page ||
-      !/^function Date\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(target))) return null;
-  const method = Object.getOwnPropertyDescriptor(target, "now");
-  return method && typeof method.value === "function" && !Cu.isProxy(method.value) &&
-    /^function now\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(method.value)) ?
-    target : null;
+function pageNativeFunction(page, value, name) {
+  if (typeof value !== "function" || Cu.isProxy(value) || Cu.waiveXrays(Cu.getGlobalForObject(value)) !== page) {
+    return false;
+  }
+  const source = /^function ([A-Za-z]+)\(\)\s*\{\s*\[native code\]\s*\}$/.exec(Function.prototype.toString.call(value));
+  return source !== null && source[1] === name;
 }
 
-function installCurrentScriptAborts(page, document, signal, rules, work, records) {
+function captureCurrentStaticTarget(page, root, name) {
+  try {
+    const owner = stackDescriptor(page, root);
+    if (!owner || !pageNativeFunction(page, owner.value, root)) return null;
+    const method = stackDescriptor(owner.value, name);
+    return method && pageNativeFunction(page, method.value, name) ? {owner, method} : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function verifyCurrentStaticTarget(page, root, name, captured) {
+  if (!captured || !sameStackDescriptor(page, root, captured.owner) ||
+      !sameStackDescriptor(captured.owner.value, name, captured.method)) return null;
+  return captured.owner.value;
+}
+
+function installCurrentScriptAborts(page, document, window, signal, rules, work, records) {
   const grouped = new Map();
   for (const rule of rules) {
     if (grouped.has(rule.target)) {
@@ -3899,9 +3980,12 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
     }
   }
   for (const group of grouped.values()) {
-    const { name, documentProperty, dateNow } = group[0];
+    const { name, documentProperty, root, target: path } = group[0];
     try {
-      const target = dateNow ? nativeDateNowTarget(page) : documentProperty ? Cu.waiveXrays(document) : page;
+      const snapshot = root ? verifiedDocumentSnapshot(document, window) : null;
+      const captured = snapshot && snapshot.currentStaticTargets.get(path);
+      const target = root ? verifyCurrentStaticTarget(page, root, name, captured) :
+        documentProperty ? Cu.waiveXrays(document) : page;
       if (!target || records.some(record => (record.target || page) === target && record.name === name)) continue;
       const current = currentScriptProperty(target, name, documentProperty);
       if (!current) {
@@ -3913,8 +3997,8 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       let installed = null;
       const matches = currentScriptMatcher(document, group, work);
       function validate() {
-        if (dateNow) {
-          const owner = Object.getOwnPropertyDescriptor(page, "Date");
+        if (root) {
+          const owner = Object.getOwnPropertyDescriptor(page, root);
           const slot = Object.getOwnPropertyDescriptor(target, name);
           if (!owner || owner.value !== target || !slot || !installed || slot.get !== installed.get ||
               slot.set !== installed.set || !slot.configurable || slot.enumerable !== installed.enumerable) return;
@@ -3932,7 +4016,7 @@ function installCurrentScriptAborts(page, document, signal, rules, work, records
       }, page);
       const enumerable = inherited ? false : !!(descriptor && descriptor.enumerable);
       Object.defineProperty(target, name, { configurable: true, enumerable, get, set });
-      installed = dateNow ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
+      installed = root ? Object.getOwnPropertyDescriptor(target, name) : {get, set};
       records.push({ target, name, stop() {
         const owned = Object.getOwnPropertyDescriptor(target, name);
         if (!owned || !installed || !owned.configurable || owned.enumerable !== enumerable ||
@@ -4405,7 +4489,8 @@ const observer = {
         if (style) records.push(style);
       }
       const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit" ||
-        rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete");
+        rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete" ||
+        rule.family === "jsonArgumentRename");
       if (jsonRules.length) {
         try {
           const json = pruneJSON(page, document, window, jsonRules);
@@ -4442,7 +4527,7 @@ const observer = {
             }
           }
           if (currentScriptRules.length) {
-            installCurrentScriptAborts(page, document, signal, currentScriptRules, currentScriptWork, records);
+            installCurrentScriptAborts(page, document, window, signal, currentScriptRules, currentScriptWork, records);
           }
           if (records.length !== before) {
             records.push(signal.listen());
@@ -4560,8 +4645,9 @@ function replace(rules, sourceDigest = null) {
   active = next;
   nativeConsoleAbortActive = active.some(rule => !rule.exception && rule.nativeConsole);
   jsonResponsesActive = active.some(rule => !rule.exception && isJSONResponse(rule) && rule.positive.length);
-  descendantJSONActive = active.some(rule => !rule.exception &&
-    (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete"));
+  nativeJSONCaptureActive = active.some(rule => !rule.exception &&
+    (rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete" ||
+     rule.family === "jsonArgumentRename"));
   trustedDigest = sourceDigest;
   const entity = domain => domain.endsWith(HostnameScopes.entitySuffix);
   hasEntityScopes = active.some(rule => rule.positive.some(entity) || rule.negative.some(entity));
@@ -4578,7 +4664,7 @@ function stop() {
   cookieReloadKeys = 0;
   active = [];
   jsonResponsesActive = false;
-  descendantJSONActive = false;
+  nativeJSONCaptureActive = false;
   revokeTrust();
   hasEntityScopes = false;
   try {

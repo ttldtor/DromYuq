@@ -654,6 +654,10 @@ predicate keeps the element's text. Repeated names use their last
 value. The exact all-text predicate `/^/gms` requires a supported
 nonempty exclusion. Other named options are skipped.
 
+For script removal, an unflagged pattern can contain up to 32 fixed
+literal alternatives and 512 characters. The expanded matcher has a
+separate per-document budget based on text length and alternative count.
+
 Observation ends when the document leaves its loading state. Matching
 scans at most 64 Ki UTF-16 code units per node and 4 Mi code units per
 document, with a bound on inspected nodes and children.
@@ -712,6 +716,23 @@ original DOM method. A later rule sees the call first when several
 rules wrap the same method.
 
 [uBlock Origin's argument replacement syntax](https://github.com/gorhill/uBlock/wiki/Resources-Library#trusted-replace-argumentjs-)
+
+### Renaming a key in a trusted JSON argument
+
+Use `trusted-replace-argument` on argument `0` of the page's native
+`JSON.parse`. A SHA-256–trusted rule can change the first exact spelling
+of a quoted key followed immediately by a colon.
+
+~~~text
+example.test##+js(trusted-replace-argument, JSON.parse, 0, repl:/"adCue":/"inactiveCue":/, condition, adCue)
+~~~
+
+Keys use ASCII letters, digits and underscores, with a letter or
+underscore first. The condition names the original key. The resulting
+string and the original reviver go to the native parser. Arguments that
+require coercion follow the native path. Later rules
+see the argument first. An exact exception or trust revocation stops
+the corresponding replacement.
 
 ### Creating inert elements from a trusted list
 
@@ -964,11 +985,14 @@ HTML script in the owning document, including an external script. An empty text
 argument behaves the same. The filter leaves callbacks without a current
 script and accesses in other documents alone. URL-context arguments are skipped.
 
-`Date.now` is also supported when the rule supplies a text pattern. The filter
-requires the native Date constructor and Date.now method in the page. Calls
-from scripts that do not match and callbacks without a current script keep
-the native clock. Reloading the rules restores the native descriptor when
-the filter still owns it.
+Unflagged branches can also use one `\s+` between alphanumeric or underscore
+literals. This form matches ECMAScript whitespace, including line breaks.
+
+`Date.now` and `Object.defineProperty` require a text pattern. The filter
+captures each native binding before page scripts and verifies it before
+installation. Calls from scripts that do not match and callbacks without a
+current script keep the current method. Reloading the rules restores the
+captured descriptor when the filter still owns it.
 
 ### Aborting property access by call stack
 

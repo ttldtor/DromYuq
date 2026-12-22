@@ -1788,6 +1788,8 @@ window.addEventListener('load', function() {
         elif path == "/rmnt203/page":
             body = ('''<!doctype html><html><head><link rel="icon" href="data:,">
 <script id="parser-inline">window.parser203 = "REMOVE203";</script>
+<script id="rmnt-expanded" type="application/json">"sample.${''}end"</script>
+<script id="rmnt-expanded-near" type="application/json">"sampleX${''}end"</script>
 <script id="creator">
 const token203 = "REMOVE" + "203";
 function appendScript(id, property, explicit) {
@@ -1826,6 +1828,8 @@ window.addEventListener("load", () => setTimeout(() => {
       explicit:window.explicit203 || null, delayed:window.delayed203 || null,
       delayedState:window.delayedState203, control:!!window.control203,
       inertText:inert203.textContent, styleText:style203.textContent,
+      expanded:document.getElementById("rmnt-expanded").textContent,
+      expandedNear:document.getElementById("rmnt-expanded-near").textContent,
       override302:override302.textContent, positional302:positional302.textContent,
       excluded302:excluded302.textContent, style302:style302.textContent, protected302:protected302.textContent})});
 }, 500));
@@ -2116,6 +2120,11 @@ function sample() {
   try { return window.decodeURI("%41"); }
   catch (error) { return error.name; }
 }
+const schedule = window.setTimeout;
+function timerSample() {
+  try { return typeof window.setTimeout; }
+  catch (error) { return error.name; }
+}
 </script>
 <script>/* Array.isArrayX.unshift */ result.gap = sample();</script>
 <script>/* Array.isArray.unshift */ result.noGap = sample();</script>
@@ -2125,8 +2134,18 @@ X.unshift */ result.lineBreak = sample();</script>
 <script>/* |pubads */ result.pubads = sample();</script>
 <script>/* pubads */ result.pubadsNear = sample();</script>
 <script>/* blocker */ result.other = sample();</script>
+<script>/* eeea5e31 */ result.timerLiteral = timerSample();</script>
+<script>/* new   Function */ result.timerWhitespace = timerSample();</script>
+<script>/* new
+Function */ result.timerLineBreak = timerSample();</script>
+<script>/* newFunction */ result.timerNoGap = timerSample();</script>
+<script>/* newXFunction */ result.timerOtherGap = timerSample();</script>
 <script>
-fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+/* new Function */
+schedule(() => {
+  result.timerAsync = timerSample();
+  fetch("/result" + location.search, {method:"POST", body:JSON.stringify(result)});
+}, 0);
 </script>'''
             mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-current-script/page":
@@ -2154,6 +2173,12 @@ dryqScriptResult.active = [
 dryqScriptResult.clock = {inline: dryqCheck(() => typeof Date.now())};
 setTimeout(() => { dryqScriptResult.clock.callback = dryqCheck(() => typeof Date.now()); }, 0);
 </script><script>
+/* dryq-define614 */
+const defineSample = () => dryqCheck(() => Object.defineProperty({}, "value", {value: 4}).value);
+dryqScriptResult.define = {inline: defineSample()};
+setTimeout(() => { dryqScriptResult.define.callback = defineSample(); }, 0);
+</script><script>
+dryqScriptResult.define.control = defineSample();
 dryqScriptResult.control = [
   dryqCheck(() => window.__dryqAcs237), dryqCheck(() => document.createElement("b").tagName),
 ];
@@ -3287,6 +3312,31 @@ setTimeout(next, 100);</script>'''
             body, mime = b"xhr abort control response", "text/plain; charset=utf-8"
         elif path in ("/scriptlet-xhr/ad", "/scriptlet-xhr/control"):
             body, mime = b"xhr server response", "text/plain; charset=utf-8"
+        elif path == "/json-argument-rename/page":
+            body = b'''<!doctype html><link rel="icon" href="data:,"><script>
+(async () => {
+  let coerced = 0;
+  const retained = JSON.parse;
+  const keys = [];
+  const report = {
+    first: JSON.parse('{"adCue":1,"adCue":2,"drop":3}'),
+    spaced: JSON.parse('{"adCue" :3}'),
+    nested: JSON.parse('{"outer":{"adCue":4},"keep":5}'),
+    directSecond: JSON.parse('{"renamedCue":10}'),
+    converted: JSON.parse({toString() { ++coerced; return '{"adCue":6}'; }}),
+    revived: JSON.parse('{"adCue":7}', (key, value) => {
+      keys.push(key);
+      return key ? value + 1 : value;
+    }),
+    coerced, keys
+  };
+  try { JSON.parse('{"adCue":}'); } catch (error) { report.invalid = error.name; }
+  await fetch("/json-argument-rename/hold" + location.search);
+  report.after = retained('{"adCue":9}');
+  await fetch("/result" + location.search, {method:"POST", body:JSON.stringify(report)});
+})();
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/scriptlet-json/page":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script>
@@ -3393,7 +3443,8 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>'''
             mime = "text/html; charset=utf-8"
-        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold"):
+        elif path in ("/fetch-mode-finite/hold", "/trusted-link-click/hold", "/console-clear-proof/hold",
+                      "/json-argument-rename/hold"):
             with self.server.lock:
                 self.record("GET", path, run, case, 200, 0)
             case["hold_arrived"].set()
@@ -10145,9 +10196,12 @@ def check_current_script_ordered(args, stand, profile_root, report):
         label = "exception" if excepted else "active"
         profile = create_profile(profile_root, "current-script-ordered-" + label)
         stage(profile, args.xpi)
-        rules = f"127.0.0.1##+js(acs, decodeURI, {pattern})\n"
+        timer_pattern = r"/eeea5e31|new\s+Function/"
+        rules = (f"127.0.0.1##+js(acs, decodeURI, {pattern})\n"
+                 f"127.0.0.1##+js(acs, setTimeout, {timer_pattern})\n")
         if excepted:
-            rules += f"127.0.0.1#@#+js(abort-current-script.js, decodeURI, {pattern})\n"
+            rules += (f"127.0.0.1#@#+js(abort-current-script.js, decodeURI, {pattern})\n"
+                      f"127.0.0.1#@#+js(acs, setTimeout, {timer_pattern})\n")
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
         run = stand.new_run("current-script-ordered-" + label)
         browser = Browser(args.browser, profile,
@@ -10161,8 +10215,11 @@ def check_current_script_ordered(args, stand, profile_root, report):
             with stand.lock:
                 item["page"] = case["result"]
             matched = "A" if excepted else "ReferenceError"
+            timer = "function" if excepted else "ReferenceError"
             expected = {"gap": matched, "noGap": "A", "lineBreak": "A", "reverse": "A",
-                        "pubads": matched, "pubadsNear": "A", "other": matched}
+                        "pubads": matched, "pubadsNear": "A", "other": matched,
+                        "timerLiteral": timer, "timerWhitespace": timer, "timerLineBreak": timer,
+                        "timerNoGap": "function", "timerOtherGap": "function", "timerAsync": "function"}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
@@ -10220,7 +10277,8 @@ def check_current_script_abort(args, stand, profile_root, report):
     row = report["current_script_abort"] = {"scenarios": [], "errors": []}
     filter_text = ("127.0.0.1##+js(acs, __dryqAcs237, dryq-active237)\n"
                    "127.0.0.1##+js(acis, document.createElement, /dryq-active237/)\n"
-                   "127.0.0.1##+js(acs, Date.now, dryq-clock609)\n")
+                   "127.0.0.1##+js(acs, Date.now, dryq-clock609)\n"
+                   "127.0.0.1##+js(acs, Object.defineProperty, dryq-define614)\n")
     for label in ("active", "excepted", "overlapping-traps"):
         excepted = label == "excepted"
         profile = create_profile(profile_root, "current-script-abort-" + label)
@@ -10229,6 +10287,7 @@ def check_current_script_abort(args, stand, profile_root, report):
         if excepted:
             rules += "127.0.0.1#@#+js(abort-current-inline-script, __dryqAcs237, dryq-active237)\n"
             rules += "127.0.0.1#@#+js(abort-current-inline-script, Date.now, dryq-clock609)\n"
+            rules += "127.0.0.1#@#+js(acis, Object.defineProperty, dryq-define614)\n"
         if label == "overlapping-traps":
             rules += "127.0.0.1##+js(aopr, ReferenceError)\n"
         (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
@@ -10249,7 +10308,8 @@ def check_current_script_abort(args, stand, profile_root, report):
             expected = {"active": [*active, "ReferenceError"],
                         "control": [8 if excepted else 7, "B"], "callback": [9, "I"], "fixtureErrors": [],
                         "clock": {"inline": "number" if excepted else "ReferenceError", "control": "number",
-                                  "callback": "number"}}
+                                  "callback": "number"},
+                        "define": {"inline": 4 if excepted else "ReferenceError", "control": 4, "callback": 4}}
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError) as error:
@@ -10520,6 +10580,71 @@ def check_xhr_scriptlet(args, stand, profile_root, report, *, warmed=False):
             if not browser.graceful:
                 row["errors"].append(f"{label}: browser did not quit gracefully")
 
+
+
+def check_json_argument_rename(args, stand, profile_root, probe, report):
+    row = report["json_argument_rename"] = {"scenarios": [], "errors": []}
+    rule = 'trusted-replace-argument, JSON.parse, 0, repl:/"adCue":/"renamedCue":/, condition, adCue'
+    second = 'trusted-replace-argument, JSON.parse, 0, repl:/"renamedCue":/"finalCue":/, condition, renamedCue'
+    for label in ("trusted", "untrusted", "exception", "revoked"):
+        profile = create_profile(profile_root, "json-argument-rename-" + label)
+        rules = (f"127.0.0.1##+js({rule})\n127.0.0.1##+js({second})\n"
+                 "127.0.0.1##+js(json-prune, drop)\n")
+        if label == "exception":
+            rules += f"127.0.0.1#@#+js({rule})\n"
+        data = rules.encode("utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_bytes(data)
+        if label != "untrusted":
+            digest = hashlib.sha256(data).hexdigest()
+            with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+                prefs.write(f'\nuser_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        warm = stand.new_run("json-argument-rename-warm")
+        run = stand.new_run("json-argument-rename-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/json-argument-rename/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout):
+                raise RuntimeError(f"No JSON argument checkpoint for {label}")
+            if label == "revoked":
+                (profile / "revoke-trust-only.go").touch()
+                item["revoke"] = read_status_probe(browser, args.timeout, "revoke-trust-only.json")
+                if item["revoke"] != {"hadUserValue": True, "cleared": True}:
+                    raise RuntimeError(f"Trust remained configured: {item['revoke']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout):
+                raise RuntimeError(f"No JSON argument result for {label}")
+            with stand.lock:
+                item["page"] = case["result"]
+            active = label in ("trusted", "revoked")
+            key = "renamedCue" if active else "adCue"
+            expected = {"first": {"renamedCue": 1, "adCue": 2} if active else {"adCue": 2},
+                        "spaced": {"adCue": 3}, "nested": {"outer": {key: 4}, "keep": 5},
+                        "directSecond": {"renamedCue" if label == "untrusted" else "finalCue": 10},
+                        "converted": {"adCue": 6}, "revived": {key: 8}, "coerced": 1,
+                        "keys": [key, ""], "invalid": "SyntaxError",
+                        "after": {"renamedCue" if label == "trusted" else "adCue": 9}}
+            if item["page"] != expected:
+                raise RuntimeError(f"Unexpected JSON argument rename for {label}: {item['page']!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
 
 
 def check_json_scriptlet(args, stand, profile_root, report):
@@ -12190,6 +12315,8 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
     regex_rule = "127.0.0.1##+js(rmnt, script, /remove203|SECOND203/i)\n"
     named_script = "127.0.0.1##+js(rmnt, script, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
     named_style = "127.0.0.1##+js(rmnt, style, POS302, includes, OVERRIDE302, excludes, SAFE302)\n"
+    alternatives = "|".join([f"marker616_{index:02d}" for index in range(31)] + [r"sample\.\${''}end"])
+    expanded = f"127.0.0.1##+js(rmnt, script, /{alternatives}/)\n"
     cases = (
         ("active", script_rule + style_rule, False, False),
         ("script-exception-alias", script_rule + style_rule +
@@ -12199,6 +12326,9 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
         ("finite-regex", regex_rule + style_rule, False, False),
         ("finite-regex-exception", regex_rule + style_rule +
          "127.0.0.1#@#+js(remove-node-text, script, /remove203|SECOND203/i)\n", True, False),
+        ("expanded", script_rule + style_rule + expanded, False, False),
+        ("expanded-exception", script_rule + style_rule + expanded +
+         expanded.replace("##+js(rmnt", "#@#+js(remove-node-text", 1), False, False),
         ("named", script_rule + style_rule + named_script + named_style, False, False),
         ("named-exception", script_rule + style_rule + named_script + named_style +
          named_script.replace("##+js(rmnt", "#@#+js(remove-node-text", 1) +
@@ -12236,6 +12366,9 @@ def check_rmnt_scriptlet(args, stand, profile_root, report):
                 raise RuntimeError(f"{label}: unexpected inert script text: {page!r}")
             if ("REMOVE203" in page["styleText"]) != style_excepted:
                 raise RuntimeError(f"{label}: unexpected style text: {page!r}")
+            if (page["expanded"] != ("" if label == "expanded" else '"sample.${\'\'}end"') or
+                    page["expandedNear"] != '"sampleX${\'\'}end"'):
+                raise RuntimeError(f"{label}: incorrect expanded literal matching: {page!r}")
             named = label == "named"
             if (page["override302"] != ("" if named else "OVERRIDE302") or
                     page["style302"] != ("" if named or label == "sentinel" else "/* OVERRIDE302 */") or
@@ -18989,6 +19122,7 @@ def main():
                     package.write(fixture / name, name)
             if args.json_descendant_delete_only:
                 check_json_descendant_delete(args, stand, profiles, probe, report)
+                check_json_argument_rename(args, stand, profiles, probe, report)
             check_json_descendant_filter(args, stand, profiles, probe, report)
         elif args.navigator_gpc_only:
             fixture = Path(__file__).with_name("status-probe")
@@ -19334,6 +19468,8 @@ def main():
             check_timer_source_classes(args, stand, profiles, report, extended=False)
             check_json_descendant_filter(args, stand, profiles, probe, report)
             check_json_descendant_delete(args, stand, profiles, probe, report)
+            if not WINDOWS and not MACOS:
+                check_json_argument_rename(args, stand, profiles, probe, report)
             check_header_filter(args, stand, profiles, report)
             check_request_cookie_filter(args, stand, profiles, probe, report)
             check_fetch_scriptlet(args, stand, profiles, report)
@@ -19436,6 +19572,8 @@ def main():
         checks.append(report["trusted_comma_span"])
     if "trusted_fixed_letters" in report:
         checks.append(report["trusted_fixed_letters"])
+    if "json_argument_rename" in report:
+        checks.append(report["json_argument_rename"])
     if "trusted_node_text_hash_csp" in report:
         checks.append(report["trusted_node_text_hash_csp"])
     if "trusted_node_text_revocation" in report:
