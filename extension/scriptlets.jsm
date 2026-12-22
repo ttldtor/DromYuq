@@ -37,6 +37,7 @@ const SELECTOR_ARGUMENT_TARGETS = new Map([
   ["Document.prototype.getElementById", "getElementById"],
   ["document.getElementsByClassName", "getElementsByClassName"],
 ]);
+const COMPUTED_STYLE_VALUES = new Map([["display", "block"], ["visibility", "visible"], ["top", "0px"]]);
 const MAX_SCRIPTLET_ARGUMENT_TEXT_LENGTH = 4096;
 const MAX_REGEX_ALTERNATIVES = 16;
 const MAX_CALLBACK_SOURCE_LENGTH = 16 * 1024;
@@ -1207,6 +1208,19 @@ function parseInertHTML(args) {
     key: "trusted-inert-html:" + JSON.stringify(args.slice(1))};
 }
 
+function parseComputedStyle(args) {
+  const selector = args[1];
+  if ((args.length !== 4 && args.length !== 6) || !selector || selector.length > MAX_METHOD_PREDICATE_LENGTH ||
+      !/^(?:\.[a-zA-Z_][\w-]*|div\[id\^="[a-zA-Z_][\w-]*"\])$/.test(selector)) return null;
+  const values = new Map();
+  for (let index = 2; index < args.length; index += 2) {
+    const property = args[index];
+    if (values.has(property) || COMPUTED_STYLE_VALUES.get(property) !== args[index + 1]) return null;
+    values.set(property, args[index + 1]);
+  }
+  return {family: "computedStyle", selector, values, key: "computed-style:" + JSON.stringify(args.slice(1))};
+}
+
 function parseAction(body, exception, trustedSource, mustQuote) {
   if (exception && !mustQuote && !body.trim()) {
     return { family: "all", broad: true };
@@ -1220,6 +1234,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "trusted-create-html") {
     return trustedSource || exception ? parseInertHTML(args) : null;
   }
+  if (token === "spoof-css") return parseComputedStyle(args);
   if (token === "nowebrtc") {
     return args.length === 1 && browserHasNoWebRTC() ? { family: "browserSatisfied", key: "nowebrtc" } : null;
   }
@@ -2226,6 +2241,71 @@ function wrapPageMethod(page, name, apply, target = page, inherited) {
     writable: previous ? previous.writable : true, value: wrapped
   });
   return { name, target, previous, installed: Object.getOwnPropertyDescriptor(target, name) };
+}
+
+function installComputedStyle(page, window, document, rules) {
+  const generation = currentScriptGeneration;
+  const ProxyConstructor = page.Proxy;
+  if (typeof ProxyConstructor !== "function" || Cu.isProxy(ProxyConstructor)) {
+    return null;
+  }
+  const current = element => generation === currentScriptGeneration && !window.closed && window.document === document &&
+    element.ownerDocument === document && document.documentElement && document.documentElement.contains(element);
+  return wrapPageMethod(page, "getComputedStyle", (original, receiver, args) => {
+    const result = Reflect.apply(original, receiver, args);
+    if (generation !== currentScriptGeneration || (args[1] !== undefined && args[1] !== null && args[1] !== "")) {
+      return result;
+    }
+    try {
+      const element = Cu.unwaiveXrays(args[0]);
+      if (!current(element)) return result;
+      const matched = rules.filter(rule => element.matches(rule.selector));
+      if (!matched.length) return result;
+      const style = Cu.waiveXrays(result);
+      const selected = key => {
+        try {
+          if (!COMPUTED_STYLE_VALUES.has(key) || !current(element)) return undefined;
+          const descriptor = Reflect.getOwnPropertyDescriptor(style, key);
+          if (descriptor && !descriptor.configurable) return undefined;
+          let value;
+          for (const rule of matched) {
+            if (rule.values.has(key) && element.matches(rule.selector)) value = rule.values.get(key);
+          }
+          return value;
+        } catch (_) { return undefined; }
+      };
+      const handler = Cu.waiveXrays(Cu.cloneInto({}, page));
+      let proxy = null;
+      Object.setPrototypeOf(handler, null);
+      handler.get = Cu.exportFunction((target, key, receiver) => {
+        if (Cu.waiveXrays(receiver) !== proxy) return Reflect.get(style, key, receiver);
+        const own = selected(key);
+        if (own !== undefined) return own;
+        const value = Reflect.get(style, key, style);
+        if (typeof value !== "function" || key === "constructor") return value;
+        const descriptor = Reflect.getOwnPropertyDescriptor(style, key);
+        if (descriptor && !descriptor.configurable) return value;
+        return Cu.exportFunction(function (...methodArgs) {
+          const ownReceiver = this && Cu.waiveXrays(this) === proxy;
+          const real = Reflect.apply(value, ownReceiver ? style : this, methodArgs);
+          return ownReceiver && key === "getPropertyValue" && typeof methodArgs[0] === "string" ?
+            selected(methodArgs[0]) ?? real : real;
+        }, page);
+      }, page);
+      handler.getOwnPropertyDescriptor = Cu.exportFunction((target, key) => {
+        const descriptor = Reflect.getOwnPropertyDescriptor(style, key);
+        const value = descriptor || Reflect.isExtensible(style) ? selected(key) : undefined;
+        if (value !== undefined) return Cu.cloneInto({value, configurable: true,
+          enumerable: descriptor ? descriptor.enumerable : true, writable: true}, page);
+        return descriptor ? Object.assign(Cu.waiveXrays(Cu.cloneInto({}, page)), descriptor) : undefined;
+      }, page);
+      proxy = Cu.waiveXrays(new ProxyConstructor(style, handler));
+      return proxy;
+    } catch (_) {
+      // An inaccessible element or computed style retains the original result.
+      return result;
+    }
+  });
 }
 
 function selectorBinding(target, name) {
@@ -4175,6 +4255,11 @@ const observer = {
         } catch (_) {
           // A missing DOM binding leaves the page's selectors unchanged.
         }
+      }
+      const computedStyleRules = applicable.filter(rule => rule.family === "computedStyle");
+      if (computedStyleRules.length) {
+        const style = installComputedStyle(page, window, document, computedStyleRules);
+        if (style) records.push(style);
       }
       const jsonRules = applicable.filter(rule => rule.family === "jsonPrune" || rule.family === "jsonEdit" ||
         rule.family === "jsonDescendantFilter" || rule.family === "jsonDescendantDelete");

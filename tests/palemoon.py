@@ -3435,6 +3435,41 @@ try { ACTION } catch (error) { report({error: String(error)}); }
 })();
 </script>"""
             mime = "text/html; charset=utf-8"
+        elif path == "/computed-style-proof/page":
+            body = b'''<!doctype html><meta charset="UTF-8"><link rel="icon" href="data:,">
+<style>
+#sample, #control { display:none; visibility:hidden; position:absolute; top:7px; color:rgb(1, 2, 3) }
+</style>
+<div id="sample" class="selected"><div id="prefix-sample"></div></div><div id="control"></div>
+<script>
+const run = new URLSearchParams(location.search).get("run");
+const target = document.getElementById("prefix-sample"), sample = document.getElementById("sample");
+const control = document.getElementById("control");
+target.style.cssText = "display:none; color:rgb(1, 2, 3)";
+const retainedRead = getComputedStyle;
+const retained = retainedRead(target);
+const method = retained.getPropertyValue;
+function read(style) {
+  return {display:style.display, visibility:style.visibility, top:style.top, color:style.color,
+    byMethod:style.getPropertyValue("display"), shape:style instanceof CSSStyleDeclaration};
+}
+const descriptor = Object.getOwnPropertyDescriptor(retained, "display");
+const other = retainedRead(control);
+let invalidReceiver = false;
+try { method.call({}, "display"); } catch (error) { invalidReceiver = error instanceof TypeError; }
+const result = {before:read(retained), pair:read(retainedRead(sample)), control:read(other),
+  width:target.getBoundingClientRect().width, inline:target.style.display, descriptor:descriptor && descriptor.value,
+  borrowed:method.call(other, "display"), invalidReceiver};
+fetch("/scriptlet-fetch-length/hold?run=" + run).then(() => {
+  result.retained = read(retained);
+  result.method = method.call(retained, "display");
+  result.current = read(getComputedStyle(target));
+  if (target.parentNode) target.parentNode.removeChild(target);
+  result.detachedSpoofed = retained.display === "block";
+  fetch("/result?run=" + run, {method:"POST", body:JSON.stringify(result)});
+});
+</script>'''
+            mime = "text/html; charset=utf-8"
         elif path == "/trusted-inert-html/page":
             body = b'''<!doctype html><html><head><link rel="icon" href="data:,"></head><body><script>
 const query = new URLSearchParams(location.search), run = query.get("run");
@@ -12185,6 +12220,71 @@ def check_constant_handlers(args, stand, profile_root, report):
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
 
+def check_computed_style_scriptlets(args, stand, profile_root, probe, report, extended=True):
+    row = report["computed_style_scriptlets"] = {"scenarios": [], "errors": []}
+    display = 'spoof-css, div[id^="prefix-"], display, block'
+    rules = f"127.0.0.1##+js({display})\n127.0.0.1##+js(spoof-css, .selected, visibility, visible, top, 0px)\n"
+    for label in (("active", "exception", "reload") if extended else ("active",)):
+        profile = create_profile(profile_root, "computed-style-" + label)
+        stored = profile / "dromyuq-imported-filters.txt"
+        stored.write_text(rules + (f"127.0.0.1#@#+js({display})\n" if label == "exception" else ""), encoding="utf-8")
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / ("reload-probe" if label == "reload" else "import-probe")).touch()
+        warm, run = stand.new_run("computed-style-warm"), stand.new_run("computed-style-" + label)
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"label": label}
+        row["scenarios"].append(item)
+        try:
+            item["status"] = read_status_probe(browser, args.timeout)
+            if "error" in item["status"]:
+                raise RuntimeError(item["status"]["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/computed-style-proof/page?run={run}"
+            if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing computed style checkpoint for {label}")
+            if label == "reload":
+                # An empty import is rejected and retains the earlier scriptlets.
+                stored.write_text("||unused.dromyuq.test^\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError(f"Unexpected style reload: {item['reload']!r}")
+            case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError(f"Missing computed style results for {label}")
+            with stand.lock:
+                page = item["page"] = case["result"]
+            before = "none" if label == "exception" else "block"
+            after = "none" if label == "reload" else before
+            if (page["before"]["display"], page["before"]["byMethod"], page.get("descriptor")) != (
+                    before, before, "block" if before == "block" else None):
+                raise RuntimeError(f"Unexpected computed display or descriptor for {label}: {page!r}")
+            if (page["retained"]["display"], page["method"], page["current"]["display"]) != (after, after, after):
+                raise RuntimeError(f"A retained style or a native method changed incorrectly for {label}: {page!r}")
+            if page["borrowed"] != "none" or not page["invalidReceiver"]:
+                raise RuntimeError(f"A style method did not preserve a foreign or invalid receiver: {page!r}")
+            if (page["pair"]["visibility"], page["pair"]["top"], page["control"]["visibility"],
+                page["control"]["top"], page["width"], page["inline"], page["detachedSpoofed"]) != (
+                    "visible", "0px", "hidden", "7px", 0, "none", False):
+                raise RuntimeError(f"Style override changed an unselected value or native layout: {page!r}")
+            for key in ("before", "retained", "current", "pair", "control"):
+                if not page[key]["shape"] or page[key]["color"] != "rgb(1, 2, 3)":
+                    raise RuntimeError(f"Style shape or native property changed for {label}: {page[key]!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            case["hold_release"].set()
+            (profile / ("reload-stop" if label == "reload" else "import-stop")).touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_trusted_inert_html(args, stand, profile_root, probe, report, extended=True):
     row = report["trusted_inert_html"] = {"scenarios": [], "errors": []}
     selector = "#slot > div[data-hook] > div"
@@ -18312,6 +18412,7 @@ def main():
                     package.write(fixture / name, name)
             check_trusted_object_constant(args, stand, profiles, probe, report)
             check_trusted_inert_html(args, stand, profiles, probe, report)
+            check_computed_style_scriptlets(args, stand, profiles, probe, report)
             check_constant_scriptlet(args, stand, profiles, report)
         elif args.listener_source_classes_only:
             check_listener_source_classes(args, stand, profiles, report)
@@ -18834,6 +18935,7 @@ def main():
             check_constant_scriptlet(args, stand, profiles, report)
             check_trusted_object_constant(args, stand, profiles, probe, report, extended=False)
             check_trusted_inert_html(args, stand, profiles, probe, report, extended=False)
+            check_computed_style_scriptlets(args, stand, profiles, probe, report, extended=False)
             check_listener_source_classes(args, stand, profiles, report, extended=False)
             check_constant_handlers(args, stand, profiles, report)
             check_native_script_noop(args, stand, profiles, report)
@@ -19071,6 +19173,8 @@ def main():
         checks.append(report["trusted_object_constant"])
     if "trusted_inert_html" in report:
         checks.append(report["trusted_inert_html"])
+    if "computed_style_scriptlets" in report:
+        checks.append(report["computed_style_scriptlets"])
     if "constant_handlers" in report:
         checks.append(report["constant_handlers"])
     if "header_filter" in report:
