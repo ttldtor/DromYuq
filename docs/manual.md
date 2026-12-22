@@ -1830,7 +1830,7 @@ This mode applies to scripts, images, frames, stylesheets, XHR/Fetch, HTTP media
 
 An absolute HTTP(S) or WebSocket URL in the destination field is a case-sensitive prefix
 of the escaped request URL. Use `*`, `script`, `image`, `sub_frame`,
-`stylesheet`, `xmlhttprequest`, `media`, `font`, or `inline-script` as its type. Put a slash after the hostname
+`stylesheet`, `xmlhttprequest`, `media`, `font`, `inline-script`, or `csp` as its type. Put a slash after the hostname
 when you intend to match one host and all its paths. The most-specific
 source takes priority, followed by the exact type over `*` and then the
 longest matching prefix. URL decisions take priority over hostname decisions.
@@ -1857,6 +1857,15 @@ static rules. An inline block adds a document CSP, so changes apply to new
 document loads. External script requests keep their own rules. The site's
 existing CSP, the `no-scripting` switch, and other imported CSP directives
 still apply.
+
+### Allowing documents under extension-generated policies
+
+Use `news.example https://static.example/widget/ csp allow` to omit DromYuq's CSP
+additions for the matching frame response. A matching URL `* allow` can also
+select this action. For a hostname rule, the source and destination of the
+decision are both the top-level site, including when the response is for a
+frame. A `csp` URL rule with `block` or `noop` participates in URL selection
+but adds no policy by itself. The response retains the site's CSP headers.
 
 ### Cosmetic filtering by site
 

@@ -3597,6 +3597,38 @@ Promise.all([image("small.png"), image("exact.png"), image("unknown.png"), audio
                 "style": (b"body { color: green; }", "text/css"),
                 "image": (pixel(), "image/png"),
             }[kind]
+        elif path in ("/csp-allow/top", "/csp-allow/frame"):
+            role = path.rsplit("/", 1)[-1]
+            asset = f"/csp-allow/asset?run={run}&role={role}&kind="
+            html_asset = asset.replace("&", "&amp;")
+            frame = (f'<iframe src="http://csp-target.test:{self.server.server_port}/csp-allow/frame?run={run}"></iframe>'
+                     if role == "top" else "")
+            body = (f'<!doctype html><link rel="icon" href="data:,"><link rel="stylesheet" href="{html_asset}style">'
+                    f'<script src="{html_asset}script"></script><script>fetch("{asset}inline");</script>'
+                    f'<img src="{html_asset}image">{frame}').encode("ascii")
+            with self.server.lock:
+                self.record("GET", path, run, case, 200, len(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "img-src 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        elif path == "/csp-allow/asset":
+            query = parse_qs(urlsplit(self.path).query)
+            kind = query["kind"][0]
+            if kind == "script":
+                done = f"/csp-allow/asset?run={run}&role={query['role'][0]}&kind=complete"
+                body = f'window.addEventListener("load", () => fetch("{done}"), {{once:true}});'.encode("ascii")
+                mime = "application/javascript"
+            elif kind == "style":
+                body, mime = b"body { color: green; }", "text/css"
+            elif kind == "image":
+                body, mime = pixel(), "image/png"
+            else:
+                body, mime = b"executed", "text/plain"
         elif path == "/native-script-noop/page":
             body = b'''<!doctype html><link rel="icon" href="data:,"><script>
 (function() {
@@ -8552,6 +8584,74 @@ def check_dynamic_inline_reload(args, stand, profile_root, report):
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
             row["errors"].append(browser.close_message)
+
+
+def check_dynamic_csp_allow(args, stand, profile_root, report):
+    source, frame = "csp-source.test", "csp-target.test"
+    port = stand.server_port
+    prefix = f"http://{frame}:{port}/csp-allow/frame?"
+    inline_block = f"{source} * inline-script block\n"
+    style_block = f"$csp=style-src 'none',domain={source}|{frame}\n"
+    cases = (
+        ("baseline", "", (), ()),
+        ("frame-csp", f"{source} {prefix} csp allow\n", ("frame",), ("frame",)),
+        ("frame-generic", f"{source} {prefix} * allow\n", ("frame",), ("frame",)),
+        ("frame-csp-noop", f"{source} {prefix} * allow\n{source} {prefix} csp noop\n", (), ("frame",)),
+        ("frame-csp-block", f"{source} {prefix} * allow\n{source} {prefix} csp block\n", (), ("frame",)),
+        ("different-source", f"outside.test {prefix} csp allow\n", (), ()),
+        ("top-host", f"{source} {source} * allow\n", ("top", "frame"), ("top", "frame")),
+        ("frame-host", f"{source} {frame} * allow\n", (), ("frame",)),
+    )
+    row = report["dynamic_csp_allow"] = {"scenarios": [], "errors": []}
+    for label, override, styles, scripts in cases:
+        profile = create_profile(profile_root, "dynamic-csp-" + label)
+        with (profile / "user.js").open("a", encoding="utf-8") as output:
+            output.write('\nuser_pref("network.proxy.type", 0);\n'
+                         'user_pref("network.dns.disableIPv6", true);\n'
+                         f'user_pref("network.dns.localDomains", "{source},{frame}");\n')
+        stage(profile, args.xpi)
+        dynamic = inline_block + override
+        (profile / "dromyuq-dynamic-rules.txt").write_text(dynamic, encoding="utf-8")
+        (profile / "dromyuq-imported-filters.txt").write_text(style_block, encoding="utf-8")
+        warm, run = stand.new_run("dynamic-csp-warm"), stand.new_run("dynamic-csp")
+        origin = f"http://{source}:{port}"
+        top = f"{origin}/csp-allow/top?run={run}"
+        item = {"scenario": label, "source": source, "rules": dynamic, "top": top, "frame": prefix + f"run={run}",
+                "style_allowed": styles, "inline_allowed": scripts}
+        row["scenarios"].append(item)
+        # Warm up outside the scoped documents so their inline policies cannot stop the navigation command.
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            with stand.lock:
+                stand.runs[warm]["next"] = top
+            expected = {(role, kind) for role in ("top", "frame") for kind in ("script", "complete")}
+            expected |= {(role, "style") for role in styles} | {(role, "inline") for role in scripts}
+            deadline = time.monotonic() + args.timeout
+            stable = None
+            while browser.process.poll() is None and time.monotonic() < deadline:
+                with stand.lock:
+                    events = list(stand.runs[run]["requests"])
+                cases_seen = [parse_qs(event["query"]) for event in events if event["path"] == "/csp-allow/asset"]
+                assets = Counter((item["role"][0], item["kind"][0]) for item in cases_seen)
+                item["assets"] = [list(asset) for asset in sorted(assets.elements())]
+                if assets - Counter(expected):
+                    raise RuntimeError(f"Unexpected request under composed CSP: {item['assets']!r}")
+                if assets == Counter(expected):
+                    if stable is None:
+                        stable = time.monotonic()
+                    elif time.monotonic() - stable >= 0.3:
+                        break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"Expected {sorted(expected)!r}, saw {item.get('assets')!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: {browser.close_message}")
 
 
 def check_imported_csp(args, stand, profile_root, probe, report):
@@ -17267,6 +17367,8 @@ def main():
                          help="verify scoped literal equality text and HTML pass-through controls")
     focused.add_argument("--dynamic-inline-script-only", action="store_true",
                          help="check dynamic inline-script decisions and existing scripting behavior")
+    focused.add_argument("--dynamic-csp-allow-only", action="store_true",
+                         help="check dynamic CSP exceptions and the original site CSP on top and frame responses")
     focused.add_argument("--dynamic-editor-only", action="store_true",
                         help="run the isolated dynamic rules command and network lifecycle check only")
     focused.add_argument("--xhr-abort-traffic-only", action="store_true",
@@ -17884,6 +17986,15 @@ def main():
             check_html_rule(args, stand, profiles, report)
             check_html_rule(args, stand, profiles, report, script_id=True)
             check_html_rule(args, stand, profiles, report, script_alternation=True)
+        elif args.dynamic_csp_allow_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_dynamic_csp_allow(args, stand, profiles, report)
+            check_no_scripting(args, stand, profiles, report, dynamic_inline=True)
+            check_imported_csp(args, stand, profiles, probe, report)
         elif args.dynamic_inline_script_only:
             check_no_scripting(args, stand, profiles, report)
             check_no_scripting(args, stand, profiles, report, dynamic_inline=True)
@@ -18216,6 +18327,8 @@ def main():
         checks.append(report["no_scripting"])
     if "dynamic_inline_script" in report:
         checks.append(report["dynamic_inline_script"])
+    if "dynamic_csp_allow" in report:
+        checks.append(report["dynamic_csp_allow"])
     if "dynamic_inline_reload" in report:
         checks.append(report["dynamic_inline_reload"])
     if "large_media_switch" in report:

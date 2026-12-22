@@ -2010,17 +2010,20 @@ const responseObserver = {
       const host = uri.asciiHost;
       const topHost = type === Ci.nsIContentPolicy.TYPE_DOCUMENT ? host : topDocumentHost(channel, true);
       if (htmlRules) installHTMLResponse(state, channel, host, topHost);
+      const path = requestPath(uri);
+      const spec = filterURL(uri);
+      const dynamicDocument = dynamic && topHost && spec && host &&
+        host.length <= MAX_HOST_BYTES && path.length <= MAX_PATH_BYTES;
+      // Decide before adding any extension policy. The channel retains its original CSP fields.
+      if (dynamicDocument && dynamicTools.bypassesExtensionCsp(state.dynamic, topHost, spec)) return;
       const scriptingDisabled = scriptingSwitch && dynamicTools.disablesScripting(state.dynamic, topHost);
       const fontsDisabled = remoteFontSwitch && dynamicTools.blocksRemoteFonts(state.dynamic, topHost);
       const policies = scriptingDisabled ? [NO_SCRIPTING_CSP] : [];
       if (fontsDisabled) {
         policies.push(NO_INLINE_FONT_CSP);
       }
-      const path = requestPath(uri);
-      const spec = filterURL(uri);
       let inlineAction = null;
-      if (!scriptingDisabled && dynamic && topHost && spec && host &&
-          host.length <= MAX_HOST_BYTES && path.length <= MAX_PATH_BYTES) {
+      if (!scriptingDisabled && dynamicDocument) {
         const party = requestParty(host, topHost);
         const thirdParty = party === PARTY_UNKNOWN ? null : party === PARTY_THIRD;
         // Dynamic rules use the top site; their virtual target is the protected document.
