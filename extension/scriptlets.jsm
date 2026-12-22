@@ -108,11 +108,14 @@ const STRING_ARGUMENT_METHODS = new Map([["String.prototype.startsWith", "starts
 const MAX_STRING_ARGUMENT_UNITS = 4096;
 const MAX_OUTBOUND_TEXT_UNITS = 4096;
 const TEXT_DECODER_TARGET = "TextDecoder.prototype.decode";
+const SHARED_HTML_AD_PATTERN = String.raw`/^\{"version":1,"type":"shared","html":"<template[ "<>=\\a-z-]+?` +
+  String.raw`assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/`;
+const SHARED_BODY_AD_PATTERN = String.raw`/^[0-9A-Za-z]+==\\",\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/`;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
 const CURRENT_WINDOW_ONLOAD = "onload";
-const PROTOTYPE_UNDEFINED_NAMES = new Set(["adBlockerPop", "adblockPlugin"]);
+const PROTOTYPE_CONSTANTS = new Map([["adBlockerPop", "undefined"], ["adblockPlugin", "undefined"], ["special", "true"]]);
 const CURRENT_DOCUMENT_METHODS = new Set(["createElement", "getElementsByTagName", "addEventListener", "write"]);
 const PROPERTY_ABORTS = new Map([
   ["abort-on-property-read", "read"], ["aopr", "read"],
@@ -1310,6 +1313,13 @@ function parseOutboundText(args) {
   if (target === TEXT_DECODER_TARGET) {
     if (/[^ -~]/.test(pattern)) return null;
     if (pattern.startsWith("/")) {
+      const transform = pattern === SHARED_HTML_AD_PATTERN ? removeSharedHTMLAd :
+        pattern === SHARED_BODY_AD_PATTERN ? removeSharedBodyAd : null;
+      if (replacement === "" && transform) {
+        return {family: "outboundDecodedSpan", target, transform,
+          condition: {literal: transform === removeSharedHTMLAd ? "assistant-ads" : "hideThisAd"},
+          requiresTrust: true, key: "outbound-span:" + pattern};
+      }
       const span = replacement === "" && parseDecodedSpan(pattern);
       return span ? {family: "outboundDecodedSpan", target, span, condition: {literal: span.prefix},
         requiresTrust: true, key: "outbound-span:" + pattern} : null;
@@ -1435,6 +1445,7 @@ function parseAction(body, exception, trustedSource, mustQuote) {
     return trustedSource || exception ? parseInertHTML(args) : null;
   }
   if (token === "spoof-css") return parseComputedStyle(args);
+  if (token === "multiup") return args.length === 1 ? {family: "multiup", key: "multiup"} : null;
   if (token === "trusted-override-element-method") {
     return trustedSource || exception ? parseLinkClickOverride(args) : null;
   }
@@ -1520,11 +1531,13 @@ function parseAction(body, exception, trustedSource, mustQuote) {
       return request ? Object.assign(request, {delay, key: "fetch-throttle:" + JSON.stringify([args[1], delay])}) : null;
     }
     if (args.length !== 2 && args.length !== 3) return null;
+    // uBlock Origin 1.77.4 returns an empty body for this pinned resource directive.
+    const localEmpty = args[1] === "adsbygoogle" && args[2] === "war:googlesyndication_adsbygoogle.js";
     const body = args.length === 3 ? XHRScriptlets.parseResponseLength(args[2]) : null;
-    if (args.length === 3 && !body) return null;
+    if (args.length === 3 && !body && !localEmpty) return null;
     const request = parseFetch(args.slice(0, 2), true);
     return request ? Object.assign(request, {body,
-      key: body ? "fetch-body:" + JSON.stringify(args.slice(1)) : request.key}) : null;
+      key: body || localEmpty ? "fetch-body:" + JSON.stringify(args.slice(1)) : request.key}) : null;
   }
   if (token === "prevent-xhr" || token === "no-xhr-if") {
     if (args.length !== 2 && args.length !== 3) return null;
@@ -1661,11 +1674,11 @@ function parseAction(body, exception, trustedSource, mustQuote) {
   if (token === "trusted-set-constant" || token === "trusted-set") {
     return trustedSource || exception ? parseTrustedObjectConstant(args) : null;
   }
-  if ((token === "set-constant" || token === "set") && args.length === 3 && args[2] === "undefined" &&
+  if ((token === "set-constant" || token === "set") && args.length === 3 &&
       args[1].startsWith("Object.prototype.")) {
     const name = args[1].slice("Object.prototype.".length);
-    return PROTOTYPE_UNDEFINED_NAMES.has(name) ? {family: "prototypeUndefined", name,
-      key: "set:" + args[1] + ":undefined"} : null;
+    return PROTOTYPE_CONSTANTS.get(name) === args[2] ? {family: "prototypeConstant", name,
+      value: args[2] === "true" ? true : undefined, key: "set:" + args[1] + ":" + args[2]} : null;
   }
   const segments = (args[1] || "").split(".");
   if (args.length < 2 || args.length > 3 || !["set-constant", "set"].includes(token) || segments.length > 3 ||
@@ -2638,6 +2651,32 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
+function removeSharedHTMLAd(text) {
+  const prefix = '{"version":1,"type":"shared","html":"<template';
+  const marker = "assistant-ads";
+  const ending = '[{\\"adDataToken\\":\\"eyJ';
+  if (!text.startsWith(prefix) || /[\r\n\u2028\u2029]/.test(text)) return text;
+  const start = text.indexOf(marker, prefix.length + 1);
+  if (start < 0 || !/^[ "<>=\\a-z-]+$/.test(text.slice(prefix.length, start))) return text;
+  const end = text.lastIndexOf(ending);
+  if (end <= start + marker.length || !/^[0-9A-Za-z]+$/.test(text.slice(end + ending.length))) return text;
+  return "";
+}
+
+function removeSharedBodyAd(text) {
+  const beginning = /^[0-9A-Za-z]+/.exec(text);
+  const header = '==\\",\\"body\\"';
+  const marker = "hideThisAd";
+  const ending = '</template></span></template>"}\n';
+  if (!beginning || !text.startsWith(header, beginning[0].length)) return text;
+  const body = beginning[0].length + header.length;
+  const start = text.indexOf(marker, body + 1);
+  if (start < 0) return text;
+  const end = text.indexOf(ending, start + marker.length + 1);
+  if (end < 0 || /[\r\n\u2028\u2029]/.test(text.slice(body, end))) return text;
+  return text.slice(end + ending.length);
+}
+
 function removeDecodedSpan(text, {prefix, suffix}) {
   let start = 0;
   const lineEnd = /[\n\r\u2028\u2029]/g;
@@ -2702,6 +2741,10 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
           if (!active()) return original;
           let result = original;
           for (const rule of applicable) {
+            if (rule.transform) {
+              result = rule.transform(result);
+              continue;
+            }
             result = rule.span ? removeDecodedSpan(result, rule.span) :
               result.replace(rule.condition.regex || rule.condition.literal, rule.replacement);
           }
@@ -2757,6 +2800,38 @@ function installLinkClickOverride(page, window, document, rules, mayUseTrusted) 
   } catch (_) {
     return null;
   }
+}
+
+function installMultiupNavigation(window, document) {
+  const generation = currentScriptGeneration;
+  const onClick = event => {
+    if (generation !== currentScriptGeneration || window.document !== document || !event.isTrusted ||
+        event.defaultPrevented || !event.cancelable || event.button !== 0 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (!target || Cu.getClassName(target, true) !== "HTMLButtonElement" || target.ownerDocument !== document ||
+        !target.parentElement || Cu.getClassName(target.parentElement, true) !== "HTMLFormElement" ||
+        !document.documentElement || !document.documentElement.contains(target)) return;
+    const link = (target.getAttribute("link") || "").trim();
+    if (!link) return;
+    let url;
+    try {
+      const base = Services.io.newURI(document.baseURI, null, null);
+      url = Services.io.newURI(link, null, base);
+      if ((!url.schemeIs("https") && !url.schemeIs("http")) || url.userPass) return;
+    } catch (_) {
+      return;
+    }
+    // Use the document's native link activation for policy and referrer handling.
+    const anchor = document.createElementNS("http://www.w3.org/1999/xhtml", "a");
+    anchor.setAttribute("href", url.spec);
+    anchor.setAttribute("target", "_self");
+    event.preventDefault();
+    event.stopPropagation();
+    anchor.click();
+  };
+  document.addEventListener("click", onClick, true);
+  return {stop() { document.removeEventListener("click", onClick, true); }};
 }
 
 function preventWindowOpen(page, rules, stillScoped = null) {
@@ -3939,7 +4014,7 @@ const stackCreationObserver = {
       const prototypeNames = new Set();
       if (prototypeRoot && Object.getPrototypeOf(prototypeRoot.owner) === null &&
           pageNativeFunction(page, prototypeRoot.value, "Object")) {
-        for (const name of PROTOTYPE_UNDEFINED_NAMES) {
+        for (const name of PROTOTYPE_CONSTANTS.keys()) {
           if (!Object.getOwnPropertyDescriptor(prototypeRoot.owner, name)) prototypeNames.add(name);
         }
       }
@@ -4585,7 +4660,7 @@ function installCurrentWindowOnloadAbort(page, document, window, signal, group, 
   }});
 }
 
-function installPrototypeUndefined(page, document, window, rules, records) {
+function installPrototypeConstants(page, document, window, rules, records) {
   const snapshot = verifiedDocumentSnapshot(document, window);
   const root = snapshot && snapshot.prototypeRoot;
   if (!root || !snapshot.prototypeNames.size) return;
@@ -4594,14 +4669,30 @@ function installPrototypeUndefined(page, document, window, rules, records) {
   const sameRoot = () => sameStackDescriptor(page, "Object", root.slot) &&
     sameStackDescriptor(root.value, "prototype", root.prototype) && Object.getPrototypeOf(owner) === null;
   if (!sameRoot()) return;
-  for (const {name} of rules) {
+  for (const {name, value} of rules) {
     if (!snapshot.prototypeNames.has(name) || Object.getOwnPropertyDescriptor(owner, name)) continue;
     let installed = null;
+    let released = false;
+    let current = value;
     const owns = () => installed && sameStackDescriptor(owner, name, installed);
-    const get = Cu.exportFunction(() => undefined, page);
+    const get = Cu.exportFunction(() => current, page);
     const set = Cu.exportFunction(function (next) {
       if (!owns()) return;
-      if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) return;
+      if (generation === currentScriptGeneration && !window.closed && window.document === document && sameRoot()) {
+        if (value === undefined || (!released && (next == null || typeof next === "boolean"))) return;
+        try {
+          if (!this || (typeof this !== "object" && typeof this !== "function") || Cu.isProxy(this)) return;
+          const receiver = Cu.waiveXrays(this);
+          if (receiver !== owner && (Cu.waiveXrays(Cu.getGlobalForObject(receiver)) !== page ||
+              !ordinaryPrototypeIncludes(receiver, owner) || Object.getOwnPropertyDescriptor(receiver, name))) return;
+          // The reference setter shares an incompatible write across all inheriting objects.
+          released = true;
+          current = next;
+        } catch (_) {
+          // A borrowed setter must leave the shared value alone for a foreign receiver.
+        }
+        return;
+      }
       assignInheritedDataProperty(this, owner, name, next, value => {
         Object.defineProperty(owner, name, {configurable: true, enumerable: true, writable: true, value});
       }, true);
@@ -4609,7 +4700,12 @@ function installPrototypeUndefined(page, document, window, rules, records) {
     Object.defineProperty(owner, name, {configurable: true, enumerable: false, get, set});
     installed = stackDescriptor(owner, name);
     records.push({target: owner, name, stop() {
-      if (owns()) Reflect.deleteProperty(owner, name);
+      if (!owns()) return;
+      if (released) {
+        Object.defineProperty(owner, name, {configurable: true, enumerable: false, writable: true, value: current});
+      } else {
+        Reflect.deleteProperty(owner, name);
+      }
     }});
   }
 }
@@ -5117,6 +5213,9 @@ const observer = {
         const click = installLinkClickOverride(page, window, document, linkClickRules, mayUseTrustedScriptlet);
         if (click) records.push(click);
       }
+      if (top && applicable.some(rule => rule.family === "multiup")) {
+        records.push(installMultiupNavigation(window, document));
+      }
       const xhrRules = applicable.filter(rule => rule.family === "xhr");
       const xhrCapture = xhrRules.length ? xhrCaptureMatches(window, document) : null;
       if (xhrCapture) {
@@ -5242,10 +5341,10 @@ const observer = {
         }
       }
       const chains = new Map();
-      const prototypeConstants = applicable.filter(rule => rule.family === "prototypeUndefined");
+      const prototypeConstants = applicable.filter(rule => rule.family === "prototypeConstant");
       if (prototypeConstants.length) {
         try {
-          installPrototypeUndefined(page, document, window, prototypeConstants, records);
+          installPrototypeConstants(page, document, window, prototypeConstants, records);
         } catch (_) {
           // Missing early ownership leaves the page prototype unchanged.
         }

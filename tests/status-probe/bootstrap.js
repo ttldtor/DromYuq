@@ -83,6 +83,7 @@ async function checkActivity(dialog, parent) {
   const original = browser.selectedTab;
   const button = doc.getElementById("view-filtering-activity");
   const get = () => ({page: doc.getElementById("page-activity").value,
+    cosmetic: doc.getElementById("page-cosmetic-activity").value,
     session: doc.getElementById("blocked-requests").value, journal: doc.getElementById("activity-journal").value});
   button.doCommand();
   const first = get();
