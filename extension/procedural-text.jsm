@@ -525,7 +525,9 @@ function setHidden(document, session, hidden) {
     session.marked.add(node);
     node.setAttribute(session.attribute, "");
     if (!activeSession(document, session)) return false;
-    if (node.hasAttribute(session.attribute)) reportEffect(session, document, "Hidden element", line);
+    if (document.contains(node) && node.hasAttribute(session.attribute)) {
+      reportEffect(session, document, "Hidden element", line);
+    }
   }
   return ownsSession(document, session);
 }

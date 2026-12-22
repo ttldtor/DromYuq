@@ -1747,10 +1747,19 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
                 body = b'''<!doctype html><link rel="icon" href="data:,"><body>
 <div class="log-hide">Hide advert</div><div class="log-remove">Remove advert</div>
 <div class="log-mark obsolete">Edit advert</div><div class="log-css">Ordinary CSS</div>
+<div class="log-adopt">Move advert</div><iframe id="activity-frame"></iframe>
 <script>
 const suffix = "?privateParam=do-not-log&" + location.search.slice(1) + "#privateFragment";
 const resources = ["manual", "imported", "excepted", "dynamic", "allowed", "control"];
 window.addEventListener("pagehide", () => navigator.sendBeacon("/activity-log/late-old" + location.search, "old"));
+const moving = document.querySelector(".log-adopt"), activityFrame = document.getElementById("activity-frame");
+moving.addEventListener("DOMAttrModified", event => {
+  if (event.target === moving && event.attrName.startsWith("data-dromyuq-") &&
+      moving.ownerDocument === document && moving.hasAttribute(event.attrName)) {
+    const other = activityFrame.contentDocument;
+    other.body.appendChild(other.adoptNode(moving));
+  }
+});
 Promise.all(resources.map(name => new Promise(resolve => {
   const node = document.createElement("script");
   node.onload = () => resolve([name, true]);
@@ -1761,7 +1770,9 @@ Promise.all(resources.map(name => new Promise(resolve => {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const check = () => ({ hide:getComputedStyle(document.querySelector(".log-hide")).display === "none",
     remove:!document.querySelector(".log-remove"), edit:!document.querySelector(".log-mark").classList.contains("obsolete"),
-    css:getComputedStyle(document.querySelector(".log-css")).display === "none" });
+    css:getComputedStyle(document.querySelector(".log-css")).display === "none",
+    adopted:moving.ownerDocument === activityFrame.contentDocument &&
+            activityFrame.contentWindow.getComputedStyle(moving).display !== "none" });
   for (let step = 0; step < 30 && !Object.values(check()).every(Boolean); step++) await pause(50);
   document.body.setAttribute("data-unrelated-probe", "recheck");
   await pause(150);
@@ -15701,7 +15712,8 @@ def check_filtering_activity(args, stand, profile_root, report):
         "/activity-log/imported.js$script\n/activity-log/excepted.js$script\n"
         "@@/activity-log/excepted.js$script\n/activity-log/allowed.js$script\n/activity-log/late-old$ping\n"
         "127.0.0.1#?#.log-hide:has-text(Hide advert)\n127.0.0.1#?#.log-remove:has-text(Remove advert):remove()\n"
-        "127.0.0.1##.log-mark:remove-class(obsolete)\n127.0.0.1##.log-css\n",
+        "127.0.0.1##.log-mark:remove-class(obsolete)\n127.0.0.1##.log-css\n"
+        "127.0.0.1#?#.log-adopt:has-text(Move advert)\n",
         encoding="utf-8")
     origin = f"http://127.0.0.1:{stand.server_port}"
     dynamic_block = f"127.0.0.1 {origin}/activity-log/dynamic.js script block"
@@ -15721,7 +15733,7 @@ def check_filtering_activity(args, stand, profile_root, report):
             raise RuntimeError("Filtering activity HTTP fixture did not finish")
         expected = {"network": {"manual": False, "imported": False, "excepted": True,
                                 "dynamic": False, "allowed": True, "control": True},
-                    "cosmetic": {"hide": True, "remove": True, "edit": True, "css": True}}
+                    "cosmetic": {"hide": True, "remove": True, "edit": True, "css": True, "adopted": True}}
         if case["result"] != expected:
             raise RuntimeError(f"Unexpected applied rules: {case['result']!r}")
         (profile / "activity-ready.go").touch()
