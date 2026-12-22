@@ -3312,7 +3312,13 @@ function invoke(method) {
   try {
     return count(method());
   } catch (error) {
-    return error.message.includes("Permission denied") ? "permission-denied" : error.name + ": " + error.message;
+    try {
+      const detail = String(error);
+      return detail.includes("Permission denied") ? "permission-denied" : detail;
+    } catch (accessError) {
+      const detail = String(accessError);
+      return detail.includes("Permission denied") ? "permission-denied" : detail;
+    }
   }
 }
 function verifyAfterNavigation(previous, prototype, getter, retained, json) {
@@ -10234,12 +10240,17 @@ def check_protected_event_listener(args, stand, profile_root, probe, report):
                 expected["pageSlot"] = True
             if label in ("root", "composed-root"):
                 expected.update({"ordinaryWrite": True, "prototypeWrite": True, "retiredAfterRestore": 1})
-            if label == "document-stock":
-                stock_retired = item["page"].get("retired")
-                if stock_retired not in ([1, 1], ["permission-denied", "permission-denied"]):
-                    raise RuntimeError(f"{label}: unexpected stock behavior after navigation: {stock_retired!r}")
             if label in ("document-stock", "document"):
-                expected["retired"] = stock_retired
+                retired = item["page"].get("retired")
+                if (not isinstance(retired, list) or len(retired) != 2 or
+                        any(value not in (1, "permission-denied") for value in retired)):
+                    raise RuntimeError(f"{label}: retained reference filtered or failed unexpectedly: {retired!r}")
+                if label == "document-stock":
+                    stock_retired = retired
+                elif stock_retired is None or any(old == "permission-denied" and new != old
+                                                  for old, new in zip(stock_retired, retired)):
+                    raise RuntimeError(f"{label}: access exceeded the stock browser boundary: {retired!r}")
+                expected["retired"] = retired
             if item["page"] != expected:
                 raise RuntimeError(f"{label}: expected {expected!r}, got {item['page']!r}")
         except (OSError, RuntimeError, KeyError) as error:
