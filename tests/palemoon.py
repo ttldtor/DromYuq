@@ -220,6 +220,7 @@ else start();
 TRUSTED_FETCH_LITERAL_BODY = ' ' * 110 + '{"features":["existing"], "nested":{"features":["keep"]}, "n":9007199254740993}'
 TRUSTED_FETCH_EMPTY_BODY = ' ' * 110 + '{"features":[],"note":"retain"}'
 TRUSTED_FETCH_COMPACT_BODY = '{"features":["existing"],"note":"no space"}'
+TRUSTED_FETCH_DOTTED_BODY = ' ' * 110 + '{"fea.tures":["existing"],"note":"raw wildcard is outside the literal subset"}'
 TRUSTED_FETCH_LITERAL_PAGE = """<!doctype html><meta charset="UTF-8">
 <link rel="icon" href="data:,"><script>
 const query = new URLSearchParams(location.search);
@@ -243,7 +244,8 @@ function inspectXHR() {
 }
 (async function () {
   const result = {matching:await inspect(url(path, "matching")), compact:await inspect(url(path, "compact")),
-    empty:await inspect(url(path, "empty")), outside:await inspect(url("/owa/control", "outside")),
+    empty:await inspect(url(path, "empty")), dotted:await inspect(url(path, "dotted")),
+    outside:await inspect(url("/owa/control", "outside")),
     xhr:await inspectXHR()};
   try {
     await fetch("http://odd.dromyuq.test:" + location.port + url(path, "cors"));
@@ -3178,7 +3180,8 @@ fetch("/trusted-json-edit/hold" + location.search).then(() => {
             body, mime = TRUSTED_FETCH_LITERAL_PAGE.encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/owa/startupdata.ashx", "/owa/control"):
             kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
-            original = {"empty": TRUSTED_FETCH_EMPTY_BODY, "compact": TRUSTED_FETCH_COMPACT_BODY}
+            original = {"empty": TRUSTED_FETCH_EMPTY_BODY, "compact": TRUSTED_FETCH_COMPACT_BODY,
+                        "dotted": TRUSTED_FETCH_DOTTED_BODY}
             response = original.get(kind, TRUSTED_FETCH_LITERAL_BODY).encode("utf-8")
             mime = "application/json; charset=utf-8"
             if kind == "held":
@@ -11521,7 +11524,9 @@ def check_trusted_fetch_literal_response(args, stand, profile_root, probe, repor
     filter_tail = r'/"features":\[/, "features":["ads-shutdown-nativeAds"\,"ads-shutdown-displayAds"\,, /\/owa\/startupdata\.ashx/'
     for label in ("trusted", "untrusted", "exception", "revoked"):
         profile = create_profile(profile_root, "trusted-fetch-literal-" + label)
-        source = f"{host}##+js(trusted-rpfr, {filter_tail})\n"
+        dotted = r'/"fea.tures":\[/, "fea.tures":["wrong"\,, /\/owa\/startupdata\.ashx/'
+        source = (f"{host}##+js(trusted-rpfr, {filter_tail})\n"
+                  f"{host}##+js(trusted-rpfr, {dotted})\n")
         if label == "exception":
             source += f"{host}#@#+js(trusted-replace-fetch-response.js, {filter_tail})\n"
         encoded = source.encode("utf-8")
@@ -11565,7 +11570,8 @@ def check_trusted_fetch_literal_response(args, stand, profile_root, probe, repor
             edited = ('{"features":["ads-shutdown-nativeAds","ads-shutdown-displayAds","existing"],'
                       '"nested":{"features":["keep"]},"n":9007199254740993}').ljust(len(original))
             cases = {"matching": edited if label in ("trusted", "revoked") else original,
-                     "compact": TRUSTED_FETCH_COMPACT_BODY, "empty": TRUSTED_FETCH_EMPTY_BODY, "outside": original}
+                     "compact": TRUSTED_FETCH_COMPACT_BODY, "empty": TRUSTED_FETCH_EMPTY_BODY,
+                     "dotted": TRUSTED_FETCH_DOTTED_BODY, "outside": original}
             if label == "revoked":
                 cases.update(held=original, after=original)
             for name, body in cases.items():

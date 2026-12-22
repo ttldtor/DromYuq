@@ -1108,7 +1108,7 @@ function parseJSONResponse(args, transport) {
 
 function parseTrustedFetchLiteralResponse(args) {
   if (args.length !== 4) return null;
-  const array = /^\/("([A-Za-z_][A-Za-z0-9_.-]*)":)\\\[\/$/.exec(args[1]);
+  const array = /^\/("([A-Za-z_][A-Za-z0-9_-]*)":)\\\[\/$/.exec(args[1]);
   const path = /^\/((?:[A-Za-z0-9_-]|\\[/.])+)\/$/.exec(args[3]);
   if (!array || !path || array[2].length > MAX_JSON_PATH_SEGMENT_LENGTH || UNSAFE_JSON_NAMES.has(array[2])) return null;
   const prefix = array[1] + "[";
