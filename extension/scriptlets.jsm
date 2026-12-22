@@ -108,6 +108,9 @@ const STRING_ARGUMENT_METHODS = new Map([["String.prototype.startsWith", "starts
 const MAX_STRING_ARGUMENT_UNITS = 4096;
 const MAX_OUTBOUND_TEXT_UNITS = 4096;
 const TEXT_DECODER_TARGET = "TextDecoder.prototype.decode";
+const SHARED_HTML_AD_PATTERN = String.raw`/^\{"version":1,"type":"shared","html":"<template[ "<>=\\a-z-]+?` +
+  String.raw`assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/`;
+const SHARED_BODY_AD_PATTERN = String.raw`/^[0-9A-Za-z]+==\\",\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/`;
 const CURRENT_SCRIPT_ALIASES = new Set(["abort-current-script", "abort-current-inline-script", "acs", "acis"]);
 const CURRENT_STATIC_TARGETS = new Map([["Date.now", "Date"], ["Object.defineProperty", "Object"]]);
 const CURRENT_EVENT_TARGET = "EventTarget.prototype.addEventListener";
@@ -1310,6 +1313,13 @@ function parseOutboundText(args) {
   if (target === TEXT_DECODER_TARGET) {
     if (/[^ -~]/.test(pattern)) return null;
     if (pattern.startsWith("/")) {
+      const transform = pattern === SHARED_HTML_AD_PATTERN ? removeSharedHTMLAd :
+        pattern === SHARED_BODY_AD_PATTERN ? removeSharedBodyAd : null;
+      if (replacement === "" && transform) {
+        return {family: "outboundDecodedSpan", target, transform,
+          condition: {literal: transform === removeSharedHTMLAd ? "assistant-ads" : "hideThisAd"},
+          requiresTrust: true, key: "outbound-span:" + pattern};
+      }
       const span = replacement === "" && parseDecodedSpan(pattern);
       return span ? {family: "outboundDecodedSpan", target, span, condition: {literal: span.prefix},
         requiresTrust: true, key: "outbound-span:" + pattern} : null;
@@ -2639,6 +2649,32 @@ function installSelectorArguments(page, window, document, rules, records) {
   }
 }
 
+function removeSharedHTMLAd(text) {
+  const prefix = '{"version":1,"type":"shared","html":"<template';
+  const marker = "assistant-ads";
+  const ending = '[{\\"adDataToken\\":\\"eyJ';
+  if (!text.startsWith(prefix) || /[\r\n\u2028\u2029]/.test(text)) return text;
+  const start = text.indexOf(marker, prefix.length + 1);
+  if (start < 0 || !/^[ "<>=\\a-z-]+$/.test(text.slice(prefix.length, start))) return text;
+  const end = text.lastIndexOf(ending);
+  if (end <= start + marker.length || !/^[0-9A-Za-z]+$/.test(text.slice(end + ending.length))) return text;
+  return "";
+}
+
+function removeSharedBodyAd(text) {
+  const beginning = /^[0-9A-Za-z]+/.exec(text);
+  const header = '==\\",\\"body\\"';
+  const marker = "hideThisAd";
+  const ending = '</template></span></template>"}\n';
+  if (!beginning || !text.startsWith(header, beginning[0].length)) return text;
+  const body = beginning[0].length + header.length;
+  const start = text.indexOf(marker, body + 1);
+  if (start < 0) return text;
+  const end = text.indexOf(ending, start + marker.length + 1);
+  if (end < 0 || /[\r\n\u2028\u2029]/.test(text.slice(body, end))) return text;
+  return text.slice(end + ending.length);
+}
+
 function removeDecodedSpan(text, {prefix, suffix}) {
   let start = 0;
   const lineEnd = /[\n\r\u2028\u2029]/g;
@@ -2703,6 +2739,10 @@ function installNativeTransforms(page, window, document, rules, records, mayUseT
           if (!active()) return original;
           let result = original;
           for (const rule of applicable) {
+            if (rule.transform) {
+              result = rule.transform(result);
+              continue;
+            }
             result = rule.span ? removeDecodedSpan(result, rule.span) :
               result.replace(rule.condition.regex || rule.condition.literal, rule.replacement);
           }

@@ -3369,17 +3369,45 @@ if (query.get("span") === "1") {
     oversize: decoder.decode(bytes(markup + "x".repeat(4096))).length,
   };
 }
+const shared = query.get("shared") === "1";
+const htmlStart = '{"version":1,"type":"shared","html":"<template';
+const htmlEnd = '[{\\"adDataToken\\":\\"eyJAA';
+const html = htmlStart + " foo>assistant-adsx" + htmlEnd;
+const bodyStart = 'Q1==\\",\\"body\\"';
+const bodyEnd = '</template></span></template>"}\n';
+const adBody = bodyStart + "xhideThisAdy" + bodyEnd + "preserved";
+if (shared) {
+  const referenceHTML = /^\{"version":1\,"type":"shared"\,"html":"<template[ "<>=\\a-z-]+?assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/;
+  const referenceBody = /^[0-9A-Za-z]+==\\"\,\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/;
+  const samples = [html, htmlStart + " foo>assistant-ads\uD83D\uDE42" + htmlEnd, "x" + html,
+    htmlStart + "\tassistant-adsx" + htmlEnd, htmlStart + " foo>assistant-ads" + htmlEnd,
+    htmlStart + " foo>assistant-ads\nx" + htmlEnd, htmlStart + " foo>assistant-ads" + "x".repeat(4100) + htmlEnd,
+    adBody, bodyStart + "hideThisAdy" + bodyEnd, bodyStart + "xhideThisAd\ny" + bodyEnd,
+    "-" + adBody, bodyStart + "xhideThisAdy" + bodyEnd.trimEnd()];
+  const allowed = mode !== "untrusted" && mode !== "exception";
+  const expected = samples.map(input => input.length <= 4096 ? input.replace(referenceHTML, "").replace(referenceBody, "") : input);
+  result.shared = {
+    referenceMatches: expected.filter((value, index) => value !== samples[index]).length,
+    differences: samples.map((input, index) => decoder.decode(bytes(input)) === (allowed ? expected[index] : input) ? -1 : index)
+                        .filter(index => index >= 0),
+    foreign: foreign.decode(bytes(html)) === html && foreign.decode(bytes(adBody)) === adBody,
+  };
+}
 (async () => {
   if (mode === "revoked" || mode === "reload") {
     await fetch("/stack-create/hold?run=" + run);
     result.current = decoder.decode(encoded);
     result.retained = retained.call(decoder, encoded);
     result.sameSlot = decoder.decode === retained;
+    if (shared) result.sharedAfter = retained.call(decoder, bytes(html)) === html &&
+                                    retained.call(decoder, bytes(adBody)) === adBody;
   } else if (mode === "descriptor") {
     const assigned = () => "page";
     TextDecoder.prototype.decode = assigned;
     result.assignment = decoder.decode === assigned;
     result.retained = retained.call(decoder, encoded);
+    if (shared) result.sharedAfter = retained.call(decoder, bytes(html)) === html &&
+                                    retained.call(decoder, bytes(adBody)) === adBody;
   }
   await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(result)});
 })().catch(error => fetch("/result?run=" + run, {method:"POST",body:JSON.stringify({error:String(error)})}));
@@ -12149,21 +12177,29 @@ def check_json_prune_wildcard(args, stand, profile_root, probe, report):
             if not browser.graceful:
                 row["errors"].append(f"{host}: browser did not quit gracefully")
 
-def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False):
+def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_span=False, with_shared=False):
     row = report["trusted_decoder_text"] = {"scenarios": [], "errors": []}
     original = '"type":"ads","visibility":{"status":"allowed"'
     replacement = '"type":"ads","visibility":{"status":"hidden"'
     tail = f"TextDecoder.prototype.decode, '{original}', '{replacement}')"
     span = r'TextDecoder.prototype.decode, /<template data-assistant-ads-html=""><aside aria-label.+?<\/aside><\/template>/)'
+    shared_filters = (
+        r'TextDecoder.prototype.decode, /^\{"version":1\,"type":"shared"\,"html":"<template[ "<>=\\a-z-]+?assistant-ads.+?\[\{\\"adDataToken\\":\\"eyJ[0-9A-Za-z]+$/)',
+        r'TextDecoder.prototype.decode, /^[0-9A-Za-z]+==\\"\,\\"body\\".+?hideThisAd.+?<\/template><\/span><\/template>"\}\n/)',
+    )
     for label in ("trusted", "untrusted", "exception", "revoked", "reload", "descriptor"):
         profile = create_profile(profile_root, "trusted-decoder-" + label)
         rules = "127.0.0.1##+js(trusted-replace-outbound-text, " + tail + "\n"
         if with_span:
             rules += "127.0.0.1##+js(trusted-replace-outbound-text, " + span + "\n"
+        if with_shared:
+            rules += "".join(f"127.0.0.1##+js(trusted-replace-outbound-text, {line}\n" for line in shared_filters)
         if label == "exception":
             rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + tail + "\n"
             if with_span:
                 rules += "127.0.0.1#@#+js(trusted-replace-outbound-text.js, " + span + "\n"
+            if with_shared:
+                rules += "".join(f"127.0.0.1#@#+js(trusted-replace-outbound-text.js, {line}\n" for line in shared_filters)
         encoded = rules.encode("ascii")
         if label != "untrusted":
             with (profile / "user.js").open("a", encoding="utf-8") as preferences:
@@ -12187,7 +12223,7 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_sp
                 raise RuntimeError(status["error"])
             with stand.lock:
                 stand.runs[warm]["next"] = (f"{origin}/trusted-decoder/page?run={run}&mode={label}"
-                                            f"&span={int(with_span)}")
+                                            f"&span={int(with_span)}&shared={int(with_shared)}")
             if label in ("revoked", "reload"):
                 if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
                     raise RuntimeError("decoder checkpoint was missed")
@@ -12226,6 +12262,10 @@ def check_trusted_decoder_text(args, stand, profile_root, probe, report, with_sp
                 expected.update({"current": original, "retained": original, "sameSlot": label == "revoked"})
             if label == "descriptor":
                 expected.update({"assignment": True, "retained": original})
+            if with_shared:
+                expected["shared"] = {"referenceMatches": 3, "differences": [], "foreign": True}
+                if label in ("revoked", "reload", "descriptor"):
+                    expected["sharedAfter"] = True
             if page != expected:
                 raise RuntimeError(f"expected {expected!r}, observed {page!r}")
         except (OSError, RuntimeError, KeyError) as error:
@@ -20994,7 +21034,9 @@ def main():
     focused.add_argument("--trusted-decoder-text-only", action="store_true",
                          help="check trusted native TextDecoder literal edits and unchanged streaming behavior")
     focused.add_argument("--trusted-decoder-span-only", action="store_true",
-                         help="check a trusted bounded TextDecoder text span and unchanged streaming behavior")
+                         help="verify the bounded native TextDecoder span and literal text actions")
+    focused.add_argument("--trusted-decoder-shared-only", action="store_true",
+                         help="check the two anchored trusted TextDecoder rules against the pinned expressions")
     focused.add_argument("--event-target-current-only", action="store_true",
                          help="check native EventTarget current-script traps and listener coexistence")
     focused.add_argument("--element-remove-stack-only", action="store_true",
@@ -21449,15 +21491,18 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_html_insert_stack_abort(args, stand, profiles, probe, report)
-        elif args.trusted_atob_text_only or args.trusted_decoder_text_only or args.trusted_decoder_span_only:
+        elif (args.trusted_atob_text_only or args.trusted_decoder_text_only or
+              args.trusted_decoder_span_only or args.trusted_decoder_shared_only):
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
             with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_trusted_atob_text(args, stand, profiles, probe, report)
-            if args.trusted_decoder_text_only or args.trusted_decoder_span_only:
-                check_trusted_decoder_text(args, stand, profiles, probe, report, with_span=args.trusted_decoder_span_only)
+            if args.trusted_decoder_text_only or args.trusted_decoder_span_only or args.trusted_decoder_shared_only:
+                check_trusted_decoder_text(args, stand, profiles, probe, report,
+                                           with_span=args.trusted_decoder_span_only or args.trusted_decoder_shared_only,
+                                           with_shared=args.trusted_decoder_shared_only)
             check_trusted_string_argument(args, stand, profiles, probe, report)
             check_trusted_numeric_argument(args, stand, profiles, probe, report, with_number=True)
         elif args.trusted_string_argument_only:
