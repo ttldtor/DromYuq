@@ -7818,6 +7818,69 @@ def check_procedural_relations(args, stand, profile_root, probe, report):
         }
 
 
+def check_scoped_image_suffix(args, stand, profile_root, report):
+    source, asset = "scope-image.test", "assets.other.test"
+    rules = (f".gif^$image,from={source}\n"
+             f"@@.gif^$image,domain=allowed.{source}\n"
+             f".png^$image,from={source}\n"
+             f".png^$image,domain={source},badfilter\n")
+    definitions = (
+        ("eof", "eof.GIF", True),
+        ("query", "question.gif?keep=1", True),
+        ("separator", "folder.gif/child", True),
+        ("query-value", "value?next=.gif&keep=1", True),
+        ("later-occurrence", "first.gifx?next=.gif&keep=1", True),
+        ("longer", "longer.gifx", True),
+        ("underscore", "joined.gif_suffix", True),
+        ("encoded", "encoded.gif%3F", True),
+        ("cancelled", "cancelled.png", True),
+        ("script-control", "control.gif", False),
+    )
+    blocked = {"eof", "query", "separator", "query-value", "later-occurrence"}
+    row = report["scoped_image_suffix"] = {"rules": rules, "scenarios": [], "errors": []}
+    for host in (source, f"allowed.{source}", "outside-scope.test"):
+        profile = create_profile(profile_root, "scoped-image-suffix-" + host)
+        with (profile / "user.js").open("a", encoding="utf-8") as prefs:
+            prefs.write('\nuser_pref("network.proxy.type", 0);\n'
+                        'user_pref("network.dns.disableIPv6", true);\n'
+                        f'user_pref("network.dns.localDomains", "{host},{asset}");\n')
+        stage(profile, args.xpi)
+        (profile / "dromyuq-imported-filters.txt").write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("image-suffix-warm"), stand.new_run("image-suffix")
+        port = stand.server_port
+        origin = f"http://{host}:{port}"
+        requests = [{"name": name, "url": f"http://{asset}:{port}/pattern/{run}/{path}", "image": image}
+                    for name, path, image in definitions]
+        item = {"source": host, "origin": origin, "requests": requests}
+        row["scenarios"].append(item)
+        browser = Browser(args.browser, profile, f"http://127.0.0.1:{port}/xhr-abort/warm?run={warm}")
+        try:
+            wait_diagnostic(browser, 0, "startup abi=1", args.timeout)
+            case = stand.runs[run]
+            with stand.lock:
+                case["pattern_cases"] = requests
+                stand.runs[warm]["next"] = f"{origin}/pattern-test?run={run}"
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("No scoped image suffix result")
+            with stand.lock:
+                item["page"], events = case["result"], list(case["requests"])
+            for request in requests:
+                name = request["name"]
+                url = urlsplit(request["url"])
+                passed = host != source or name not in blocked
+                hits = sum(event["method"] == "GET" and event["host"] == url.netloc and
+                           event["path"] == url.path and event["query"] == url.query for event in events)
+                if hits != int(passed) or item["page"].get(name) != {"loaded": passed, "executed": passed}:
+                    raise RuntimeError(f"{host} {name}: expected pass={passed}, got {item['page'].get(name)!r}, GETs={hits}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(str(error))
+        finally:
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(browser.close_message)
+
+
 def check_entity_unanchored_fragments(args, stand, profile_root, report, extended=True):
     site, asset = "www.slreamplay.co.uk", "asset.slreamplay.co.uk"
     rules = (f"||{asset}^$frame\n"
@@ -17668,6 +17731,8 @@ def main():
                          help="run source entity and exclusion network controls")
     focused.add_argument("--json-descendants-only", action="store_true",
                          help="run bounded trusted JSON descendant editing checks")
+    focused.add_argument("--scoped-image-suffix-only", action="store_true",
+                         help="check scoped image terminal separators, native resource types, and exact controls")
     focused.add_argument("--entity-unanchored-only", action="store_true",
                          help="check unanchored first-party entity fragments and prior entity matching")
     focused.add_argument("--entity-script-regex-only", action="store_true",
@@ -17848,6 +17913,8 @@ def main():
                 for name in ("install.rdf", "bootstrap.js"):
                     package.write(fixture / name, name)
             check_easyprivacy_five(args, stand, profiles, probe, report)
+        elif args.scoped_image_suffix_only:
+            check_scoped_image_suffix(args, stand, profiles, report)
         elif args.entity_unanchored_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -18604,6 +18671,8 @@ def main():
         checks.append(report["remote_font_switch"])
     if "entity_unanchored_fragments" in report:
         checks.append(report["entity_unanchored_fragments"])
+    if "scoped_image_suffix" in report:
+        checks.append(report["scoped_image_suffix"])
     if "entity_script_regex" in report:
         checks.append(report["entity_script_regex"])
     if "entity_path" in report:
