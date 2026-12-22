@@ -11985,7 +11985,8 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
                 preferences.write(f'user_pref("extensions.dromyuq.trustedListSHA256", "{digest}");\n')
         stage(profile, args.xpi)
         stage(profile, probe, "dromyuq-status-probe")
-        (profile / "reload-probe").touch()
+        probe_mode = "import" if label == "admission" else "reload"
+        (profile / f"{probe_mode}-probe").touch()
         list_path = profile / "dromyuq-imported-filters.txt"
         list_path.write_bytes(encoded)
         warm, run = stand.new_run("numeric-argument-warm"), stand.new_run("numeric-argument")
@@ -12000,7 +12001,7 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
             if "error" in status:
                 raise RuntimeError(status["error"])
             if label == "admission":
-                imported = item["status"] = status["snapshots"][0]
+                imported = item["status"] = status["import"]
                 if imported["imported"] != "131 active rules" or imported["skipped"] != "0":
                     raise RuntimeError(f"native string rules consumed numeric admission capacity: {imported!r}")
             with stand.lock:
@@ -12058,7 +12059,7 @@ def check_trusted_numeric_argument(args, stand, profile_root, probe, report, wit
             row["errors"].append(f"{label}: {error}")
         finally:
             case["hold_release"].set()
-            (profile / "reload-stop").touch()
+            (profile / f"{probe_mode}-stop").touch()
             browser.close()
             item["graceful_exit"] = browser.graceful
             if not browser.graceful:
