@@ -18330,6 +18330,7 @@ def main():
             check_terminal_has(args, stand, profiles, report)
             check_literal_patterns(args, stand, profiles, report)
             check_entity_unanchored_fragments(args, stand, profiles, report, extended=False)
+            check_scoped_image_suffix(args, stand, profiles, report)
             check_text_removal(args, stand, profiles, report)
             check_escaped_text_subject(args, stand, profiles, report)
             check_large_cosmetic_scope(args, stand, profiles, probe, report)

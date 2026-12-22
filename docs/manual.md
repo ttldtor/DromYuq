@@ -385,6 +385,13 @@ These rules compare literal text directly and use no automaton states.
 A further 16 rules may use a literal body and one terminal separator.
 The separator matches one separator character or the end of the escaped URL.
 With a trailing URL anchor, a matched separator must be the last character.
+A short source-scoped image rule such as `.gif^$image,from=example.test`
+checks the full escaped URL case-insensitively. It matches a separator or
+the end of the URL after `.gif`, including inside a query value. The rule
+requires an image request and a positive DNS source scope. A more specific
+excluded source or a matching exception can still allow the request.
+These rules use the remaining capacity of the four-rule late reserve shared
+with negative-path rules, with a total of 16 source memberships.
 A final allocation covers up to 40 unscoped image or default-type rules
 with two literal fragments separated by one wildcard. At least one fragment
 must be six bytes or longer. The fragments must appear in order without
