@@ -397,8 +397,8 @@ public:
    * domain= option scopes the source and one to= option scopes the destination.
    * A rule has up to 64 combined ASCII DNS or IPv4 entries separated by pipes.
    * A tilde excludes an entry. Up to 448 normalized scope groups are indexed.
-   * Empty entries, entity/regex scopes and repeated hostname scope options
-   * are unsupported. Excess scope
+   * Empty entries, regex hostname scopes and repeated hostname scope options
+   * are unsupported by the ordinary scope index. Excess scope
    * sets or entries receive ImportDisposition::LIMIT. The ruleset owns all
    * imported values. Literal URL patterns are ASCII and case-insensitive,
    * bounded to 4096 bytes each and 256 KiB combined. Their grammar and accepted
@@ -426,6 +426,16 @@ public:
    * Their cancellation identity retains the case mode and destination entries.
    * An unrepresented qualified exception makes ordinary document blocks
    * indeterminate; proven exceptions and important blocks remain effective.
+   * A separate positive-entity reserve accepts first-party script regexes,
+   * optionally with match-case and exact badfilter controls. Mixed positive
+   * DNS entries and negative DNS vetoes retain their source semantics. Old
+   * groups are admitted first; regex capacity and request work stay shared.
+   * An omitted new exception leaves ordinary first-party script blocks
+   * indeterminate, while known exceptions and important blocks still win.
+   * A final entity pass accepts first-party script key literals ending in
+   * '=' and first-party frame patterns with one internal '*'. These match
+   * the full folded URL through the existing fragment and two-literal paths.
+   * Reservations from earlier entity passes remain charged, including controls.
    */
   static std::expected<Ruleset, std::uint32_t>
   importFilters(std::string_view text, std::span<std::uint8_t> dispositions,
@@ -838,6 +848,18 @@ private:
     std::vector<std::uint32_t> lines;
   };
 
+  struct EntityScopeCapacity {
+    std::size_t groups = 0;
+    std::size_t lines = 0;
+    std::size_t bytes = 0;
+    bool exhausted = false;
+  };
+
+  enum class EntityImportKind {
+    SCRIPT_REGEX,
+    UNANCHORED
+  };
+
   struct FilterScopes {
     std::optional<HostScope> source;
     std::optional<HostScope> destination;
@@ -946,14 +968,20 @@ private:
              std::span<ImportLimitReason> limitReasons = {}, GenericNetworkCapacity *capacity = nullptr,
              std::uint32_t patternLimit = MAX_NETWORK_PATTERNS, bool parentSourceScoped = false);
   void importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
-                          std::span<ImportLimitReason> limitReasons, bool denyallowFamily);
+                          std::span<ImportLimitReason> limitReasons, bool denyallowFamily,
+                          EntityScopeCapacity *capacity = nullptr);
+  void importEntityLateRules(std::string_view text, std::span<std::uint8_t> dispositions,
+                             std::span<ImportLimitReason> limitReasons, EntityScopeCapacity &capacity,
+                             std::size_t &regexCount, std::size_t &regexStates, std::size_t &regexBytes,
+                             std::map<std::string, ResourceMask> &cancellations, std::size_t &cancellationBytes,
+                             EntityImportKind kind = EntityImportKind::SCRIPT_REGEX);
 
   Match matchImported(std::string_view host, Resource resource, Party party) const noexcept;
   Match matchRequestImpl(Request request, Party party) const noexcept;
   Match matchContextImpl(Request request, std::string_view url, Party party,
                          const WildcardCandidates &wildcardCandidates) const noexcept;
-  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
-                      bool opaque) const noexcept;
+  Match matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost, bool opaque,
+                      std::uint64_t *sharedRegexBudget = nullptr) const noexcept;
   Match matchFragments(std::string_view url, Resource resource, Party party) const noexcept;
   void buildFragments(const std::vector<Rule> &fragments);
   static bool isFixedHostRule(const Rule &rule) noexcept;
@@ -1024,6 +1052,8 @@ private:
   ScopeIndex destinationIndex;
   /// A discarded qualified document exception can protect any ordinary document block.
   bool uncertainDocumentRegexException = false;
+  /// Resource kinds protected by an omitted first-party entity exception.
+  ResourceMask uncertainEntityFirstPartyExceptions = 0;
   std::optional<StrictScopeMasks> strictScopes;
   std::uint32_t cosmeticExceptionKinds = 0;
   std::uint32_t inlinePolicies = 0;
@@ -4143,8 +4173,14 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
   output.sourceIndex.finish();
   output.destinationIndex.finish();
   if (extended && originalText.contains(".*")) {
-    output.importEntityScopes(originalText, dispositions, limitReasons, false);
+    EntityScopeCapacity entityCapacity;
+
+    output.importEntityScopes(originalText, dispositions, limitReasons, false, &entityCapacity);
     output.importEntityScopes(originalText, dispositions, limitReasons, true);
+    output.importEntityLateRules(originalText, dispositions, limitReasons, entityCapacity, regexCount, regexStates,
+                                 regexBytes, cancellations, cancellationBytes);
+    output.importEntityLateRules(originalText, dispositions, limitReasons, entityCapacity, regexCount, regexStates,
+                                 regexBytes, cancellations, cancellationBytes, EntityImportKind::UNANCHORED);
   }
   lines = number;
 
@@ -4158,7 +4194,8 @@ std::expected<Ruleset, std::uint32_t> Ruleset::importList(std::string_view text,
 }
 
 void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> dispositions,
-                                 std::span<ImportLimitReason> limitReasons, bool denyallowFamily) {
+                                 std::span<ImportLimitReason> limitReasons, bool denyallowFamily,
+                                 EntityScopeCapacity *capacity) {
   struct Group {
     EntityScope scope;
     std::string identity;
@@ -4307,6 +4344,10 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
     found->input += stripped;
     found->input.push_back('\n');
   }
+  if (capacity) {
+    *capacity = {groups.size(), candidates.size(), bytes, overflow};
+  }
+
   const auto withholdEntityBanks = [&] {
     // A discarded catch-all exception can protect an anchored rule from the earlier entity bank.
     for (const auto &scope : entityScopes) {
@@ -4351,6 +4392,488 @@ void Ruleset::importEntityScopes(std::string_view text, std::span<std::uint8_t> 
         return disposition != ImportDisposition::IMPORTED && disposition != ImportDisposition::CANCELLED;
       })) {
     withholdEntityBanks();
+  }
+}
+
+void Ruleset::importEntityLateRules(std::string_view text, std::span<std::uint8_t> dispositions,
+                                    std::span<ImportLimitReason> limitReasons, EntityScopeCapacity &capacity,
+                                    std::size_t &regexCount, std::size_t &regexStates, std::size_t &regexBytes,
+                                    std::map<std::string, ResourceMask> &cancellations, std::size_t &cancellationBytes,
+                                    EntityImportKind kind) {
+  const bool unanchored = kind == EntityImportKind::UNANCHORED;
+  // Unsupported exceptions may protect either of the late first-party resource families.
+  const auto relevantResources = resourceBit(Resource::SCRIPT) | resourceBit(Resource::SUBDOCUMENT);
+  struct Candidate {
+    Rule rule;
+    EntityScope scope;
+    std::string scopeKey;
+    std::string key;
+    bool matchCase = false;
+    bool badfilter = false;
+    bool supported = true;
+    bool limited = false;
+    ImportLimitReason limitReason = ImportLimitReason::SCOPE_ENTRIES;
+    bool cancelled = false;
+    bool frameGlob = false;
+    std::size_t group = 0;
+  };
+
+  struct Group {
+    EntityScope scope;
+    std::string key;
+    Ruleset matcher;
+    std::vector<Rule> fragments;
+  };
+
+  struct OptionToken {
+    std::string_view text;
+    bool invalid = false;
+  };
+
+  // Scope regexes are opaque: only commas after their closing slash divide options.
+  const auto nextOption = [](std::string_view &remaining) -> OptionToken {
+    const auto text = remaining;
+    const bool scope = text.starts_with("domain=") || text.starts_with("from=") || text.starts_with("to=");
+    const auto value = scope ? text.find('=') + 1 : text.npos;
+    bool scopeRegex = false;
+    bool escaped = false;
+    bool characterClass = false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+      const auto character = text[index];
+      if (scopeRegex) {
+        if (escaped)
+          escaped = false;
+        else if (character == '\\')
+          escaped = true;
+        else if (character == '[')
+          characterClass = true;
+        else if (character == ']')
+          characterClass = false;
+        else if (character == '/' && !characterClass)
+          scopeRegex = false;
+        continue;
+      }
+      if (character == ',') {
+        remaining.remove_prefix(index + 1);
+        return {text.substr(0, index), remaining.empty()};
+      }
+      const bool scopeEntry =
+        scope && (index == value || (index > value && text[index - 1] == '|') ||
+                  (index > value && text[index - 1] == '~' && (index == value + 1 || text[index - 2] == '|')));
+      if (character == '/' && scopeEntry)
+        scopeRegex = true;
+    }
+    remaining = {};
+    return {text, scopeRegex};
+  };
+
+  const auto parse = [&](ImportLine line) -> std::optional<Candidate> {
+    const auto offset = line.text.starts_with("@@") ? std::size_t{2} : std::size_t{0};
+    if (line.text.size() <= offset || (!unanchored && line.text[offset] != '/'))
+      return std::nullopt;
+
+    auto at = unanchored ? line.text.find('$', offset) : line.text.npos;
+    bool escaped = false;
+    bool characterClass = false;
+    for (auto index = offset + 1; !unanchored && index < line.text.size(); ++index) {
+      const auto character = line.text[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character == '\\') {
+        escaped = true;
+        continue;
+      }
+      if (character == '[')
+        characterClass = true;
+      else if (character == ']')
+        characterClass = false;
+      else if (character == '/' && !characterClass && index + 1 < line.text.size() && line.text[index + 1] == '$') {
+        at = index + 1;
+        break;
+      }
+    }
+    if (at == line.text.npos)
+      return std::nullopt;
+
+    const auto pattern = line.text.substr(0, at);
+    const auto positive = pattern.substr(offset);
+    const auto optionText = line.text.substr(at + 1);
+    const auto safePart = [](std::string_view value) {
+      return !value.empty() && std::ranges::all_of(value, [](char character) {
+        const auto lower = asciiLower(character);
+        return digit(lower) || (lower >= 'a' && lower <= 'z') || character == '_' || character == '-' ||
+               character == '.';
+      });
+    };
+    const auto star = positive.find('*');
+    const auto first = positive.empty() ? '\0' : asciiLower(positive.front());
+    const bool key = unanchored && first >= 'a' && first <= 'z' && positive.ends_with('=') &&
+                     safePart(positive.substr(0, positive.size() - 1)) && !positive.contains('.');
+    const bool frameGlob = unanchored && first >= 'a' && first <= 'z' && star != positive.npos &&
+                           positive.find('*', star + 1) == positive.npos && safePart(positive.substr(0, star)) &&
+                           safePart(positive.substr(star + 1));
+    if (unanchored && !key && !frameGlob)
+      return std::nullopt;
+    const auto targetResources = resourceBit(frameGlob ? Resource::SUBDOCUMENT : Resource::SCRIPT);
+    if (line.text.size() > MAX_ENTITY_SCOPE_BYTES) {
+      // Oversized rows are inspected as views only; no body, scope or cancellation identity is retained.
+      bool entityScope = false;
+      bool badfilter = false;
+      ResourceMask included = 0;
+      ResourceMask excluded = 0;
+      std::uint8_t sides = 0;
+      auto options = optionText;
+      while (!options.empty()) {
+        const auto token = nextOption(options);
+        if (token.invalid)
+          return std::nullopt;
+        const auto option = token.text;
+        const bool negative = option.starts_with('~');
+        if (const auto resource = resourceOption(negative ? option.substr(1) : option))
+          (negative ? excluded : included) |= resourceBit(*resource);
+        if (const auto party = partyOption(option))
+          sides |= party->side;
+        if (option.starts_with("domain=") || option.starts_with("from=") || option.starts_with("to=")) {
+          const auto value = option.substr(option.find('=') + 1);
+          entityScope = entityScope || value.contains(".*") || value.contains('/');
+        }
+        badfilter = badfilter || option == "badfilter";
+      }
+      const auto resources = (included ? included : ALL_HTTP_RESOURCE_MASK) & ~excluded;
+      if (!entityScope || (resources & relevantResources) == 0 || (sides != 0 && (sides & FIRST_PARTY_SIDE) == 0))
+        return std::nullopt;
+
+      Candidate candidate;
+      candidate.rule = {.pattern = {},
+                        .line = line.number,
+                        .resources = static_cast<ResourceMask>(resources & relevantResources),
+                        .action = offset ? RuleAction::EXCEPTION : RuleAction::BLOCK,
+                        .party = PartyRestriction::FIRST,
+                        .regex = true};
+      candidate.badfilter = badfilter;
+      candidate.limited = true;
+      candidate.limitReason = ImportLimitReason::SCOPE_SETS;
+      return candidate;
+    }
+
+    Candidate candidate;
+    candidate.frameGlob = frameGlob;
+    candidate.limited = unanchored && positive.size() > MAX_NETWORK_PATTERN_BYTES;
+    if (candidate.limited)
+      candidate.limitReason = ImportLimitReason::PATTERN_BYTES;
+    const auto validationPattern =
+      unanchored ? (offset ? std::string_view("@@/marker/") : std::string_view("/marker/")) : pattern;
+    std::string stripped(validationPattern);
+    std::string conservative(validationPattern);
+    std::string_view source;
+    bool hasSource = false;
+    bool hasOption = false;
+    bool conservativeOption = false;
+    bool unparsedDestination = false;
+    auto options = optionText;
+    while (!options.empty()) {
+      const auto token = nextOption(options);
+      if (token.invalid)
+        return std::nullopt;
+      const auto option = token.text;
+      if (option.starts_with("domain=") || option.starts_with("from=")) {
+        if (hasSource)
+          return std::nullopt;
+        hasSource = true;
+        source = option.substr(option.find('=') + 1);
+      } else if (option == "badfilter") {
+        if (candidate.badfilter)
+          return std::nullopt;
+        candidate.badfilter = true;
+      } else {
+        if (option.starts_with("to=")) {
+          const auto value = option.substr(3);
+          unparsedDestination = unparsedDestination || value.contains('/') || value.contains(".*");
+        }
+        candidate.supported = candidate.supported && (option == "script" || option == "1p" || option == "first-party" ||
+                                                      (!unanchored && option == "match-case") ||
+                                                      (unanchored && (option == "frame" || option == "subdocument")));
+        stripped += hasOption ? ',' : '$';
+        stripped += option;
+        hasOption = true;
+        const auto resourceName = option.starts_with('~') ? option.substr(1) : option;
+        if (resourceOption(resourceName) || partyOption(option) || option == "all" || option == "match-case") {
+          conservative += conservativeOption ? ',' : '$';
+          conservative += option;
+          conservativeOption = true;
+        }
+      }
+    }
+    if (!source.contains(".*") && !source.contains('/') && !unparsedDestination)
+      return std::nullopt;
+
+    std::vector<std::string> tokens;
+    const bool unparsedSource = source.contains('/');
+    bool positiveEntity = false;
+    std::size_t entries = 0;
+    candidate.supported = candidate.supported && !unparsedSource;
+    while (!unparsedSource && !source.empty()) {
+      const auto pipe = source.find('|');
+      auto host = source.substr(0, pipe);
+      const bool negative = host.starts_with('~');
+      if (negative)
+        host.remove_prefix(1);
+      const bool entity = host.ends_with(".*");
+      if (entity)
+        host.remove_suffix(2);
+      if (!validHost(host) || host.find_first_not_of("0123456789.") == host.npos)
+        return std::nullopt;
+
+      candidate.limited = candidate.limited || ++entries > MAX_SOURCE_DOMAINS;
+      candidate.supported = candidate.supported && !(negative && entity);
+      positiveEntity = positiveEntity || (entity && !negative);
+      if (!candidate.limited) {
+        std::string normalized(host);
+        std::ranges::transform(normalized, normalized.begin(), asciiLower);
+        tokens.push_back((negative ? "~" : "") + normalized + (entity ? ".*" : ""));
+        if (entity && !negative)
+          candidate.scope.entities.push_back(normalized);
+        else if (!entity)
+          (negative ? candidate.scope.hosts.negative : candidate.scope.hosts.positive).push_back(normalized);
+      }
+      if (pipe == source.npos)
+        break;
+      source.remove_prefix(pipe + 1);
+      if (source.empty())
+        return std::nullopt;
+    }
+
+    FilterScopes delegated;
+    auto parsed = parseFilterRule(stripped, line.number, delegated, nullptr, &candidate.matchCase);
+    if (!parsed) {
+      // Unsupported options cannot silently discard a potentially protecting exception.
+      delegated = {};
+      parsed = parseFilterRule(conservative, line.number, delegated, nullptr, &candidate.matchCase);
+      candidate.supported = false;
+    }
+    if (!parsed) {
+      // A native-unsupported regex body still needs a conservative exception type/party check.
+      const auto options = conservative.substr(validationPattern.size());
+      const auto probe = std::string(offset ? "@@/marker/" : "/marker/") + options;
+      delegated = {};
+      parsed = parseFilterRule(probe, line.number, delegated);
+    }
+    if (!parsed || !parsed->regex || (parsed->resources & relevantResources) == 0 ||
+        !parsed->appliesToParty(Party::FIRST))
+      return std::nullopt;
+    candidate.supported = candidate.supported && positiveEntity && !delegated.active() &&
+                          parsed->resources == targetResources && parsed->party == PartyRestriction::FIRST &&
+                          parsed->action != RuleAction::IMPORTANT_BLOCK;
+    candidate.rule = std::move(*parsed);
+    if (unanchored) {
+      candidate.rule.pattern = positive;
+      std::ranges::transform(candidate.rule.pattern, candidate.rule.pattern.begin(), asciiLower);
+      candidate.rule.regex = false;
+    }
+    if (candidate.limited)
+      return candidate;
+    std::ranges::sort(tokens);
+    for (const auto &token : tokens) {
+      candidate.scopeKey += token;
+      candidate.scopeKey.push_back('|');
+    }
+    if (unanchored) {
+      const auto identity = cancellationPattern(positive, true);
+      if (!identity)
+        return std::nullopt;
+      candidate.key = "entity-unanchored:" + *identity;
+    } else {
+      candidate.key = "entity-script-regex:" + candidate.rule.pattern;
+    }
+    candidate.key.push_back('\0');
+    candidate.key.push_back(static_cast<char>(candidate.matchCase));
+    candidate.key.push_back(
+      static_cast<char>(unanchored ? candidate.rule.resources : static_cast<ResourceMask>(Resource::SCRIPT)));
+    candidate.key.push_back(static_cast<char>(PartyRestriction::FIRST));
+    candidate.key += candidate.scopeKey;
+    candidate.key.push_back('\0');
+    candidate.key.push_back(static_cast<char>(candidate.rule.action));
+    return candidate;
+  };
+  const auto classify = [&](std::uint32_t line, ImportDisposition disposition,
+                            ImportLimitReason reason = ImportLimitReason::NONE) {
+    dispositions[line - 1] = static_cast<std::uint8_t>(disposition);
+    if (!limitReasons.empty())
+      limitReasons[line - 1] = reason;
+  };
+
+  std::vector<Candidate> candidates;
+  std::vector<Group> groups;
+  std::size_t bytes = 0;
+  bool overflow = false;
+  ResourceMask hasException = 0;
+  ResourceMask unsupportedException = 0;
+  ResourceMask legacyExceptionMissing = 0;
+  auto controlLimit = ImportLimitReason::NONE;
+  std::uint32_t number = 0;
+  ConditionalState conditional;
+  while (!text.empty()) {
+    const auto line = nextImportLine(text, number, conditional);
+    if (!line.candidate)
+      continue;
+    const auto disposition = static_cast<ImportDisposition>(dispositions[number - 1]);
+    if (line.text.starts_with("@@/") &&
+        (disposition == ImportDisposition::UNSUPPORTED || disposition == ImportDisposition::LIMIT)) {
+      if (line.text.size() > MAX_ENTITY_SCOPE_BYTES)
+        legacyExceptionMissing |= relevantResources;
+      else {
+        FilterScopes scope;
+        CancellationIdentity identity;
+        auto exception = parseFilterRule(line.text, number, scope, &identity);
+        if (exception && exception->regex && exception->appliesToParty(Party::FIRST) && !identity.badfilter)
+          legacyExceptionMissing |= exception->resources & relevantResources;
+      }
+    }
+    if (disposition != ImportDisposition::UNSUPPORTED)
+      continue;
+    auto candidate = parse(line);
+    if (!candidate)
+      continue;
+    if (!candidate->supported) {
+      if (candidate->rule.isException() && !candidate->badfilter)
+        unsupportedException |= candidate->rule.resources & relevantResources;
+      continue;
+    }
+    if (candidate->rule.isException() && !candidate->badfilter)
+      hasException |= candidate->rule.resources & relevantResources;
+    if (candidate->limited) {
+      classify(number, ImportDisposition::LIMIT, candidate->limitReason);
+      if (candidate->rule.isException() && !candidate->badfilter)
+        unsupportedException |= candidate->rule.resources & relevantResources;
+      if (candidate->badfilter)
+        controlLimit = candidate->limitReason;
+      continue;
+    }
+    auto found = std::ranges::find(groups, candidate->scopeKey, &Group::key);
+    if (overflow || capacity.exhausted || capacity.lines + candidates.size() >= MAX_ENTITY_SCOPE_LINES ||
+        line.text.size() > MAX_ENTITY_SCOPE_BYTES - capacity.bytes - bytes ||
+        (found == groups.end() && capacity.groups + groups.size() >= MAX_ENTITY_SCOPE_GROUPS)) {
+      overflow = true;
+      classify(number, ImportDisposition::LIMIT, ImportLimitReason::SCOPE_SETS);
+      continue;
+    }
+    bytes += line.text.size();
+    if (found == groups.end()) {
+      groups.push_back({std::move(candidate->scope), candidate->scopeKey, {}, {}});
+      found = std::prev(groups.end());
+    }
+    candidate->group = static_cast<std::size_t>(found - groups.begin());
+    candidates.push_back(std::move(*candidate));
+  }
+  capacity.groups += groups.size();
+  capacity.lines += candidates.size();
+  capacity.bytes += bytes;
+  capacity.exhausted = capacity.exhausted || overflow;
+  if (overflow) {
+    for (const auto &candidate : candidates)
+      classify(candidate.rule.line, ImportDisposition::LIMIT, ImportLimitReason::SCOPE_SETS);
+    uncertainEntityFirstPartyExceptions |= hasException | unsupportedException;
+    return;
+  }
+
+  // Controls are resolved after old admission, but before compiling or indexing new rules.
+  for (const auto &candidate : candidates) {
+    if (!candidate.badfilter)
+      continue;
+    auto reason = ImportLimitReason::NONE;
+    if (!cancellations.contains(candidate.key)) {
+      if (cancellations.size() >= MAX_BADFILTER_IDENTITIES)
+        reason = ImportLimitReason::BADFILTER_KEYS;
+      else if (candidate.key.size() > MAX_BADFILTER_KEY_BYTES - cancellationBytes)
+        reason = ImportLimitReason::BADFILTER_KEY_BYTES;
+      else {
+        cancellationBytes += candidate.key.size();
+        cancellations.emplace(candidate.key, candidate.rule.resources);
+      }
+    }
+    classify(candidate.rule.line,
+             reason == ImportLimitReason::NONE ? ImportDisposition::BADFILTER : ImportDisposition::LIMIT, reason);
+    if (controlLimit == ImportLimitReason::NONE)
+      controlLimit = reason;
+  }
+  for (auto &candidate : candidates) {
+    if (candidate.badfilter)
+      continue;
+    candidate.cancelled = cancellations.contains(candidate.key);
+    if (candidate.cancelled)
+      classify(candidate.rule.line, ImportDisposition::CANCELLED);
+    else if (controlLimit != ImportLimitReason::NONE) {
+      classify(candidate.rule.line, ImportDisposition::LIMIT, controlLimit);
+      if (candidate.rule.isException())
+        unsupportedException |= candidate.rule.resources & relevantResources;
+    }
+  }
+  uncertainEntityFirstPartyExceptions |= unsupportedException;
+  if (controlLimit != ImportLimitReason::NONE)
+    return;
+
+  auto exceptionLimit = ImportLimitReason::NONE;
+  for (const bool exceptionsFirst : {true, false}) {
+    for (auto &candidate : candidates) {
+      if (candidate.badfilter || candidate.cancelled || candidate.rule.isException() != exceptionsFirst)
+        continue;
+      if (!exceptionsFirst &&
+          (candidate.rule.resources & (uncertainEntityFirstPartyExceptions | legacyExceptionMissing)) != 0) {
+        classify(candidate.rule.line,
+                 exceptionLimit == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED : ImportDisposition::LIMIT,
+                 exceptionLimit);
+        continue;
+      }
+      if (unanchored) {
+        auto &group = groups[candidate.group];
+        group.scope.lines.push_back(candidate.rule.line);
+        candidate.rule.line = static_cast<std::uint32_t>(group.scope.lines.size());
+        if (candidate.frameGlob)
+          group.matcher.lateLiteralRules.push_back(std::move(candidate.rule));
+        else
+          group.fragments.push_back(std::move(candidate.rule));
+        classify(group.scope.lines.back(), ImportDisposition::IMPORTED);
+        continue;
+      }
+      auto compiled = regex::Program::compile(candidate.rule.pattern, candidate.matchCase);
+      auto reason = ImportLimitReason::NONE;
+      if (!compiled) {
+        if (compiled.error() == regex::CompileError::LIMIT)
+          reason = ImportLimitReason::REGEX_COMPILE;
+      } else if (regexCount >= MAX_REGEX_RULES)
+        reason = ImportLimitReason::REGEX_COUNT;
+      else if (compiled->stateCount() > MAX_REGEX_STATES - regexStates)
+        reason = ImportLimitReason::REGEX_STATES;
+      else if (compiled->storageBytes() > MAX_REGEX_BYTES - regexBytes)
+        reason = ImportLimitReason::REGEX_STORAGE;
+      if (!compiled || reason != ImportLimitReason::NONE) {
+        classify(candidate.rule.line,
+                 reason == ImportLimitReason::NONE ? ImportDisposition::UNSUPPORTED : ImportDisposition::LIMIT, reason);
+        if (exceptionsFirst) {
+          uncertainEntityFirstPartyExceptions |= candidate.rule.resources & relevantResources;
+          if (exceptionLimit == ImportLimitReason::NONE)
+            exceptionLimit = reason;
+        }
+        continue;
+      }
+      auto &group = groups[candidate.group];
+      group.scope.lines.push_back(candidate.rule.line);
+      candidate.rule.line = static_cast<std::uint32_t>(group.scope.lines.size());
+      ++regexCount;
+      regexStates += compiled->stateCount();
+      regexBytes += compiled->storageBytes();
+      group.matcher.regexRules.push_back({std::move(candidate.rule), std::move(*compiled)});
+      classify(group.scope.lines.back(), ImportDisposition::IMPORTED);
+    }
+  }
+  for (auto &group : groups) {
+    if (group.matcher.regexRules.empty() && group.matcher.lateLiteralRules.empty() && group.fragments.empty())
+      continue;
+    group.matcher.buildFragments(group.fragments);
+    entityScopes.push_back(std::move(group.scope));
+    entityMatchers.push_back(std::move(group.matcher));
   }
 }
 
@@ -5382,7 +5905,9 @@ Match Ruleset::matchRequestWithSite(Request request, std::string_view url, Party
 Match Ruleset::matchRequestWithSiteAndEntity(Request request, std::string_view url, Party party,
                                              std::string_view sourceHost,
                                              std::string_view sourceEntity) const noexcept {
-  auto result = matchSiteImpl(request, url, party, sourceHost, false);
+  std::uint64_t budget = MAX_REGEX_OPERATIONS;
+  auto result = matchSiteImpl(request, url, party, sourceHost, false, &budget);
+  bool incomplete = result.decision == Decision::INDETERMINATE;
   const auto source = withoutRootDot(sourceHost);
   if (!validRequest(request) || sourceHost.size() > MAX_HOST_BYTES || !validHost(source)) {
     return result;
@@ -5404,11 +5929,21 @@ Match Ruleset::matchRequestWithSiteAndEntity(Request request, std::string_view u
                         });
     if (veto || (!hostname && !entity))
       continue;
-    auto match = entityMatchers[index].matchRequestWithSite(request, url, party, sourceHost);
+    auto match = entityMatchers[index].matchSiteImpl(request, url, party, sourceHost, false, &budget);
+    incomplete = incomplete || match.decision == Decision::INDETERMINATE;
     if (match.line > 0 && match.line <= scope.lines.size())
       match.line = scope.lines[match.line - 1];
     result = combineMatch(result, match);
   }
+
+  const bool uncertainEntity =
+    party == Party::FIRST && (uncertainEntityFirstPartyExceptions & resourceBit(request.resource)) != 0;
+
+  if ((incomplete || uncertainEntity) && result.decision != Decision::EXCEPTION && !result.important &&
+      result.decision != Decision::NO_MATCH) {
+    return {Decision::INDETERMINATE, 0};
+  }
+
   return result;
 }
 
@@ -5456,7 +5991,7 @@ Match Ruleset::matchOpaquePopup(std::string_view url, std::string_view sourceHos
 }
 
 Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party, std::string_view sourceHost,
-                             bool opaque) const noexcept {
+                             bool opaque, std::uint64_t *sharedRegexBudget) const noexcept {
   if (!opaque && !validRequest(request)) {
     return {};
   }
@@ -5491,7 +6026,8 @@ Match Ruleset::matchSiteImpl(Request request, std::string_view url, Party party,
 
   const auto wildcardCandidates = selectIndexedWildcards(normalized, request.resource);
   auto result = matchContextImpl(request, normalized, party, wildcardCandidates);
-  std::uint64_t budget = MAX_REGEX_OPERATIONS;
+  std::uint64_t localBudget = MAX_REGEX_OPERATIONS;
+  auto &budget = sharedRegexBudget ? *sharedRegexBudget : localBudget;
   bool exhausted = false;
   const auto incompleteDecision = [&]() noexcept {
     const bool uncertainDocumentBlock =

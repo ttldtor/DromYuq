@@ -5279,6 +5279,139 @@ void disjointWildcardIndexRanges() {
                 "site.test", Resource::POPUP);
 }
 
+void sourceEntityUnanchoredFragments() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters("||asset.slreamplay.co.uk^$frame\n"
+                                   "@@player*.html$frame,1p,domain=slreamplay.*\n"
+                                   "ext=$script,1p,domain=slreamplay.*\n"
+                                   "@@preview*.html$frame,1p,domain=slreamplay.*\n"
+                                   "@@preview*.html$subdocument,first-party,from=SLREAMPLAY.*,badfilter\n",
+                                   dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8}),
+        "Unanchored first-party entity shapes are admitted with exact cancellation");
+  const auto match = [&](std::string_view path, Resource resource, Party party = Party::FIRST,
+                         std::string_view source = "www.slreamplay.co.uk", std::string_view entity = "www.slreamplay") {
+    const auto url = "https://asset.slreamplay.co.uk" + std::string(path);
+    return rules.matchRequestWithSiteAndEntity({"https", "asset.slreamplay.co.uk", path, resource}, url, party, source,
+                                               entity);
+  };
+  for (const auto path : {"/player.html", "/player/child.html", "/player-q.htmlx?first=1"}) {
+    check(match(path, Resource::SUBDOCUMENT).decision == Decision::EXCEPTION,
+          "Unanchored entity frame exception matches empty gaps, slash and suffix continuation");
+  }
+  for (const auto path : {"/viewer.html", "/player.txt", "/preview-clip.html"}) {
+    check(match(path, Resource::SUBDOCUMENT).decision == Decision::BLOCK,
+          "Near matches and cancelled frame exceptions do not allow a blocked frame");
+  }
+  check(match("/player-a.html", Resource::SUBDOCUMENT, Party::THIRD, "other.test", "other").decision ==
+            Decision::BLOCK &&
+          match("/player-a.html", Resource::SUBDOCUMENT, Party::FIRST, "www.slreamplay.co.uk", "").decision ==
+            Decision::BLOCK,
+        "First-party entity attribution is required before the frame exception matches");
+  for (const auto path : {"/ext=1/media.js", "/script.js?ext=1", "/script.js?next=1"}) {
+    check(match(path, Resource::SCRIPT).line == 3, "Unanchored assignment fragment matches the entire escaped URL");
+  }
+  check(match("/script.js?ext", Resource::SCRIPT).decision == Decision::NO_MATCH &&
+          match("/script.js?ext=1", Resource::IMAGE).decision == Decision::NO_MATCH &&
+          match("/script.js?ext=1", Resource::SCRIPT, Party::UNKNOWN).decision == Decision::NO_MATCH,
+        "Literal source-entity admission requires the separator, resource and known first party");
+}
+
+void sourceEntityScriptRegex() {
+  using dromyuq::Party;
+  std::vector<std::uint8_t> dispositions;
+  const auto rules = importFilters(
+    R"(/\/[0-9a-f]{12}\.js$/$script,1p,domain=camvideos.org|camwhores.*
+@@/\/allow\/[0-9a-f]{12}\.js$/$script,first-party,from=camwhores.*
+/\/veto\/[0-9a-f]{12}\.js$/$script,1p,domain=sample.*|partner.example|~blocked.sample.co.uk
+/\/cancel-[0-9a-f]{12}\.js$/$script,1p,domain=sample.*|partner.example
+/\/cancel-[0-9a-f]{12}\.js$/$script,badfilter,first-party,from=PARTNER.example|SAMPLE.*
+)",
+    dispositions);
+  check(dispositions == std::vector<std::uint8_t>({1, 1, 1, 7, 8}),
+        "Entity script regexes retain exact cancellation and distinguish source scopes");
+  const auto match = [](const Ruleset &ruleset, std::string_view path, std::string_view host, std::string_view entity,
+                        Party party = Party::FIRST, Resource resource = Resource::SCRIPT) {
+    const auto url = "https://" + std::string(host) + std::string(path);
+    return ruleset.matchRequestWithSiteAndEntity({"https", host, path, resource}, url, party, host, entity);
+  };
+  constexpr std::string_view simple = "/0123456789ab.js";
+  constexpr std::string_view veto = "/veto/0123456789ab.js";
+  check(match(rules, simple, "camvideos.org", "").line == 1 &&
+          match(rules, simple, "www.camwhores.co.uk", "www.camwhores").line == 1,
+        "Pinned script regex matches a DNS positive or authoritative entity");
+  check(match(rules, "/allow/0123456789ab.js", "www.camwhores.co.uk", "www.camwhores").decision == Decision::EXCEPTION,
+        "Scoped entity regex exception wins over its blocker");
+  check(match(rules, veto, "sub.partner.example", "other").line == 3 &&
+          match(rules, veto, "blocked.sample.co.uk", "blocked.sample").decision == Decision::NO_MATCH,
+        "Mixed source scope retains a DNS positive and an entity veto");
+  check(match(rules, simple, "www.camwhores.co.uk", "").decision == Decision::NO_MATCH &&
+          match(rules, simple, "www.camwhores.co.uk", "wrong").decision == Decision::NO_MATCH &&
+          match(rules, simple, "camvideos.org", "", Party::THIRD).decision == Decision::NO_MATCH &&
+          match(rules, simple, "camvideos.org", "", Party::UNKNOWN).decision == Decision::NO_MATCH &&
+          match(rules, simple, "camvideos.org", "", Party::FIRST, Resource::IMAGE).decision == Decision::NO_MATCH &&
+          match(rules, "/0123456789ab.js?x=1", "camvideos.org", "").decision == Decision::NO_MATCH &&
+          match(rules, "/cancel-0123456789ab.js", "sub.partner.example", "partner").decision == Decision::NO_MATCH,
+        "Entity, party, resource, end anchor and cancellation boundaries preserve pass-through");
+
+  std::string full = "/\\/[0-9a-f]{12}\\.js$/$script,1p,domain=sample.*\n";
+  for (std::size_t index = 0; index < dromyuq::MAX_REGEX_RULES; ++index) {
+    full += "/legacy[0-9]+/$image\n";
+  }
+  const auto exhausted = importFilters(full, dispositions);
+  check(dispositions.front() == 5 && dispositions.back() == 1 &&
+          match(exhausted, simple, "sample.co.uk", "sample").decision == Decision::NO_MATCH,
+        "New entity expressions do not displace existing regex programs");
+
+  std::string controls = "/old[0-9]+/$script\n";
+  for (std::size_t index = 1; index < dromyuq::MAX_REGEX_RULES; ++index) {
+    controls += "/legacy[0-9]+/$image\n";
+  }
+  const auto missingException = importFilters(controls + "@@/old7/$script,1p,domain=sample.*\n", dispositions);
+  check(dispositions.front() == 1 && dispositions.back() == 5 &&
+          match(missingException, "/old7", "sample.co.uk", "sample").decision == Decision::INDETERMINATE &&
+          match(missingException, "/old7", "sample.co.uk", "sample", Party::THIRD).decision == Decision::BLOCK,
+        "An omitted entity exception leaves otherwise matching first-party script blocks unresolved");
+
+  const auto cancelledException = importFilters(controls + "@@/old(?=7)/$script,1p,domain=sample.*\n"
+                                                           "@@/old(?=7)/$script,first-party,badfilter,from=SAMPLE.*\n",
+                                                dispositions);
+  check(dispositions[dispositions.size() - 2] == 7 && dispositions.back() == 8 &&
+          match(cancelledException, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,
+        "An exact cancellation disarms an exception before spending regex capacity");
+
+  for (const auto scope : {R"(from=/^sample\.co\.uk$/)", R"(from=sample.*,to=/^sample\.co\.uk$/)",
+                           R"(from=/^(?:sample,unused|sample)\.co\.uk$/)"}) {
+    const auto uncertain = importFilters(std::string("/overlap/$script\n/marked/$script,1p,from=sample.*\n"
+                                                     "@@/overlap/$script,1p,") +
+                                           scope + '\n',
+                                         dispositions);
+    check(match(uncertain, "/overlap", "sample.co.uk", "sample").decision == Decision::INDETERMINATE &&
+            match(uncertain, "/marked", "sample.co.uk", "sample").decision == Decision::NO_MATCH,
+          "An anchor in an unsupported hostname regex does not hide a protective exception");
+  }
+
+  std::string oversized = "@@/old7/$script,1p,domain=sample.*";
+  while (oversized.size() <= dromyuq::MAX_ENTITY_SCOPE_BYTES) {
+    oversized += "|partner.example";
+  }
+  const auto limitedException = importFilters("/old7/$script\n" + oversized + '\n', dispositions);
+  check(dispositions.front() == 1 && dispositions.back() == 5 &&
+          match(limitedException, "/old7", "sample.co.uk", "sample").decision == Decision::INDETERMINATE,
+        "An oversized source scope retains protective exception uncertainty within the bounded import");
+
+  for (const auto control : {R"(badfilter,from=/^sample\.co\.uk$/)", R"(from=/^sample\.co\.uk$/,badfilter)",
+                             R"(from=/^(?:sample,unused|sample)\.co\.uk$/,badfilter)"}) {
+    const auto controlOnly = importFilters(std::string("/old7/$script\n/marked/$script,1p,from=sample.*\n"
+                                                       "@@/old7/$script,1p,") +
+                                             control + '\n',
+                                           dispositions);
+    check(match(controlOnly, "/old7", "sample.co.uk", "sample").decision == Decision::BLOCK,
+          "An unsupported cancellation is never mistaken for a live exception regardless of option order");
+  }
+}
+
 void sourceEntityPaths() {
   using dromyuq::Party;
   std::vector<std::uint8_t> dispositions;
@@ -7106,6 +7239,8 @@ int main() {
   sourceEntityDenyallow();
   sourceEntityScopes();
   sourceEntityPaths();
+  sourceEntityScriptRegex();
+  sourceEntityUnanchoredFragments();
   dddataPopupRules();
   popupIndexedOverflow();
   pingFilters();
