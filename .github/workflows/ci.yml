@@ -310,7 +310,7 @@ jobs:
     with:
       release_tag: ${{ inputs.release_tag }}
       target: macos-arm64
-      runner: ${{ inputs.release_tag && 'macos-15' || 'macos-26' }}
+      runner: macos-15
       machine: ARM64
       platform: Darwin_aarch64-gcc3
       browser_url: https://rm-eu.palemoon.org/release/palemoon-35.1.0.arm64.dmg

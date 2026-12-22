@@ -49,8 +49,8 @@ Pale Moon packages.
 | macOS Apple silicon | `macos-arm64` | v0.2.0 and CI |
 
 macOS packages target macOS 15.0 or later on Intel and Apple silicon.
-Development CI runs on macOS 26 with that deployment target. The tag
-workflow installs the release packages on macOS 15 before publication.
+Development CI runs on macOS 15 on Apple silicon and macOS 26 on Intel.
+The tag workflow installs both release packages on macOS 15 before publication.
 
 [Pale Moon release notes](https://www.palemoon.org/releasenotes.shtml#v35.1.0)
 · [Contributed browser builds](https://www.palemoon.org/contributed-builds.shtml)
