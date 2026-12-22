@@ -5346,6 +5346,56 @@ fetch("/result?run=" + run, {method: "POST",
             mime = "text/html; charset=utf-8"
         elif path.startswith("/fingerprint2-resource/") and path.endswith(".js"):
             body, mime = b"window.fingerprintOriginal = true;", "application/javascript"
+        elif path == "/scoped-window-onload/page":
+            body = br'''<!doctype html><link rel="icon" href="data:,"><body>
+<script>
+const run = new URLSearchParams(location.search).get("run"), mode = new URLSearchParams(location.search).get("mode");
+const saved = Object.getOwnPropertyDescriptor(window, "onload");
+let loadCalls = 0;
+function actual() { loadCalls++; }
+function observe(action) {
+  try { return action(); } catch (error) { return error.name; }
+}
+function probe() {
+  return {read:observe(() => typeof window.onload), write:observe(() => {
+    window.onload = actual;
+    return "assigned";
+  })};
+}
+const page = {inline:probe(), shape:[saved.configurable, saved.enumerable, typeof saved.get, typeof saved.set],
+  badReceiver:observe(() => saved.get.call({})), badSetter:observe(() => saved.set.call({}, null))};
+const frame = document.createElement("iframe");
+document.body.appendChild(frame);
+frame.contentWindow.onload = actual;
+page.frame = frame.contentWindow.onload === actual;
+frame.contentWindow.onload = null;
+document.write('<script src="/scoped-window-onload/external.js?run=' + run + '"><\/script>');
+document.addEventListener("DOMContentLoaded", () => {
+  window.onload = actual;
+  page.delayed = window.onload === actual;
+});
+window.addEventListener("load", () => setTimeout(async () => {
+  page.loads = loadCalls;
+  if (mode === "reload" || mode === "descriptor") {
+    if (mode === "reload") {
+      await fetch("/stack-create/hold?run=" + run);
+      page.restored = Object.getOwnPropertyDescriptor(window, "onload").get !== saved.get;
+    } else {
+      Object.defineProperty(window, "onload", {value:"page slot", configurable:true, writable:true});
+      page.replaced = window.onload === "page slot";
+    }
+    const script = document.createElement("script");
+    script.textContent = 'page.retained = observe(() => saved.get.call(window) === actual);'
+      + 'page.retainedSet = observe(() => { saved.set.call(window, null); return saved.get.call(window) === null; });';
+    document.body.appendChild(script);
+  }
+  await fetch("/result?run=" + run, {method:"POST",body:JSON.stringify(page)});
+}, 0));
+</script>'''
+            mime = "text/html; charset=utf-8"
+        elif path == "/scoped-window-onload/external.js":
+            body = b"page.external = probe();"
+            mime = "application/javascript"
         elif path == "/trusted-node-text/revoke":
             body = b'''<!doctype html><link rel="icon" href="data:,">
 <script nonce="dryq343">window.revokeOrder343=[];</script>
@@ -15477,6 +15527,67 @@ def check_trusted_text_span(args, stand, profile_root, report, fixed_letters=Fal
                 row["errors"].append(browser.close_message)
 
 
+def check_current_window_onload(args, stand, profile_root, probe, report):
+    row = report["current_window_onload"] = {"scenarios": [], "errors": []}
+    for label in ("active", "exception", "reload", "descriptor"):
+        profile = create_profile(profile_root, "current-window-onload-" + label)
+        stage(profile, args.xpi)
+        stage(profile, probe, "dromyuq-status-probe")
+        (profile / "reload-probe").touch()
+        list_path = profile / "dromyuq-imported-filters.txt"
+        rules = "127.0.0.1##+js(acs, onload)\n"
+        if label == "exception":
+            rules += '127.0.0.1#@#+js(abort-current-script.js, onload, "")\n'
+        list_path.write_text(rules, encoding="utf-8")
+        warm, run = stand.new_run("current-onload-warm"), stand.new_run("current-onload")
+        case = stand.runs[run]
+        case["hold_arrived"], case["hold_release"] = threading.Event(), threading.Event()
+        origin = f"http://127.0.0.1:{stand.server_port}"
+        browser = Browser(args.browser, profile, f"{origin}/xhr-abort/warm?run={warm}")
+        item = {"scenario": label}
+        row["scenarios"].append(item)
+        try:
+            status = read_status_probe(browser, args.timeout)
+            if "error" in status:
+                raise RuntimeError(status["error"])
+            with stand.lock:
+                stand.runs[warm]["next"] = f"{origin}/scoped-window-onload/page?run={run}&mode={label}"
+            if label == "reload":
+                if not case["hold_arrived"].wait(args.timeout) or browser.process.poll() is not None:
+                    raise RuntimeError("window.onload reload checkpoint was missed")
+                list_path.write_text("127.0.0.1##.unused-rule\n", encoding="utf-8")
+                (profile / "reload-1.go").touch()
+                item["reload"] = read_status_probe(browser, args.timeout, "reload-1.json")
+                if item["reload"].get("detail") != "Rules reloaded.":
+                    raise RuntimeError("window.onload reload failed")
+                case["hold_release"].set()
+            if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
+                raise RuntimeError("no window.onload result")
+            page = item["page"] = case["result"]
+            on_scope = {"read": "ReferenceError", "write": "ReferenceError"}
+            expected = {"inline": on_scope, "external": on_scope, "shape": [True, True, "function", "function"],
+                        "badReceiver": "TypeError", "badSetter": "TypeError", "frame": True,
+                        "delayed": True, "loads": 1}
+            if label == "exception":
+                expected.update({"inline": {"read": "object", "write": "assigned"},
+                                 "external": {"read": "function", "write": "assigned"}})
+            if label == "reload":
+                expected.update({"restored": True, "retained": True, "retainedSet": True})
+            if label == "descriptor":
+                expected.update({"replaced": True, "retained": True, "retainedSet": True})
+            if page != expected:
+                raise RuntimeError(f"expected {expected!r}, observed {page!r}")
+        except (OSError, RuntimeError, KeyError) as error:
+            row["errors"].append(f"{label}: {error}")
+        finally:
+            case["hold_release"].set()
+            (profile / "reload-stop").touch()
+            browser.close()
+            item["graceful_exit"] = browser.graceful
+            if not browser.graceful:
+                row["errors"].append(f"{label}: browser did not quit gracefully")
+
+
 def check_trusted_timer_delay(args, stand, profile_root, report):
     row = report["trusted_timer_delay"] = {"scenarios": [], "errors": []}
     pattern = r"/(setTimeout\([\s\S]*?createElement\('a'\)[\s\S]*?\}\,)\s*\d{4}(\);)/"
@@ -20500,6 +20611,8 @@ def main():
                          help="run the isolated Chartbeat resource and redirect controls only")
     focused.add_argument("--fingerprint2-redirect-only", action="store_true",
                          help="run the isolated fingerprint2 facade replacement check only")
+    focused.add_argument("--current-window-onload-only", action="store_true",
+                         help="check native window onload current-script scoping, exceptions and restoration")
     focused.add_argument("--trusted-node-text-only", action="store_true",
                          help="run the trusted inline parser text replacement browser check only")
     focused.add_argument("--trusted-storage-timestamps-only", action="store_true",
@@ -21115,6 +21228,14 @@ def main():
             check_trusted_storage_timestamps(args, stand, profiles, report, quoted_alias=True)
         elif args.fingerprint2_redirect_only:
             check_fingerprint2_redirect(args, stand, profiles, report)
+        elif args.current_window_onload_only:
+            fixture = Path(__file__).with_name("status-probe")
+            probe = args.evidence / "status-probe.xpi"
+            with zipfile.ZipFile(probe, "x", compression=zipfile.ZIP_DEFLATED) as package:
+                for name in ("install.rdf", "bootstrap.js"):
+                    package.write(fixture / name, name)
+            check_current_window_onload(args, stand, profiles, probe, report)
+            check_event_target_current_script(args, stand, profiles, probe, report)
         elif args.trusted_node_text_only:
             fixture = Path(__file__).with_name("status-probe")
             probe = args.evidence / "status-probe.xpi"
@@ -21521,6 +21642,8 @@ def main():
         checks.append(report["trusted_decoder_text"])
     if "event_target_current_script" in report:
         checks.append(report["event_target_current_script"])
+    if "current_window_onload" in report:
+        checks.append(report["current_window_onload"])
     if "element_remove_stack" in report:
         checks.append(report["element_remove_stack"])
     if "document_create_stack" in report:
