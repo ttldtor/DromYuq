@@ -1752,6 +1752,10 @@ else fetch("/result?run=" + run, {method:"POST", body:JSON.stringify({href:locat
 const suffix = "?privateParam=do-not-log&" + location.search.slice(1) + "#privateFragment";
 const resources = ["manual", "imported", "excepted", "dynamic", "allowed", "control"];
 window.addEventListener("pagehide", () => navigator.sendBeacon("/activity-log/late-old" + location.search, "old"));
+const shown = new Promise(resolve => window.addEventListener("pageshow", resolve, {once: true}));
+const loadGate = document.createElement("img");
+loadGate.src = "/activity-log/gate.png" + location.search;
+document.body.appendChild(loadGate);
 const moving = document.querySelector(".log-adopt"), activityFrame = document.getElementById("activity-frame");
 moving.addEventListener("DOMAttrModified", event => {
   if (event.target === moving && event.attrName.startsWith("data-dromyuq-") &&
@@ -1774,12 +1778,24 @@ Promise.all(resources.map(name => new Promise(resolve => {
     adopted:moving.ownerDocument === activityFrame.contentDocument &&
             activityFrame.contentWindow.getComputedStyle(moving).display !== "none" });
   for (let step = 0; step < 30 && !Object.values(check()).every(Boolean); step++) await pause(50);
+  const hiddenBeforePageShow = document.readyState !== "complete" && check().hide;
+  await fetch("/activity-log/release-gate" + location.search);
+  await shown;
   document.body.setAttribute("data-unrelated-probe", "recheck");
   await pause(150);
-  return fetch("/result" + location.search, {method:"POST",body:JSON.stringify({network:Object.fromEntries(rows), cosmetic:check()})});
+  return fetch("/result" + location.search, {method:"POST",body:JSON.stringify({
+    network:Object.fromEntries(rows), cosmetic:check(), hiddenBeforePageShow})});
 });
 </script>'''
                 mime = "text/html; charset=utf-8"
+            elif path == "/activity-log/gate.png":
+                if not case["activity_load_gate"].wait(15):
+                    self.send(504)
+                    return
+                body, mime = b"", "image/png"
+            elif path == "/activity-log/release-gate":
+                case["activity_load_gate"].set()
+                body, mime = b"", "text/plain"
             elif path == "/activity-log/blank":
                 body = b'<!doctype html><link rel="icon" href="data:,"><title>Blank activity page</title>'
                 mime = "text/html; charset=utf-8"
@@ -15843,12 +15859,14 @@ def check_filtering_activity(args, stand, profile_root, report):
             raise RuntimeError(initial["error"])
         case = stand.runs[run]
         with stand.lock:
+            case["activity_load_gate"] = threading.Event()
             stand.runs[warm]["next"] = f"{origin}/activity-log/page?run={run}"
         if not case["ready"].wait(args.timeout) or browser.process.poll() is not None:
             raise RuntimeError("Filtering activity HTTP fixture did not finish")
         expected = {"network": {"manual": False, "imported": False, "excepted": True,
                                 "dynamic": False, "allowed": True, "control": True},
-                    "cosmetic": {"hide": True, "remove": True, "edit": True, "css": True, "adopted": True}}
+                    "cosmetic": {"hide": True, "remove": True, "edit": True, "css": True, "adopted": True},
+                    "hiddenBeforePageShow": True}
         if case["result"] != expected:
             raise RuntimeError(f"Unexpected applied rules: {case['result']!r}")
         (profile / "activity-ready.go").touch()
@@ -15879,6 +15897,9 @@ def check_filtering_activity(args, stand, profile_root, report):
     except (OSError, RuntimeError, KeyError) as error:
         row["errors"].append(str(error))
     finally:
+        gate = stand.runs[run].get("activity_load_gate")
+        if gate:
+            gate.set()
         browser.close()
         row["graceful_exit"] = browser.graceful
         if not browser.graceful:
